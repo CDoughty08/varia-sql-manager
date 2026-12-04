@@ -16,9 +16,9 @@ internal sealed record BigQueryJobHistoryArgs(string? Scope = null, int? Hours =
     bool? Prices = null)
 {
     public bool AllUsers => Scope == "all";
-    /// <summary>The same listing: every member but the expanded scripts and the price setting, which only change what is written.</summary>
-    public bool SameListing(BigQueryJobHistoryArgs other) => Scope == other.Scope && Hours == other.Hours && From == other.From && To == other.To && Same(States, other.States)
-        && Same(Types, other.Types) && Same(Statements, other.Statements) && Varia == other.Varia
+    /// <summary>The same listing: the scope, the range and the pinned jobs. The state, type, statement and Varia filters, the
+    /// expanded scripts and the price setting only change which held jobs are written, and how.</summary>
+    public bool SameListing(BigQueryJobHistoryArgs other) => Scope == other.Scope && Hours == other.Hours && From == other.From && To == other.To
         && Same(Pinned?.Select(job => job.JobId + "/" + job.Location).ToArray(), other.Pinned?.Select(job => job.JobId + "/" + job.Location).ToArray());
 
     static bool Same(string[]? a, string[]? b) => a is null ? b is null : b is not null && a.Order(StringComparer.Ordinal).SequenceEqual(b.Order(StringComparer.Ordinal), StringComparer.Ordinal);
@@ -64,15 +64,32 @@ internal sealed record HistoryPage(List<HistoryJob> Items, string? Next, List<st
 /// src/shared/bigquery/history-catalog.ts's jobHistoryLimits; the checks compare them.</summary>
 internal static class BigQueryJobHistory
 {
-    public const int MaxJobs = 1000, PageJobs = 100, PreviewChars = 200, RetentionDays = 180, Children = 1000, Expanded = 4, Pinned = 64, Statements = 16, StatementChars = 64,
+    public const int MaxJobs = 35_000, PageJobs = 1000, RangeDays = 14, SliceHours = 24, Slices = 4, PreviewChars = 200, RetentionDays = 180, Children = 1000, Expanded = 4, Pinned = 64, Statements = 16, StatementChars = 64,
         ErrorChars = 300, OverlapMs = 60_000, DetailsChars = 1_000_000, ChildrenErrorChars = 2000;
     public const int ResponseBytes = 10 * 1024 * 1024;
     /// <summary>One jobs.get answer: a job's whole query text (up to 1 MB, escaped in JSON) and its statistics.</summary>
     public const int JobBytes = 8 * 1024 * 1024;
-    public static readonly int[] Hours = [1, 24, 168, 720];
+    public static readonly int[] Hours = [1, 24, 168, 336];
     public static readonly string[] States = ["running", "pending", "done", "failed", "cancelled"];
     public static readonly string[] Types = ["query", "load", "extract", "copy"];
     public const long RetentionMs = RetentionDays * 24L * 60 * 60 * 1000;
+    public const long RangeMs = RangeDays * 24L * 60 * 60 * 1000;
+    public const long SliceMs = SliceHours * 60L * 60 * 1000;
+
+    /// <summary>Partial responses (the API's standard <c>fields</c> parameter): only what <see cref="Job"/> reads, so a listing never
+    /// downloads query plans, timelines or referenced tables. Full adds the query text, read once when a job is first listed; Light
+    /// leaves it out, for the reads that follow a held job (the open jobs' listing and a finished job's jobs.get), whose bytes and
+    /// slot time change while the SQL does not. A jobs.list item carries state and errorResult at its top; a Job resource does not,
+    /// and naming a field a resource lacks fails the request, so jobs.get has its own masks.</summary>
+    const string Statistics = "statistics(creationTime,startTime,endTime,totalBytesProcessed,totalSlotMs,parentJobId,numChildJobs,"
+        + "query(statementType,totalBytesProcessed,totalBytesBilled,totalSlotMs,cacheHit),load,extract,copy)";
+    const string Configuration = "configuration(jobType,labels,query(destinationTable{0}),load(destinationTable),copy(destinationTable),extract(destinationUris))";
+    const string ListItem = "id,jobReference,state,errorResult,status(state,errorResult),user_email," + Statistics + ",";
+    const string Resource = "id,jobReference,status(state,errorResult),user_email," + Statistics + ",";
+    public static readonly string ListFull = "nextPageToken,unreachable,jobs(" + ListItem + string.Format(CultureInfo.InvariantCulture, Configuration, ",query") + ")";
+    public static readonly string ListLight = "nextPageToken,unreachable,jobs(" + ListItem + string.Format(CultureInfo.InvariantCulture, Configuration, "") + ")";
+    public static readonly string GetFull = Resource + string.Format(CultureInfo.InvariantCulture, Configuration, ",query");
+    public static readonly string GetLight = Resource + string.Format(CultureInfo.InvariantCulture, Configuration, "");
 
     static RequestException Invalid() => new("INVALID_PARAMS", "Invalid arguments for this source.");
 
@@ -82,7 +99,7 @@ internal static class BigQueryJobHistory
         if (args.Scope is not ("mine" or "all")) throw Invalid();
         if (args.Hours is { } hours && (Array.IndexOf(Hours, hours) < 0 || args.From is not null || args.To is not null)) throw Invalid();
         if (args.From is null != args.To is null) throw Invalid();
-        if (args.From is { } from && args.To is { } to && (from < 0 || to > BigQueryLimits.MaxSafeInteger || from >= to || to - from > RetentionMs)) throw Invalid();
+        if (args.From is { } from && args.To is { } to && (from < 0 || to > BigQueryLimits.MaxSafeInteger || from >= to || to - from > RangeMs)) throw Invalid();
         if (!Subset(args.States, States) || !Subset(args.Types, Types)) throw Invalid();
         if (args.Statements is { } statements && (statements.Length is 0 or > Statements || statements.Distinct(StringComparer.Ordinal).Count() != statements.Length
             || statements.Any(statement => !IsStatement(statement)))) throw Invalid();

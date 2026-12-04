@@ -65,6 +65,9 @@ internal sealed class ScriptedSampler(int? periodMs = 10) : ILiveSampler
     /// <summary>What IsIdle answers after a sample (a probe with an idle interval slows down while it is true).</summary>
     public bool Quiet { get; set; }
     public bool IsIdle(string probe) => Quiet;
+    /// <summary>What Hurry answers after a sample (the next comes at once).</summary>
+    public bool Hasty { get; set; }
+    public bool Hurry(string probe) => Hasty;
 
     public Task<LiveOpening> OpenAsync(IReadOnlyList<LiveProbeState> probes, IReadOnlyList<LiveCursor> resume, CancellationToken token)
     {

@@ -5,7 +5,7 @@ import { gridTarget } from './anchor'
 import { boundTable, LocalCopyTooLarge, localCopyText, localTableLimits, type LocalTableData } from '../../../shared/results/local-table'
 import { onUnexpectedError } from '../core/errors'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { registerLiveOutput, type LiveOutput } from '../menus/targets'
+import { registerLiveOutput, type LiveOutput, type LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { gridLimits as g } from './constants'
@@ -15,7 +15,8 @@ import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters }
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan } from './selection'
+import { copyPlan, isSingleCellSelection } from './selection'
+import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
 
@@ -53,6 +54,8 @@ export interface LocalGridProps {
   readonly onActiveRow?: (row: number | undefined) => void
   /** Called when the user activates a row (Enter or double-click on a cell); returns true if handled. */
   readonly onActivateRow?: (row: number, column: number) => boolean | void
+  /** What the rows are to their owner, with its actions on the active row, which the grid's menu offers (LiveOutput.rows). */
+  readonly rows?: LiveRowActions
 }
 
 /** The most keys a local table sorts by, as a results view's. */
@@ -95,8 +98,8 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow }: LocalGridProps) {
-  const { commands, platform } = useWorkbench()
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions }: LocalGridProps) {
+  const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
   // The keys belong to the columns they were chosen for: derived in render, so the mount that a new table causes
@@ -127,8 +130,9 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow }
+  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions })
+  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions }
+  const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
   /** The keys the current source was sorted by. */
   const sourceKeys = useRef(keys)
@@ -190,16 +194,22 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       canFilter: column => filterable && column >= 0 && column < columns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
       // Copy and Save read the shown source's table and order together, never this render's table with a later order: a
       // menu opened before a new table holds this LiveOutput.
-      copy: headers => {
+      copy: (headers, format) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
         const parts = source && selection ? copyPlan(selection, source.table.columns.length) : []
         if (!source || !parts.length) return
         setNotice(undefined)
+        const rows = source.order?.length ?? source.table.rows.length
+        const resolvedFormat = format ?? resolveCopyFormat({
+          headers,
+          singleCell: isSingleCellSelection(selection, rows, source.table.columns.length),
+          multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
+        })
         // Only the latest copy, of any grid, writes the clipboard: one still formatting stops at its next page once a later
         // copy begins, and never overwrites it.
         const copy = beginCopy()
         const afterPage = async () => { await yieldToEvents(); if (!latestCopy(copy)) throw new CopySuperseded() }
-        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
+        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
           .then(async copied => {
             if (!latestCopy(copy)) return
             const written = await window.varia.writeClipboardText(copied.text)
@@ -228,9 +238,10 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
             else if (saved.value) setNotice({ text: `Saved ${formatCount(saved.value.rows)} ${plural(saved.value.rows, 'row')} to ${saved.value.fileName}.` })
           }, onUnexpectedError)
       },
-      canFind: () => false, find: () => {}
+      canFind: () => false, find: () => {},
+      ...rowKind ? { rows: { kind: rowKind, can: action => !!latest.current.rowActions?.can(action), run: action => latest.current.rowActions?.run(action) } satisfies LiveRowActions } : {}
     }
-  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, sortBy, report, setNotice])
+  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, settings, sortBy, report, setNotice, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   useEffect(() => root ? registerLiveOutput(root, output) : undefined, [output, root])
   const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])

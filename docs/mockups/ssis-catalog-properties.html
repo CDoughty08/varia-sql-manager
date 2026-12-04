@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Varia mock · SSIS Catalog Properties</title>
+<!-- Design mock for SSISDB › Properties (Catalog Properties). Self-contained: no network, no build step. Not production
+     code. Data is fictional. -->
+<style>
+/* Palette: src/shared/theme/palette.ts (Varia Dark, Varia Light). Metrics: src/shared/theme/metrics.ts (Compact). */
+:root {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Ubuntu, Cantarell, 'Noto Sans', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  --size-xs: 11px; --size-sm: 12px; --size-md: 13px; --size-lg: 15px;
+  --radius-sm: 4px; --radius-lg: 8px; --radius-pill: 999px;
+}
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #16181d; --chrome: #111317; --raised: #1c1f25; --overlay: #1d2026; --input: #101216;
+  --accentSurface: #232842; --hover: #262a32; --selection: #21273b; --selectionStrong: #29314f;
+  --text: #d9dce3; --textStrong: #f5f6f8; --textSecondary: #bcc1cb; --textMuted: #9298a4; --textAccent: #bcc5ff;
+  --border: #262a31; --borderStrong: #2e323a; --controlBorder: #6b7286; --inputBorder: #6a7184;
+  --accent: #8f9cff; --onAccent: #0e1230;
+  --error: #f39a9a; --warning: #e4bb6a; --success: #74d19c;
+  --errorSurface: #3a1d22; --errorSurfaceText: #f6bcc1; --warningSurface: #33291a; --warningSurfaceText: #f0d49e; --successSurface: #18301f;
+  --icon: #a3a9b5; --shadow: #00000085; --changed: #bcc5ff;
+}
+html[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #ffffff; --chrome: #f7f8fa; --raised: #f1f3f6; --overlay: #ffffff; --input: #ffffff;
+  --accentSurface: #dde1f9; --hover: #dfe2e7; --selection: #e7ebfc; --selectionStrong: #d9e0fb;
+  --text: #1c1f26; --textStrong: #0a0c10; --textSecondary: #3a404b; --textMuted: #5c6370; --textAccent: #3240b0;
+  --border: #e3e6eb; --borderStrong: #d4d8df; --controlBorder: #878e9b; --inputBorder: #878e9b;
+  --accent: #4453d0; --onAccent: #ffffff;
+  --error: #b42229; --warning: #875800; --success: #146f3b;
+  --errorSurface: #fdecec; --errorSurfaceText: #8f1d24; --warningSurface: #fff5dc; --warningSurfaceText: #6b4400; --successSurface: #e6f4ea;
+  --icon: #4d5461; --shadow: #10182830; --changed: #3240b0;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--chrome); color: var(--text); font: var(--size-md)/20px var(--font-ui); }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 0; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+input, select { font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--inputBorder); border-radius: var(--radius-sm); height: 24px; padding: 0 8px; }
+input:disabled, select:disabled { opacity: .55; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Mock controls: not part of the app ---- */
+.mock-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-bottom: 1px dashed var(--controlBorder); background: var(--raised); font-size: var(--size-sm); }
+.mock-bar h1 { margin: 0; font-size: var(--size-md); font-weight: 600; color: var(--textStrong); }
+.mock-bar .tag { padding: 0 6px; border: 1px dashed var(--controlBorder); border-radius: var(--radius-pill); color: var(--textMuted); font-size: var(--size-xs); }
+.grow { flex: 1; }
+.seg { display: inline-flex; gap: 1px; padding: 1px; border: 1px solid var(--border); border-radius: var(--radius-sm); flex-wrap: wrap; }
+.seg button { height: 22px; padding: 0 9px; color: var(--textMuted); font-size: var(--size-sm); white-space: nowrap; }
+.seg button:hover { background: var(--hover); }
+.seg button[aria-pressed='true'] { background: var(--selection); color: var(--textStrong); font-weight: 600; }
+.mock-note { margin: 0; padding: 8px 12px; color: var(--textMuted); font-size: var(--size-sm); line-height: 18px; border-bottom: 1px dashed var(--border); background: var(--raised); }
+.mock-note b { color: var(--textSecondary); font-weight: 600; }
+.mock-note ol, .mock-note ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* ---- Workbench frame ---- */
+.app { flex: 1; min-height: 0; display: grid; grid-template-columns: 230px minmax(0, 1fr); }
+.tree { position: relative; border-right: 1px solid var(--border); padding: 6px 0; overflow: auto; }
+.tree .head { padding: 2px 12px 6px; font-weight: 600; color: var(--textSecondary); font-size: var(--size-sm); }
+.node { display: flex; align-items: center; gap: 5px; height: 22px; padding-right: 8px; white-space: nowrap; }
+.node:hover { background: var(--hover); }
+.node.sel { background: var(--selection); }
+.node .tw { width: 12px; color: var(--textMuted); text-align: center; font-size: 9px; }
+.menu { position: absolute; left: 120px; top: 108px; z-index: 5; min-width: 236px; padding: 4px; background: var(--overlay); border: 1px solid var(--borderStrong); border-radius: var(--radius-lg); box-shadow: 0 8px 24px var(--shadow); }
+.menu .mi { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; border-radius: var(--radius-sm); }
+.menu .mi:hover, .menu .mi.hl { background: var(--selectionStrong); color: var(--textStrong); }
+.menu .mi u { text-decoration: underline; }
+.menu .mi .k { margin-left: auto; color: var(--textMuted); font-size: var(--size-xs); }
+.menu .sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.menu .new { margin-left: 6px; font-size: 10px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accentSurface); color: var(--textAccent); }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
+.tabs { display: flex; height: 34px; background: var(--chrome); border-bottom: 1px solid var(--border); }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 12px; color: var(--textMuted); border-right: 1px solid var(--border); }
+.tab.on { color: var(--textStrong); background: var(--canvas); box-shadow: inset 0 2px var(--accent); }
+.tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--textStrong); }
+.doc { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.dhead { display: flex; align-items: center; gap: 10px; padding: 10px 16px 2px; }
+.crumbs { display: flex; gap: 4px; color: var(--textMuted); font-size: var(--size-sm); padding: 8px 16px 0; }
+.title { font-size: var(--size-lg); font-weight: 600; color: var(--textStrong); }
+.sub { color: var(--textMuted); font-size: var(--size-sm); }
+.pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--radius-pill); font-size: var(--size-xs); font-weight: 600; background: var(--successSurface); color: var(--success); }
+.btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; color: var(--textSecondary); font-size: var(--size-sm); white-space: nowrap; }
+.btn:hover:not(:disabled) { background: var(--hover); color: var(--textStrong); }
+.btn:disabled { opacity: .4; }
+.btn.primary { background: var(--accent); color: var(--onAccent); font-weight: 600; }
+.btn.primary:disabled { background: var(--hover); color: var(--textMuted); opacity: .7; }
+.facts { display: flex; gap: 16px; padding: 2px 16px 8px; color: var(--textMuted); font-size: var(--size-sm); white-space: nowrap; border-bottom: 1px solid var(--border); }
+.facts b { color: var(--text); font-weight: 400; }
+.banner { display: flex; align-items: flex-start; gap: 8px; margin: 8px 16px 0; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--size-sm); }
+.banner.ok { background: var(--successSurface); color: var(--success); }
+.banner.info { background: var(--raised); color: var(--textSecondary); }
+.banner.warn { background: var(--warningSurface); color: var(--warningSurfaceText); }
+.banner.err { background: var(--errorSurface); color: var(--errorSurfaceText); }
+.banner .grow { flex: 1; }
+.banner a { color: inherit; text-decoration: underline; }
+.split { flex: 1; min-height: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); }
+.toc { border-right: 1px solid var(--border); padding: 10px 6px; }
+.toc a { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--textMuted); text-decoration: none; }
+.toc a.on { background: var(--selection); color: var(--textStrong); }
+.toc a .chg { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--changed); }
+.toc a .bad { margin-left: auto; color: var(--error); font-size: var(--size-xs); }
+.sections { overflow: auto; padding: 4px 20px 0; }
+.group { padding: 10px 0 6px; }
+.group h3 { margin: 4px 0 6px; font-size: var(--size-sm); font-weight: 600; color: var(--textSecondary); text-transform: none; }
+.field { display: grid; grid-template-columns: minmax(150px, 240px) minmax(150px, 230px) minmax(0, 1fr); align-items: center; gap: 4px 12px; min-height: 28px; padding: 2px 6px; border-radius: var(--radius-sm); }
+.field:hover { background: var(--hover); }
+.field label { color: var(--text); display: flex; align-items: center; gap: 6px; }
+.field .ro { color: var(--textSecondary); font-family: var(--font-mono); font-size: var(--size-sm); }
+.field .note { color: var(--textMuted); font-size: var(--size-xs); }
+.field .err { color: var(--error); font-size: var(--size-xs); }
+.field.changed label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--changed); margin-left: -12px; }
+.field input[type=number] { width: 120px; }
+.field input.bad { border-color: var(--error); }
+.field select { min-width: 200px; }
+.unit { color: var(--textMuted); font-size: var(--size-sm); margin-left: 6px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; }
+.switch .track { width: 28px; height: 16px; border-radius: 8px; background: var(--controlBorder); position: relative; }
+.switch .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--canvas); }
+.switch[aria-checked='true'] .track { background: var(--accent); }
+.switch[aria-checked='true'] .track::after { left: 14px; }
+.switch[aria-disabled='true'] { opacity: .5; }
+.lock { color: var(--textMuted); }
+.hint { position: sticky; bottom: 0; margin: 12px -20px 0; padding: 6px 20px; background: var(--raised); border-top: 1px solid var(--border); color: var(--textSecondary); font-size: var(--size-sm); }
+.hint b { color: var(--textStrong); font-weight: 600; }
+.drawer { border-top: 1px solid var(--border); background: var(--chrome); }
+.drawer .dh { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; color: var(--textSecondary); font-size: var(--size-sm); }
+.drawer pre { margin: 0; padding: 8px 16px 12px; font: var(--size-sm)/18px var(--font-mono); color: var(--text); max-height: 170px; overflow: auto; }
+.kw { color: var(--textAccent); } .str { color: var(--warning); } .cm { color: var(--textMuted); }
+.status { display: flex; align-items: center; gap: 8px; margin: 8px 16px 0; color: var(--textSecondary); font-size: var(--size-sm); }
+.steps { margin: 4px 0 0; padding: 0; list-style: none; }
+.steps li { display: flex; gap: 6px; align-items: center; }
+.steps .done { color: var(--success); }
+</style>
+</head>
+<body>
+<div class="mock-bar">
+  <h1>SSISDB › Properties</h1><span class="tag">mock · fictional data</span>
+  <span>Scene</span>
+  <div class="seg" id="scenes">
+    <button data-scene="menu">1 · Menu</button>
+    <button data-scene="view" aria-pressed="true">2 · Open</button>
+    <button data-scene="edit">3 · Edited + Script</button>
+    <button data-scene="invalid">4 · Invalid value</button>
+    <button data-scene="applied">5 · Applied</button>
+    <button data-scene="sqlauth">6 · SQL login</button>
+    <button data-scene="reader">7 · Not ssis_admin</button>
+    <button data-scene="old">8 · SQL Server 2016</button>
+  </div>
+  <span class="grow"></span>
+  <div class="seg" id="theme"><button data-theme="dark" aria-pressed="true">Dark</button><button data-theme="light">Light</button></div>
+</div>
+<div class="mock-note" id="note"></div>
+
+<div class="app">
+  <div class="tree">
+    <div class="head">Object Explorer</div>
+    <div class="node" style="padding-left:6px"><span class="tw">▾</span>SQL01 (SQL Server 17.0 - CONTOSO\dana)</div>
+    <div class="node" style="padding-left:18px"><span class="tw">▸</span>Databases</div>
+    <div class="node" style="padding-left:18px"><span class="tw">▸</span>Security</div>
+    <div class="node" style="padding-left:18px"><span class="tw">▾</span>Integration Services Catalogs</div>
+    <div class="node sel" style="padding-left:30px"><span class="tw">▾</span>SSISDB</div>
+    <div class="node" style="padding-left:42px"><span class="tw">▸</span>Finance</div>
+    <div class="node" style="padding-left:42px"><span class="tw">▸</span>Warehouse</div>
+    <div class="node" style="padding-left:18px"><span class="tw">▸</span>SQL Server Agent</div>
+    <div class="menu" id="menu" hidden>
+      <div class="mi">A<u>c</u>tive Operations</div>
+      <div class="mi">All E<u>x</u>ecutions</div>
+      <div class="mi">All Vali<u>d</u>ations</div>
+      <div class="mi">All O<u>p</u>erations</div>
+      <div class="sep"></div>
+      <div class="mi">Re<u>f</u>resh<span class="k">F5</span></div>
+      <div class="sep"></div>
+      <div class="mi hl">P<u>r</u>operties<span class="new">new</span></div>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="tabs"><div class="tab">SQLQuery1.sql</div><div class="tab on" id="tabname">Catalog Properties - SSISDB<span class="dot" id="dirty" hidden></span></div></div>
+    <div class="doc">
+      <div class="crumbs">SQL01 › Integration Services Catalogs</div>
+      <div class="dhead">
+        <span class="title">SSISDB</span><span class="sub">Catalog Properties</span><span class="pill">Online</span>
+        <span class="grow"></span>
+        <button class="btn">↻ Refresh</button>
+        <button class="btn" id="discard" disabled>Discard Changes</button>
+        <button class="btn primary" id="apply" disabled>Apply</button>
+      </div>
+      <div class="facts" id="facts"><span>Schema <b>8</b></span><span>Build <b>17.0.1000.7</b></span><span>Folders <b>2</b></span><span>Signed in as <b>CONTOSO\dana</b> · sysadmin</span></div>
+      <div id="banners"></div>
+      <div class="split">
+        <nav class="toc" id="toc">
+          <a href="#" class="on" data-s="general">General</a>
+          <a href="#" data-s="log">Operation Log</a>
+          <a href="#" data-s="versions">Project Versions</a>
+          <a href="#" data-s="exec" id="toc-exec">Execution</a>
+        </nav>
+        <div class="sections" id="sections"></div>
+      </div>
+      <div class="drawer" id="drawer"><div class="dh">▾ Script <span class="sub" id="scriptsub">· what Apply runs</span><span class="grow"></span><button class="btn">Copy</button><button class="btn">Open in New Query</button></div><pre id="script"></pre></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const scenes = {
+  menu: 'Right-click <b>SSISDB</b>: <b>Properties</b> (access key R, since P is already All Operations; as BigQuery Properties does) joins the end of the menu. It opens <b>Catalog Properties - SSISDB</b> as a document tab like Folder, Project, Package and Environment Properties. Double-click on SSISDB keeps expanding the node.',
+  view: 'The document as an ssis_admin or sysadmin signed in with Windows authentication sees it. Rows come from <code>catalog.catalog_properties</code>; editable rows use <code>catalog.configure_catalog</code>. <b>General</b> is read-only: the encryption settings change only with SSISDB in single-user mode, so SSMS greys them too. Properties a version does not have are not shown. A property Varia does not know shows read-only under General › Other.',
+  edit: 'Two edits: retention 365 → 90 days and max versions 10 → 25. Changed rows and their sections get a dot, the tab shows it is dirty, and <b>Apply · 2</b> is enabled. The <b>Script</b> drawer (as in Database Properties) shows the exact calls Apply makes: one <code>configure_catalog</code> per changed property, in a safe order. Apply checks first that nobody else changed the properties since they were read.',
+  invalid: 'Values are checked as you type, with the same ranges <code>configure_catalog</code> enforces: retention 1–3,650 days, max versions 1–9,999. Apply stays disabled while a value is out of range, and the section is marked in the list.',
+  applied: 'After Apply: a step list (one step per property), the document reads the catalog again, and the new values show. Each change is also one <b>Configure catalog</b> operation in Integration Services Operations, as the catalog records it.',
+  sqlauth: 'Signed in with a SQL Server login on a box server: SSISDB refuses <code>configure_catalog</code> to SQL logins (error 27123). Values can still be read, but the fields are locked with a notice to reconnect using Windows authentication. Same rule as Stop Operation.',
+  reader: 'A login that is not ssis_admin or sysadmin cannot read <code>catalog_properties</code> or change anything. The document shows the catalog facts it can read and explains why.',
+  old: 'SQL Server 2016 (schema 5): no Scale Out, so the Execution section (Server-wide default execution mode) is not shown. Every other row is the same; the customized logging level list still works.'
+}
+const state = { retention: '365', versions: '10', cleanLogs: true, removeVersions: true, level: '1', mode: '0' }
+function sw(on, disabled) { return `<span class="switch" role="switch" aria-checked="${on}" ${disabled ? 'aria-disabled="true"' : ''}><span class="track"></span>${on ? 'True' : 'False'}</span>` }
+function field(label, control, note, opts = {}) {
+  return `<div class="field${opts.changed ? ' changed' : ''}"><label>${label}</label><div>${control}</div><div class="${opts.err ? 'err' : 'note'}">${note || ''}</div></div>`
+}
+function render(scene) {
+  document.querySelectorAll('#scenes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.scene === scene))
+  document.getElementById('note').innerHTML = scenes[scene]
+  document.getElementById('menu').hidden = scene !== 'menu'
+  const edited = scene === 'edit' || scene === 'invalid'
+  const invalid = scene === 'invalid'
+  const applied = scene === 'applied'
+  const locked = scene === 'sqlauth'
+  const reader = scene === 'reader'
+  const old = scene === 'old'
+  const retention = invalid ? '4000' : edited || applied ? '90' : '365'
+  const versions = edited || applied ? '25' : '10'
+  const dis = locked ? 'disabled' : ''
+  document.getElementById('dirty').hidden = !edited
+  document.getElementById('discard').disabled = !edited
+  const apply = document.getElementById('apply')
+  apply.disabled = !edited || invalid
+  apply.textContent = edited ? 'Apply · 2' : 'Apply'
+  document.getElementById('toc-exec').hidden = old || reader
+  document.querySelectorAll('#toc a').forEach(a => { a.querySelector('.chg, .bad')?.remove(); a.hidden = a.hidden || (reader && a.dataset.s !== 'general') })
+  if (edited) {
+    const log = document.querySelector('#toc a[data-s=log]'), ver = document.querySelector('#toc a[data-s=versions]')
+    log.insertAdjacentHTML('beforeend', invalid ? '<span class="bad">!</span>' : '<span class="chg"></span>')
+    ver.insertAdjacentHTML('beforeend', '<span class="chg"></span>')
+  }
+  document.getElementById('facts').innerHTML = old
+    ? '<span>Schema <b>5</b></span><span>Build <b>13.0.1601.5</b></span><span>Folders <b>2</b></span><span>Signed in as <b>CONTOSO\\dana</b> · ssis_admin</span>'
+    : reader ? '<span>Folders <b>1</b></span><span>Signed in as <b>CONTOSO\\lee</b></span>'
+    : locked ? '<span>Schema <b>8</b></span><span>Build <b>17.0.1000.7</b></span><span>Folders <b>2</b></span><span>Signed in as <b>etl_admin</b> (SQL Server login) · sysadmin</span>'
+    : '<span>Schema <b>8</b></span><span>Build <b>17.0.1000.7</b></span><span>Folders <b>2</b></span><span>Signed in as <b>CONTOSO\\dana</b> · sysadmin</span>'
+  let banners = ''
+  if (applied) banners = `<div class="banner ok"><span>✓</span><div class="grow">Applied 2 changes to SSISDB.<ul class="steps"><li><span class="done">✓</span>Set Retention Period (days) to 90</li><li><span class="done">✓</span>Set Maximum Number of Versions per Project to 25</li></ul></div></div>`
+  if (locked) banners = `<div class="banner warn"><span>🔒</span><div class="grow">SSISDB changes catalog properties only for Windows logins. Connect to SQL01 again with Windows authentication to change them.</div></div>`
+  if (reader) banners = `<div class="banner info"><span>🔒</span><div class="grow">Only members of ssis_admin or sysadmin can read or change the catalog's properties.</div></div>`
+  document.getElementById('banners').innerHTML = banners
+  const levels = `<option ${'1' === '1' ? 'selected' : ''}>Basic</option><option>None</option><option>Performance</option><option>Verbose</option><option>Runtime lineage</option><optgroup label="Customized logging levels"><option>ErrorsOnly</option><option>Diagnostics</option></optgroup>`
+  let html = `<div class="group" id="g-general"><h3>General</h3>
+    ${field('Encryption algorithm name', '<span class="ro">AES_256</span>', '<span class="lock">🔒</span> Changes only with SSISDB in single-user mode')}
+    ${field('Operation encryption level', `<span class="ro">${old ? 'Per execution' : 'Per project'}</span>`, '<span class="lock">🔒</span> Changes only with SSISDB in single-user mode')}
+    ${field('Schema version', `<span class="ro">${old ? '5' : '8'}</span>`, '')}
+    ${field('Schema build', `<span class="ro">${old ? '13.0.1601.5' : '17.0.1000.7'}</span>`, '')}
+  </div>`
+  if (!reader) html += `<div class="group" id="g-log"><h3>Operation Log</h3>
+    ${field('Clean logs periodically', sw(true, locked), 'The SSIS Server Maintenance Job deletes operation records older than the retention period.')}
+    ${field('Retention period (days)', `<input type="number" value="${retention}" ${dis} class="${invalid ? 'bad' : ''}"><span class="unit">days</span>`, invalid ? 'Enter 1 to 3,650 days.' : '1 to 3,650.', { changed: edited || false, err: invalid })}
+    ${field('Server-wide default logging level', `<select ${dis}>${levels}</select>`, 'Used when an execution does not set LOGGING_LEVEL.')}
+  </div>
+  <div class="group" id="g-versions"><h3>Project Versions</h3>
+    ${field('Periodically remove old versions', sw(true, locked), 'The maintenance job keeps only the newest versions of each project.')}
+    ${field('Maximum number of versions per project', `<input type="number" value="${versions}" ${dis}>`, '1 to 9,999.', { changed: edited })}
+  </div>`
+  if (!reader && !old) html += `<div class="group" id="g-exec"><h3>Execution</h3>
+    ${field('Server-wide default execution mode', `<select ${dis}><option selected>Server</option><option>Scale Out</option></select>`, 'Scale Out runs packages on Scale Out Workers (SQL Server 2017 and later).')}
+  </div>`
+  if (!reader) html += `<div class="hint"><b>Retention period (days)</b> · How many days of operation history (executions, validations, messages) the catalog keeps. Shorter periods keep SSISDB smaller.</div>`
+  document.getElementById('sections').innerHTML = html
+  const drawer = document.getElementById('drawer')
+  drawer.hidden = reader
+  const script = edited || applied
+    ? `<span class="cm">-- Apply runs these in SSISDB, each as its own Configure catalog operation.</span>
+<span class="kw">EXEC</span> [catalog].[configure_catalog] @property_name = <span class="str">N'RETENTION_WINDOW'</span>, @property_value = <span class="str">N'${retention}'</span>;
+<span class="kw">EXEC</span> [catalog].[configure_catalog] @property_name = <span class="str">N'MAX_PROJECT_VERSIONS'</span>, @property_value = <span class="str">N'${versions}'</span>;`
+    : '<span class="cm">-- No changes.</span>'
+  document.getElementById('script').innerHTML = invalid ? '<span class="cm">-- Fix the values marked in Operation Log first.</span>' : applied ? '<span class="cm">-- No changes.</span>' : script
+}
+document.getElementById('scenes').addEventListener('click', e => { const s = e.target.closest('button')?.dataset.scene; if (s) render(s) })
+document.getElementById('theme').addEventListener('click', e => {
+  const t = e.target.closest('button')?.dataset.theme; if (!t) return
+  document.documentElement.dataset.theme = t
+  document.querySelectorAll('#theme button').forEach(b => b.setAttribute('aria-pressed', b.dataset.theme === t))
+})
+render('view')
+</script>
+</body>
+</html>

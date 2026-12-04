@@ -138,6 +138,44 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
+/* TimeField (kit/TimeField.tsx): parts that read as one field. The focused part is a selected cell, not a text caret; a part still
+   taking digits is underlined. The picker is a popover of hour, minute, second and AM/PM columns. */
+.time-field { position: relative; display: inline-flex; flex: none; justify-self: start; width: max-content; align-items: center; height: var(--varia-control); padding-inline-start: var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
+.time-field:hover:not([data-disabled], :focus-within) { border-color: var(--varia-descriptionForeground); }
+.time-field:focus-within { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+.time-field[data-disabled] { opacity: .5; }
+/* The field fades as a whole: its parts and button keep full opacity inside it, not .5 or .4 again over the field's. */
+.time-field[data-disabled] > :is(input, button):disabled { opacity: 1; }
+/* Outranks the dialogs' and property rows' input padding and height (.connection-modal input…), which would hide the digits. */
+.time-field > input.time-field-part[type="text"][data-part] { width: 2.2ch; height: var(--varia-line-sm); min-width: 0; padding: 0; line-height: var(--varia-line-sm); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; text-align: center; caret-color: transparent; cursor: default; }
+.time-field > input.time-field-part[type="text"][data-part="meridiem"] { width: 2.8ch; margin-inline-start: var(--varia-space-1); }
+.time-field-part::selection { background: transparent; }
+/* The focus rules carry the part's own selector, which they must outrank. */
+.time-field > input.time-field-part[type="text"][data-part]:focus { outline: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.time-field > input.time-field-part[type="text"][data-part][data-typing] { box-shadow: inset 0 calc(-1 * var(--varia-space-0)) 0 var(--varia-focusBorder); }
+.time-field-separator { color: var(--varia-descriptionForeground); }
+.time-field-pick { align-self: stretch; display: inline-flex; align-items: center; justify-content: center; margin-inline-start: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 0; border-inline-start: 1px solid var(--varia-input-border); border-radius: 0; border-start-end-radius: var(--varia-radius-sm); border-end-end-radius: var(--varia-radius-sm); color: var(--varia-icon-foreground); }
+.time-field-pick[aria-expanded="true"] { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: none; }
+.time-picker { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-1); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; user-select: none; animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
+.time-picker-columns { display: flex; gap: var(--varia-space-1); }
+.time-picker-column { display: flex; flex-direction: column; gap: var(--varia-space-0); }
+.time-picker-heading { height: var(--varia-line-xs); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); text-align: center; color: var(--varia-descriptionForeground); }
+.time-picker-list { position: relative; width: calc(var(--varia-control) + var(--varia-space-4)); height: calc(7 * var(--varia-control)); overflow-y: auto; scrollbar-width: none; border-radius: var(--varia-radius-sm); outline: none; }
+.time-picker-list::-webkit-scrollbar { display: none; }
+.time-picker-list:focus-visible { box-shadow: inset 0 0 0 1px var(--varia-focusBorder); }
+.time-picker-list::before, .time-picker-list::after { content: ''; display: block; height: calc(3 * var(--varia-control)); }
+.time-picker-option { height: var(--varia-control); display: flex; align-items: center; justify-content: center; border-radius: var(--varia-radius-sm); color: var(--varia-menu-foreground); cursor: pointer; }
+.time-picker-option:hover { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
+.time-picker-option[aria-selected="true"] { background: var(--varia-button-background); color: var(--varia-button-foreground); font-weight: 600; transition: none; }
+.time-picker-footer { display: flex; justify-content: flex-end; gap: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-menu-separatorBackground); }
+.time-picker-footer > button:not(.primary) { border-color: var(--varia-button-border); }
+@media (forced-colors: active) {
+  .time-field > input.time-field-part[type="text"][data-part]:focus { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-picker-option[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .time-picker-list:focus-visible { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .time-field > input.time-field-part[type="text"][data-part][data-typing] { text-decoration: underline; }
+  .time-field-pick[aria-expanded="true"], .time-picker-option:hover { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 @media (forced-colors: active) {
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }
   .ui-field:disabled, .ui-button:disabled { color: GrayText; opacity: 1; }
@@ -279,6 +317,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .explorer-freshness-scope { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
 .explorer-freshness .stale-badge { flex-shrink: 0; }
 .explorer-servers { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
+/* Object Explorer's live views slowed (sharing their server) or waiting for a live slot: in the servers' place. */
+.explorer-live { flex: 0 0 auto; margin-left: auto; line-height: 20px; }
+.explorer-live[data-state="slowed"] .live-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--varia-live-indicator); }
 /* Alone on its line (no listing yet), the count may still ellipsize in a very narrow pane. */
 .explorer-servers:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .explorer-tree-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -400,6 +441,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
    jobs) shows; the row's name and tooltip still say them all. */
 @container (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
+/* Chips whose view waits for a live slot are its last read's: faded and outlined, so a stale Running never reads as current. */
+.oe-chips.waiting > .status-pill { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
 .oe-actions { display: flex; gap: 2px; flex: none; }
 .oe-actions button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; color: var(--varia-objectExplorer-actionForeground); }
 .oe-actions button.oe-star-button { background: transparent; border: none; border-radius: var(--varia-radius-sm); cursor: pointer; opacity: 0.72; }
@@ -465,7 +508,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .release-note-intro > p { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
 .release-note-intro > .release-note-build { margin-top: var(--varia-space-2); font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .release-note-list { display: flex; flex-direction: column; gap: var(--varia-space-5); max-width: 880px; user-select: text; }
-.release-note h3 { margin: 0 0 var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+.release-note h3, .release-note h4 { margin: 0 0 var(--varia-space-1); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+/* An area heading follows Options' in-page group headings: header colour over the dialog separator. */
+.release-note-area + .release-note-area, .release-note + .release-note-area { margin-top: var(--varia-space-4); }
+.release-note-area > .release-note + .release-note { margin-top: var(--varia-space-5); }
+.release-note-area-title { margin: 0 0 var(--varia-space-3); padding-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .release-note p { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .go-to-line-dialog { width: min(360px, calc(100vw - 40px)); }
 .go-to-line-dialog label { display: block; font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); margin-bottom: 6px; }
@@ -1228,6 +1275,44 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .results-main { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .results-main > :not(.profile-panel) { flex: 1; min-width: 0; }
 .profile-panel { display: flex; flex: 0 0 300px; flex-direction: column; min-height: 0; max-width: 45%; border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* The column profile (Pivot shares .profile-panel): its width is the setting's held to half the room beside Pivot (inline
+   flex-basis, ColumnProfilePanel's profileWidthIn), half the results as a cap until it is measured; docked left, its border
+   and sash face the grid. */
+.profile-panel.column-profile { position: relative; min-width: 0; max-width: 50%; }
+.profile-panel.cell-preview-panel { position: relative; min-width: 0; max-width: 60%; flex-shrink: 1; }
+.profile-panel.left { border-left: 0; border-right: 1px solid var(--varia-panel-border); }
+.profile-panel > .profile-sash { position: absolute; top: 0; bottom: 0; left: -3px; margin: 0; }
+.profile-panel.left > .profile-sash { left: auto; right: -3px; }
+.cell-preview-subbar { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.cell-preview-type { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.cell-preview-stat { color: var(--varia-descriptionForeground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell-preview-eol { padding: 0 5px; border-radius: var(--varia-radius-sm); background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-family: var(--varia-font-mono); font-weight: 600; font-size: var(--varia-size-xs); }
+.cell-preview-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.cell-preview-seg { display: inline-flex; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-input-background); }
+.cell-preview-seg > button { height: 20px; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.cell-preview-seg > button:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.cell-preview-seg > button[aria-pressed="true"] { background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-weight: 600; transition: none; }
+.cell-preview-seg > button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
+.cell-preview-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.cell-preview-lang { height: 20px; padding: 0 5px; font-size: var(--varia-size-xs); }
+.cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+.cell-preview-copy:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
+.cell-preview-banner { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
+.cell-preview-banner.warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.cell-preview-panel .profile-strip.peek > [data-icon] { flex: none; }
+.cell-preview-panel .profile-strip.peek > span:not([data-icon]) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.cell-preview-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; background: var(--varia-editor-background); }
+.cell-preview-editor { flex: 1; min-height: 0; }
+.cell-preview-editor[hidden] { display: none; }
+.cell-preview-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; color: var(--varia-descriptionForeground); }
+.cell-preview-empty .error { color: var(--varia-errorForeground); }
+.cell-preview-badge { padding: 2px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-style: italic; font-size: var(--varia-size-sm); }
+@media (forced-colors: active) {
+  .cell-preview-seg > button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .cell-preview-seg > button:disabled { color: GrayText; opacity: 1; }
+  .cell-preview-eol { border: 1px solid ButtonBorder; }
+  .cell-preview-banner.warn { border-bottom: 1px solid CanvasText; }
+}
 .profile-head { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .profile-title { font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-descriptionForeground); white-space: nowrap; }
 .profile-head.with-subject { border-bottom: 0; }
@@ -1790,6 +1875,64 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .messages-strip-facts { margin-left: 4px; font-variant-numeric: tabular-nums; }
 .messages-strip-facts[data-errors] { color: var(--varia-errorForeground); }
 .messages-strip .messages { flex: 1 1 auto; padding: 2px 20px 8px; }
+
+/* BigQuery Job Summary Card anchored in Messages: surfaces temporary/named destination tables and collapsible Console-parity Job Information. */
+.bq-job-card { margin-top: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-quickInputTitle-background); overflow: hidden; user-select: none; }
+.bq-job-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); }
+.bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-xs); }
+.bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.bq-job-id { display: inline-flex; align-items: center; min-width: 0; max-width: 360px; font-family: var(--varia-font-mono); color: var(--varia-foreground); user-select: text; }
+.bq-job-id-prefix { color: var(--varia-descriptionForeground); flex-shrink: 0; white-space: pre; }
+.bq-job-id-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bq-job-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bq-job-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 16px; font-weight: 500; white-space: nowrap; }
+.bq-job-pill[data-tone="success"] { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.bq-job-pill[data-tone="warning"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.bq-job-pill[data-tone="critical"] { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
+.bq-job-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 3px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid transparent; font-size: var(--varia-size-xs); line-height: 16px; color: var(--varia-button-secondaryForeground); background: transparent; }
+.bq-job-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.bq-job-btn-outline { border-color: var(--varia-button-border); background: var(--varia-panel-background); }
+.bq-job-btn-primary { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: transparent; font-weight: 600; }
+.bq-job-btn-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
+.bq-job-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border-radius: var(--varia-radius-sm); border: 1px solid transparent; color: var(--varia-button-secondaryForeground); background: transparent; }
+.bq-job-icon-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.bq-job-btn:disabled, .bq-job-icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.bq-job-btn:focus-visible, .bq-job-icon-btn:focus-visible, .bq-job-table-link:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+
+.bq-job-dest { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2) var(--varia-space-3); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); }
+.bq-job-dest[data-expired] { background: var(--varia-statusPill-criticalBackground); }
+.bq-job-dest-info { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-1); min-width: 0; flex: 1 1 280px; }
+.bq-job-dest-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.bq-job-dest-kind { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-foreground); white-space: nowrap; }
+.bq-job-dest-kind > .codicon, .bq-job-dest-kind > .icon { color: var(--varia-resultsGrid-linkForeground); }
+.bq-job-table-link { display: inline-block; vertical-align: bottom; max-width: 100%; padding: 1px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: var(--varia-size-xs)/1.45 var(--varia-font-mono); text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: text; }
+.bq-job-table-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.bq-job-table-link:disabled { opacity: 0.6; cursor: default; text-decoration: none; }
+.bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+
+.bq-job-children { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); }
+.bq-job-children[data-expired] { background: var(--varia-statusPill-criticalBackground); }
+.bq-job-children-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.bq-job-children-list { display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); overflow: hidden; }
+.bq-job-child-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
+.bq-job-child-row:first-child { border-top: 0; }
+.bq-job-child-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; flex: 1 1 260px; font-size: var(--varia-size-xs); }
+.bq-job-child-index { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bq-job-child-name { font-weight: 600; color: var(--varia-foreground); }
+
+.bq-job-details { padding: var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); user-select: text; }
+.bq-job-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--varia-space-2) var(--varia-space-4); margin: 0; }
+.bq-job-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bq-job-fact dt { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.bq-job-fact dd { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-foreground); overflow-wrap: anywhere; }
+.bq-job-mono { font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.bq-job-labels { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
+.bq-job-label-chip { display: inline-block; padding: 1px var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-quickInputTitle-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+
+@media (forced-colors: active) {
+  .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill { border-color: CanvasText; }
+  .bq-job-btn-primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+}
 /* A batch has one canvas and one camera. Only the independent outline and properties can scroll. */
 .plan-viewer { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
 .estimated-plans { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -1927,7 +2070,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .memory-store { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-0) var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .memory-store-label, .memory-store-usage { white-space: nowrap; }
 .memory-store-label { color: var(--varia-foreground); }
-.memory-store[data-store="clearText"] .memory-store-state, .memory-store[data-store="unavailable"] .memory-store-state { color: var(--varia-warningForeground); }
+.memory-store[data-store="clearText"] .memory-store-state, .memory-store[data-store="unavailable"] .memory-store-state, .memory-store[data-store="heldElsewhere"] .memory-store-state, .memory-store[data-store="damaged"] .memory-store-state { color: var(--varia-warningForeground); }
+.memory-store-disk { flex-basis: 100%; }
 .memory-store-reset { flex-basis: 100%; color: var(--varia-warningForeground); }
 .memory-packed-chip { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-weight: 600; white-space: nowrap; }
 /* Nerd metrics: collapsed by default, its open state a setting. Parts take the chart palette, so a part keeps its colour
@@ -1965,7 +2109,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 :is(.memory-bar > span, .memory-swatch):is([data-part="raw"], [data-part="names"]) { background: var(--varia-charts-blue); }
 :is(.memory-bar > span, .memory-swatch):is([data-part="packed"], [data-part="definitions"]) { background: var(--varia-charts-purple); }
 :is(.memory-bar > span, .memory-swatch):is([data-part="cache"], [data-part="records"]) { background: var(--varia-charts-yellow); }
-:is(.memory-bar > span, .memory-swatch)[data-part="window"] { background: var(--varia-charts-green); }
+:is(.memory-bar > span, .memory-swatch):is([data-part="window"], [data-part="listings"]) { background: var(--varia-charts-green); }
+:is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: var(--varia-charts-orange); }
+:is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: var(--varia-charts-foreground); }
 :is(.memory-bar > span, .memory-swatch)[data-part="reading"] { background: repeating-linear-gradient(-45deg, var(--varia-descriptionForeground) 0 3px, transparent 3px 6px); }
 :is(.memory-bar > span, .memory-swatch)[data-part="returned"] { background: repeating-linear-gradient(-45deg, var(--varia-successForeground) 0 3px, transparent 3px 6px); }
 .memory-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-4); margin: var(--varia-space-1) 0 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); }
@@ -2012,7 +2158,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .memory-bar > span, .memory-mini > span, .memory-swatch { forced-color-adjust: none; background: CanvasText; opacity: 1; }
   .memory-mini > span:not([data-state]), :is(.memory-bar > span, .memory-swatch):is([data-part="packed"], [data-part="definitions"]) { background: repeating-linear-gradient(90deg, CanvasText 0 2px, Canvas 2px 4px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="cache"], [data-part="records"]) { background: repeating-linear-gradient(0deg, CanvasText 0 2px, Canvas 2px 4px); }
-  :is(.memory-bar > span, .memory-swatch)[data-part="window"] { background: repeating-linear-gradient(45deg, CanvasText 0 1px, Canvas 1px 4px); }
+  :is(.memory-bar > span, .memory-swatch):is([data-part="window"], [data-part="listings"]) { background: repeating-linear-gradient(45deg, CanvasText 0 1px, Canvas 1px 4px); }
+  :is(.memory-bar > span, .memory-swatch)[data-part="leased"] { background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px); }
+  :is(.memory-bar > span, .memory-swatch)[data-part="stubs"] { background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 3px); }
   :is(.memory-bar > span, .memory-swatch):is([data-part="returned"], [data-part="reading"]) { background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 4px); }
 }
 .update-status { display: flex; align-items: center; margin-left: 12px; white-space: nowrap; }
@@ -2317,6 +2465,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .quick-input-progress.busy { background: var(--varia-focusBorder); }
 .quick-input-message { margin: 2px 6px 4px; padding: 5px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); overflow-wrap: anywhere; }
 .quick-input-message.error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.quick-input-message-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.quick-input-message-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; border-radius: var(--varia-radius-sm); }
 /* An empty message keeps no box but stays in the accessibility tree, so its live region is announced when text arrives. */
 .quick-input-message:empty { margin: 0; padding: 0; }
 /* Twelve 24px rows. */
@@ -2945,7 +3095,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .ssis-tile[aria-pressed="true"] .tile { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 /* BigQuery Job History: Job Activity Monitor's layout, SSIS Operations' filters, a status line and the details pane beside the grid. */
-.bq-jobs-status { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-status > p { margin: 0; }
+.bq-jobs-meter { flex: 0 0 96px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-list-hoverBackground); overflow: hidden; }
+.bq-jobs-meter > i { display: block; height: 100%; background: var(--varia-list-highlightForeground); }
+@media (forced-colors: active) { .bq-jobs-meter > i { background: Highlight; forced-color-adjust: none; } }
 .bq-jobs-body { display: flex; flex: 1; gap: var(--varia-space-2); min-height: 0; }
 .bq-jobs-body > .agent-jobs-grid { min-width: 0; }
 .bq-jobs-details { display: flex; flex-direction: column; flex: 0 0 38%; min-width: 280px; max-width: 640px; border: 1px solid var(--varia-panel-border); }
@@ -2961,7 +3115,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
+.bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-wide { width: 28ch; }
+/* Started from Varia: the filter labels' size, colour and baseline beside them. */
+.bq-jobs .ssis-filter-fields > .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
 .bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-pinned > button { padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
@@ -3047,7 +3205,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-grid { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-row { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--varia-space-2); align-items: baseline; }
 .agent-step-row > div { min-width: 0; }
-.agent-step-row select.property-input, .agent-step-row > input.property-input { max-width: 420px; }
+/* A row's own value control (not one inside an inline group such as Output file's) ends at the step editor's right edge, as the
+   Package field and the Parameters table do. */
+.agent-step-edit .agent-step-row > .property-input, .agent-step-edit .agent-step-row > div > .property-input { width: 100%; max-width: none; }
+.agent-step-edit .agent-step-row > .agent-step-type-pick { display: flex; flex-wrap: nowrap; min-width: 0; }
+.agent-step-type-pick > .segmented { flex: 1; min-width: 0; }
+.agent-step-type-pick > .segmented > .segmented-option { flex: 1 1 auto; }
+.agent-step-edit .agent-step-row .agent-step-type-pick > select.property-input { flex: none; width: auto; }
 .agent-step-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .agent-step-inline label, .agent-step-row > label:has(input) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-step-short { width: 8ch; }
@@ -3063,14 +3227,48 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-fold { display: inline-flex; align-items: center; gap: var(--varia-space-1); align-self: flex-start; max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; }
 .agent-step-summary { margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-ssis { display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.agent-step-ssis .agent-step-sec { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-step-ssis .agent-step-sec > h4 { margin: 0; }
+/* The Parameters table keeps to the step editor's right edge: fixed columns, names and sources wrap, values fill their cell. */
+.agent-step-ssis .agent-table { table-layout: fixed; }
+.agent-step-ssis .agent-table th:nth-child(1) { width: 36%; }
+.agent-step-ssis .agent-table th:nth-child(2) { width: 30%; }
+.agent-step-ssis .agent-table tbody th, .agent-step-ssis .agent-table tbody td { overflow-wrap: break-word; }
+.agent-step-ssis .agent-table thead th { overflow: hidden; text-overflow: ellipsis; }
+.agent-step-ssis .agent-table .property-input { width: 100%; max-width: none; min-width: 0; }
 .agent-step-sec h4 { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); font-weight: 600; display: flex; gap: var(--varia-space-2); align-items: baseline; }
-.agent-step-ssis-pick { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 1fr); gap: var(--varia-space-3); }
-.agent-step-ssis-tree { display: flex; flex-direction: column; gap: 1px; max-height: 260px; overflow: auto; }
-.agent-step-tree-row { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; text-align: left; background: transparent; border-color: transparent; }
-.agent-step-tree-row[data-selected] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
-.agent-step-tree-2 { padding-left: var(--varia-space-4); }
-.agent-step-tree-3 { padding-left: calc(var(--varia-space-4) * 2); }
-.agent-step-runs { margin: var(--varia-space-2) 0 0; font-size: var(--varia-size-sm); }
+/* The SSIS step's package combobox (SsisPackagePicker; mock docs/mockups/ssis-package-picker.html). */
+.agent-ssis-combo { position: relative; }
+.agent-ssis-field { display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-descriptionForeground); }
+.agent-ssis-field:focus-within { border-color: var(--varia-focusBorder); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.agent-ssis-field input { flex: 1; min-width: 0; height: 24px; padding: 0; background: transparent; border: 0; outline: 0; color: var(--varia-input-foreground); }
+.agent-ssis-field input[data-path] { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
+.agent-ssis-status { display: inline-flex; align-items: center; gap: var(--varia-space-0); font-size: var(--varia-size-xs); white-space: nowrap; }
+.agent-ssis-status[data-tone="ok"] { color: var(--varia-testing-iconPassed, var(--varia-successForeground)); }
+.agent-ssis-status[data-tone="warning"] { color: var(--varia-warningForeground); }
+.agent-ssis-refresh { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: transparent; border-color: transparent; }
+.agent-ssis-browse { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
+.agent-ssis-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; font: var(--varia-size-sm) var(--varia-font-ui); display: flex; flex-direction: column; max-height: 340px; background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.agent-ssis-pophead { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); min-height: 28px; }
+.agent-ssis-count { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-ssis-pophead > .segmented { flex: none; }
+.agent-ssis-note { display: flex; align-items: center; gap: var(--varia-space-1); margin: var(--varia-space-1) var(--varia-space-2); font-size: var(--varia-size-sm); }
+.agent-ssis-list { overflow: auto; padding: var(--varia-space-1) 0; }
+.agent-ssis-heading { padding: var(--varia-space-1) var(--varia-space-2) 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-ssis-option { display: flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding-right: var(--varia-space-2); white-space: nowrap; cursor: default; }
+.agent-ssis-option[data-active] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); box-shadow: inset 2px 0 0 var(--varia-focusBorder); }
+.agent-ssis-name { flex: 0 1 auto; min-width: 6em; overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-where { flex: 0 100 auto; min-width: 0; margin-left: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; }
+.agent-ssis-option .agent-step-tag { margin-left: auto; }
+.agent-ssis-option mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
+.agent-ssis-option[data-active] mark { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.agent-ssis-foot > span { display: inline-flex; align-items: center; gap: var(--varia-space-0); }
+.agent-ssis-foot kbd { display: inline-flex; align-items: center; height: 16px; }
+.agent-ssis-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-widget-border); font-size: var(--varia-size-xs); }
+@media (forced-colors: active) {
+  .agent-ssis-option[data-active] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .agent-ssis-option mark { color: inherit; text-decoration: underline; }
+}
 .agent-step-ssis tr[data-default] th, .agent-step-ssis tr[data-default] td { color: var(--varia-descriptionForeground); }
 .agent-step-ssis tr[data-missing] { background: var(--varia-inputValidation-warningBackground, transparent); }
 /* Steps › List | Flow (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow*): the switch, the graph's toolbar, the canvas with its hidden
@@ -3180,6 +3378,40 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-properties-grid { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--varia-panel-border); }
 .ssis-properties-note { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-properties-none { color: var(--varia-descriptionForeground); }
+/* Project Properties › References: editable in place, the Add panel and the Remove question above the list. */
+.ssis-references { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; }
+.ssis-references-summary { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-4); margin: 0; padding: var(--varia-space-1) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-references-missing { min-width: 0; color: var(--varia-warningForeground); }
+.ssis-references .ssis-chip { max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ssis-references-effect { min-width: 0; overflow-wrap: anywhere; }
+.ssis-chip { display: inline-block; margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.ssis-chip.warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-references-bar { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-references-bar > button:first-child { border-color: var(--varia-button-border); }
+.ssis-references-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
+.ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
+.ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+.ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
+.ssis-references-picker > input { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
+.ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }
+.ssis-references-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.ssis-references-group.level-2 .ssis-references-heading { padding-left: calc(var(--varia-space-2) + var(--varia-space-4)); }
+.ssis-references-option { display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-row); padding: 0 var(--varia-space-2) 0 calc(var(--varia-space-2) + var(--varia-space-4)); cursor: pointer; }
+.ssis-references-group.level-2 .ssis-references-option { padding-left: calc(var(--varia-space-2) + var(--varia-space-4) * 2); }
+.ssis-references-option:hover { background: var(--varia-list-hoverBackground); }
+.ssis-references-option[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.ssis-references-option[aria-disabled="true"] { color: var(--varia-descriptionForeground); cursor: default; }
+.ssis-references-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-references-meta { flex: none; margin-left: auto; padding-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-references-value { display: flex; flex-direction: column; min-width: 0; padding-top: var(--varia-space-1); }
+.ssis-references-path { overflow-wrap: anywhere; }
+.ssis-references-empty { padding: var(--varia-space-1) var(--varia-space-2); color: var(--varia-descriptionForeground); }
+.ssis-references-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
+.ssis-references-remove { align-items: flex-start; }
+.ssis-references-remove > div { flex: 1; min-width: 0; }
+.ssis-references-remove p, .ssis-references-remove ul { margin: 0 0 var(--varia-space-1); }
+.ssis-references-remove ul { max-height: calc(var(--varia-row) * 8); overflow: auto; padding-left: var(--varia-space-4); overflow-wrap: anywhere; }
 /* A narrow document puts its section list across the top, and its verbs under the title. */
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
@@ -3221,10 +3453,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
 .properties-fields { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+/* Catalog Properties: the maintenance note, its icon at the first line. */
+.ssis-catalog-fields > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
+.ssis-catalog-fields > .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
 .property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
-.property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; }
+.property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 /* A sections column too narrow for a label beside its control stacks each label over its control. */
@@ -3248,9 +3483,18 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-field-note, .property-field-error { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .property-field-note { color: var(--varia-descriptionForeground); }
 .property-field-error { color: var(--varia-errorForeground); }
-.property-field-note > .codicon, .property-field-error > .codicon { font-size: var(--varia-size-sm); }
+/* The icon's box is one text line tall with its glyph centred, so it sits on the first line's middle, not its top. */
+.property-field-note > .codicon, .property-field-error > .codicon { display: inline-flex; flex: none; align-items: center; height: var(--varia-line-xs); font-size: var(--varia-size-sm); }
+/* Inset, as the inspector's: a field's note sits just below its control, and the global ring (2px out, 2px offset) would cover it. */
+.property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
+@media (forced-colors: active) {
+  .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
+}
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .property-input[data-changed] { font-weight: 600; }
+/* An inset focus ring, as the inspector's and Agent's fields: drawn outside it would cover the error line beneath. */
+.property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
+.property-input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
 /* Every property control greys the same way, the words beside a switch with it. */
 .property-input:disabled, .property-browse:disabled, .segmented-option:disabled, .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
 .property-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
@@ -3498,6 +3742,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-tool.icon-only { justify-content: center; width: var(--varia-control); padding: 0; }
 .activity-tool[data-filtered] { color: var(--varia-list-activeSelectionForeground); }
+.agent-category-tool[data-filtered] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+.agent-category-tool-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -3643,6 +3889,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-search-index, .object-search-summary { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .object-search-summary.error { color: var(--varia-errorForeground); }
 .object-search-build { margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); color: var(--varia-chip-activeForeground); font-size: inherit; }
+.object-search-link { padding: 0; border: 0; background: transparent; color: var(--varia-list-highlightForeground); font: inherit; text-decoration: underline; cursor: pointer; }
+.object-search-link:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; border-radius: var(--varia-radius-sm); }
+@media (forced-colors: active) { .object-search-link { color: LinkText; } }
+.object-search-on-disk { margin: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.object-search-cold-head { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-3) var(--varia-space-0) var(--varia-space-2); border-top: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-objectExplorer-countForeground); font-size: var(--varia-size-xs); }
+.object-search-cold-head .icon { opacity: 0.75; }
+.object-search-cold-subhead { padding-left: calc(var(--varia-space-3) + var(--varia-space-1)); border-top-style: dashed; }
+.object-search-cold-title { font-weight: 600; color: var(--varia-objectExplorer-sublabelForeground); }
+.object-search-cold-count, .object-search-cold-progress { color: var(--varia-objectExplorer-countForeground); }
 .object-search-summary:empty { display: none; }
 .object-search-hits { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0 0 var(--varia-space-2); list-style: none; }
 .object-search-hit { display: flex; align-items: start; gap: var(--varia-space-1); padding: 0 var(--varia-space-3) 0 var(--varia-space-2); }
@@ -4028,6 +4283,22 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
 .agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
+/* A shared schedule once edited: the jobs the change moves, with the way out (Save as new schedule, or Copy for this job only). */
+.agent-schedule-shared-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); }
+.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
+.agent-schedule-shared-banner > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
+.agent-schedule-shared-banner p { margin: 0; overflow-wrap: anywhere; }
+.agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; }
+.agent-schedule-shared { display: inline-flex; align-items: center; height: 16px; margin-right: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); vertical-align: middle; }
+.agent-schedule-shared-note { color: var(--varia-warningForeground); }
+.agent-schedule-usedby { display: inline-flex; align-items: center; max-width: 100%; vertical-align: bottom; }
+.agent-schedule-usedby > .agent-schedule-shared, .agent-schedule-usedby > .agent-schedule-tag { flex: none; white-space: pre; }
+.agent-schedule-usedby-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-schedule-item[aria-current] .agent-schedule-shared-note { color: inherit; }
+@media (forced-colors: active) {
+  .agent-schedule-shared-banner, .agent-schedule-shared { border: 1px solid CanvasText; }
+  .agent-schedules-link.inline { color: LinkText; }
+}
 .agent-schedules-empty { padding: var(--varia-space-3); }
 /* The proxy and Credential documents (AG-8b): the credential picker with its New credential button, the inline new credential, the subsystem
    checks in two columns, principal chips with the add field, and Used by's proxies with their steps beneath. */
@@ -4058,7 +4329,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Job Activity Monitor's Change owner and Attach schedule forms (AG-3b). */
 .agent-bulk-form-body { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-bulk-form-body > .property-input { max-width: 360px; }
-.agent-bulk-form-buttons { display: flex; gap: var(--varia-space-2); margin: var(--varia-space-1) 0 0; }
 .agent-bulk-schedules { max-height: 280px; overflow: auto; }
 /* The job document's History section (AG-6d): the run durations' bars with the usual time, the runs beside the selected run's detail, and the live run view. */
 .agent-job-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -4379,16 +4649,34 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-crumb-separator > .codicon { font-size: var(--varia-glyph-sm); }
 .ssis-nav-position { flex: none; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-tool { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
-/* A package's and a run's page: one screen, never a scroll around a grid. The summary sits above, and the grid takes the rest
-   of the height as the page's only vertical scroll. */
+/* A package's and a run's page: the summary sits above and the grid takes the rest of the height. When the summary and the
+   grid's least height do not fit, the package and run pages scroll as one (below) rather than cut the grid off. */
 .ssis-page { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3) var(--varia-space-4); }
+/* The package page: its run history takes the height it needs and the grid the rest; in a short document the page scrolls as
+   one, keeping the grid tall enough to use, rather than cutting the grid off. */
+.ssis-page[data-ssis-page="package"] { overflow-y: auto; }
+.ssis-page[data-ssis-page="package"] > .ssis-fill-grid { min-height: 240px; }
+/* A page's grids keep their own layers (overlay, corner, progress) to themselves, under the lifted run history and its card. */
+.ssis-page .ssis-fill-grid { isolation: isolate; }
+.ssis-run-history { position: relative; z-index: 1; }
 .ssis-page > * { flex: none; }
 .ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
-/* The run's summary: the strip beside the tasks. A long task list (Show all) scrolls here, beside the grid, never around it. */
-.ssis-run-summary { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--varia-space-2) var(--varia-space-5); max-height: 38%; overflow-y: auto; }
-.ssis-run-summary > .ssis-run-strip { flex: 0 1 300px; }
-.ssis-run-tasks { flex: 1 1 520px; min-width: 0; }
+/* The run's summary: the run history over the tasks, each the document's whole width (a real package can run a hundred tasks
+   with long names). */
+.ssis-run-summary { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+/* A section folds to its head: the chevron and name, then one line saying what it holds. */
+.ssis-run-section { min-width: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
+.ssis-run-section-head { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; min-height: var(--varia-control); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-run-section-toggle { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 0; border: none; background: none; color: var(--varia-foreground); font: inherit; font-weight: 600; }
+.ssis-run-section-toggle > .codicon { color: var(--varia-descriptionForeground); }
+.ssis-run-section-toggle:hover > span { text-decoration: underline; }
+.ssis-run-section-folded { flex: 1; min-width: 0; overflow: hidden; color: var(--varia-descriptionForeground); text-overflow: ellipsis; white-space: nowrap; }
+.ssis-run-section-tool { margin-left: auto; }
+.ssis-run-section[data-expanded] > .ssis-run-section-head { margin-bottom: var(--varia-space-1); }
+/* The Task column takes what its names need up to almost half the width; a longer name ends in an ellipsis. */
+.ssis-run-summary .ssis-timeline { grid-template-columns: fit-content(45%) minmax(200px, 1fr) max-content max-content; }
+.ssis-run-summary .ssis-task-cell { overflow: hidden; }
 .ssis-timeline-more { margin-top: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; font-size: var(--varia-size-sm); cursor: pointer; }
 .ssis-timeline-more:hover { text-decoration: underline; }
 .ssis-callout-first { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4399,7 +4687,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-view-switch > button[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
 .ssis-view-switch > button:hover:not([aria-selected="true"]) { background: var(--varia-toolbar-hoverBackground); }
 /* Messages: the grid and, beside it, the selected message whole (below it in a narrow document). */
-.ssis-run { container-type: inline-size; }
+/* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
+   page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
+.ssis-run { container-type: inline-size; overflow-y: auto; }
+.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-details { min-height: 320px; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -4424,17 +4715,79 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-callout > .codicon { flex: none; color: var(--varia-errorForeground); }
 .ssis-callout-text { flex: 1; min-width: 0; user-select: text; white-space: pre-wrap; }
 .ssis-callout-where { color: var(--varia-descriptionForeground); }
-.ssis-run-strip { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.ssis-strip-label { flex-basis: 100%; color: var(--varia-descriptionForeground); }
-.ssis-strip-note { color: var(--varia-descriptionForeground); }
-.ssis-spark { position: relative; display: flex; align-items: flex-end; gap: 3px; height: 40px; min-width: 120px; max-width: 420px; padding-bottom: 1px; border-bottom: 1px solid var(--varia-panel-border); }
-.ssis-spark-bar { flex: 1 1 0; min-width: 6px; max-width: 18px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); background: var(--varia-list-highlightForeground); opacity: .5; cursor: pointer; }
-.ssis-spark-bar:hover:not(:disabled) { opacity: .8; }
-.ssis-spark-bar[data-failed] { background: var(--varia-errorForeground); opacity: .8; }
-.ssis-spark-bar[data-running] { background: var(--varia-warningForeground); }
+/* A container (for the tiles' columns) is its own stacking context: lifted over the grid (whose layers are isolated below), so
+   a card shown under the chart is not hidden by it. */
+.ssis-history { position: relative; z-index: 1; display: flex; flex-direction: column; gap: var(--varia-space-2); container-type: inline-size; }
+.ssis-history-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-history-title { margin: 0; color: var(--varia-foreground); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
+.ssis-history-sub, .ssis-history-control-label { color: var(--varia-descriptionForeground); }
+.ssis-history-control { display: inline-flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
+.ssis-history-legend { display: inline-flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.ssis-history-legend i { display: inline-block; width: 8px; height: 8px; margin-right: var(--varia-space-1); border-radius: var(--varia-radius-sm); vertical-align: -1px; }
+/* The outcome colours outrank the buttons' hover background (button:hover:not(:disabled)), so a hovered bar keeps its colour. */
+.ssis-history-legend i[data-outcome="succeeded"], .ssis-history-plot > .ssis-history-bar[data-outcome="succeeded"] { background: var(--varia-list-highlightForeground); }
+.ssis-history-legend i[data-outcome="failed"], .ssis-history-plot > .ssis-history-bar[data-outcome="failed"] { background: var(--varia-errorForeground); }
+.ssis-history-legend i[data-outcome="canceled"], .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
+.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
+.ssis-history-legend .ssis-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); border-radius: 0; vertical-align: 2px; }
+.ssis-history-legend .ssis-history-key-band { background: var(--varia-list-highlightForeground); opacity: .3; }
+.ssis-history-legend .ssis-history-key-warnings { width: 4px; height: 4px; border-radius: var(--varia-radius-pill); background: var(--varia-warningForeground); vertical-align: 1px; }
+/* Six tiles in a row, or two rows of three in a narrow document: never five and one left over. */
+.ssis-history-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--varia-space-2); }
+@container (max-width: 820px) { .ssis-history-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (max-width: 420px) { .ssis-history-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ssis-history-tiles > .tile { padding: var(--varia-space-2) var(--varia-space-3); }
+.ssis-history-verdict-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-1) var(--varia-space-3); margin: 0 0 var(--varia-space-1); }
+.ssis-history-verdict { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The chart: a value axis, the plot and the day labels under it; the plot's height is the chart's less the labels. */
+.ssis-history-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.ssis-history-y { position: relative; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-history-y > span { position: absolute; right: var(--varia-space-2); transform: translateY(50%); white-space: nowrap; }
+.ssis-history-plot { position: relative; display: flex; align-items: flex-end; gap: 2px; min-width: 0; border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-history-plot[data-dense] { gap: 0; }
+.ssis-history-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--varia-panel-border); pointer-events: none; }
+.ssis-history-band { position: absolute; left: 0; right: 0; background: var(--varia-list-highlightForeground); opacity: .16; pointer-events: none; }
+.ssis-history-median { position: absolute; z-index: 2; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
+.ssis-history-median > span { position: absolute; right: 0; bottom: 1px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); white-space: nowrap; }
+.ssis-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .75; cursor: pointer; }
+.ssis-history-plot[data-dense] .ssis-history-bar { min-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.ssis-history-bar:hover, .ssis-history-bar:focus-visible { opacity: 1; }
+.ssis-history-bar[data-outcome="failed"] { opacity: .9; }
+/* A run with warnings: a dot above its bar. */
+.ssis-history-bar[data-warnings]::after { content: ''; position: absolute; left: 50%; bottom: calc(100% + 2px); width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--varia-warningForeground); }
+.ssis-history-plot[data-dense] .ssis-history-bar[data-warnings]::after { display: none; }
+/* The grid's selected run. */
+.ssis-history-bar[data-selected] { opacity: 1; outline: 1px solid var(--varia-focusBorder); outline-offset: 1px; }
+.ssis-history-x { grid-column: 2; display: flex; gap: 2px; min-width: 0; color: var(--varia-descriptionForeground); }
+.ssis-history-x[data-dense] { gap: 0; }
+.ssis-history-x > span { position: relative; flex: 1 1 0; min-width: 0; max-width: 48px; }
+.ssis-history-x[data-dense] > span { min-width: 0; }
+.ssis-history-x > span > span { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+.ssis-history-card { position: absolute; z-index: 3; bottom: calc(100% + var(--varia-space-1)); min-width: 260px; max-width: 360px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
+.ssis-history-card[data-place="below"] { top: calc(100% + 22px); bottom: auto; }
+.ssis-history-card[data-align="start"] { transform: translateX(-12px); }
+.ssis-history-card[data-align="end"] { transform: translateX(calc(-100% + 12px)); }
+.ssis-history-card-head { display: flex; align-items: center; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; }
+.ssis-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
+.ssis-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
+.ssis-history-card-status[data-outcome="running"] { color: var(--varia-warningForeground); }
+.ssis-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
+.ssis-history-card dl > div { display: contents; }
+.ssis-history-card dt { color: var(--varia-descriptionForeground); }
+.ssis-history-card dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ssis-history-card [data-tone="error"] { color: var(--varia-errorForeground); }
+.ssis-history-card [data-tone="warning"] { color: var(--varia-warningForeground); }
+.ssis-history-card p { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 /* This run: full strength and outlined, so it is told apart without colour alone (aria-current for assistive technology). */
-.ssis-spark-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
-.ssis-spark-usual { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
+.ssis-history-bar[aria-current="true"] { opacity: 1; outline: 1px solid var(--varia-foreground); outline-offset: 1px; cursor: default; }
+/* Focus wins over the outlines that mark this run and the grid's run, which would otherwise hide where the keyboard is. */
+.ssis-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
+/* This run's label, over its bar (clear of the warning dot), ending at the bar's right edge so the newest bar keeps it inside
+   the plot; beside the bar's top when the bar is nearly full height. With this run at the right, the median's label moves
+   to the left so the two never meet. */
+.ssis-history-this { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.ssis-history-this[data-beside] { top: 0; right: calc(100% + 4px); bottom: auto; }
+.ssis-history-median[data-start] > span { right: auto; left: 0; }
 .ssis-timeline { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 1fr) max-content max-content; column-gap: var(--varia-space-3); row-gap: 1px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-timeline-head, .ssis-timeline-row { display: contents; }
 .ssis-timeline-head > span { color: var(--varia-descriptionForeground); padding-bottom: var(--varia-space-1); }
@@ -4453,8 +4806,23 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-task-delta[data-tone="error"] { color: var(--varia-errorForeground); }
 .ssis-task-delta[data-tone="warning"] { color: var(--varia-warningForeground); }
 @media (forced-colors: active) {
-  .ssis-spark-bar, .ssis-track > i { background: Highlight; forced-color-adjust: none; }
-  .ssis-spark-bar[data-failed], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; forced-color-adjust: none; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: GrayText; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
+  .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
+  .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
+  .ssis-history-this { forced-color-adjust: none; background: Canvas; color: CanvasText; }
+  .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
+  .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
+  .ssis-history-legend i, .ssis-history-legend .ssis-history-key-warnings { background: Highlight; opacity: 1; }
+  .ssis-history-legend i[data-outcome="failed"] { background: Mark; }
+  .ssis-history-legend i[data-outcome="canceled"] { background: GrayText; }
+  .ssis-history-legend i[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-legend .ssis-history-key-median { background: none; border-top-color: CanvasText; }
+  .ssis-history-legend .ssis-history-key-band { background: none; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
+  .ssis-history-bar[data-warnings]::after { background: CanvasText; }
   .ssis-crumbs .link-button { color: LinkText; }
 }
 /* BigQuery Properties inspector (OP-2b): surface-specific pills, flow section headers, fill toolbars and label chips. */
@@ -4943,17 +5311,23 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
 .agent-job-steps-fill .varia-split-main .agent-step-ssis { flex: none; overflow: visible; }
-.agent-job-steps-fill .varia-split-main .agent-step-ssis-tree { max-height: none; overflow: visible; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(0, 1fr); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-testing-iconPassed, var(--varia-successForeground)); font-weight: 600; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
 @container step-edit (max-width: 440px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
+  .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
+  /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
+  .agent-job-steps-fill .varia-split-main .agent-ssis-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); align-items: stretch; }
-  .agent-job-steps-fill .varia-split-main .agent-step-ssis-pick { grid-template-columns: minmax(0, 1fr); }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-2); }
   .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
+}
+/* Too narrow for two type labels side by side: one per line rather than truncated. */
+@container step-edit (max-width: 300px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: 100%; }
 }
 
 /* Flow view scoped inside fill tab without disturbing styles.css:2966-2992 tests. */
@@ -5113,11 +5487,22 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-last-run-preview-meta { flex: none; white-space: nowrap; }
 .agent-last-run-copy { padding: 0 var(--varia-space-1); border-color: var(--varia-button-border); font-size: var(--varia-size-xs); }
 .agent-last-run-message { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: var(--varia-space-2); color: var(--varia-input-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.agent-bulk-form { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+/* The form may shrink in a short window: its head and footer stay, and only its body scrolls (the list keeps its own minimum). */
+.agent-bulk-form { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); overflow: hidden; }
+.agent-bulk-form > .agent-bulk-head { flex: none; }
+.agent-bulk-form > .agent-bulk-form-body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.agent-bulk-form-footer { padding: var(--varia-space-2) var(--varia-space-3); border-top-color: var(--varia-panel-border); }
 .agent-bulk-form .agent-bulk-head { border-bottom: 1px solid var(--varia-panel-border); padding: var(--varia-space-2) var(--varia-space-3); }
 .agent-bulk-form .agent-bulk-form-body { padding: var(--varia-space-2) var(--varia-space-3); gap: var(--varia-space-2); }
 .agent-bulk-form .property-field { grid-template-columns: 160px minmax(0, 1fr); }
 .agent-bulk-owner-input { max-width: 360px; }
+.agent-bulk-category-select { max-width: 360px; }
+/* Change category may name every job the list holds: the preview scrolls under its sticky header. */
+.agent-bulk-category-scroll { width: fit-content; max-width: min(100%, 760px); max-height: min(40vh, 320px); overflow: auto; }
+.agent-bulk-category-preview { width: auto; min-width: min(100%, 360px); }
+.agent-bulk-category-preview td { white-space: nowrap; }
+.agent-bulk-category-preview :is(th, td):nth-child(3) { width: 1%; padding-inline: var(--varia-space-1); text-align: center; }
+.agent-bulk-category-preview tr[data-category-same] td { color: var(--varia-descriptionForeground); }
 .agent-bulk-schedules .agent-schedule-list { padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-bulk-schedules .agent-schedule-preview { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
 .agent-overview { max-width: 980px; gap: var(--varia-space-3); }
@@ -5181,6 +5566,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-step { width: 64px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
+/* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */
+.lfv-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.lfv-removed > [data-icon] { flex: none; }
+.lfv-removed-text { flex: 1 1 260px; min-width: 0; }
+.lfv-removed-action { flex: none; margin-left: auto; padding: 2px 8px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font: inherit; }
+.lfv-removed-action:hover { background: var(--varia-toolbar-hoverBackground); }
+.lfv-removed-details { flex: none; font-family: inherit; white-space: pre-wrap; }
+.lfv-run.lfv-run-removed { flex: none; min-height: 0; }
+.lfv-run-removed .lfv-details-head { flex-wrap: wrap; row-gap: 0; }
+.lfv-removed-error { flex-basis: 100%; color: var(--varia-errorForeground); }
 .lfv-errorlog { flex: 1 1 168px; gap: 0; min-height: 168px; }
 .lfv-grid + .lfv-errorlog { border-top: 1px solid var(--varia-panel-border); }
 .lfv-errorlog > .lfv-details { flex: 0 1 140px; min-height: 80px; border: 0; border-top: 2px solid var(--varia-panel-border); }
@@ -5222,7 +5617,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedule-row { width: 100%; min-width: 0; }
-.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
+.agent-schedule-row > .property-input:not(.agent-schedule-number), .agent-schedule-row > .time-field, .agent-schedule-presets > .property-input { width: auto; max-width: 100%; flex: 0 1 auto; }
 .agent-schedules-detail .agent-schedule-sentence { padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-schedules-detail .agent-schedule-facts { gap: var(--varia-space-2); }
 .agent-schedules-detail .agent-schedule-facts > section { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); min-width: 0; }

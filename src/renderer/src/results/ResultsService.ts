@@ -1,13 +1,14 @@
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { cycleSortKeys, sortKeysBy, type SortDirection } from '../grid/sort-keys'
-import { multiQueryTargetStatuses, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
+import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
-import { columnSelection, copyPlan, noColumnName, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { columnSelection, copyPlan, isSingleCellSelection, isTransposedSingleCellSelection, noColumnName, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { cellPreviewRequests } from './cell-preview'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
@@ -597,7 +598,7 @@ const valueKinds: Readonly<Record<string, { kind: TextDocument['kind']; base?: s
  */
 function valueBase(column: ResultColumn, kind: TextDocument['kind']): string {
   const name = column.name.replace(/[\\/:*?"<>|\x00-\x1f\x7f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '_').trim().slice(0, 100)
-  return name || kindInfo[kind].blankName
+  return !name || /^\.+$/.test(name) ? kindInfo[kind].blankName : name
 }
 
 /**
@@ -734,6 +735,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  result), so its strip moves to the new run. */
   begin(tabId: string, queryId: string, onSession?: (session: Extract<QueryEvent, { type: 'session.opened' }>) => void, o: BeginRunOptions = {}): void {
     if (this.disposed) return
+    cellPreviewRequests.clear(tabId)
     // A switch of the run this replaces is not said with the new one's end.
     this.unheardSwitches.delete(tabId)
     this.unheardSentence.delete(tabId)
@@ -1021,6 +1023,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   /** The tab closed: its results are released and forgotten (a running save still finishes its file). */
   release(tabId: string): void {
+    cellPreviewRequests.clear(tabId)
     this.clearJobNotice(tabId)
     this.disposeRun(tabId)
     this.operations.forget(tabId, { closed: true })
@@ -1921,12 +1924,24 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return copying && copying.tabId === tabId && this.runs.get(tabId)?.jobs.includes(copying.job) ? copying.job.entry : undefined
   }
 
+  /** Whether the grid's current selection resolves to a single cell (respecting the transposed 4,095-row cap). */
+  isSingleCell(tabId: string, key: EntryKey): boolean {
+    const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
+    if (!run || !set || !selection) return false
+    const view = this.drawnView(run, set.key)
+    const rows = (view ?? set.handle).getSnapshot().rowsAvailable
+    const cols = visibleColumnCount(set.descriptor)
+    return transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
+      ? isTransposedSingleCellSelection(selection, rows, cols)
+      : isSingleCellSelection(selection, rows, cols)
+  }
+
   /**
    * Copies the grid's selection: the backend formats it (Copy's TSV, with headers on request) and main writes the
    * clipboard. One copy runs per window, so a new one cancels the last. Resolves to the sentence the error banner shows
    * when it fails; a cancelled copy is silent.
    */
-  async copy(tabId: string, key: EntryKey, headers: boolean): Promise<string | undefined> {
+  async copy(tabId: string, key: EntryKey, headers: boolean, format?: CopyFormat): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection) return undefined
     const state = set.handle.getSnapshot().state
@@ -1945,7 +1960,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     let result
     // The view the selection's rows are positions in (a sort just built is not it until the grid has swapped to it).
     const view = this.drawnView(run, set.key)
-    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...turned ? { transposed: true, ...turned } : {} }) }
+    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running) }
     if (result.ok) {
       const { rows, partial, truncatedCells, capped } = result.value
@@ -2040,10 +2055,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    * opens as a text document. A value the backend stored as a prefix opens unformatted, with a sentence saying so; a
    * NULL or unreadable value opens nothing.
    */
-  async openValue(tabId: string, key: EntryKey, row: number, column: number, capturedPlan = false): Promise<OpenedValue> {
+  async openValue(tabId: string, key: EntryKey, row: number, column: number, capturedPlan = false, formatOverride?: 'json' | 'xml'): Promise<OpenedValue> {
     // A captured plan's set is not one of the stack's entries: it is looked up among the run's plan sets.
     const run = this.runs.get(tabId), set = capturedPlan ? run?.planSets.find(plan => plan.key === key) : this.entry(run, key)
-    const info = set?.descriptor.columns[column], spec = info?.role ? valueKinds[info.role] : undefined
+    const info = set?.descriptor.columns[column], spec = (info?.role ? valueKinds[info.role] : undefined) ?? (formatOverride ? valueKinds[formatOverride] : undefined)
     if (!set || !info || !spec || !this.documents) return { opened: false }
     const state = set.handle.getSnapshot().state
     if (state === 'lost' || state === 'released') return { opened: false, message: state === 'lost' ? unavailable : closedResults }
@@ -2059,7 +2074,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       const base = spec.base ?? valueBase(info, spec.kind), number = (this.valueNumbers.get(base + spec.extension) ?? 0) + 1
       this.valueNumbers.set(base + spec.extension, number)
       this.documents.openText({ name: `${base}${number}${spec.extension}`, text: value.text, kind: spec.kind })
-      return { opened: true, ...value.truncated ? { message: `This ${kindInfo[spec.kind].value} value was truncated at 2,097,152 characters, so it opened unformatted.` } : {} }
+      const limit = info.wire === 'binary' ? '32,766 bytes' : info.role === 'xml' || info.role === 'json' || info.role === 'plan' ? '2,097,152 characters' : '65,535 characters'
+      return { opened: true, ...value.truncated ? { message: `This ${kindInfo[spec.kind].value} value was truncated at ${limit}, so it opened unformatted.` } : {} }
     } catch (error) {
       // Its result was closed while the value was read: that is not a failure to report.
       if (!this.has(tabId, run, set)) return { opened: false }

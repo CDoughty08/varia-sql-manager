@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
-import type { ApiResult, BackendState, OpenedFiles, RecentFile, ResultsJobProgress, RpcMethod, RpcMethods, ShortcutsSnapshot, VariaApi } from '../shared/contracts'
+import type { ApiResult, BackendState, IndexChangedEvent, OpenedFiles, RecentFile, ResultsJobProgress, RpcMethod, RpcMethods, ShortcutsSnapshot, VariaApi } from '../shared/contracts'
 import type { ConnectContext } from '../shared/connections'
 import type { ConnectionBindingsChanged } from '../shared/connection-bindings'
 import type { CommandId } from '../shared/commands/catalog'
@@ -27,6 +27,7 @@ const api: VariaApi = {
   languageRefresh: params => request('language.refresh', params),
   languageClose: documentId => request('language.close', { documentId }),
   languageDefinition: params => request('language.definition', params),
+  languageCancel: requestIds => ipcRenderer.invoke('varia:language-cancel', { requestIds }),
   parsePlan: xml => request('plans.parse', { xml }),
   estimatePlan: params => request('plans.estimate', params),
   platform: process.platform,
@@ -94,6 +95,8 @@ const api: VariaApi = {
   explorerIndex: params => request('explorer.index', params),
   explorerIndexStatus: params => request('explorer.indexStatus', params),
   explorerSearch: params => request('explorer.search', params),
+  explorerSearchMore: params => request('explorer.search.more', params),
+  explorerSearchClose: params => request('explorer.search.close', params),
   explorerPeek: params => request('explorer.peek', params),
   explorerPeekDependencies: params => request('explorer.peekDependencies', params),
   explorerPeekDefinition: params => request('explorer.peekDefinition', params),
@@ -170,6 +173,11 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, state: BackendState) => callback(state)
     ipcRenderer.on('varia:backend-state', listener)
     return () => { ipcRenderer.removeListener('varia:backend-state', listener) }
+  },
+  onIndexChanged: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, event: IndexChangedEvent) => callback(event)
+    ipcRenderer.on('varia:index-changed', listener)
+    return () => { ipcRenderer.removeListener('varia:index-changed', listener) }
   },
   restartBackend: () => ipcRenderer.invoke('varia:backend-restart'),
   openResultsPort: () => ipcRenderer.invoke('varia:results-port-open'),

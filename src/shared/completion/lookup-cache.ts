@@ -5,6 +5,14 @@ import type { LanguageLookupAnswer, LanguageLookupPath, LanguageLookupResult } f
 import { languageLookupLimits } from '../language-lookup'
 
 interface Entry { readonly request: LanguageLookupPath; readonly answer: LanguageLookupAnswer; readonly at: number }
+export interface LookupCancellationToken {
+  readonly isCancellationRequested: boolean
+  onCancellationRequested(listener: () => void): { dispose(): void }
+}
+export interface LookupAskOptions {
+  readonly wait?: boolean
+  readonly token?: LookupCancellationToken
+}
 export const lookupCacheLimits = { entries: 256, ttlMs: 15_000 } as const
 
 const pathKey = (path: readonly string[]) => JSON.stringify(path)
@@ -34,17 +42,17 @@ export class LookupCache {
   /** The index's state in the last answer: none, building or ready. */
   index?: LanguageLookupResult['index']
 
-  constructor(private readonly ask: (requests: LanguageLookupPath[], caller?: string) => Promise<LanguageLookupResult | undefined>, private readonly now: () => number = Date.now) {}
+  constructor(private readonly ask: (requests: LanguageLookupPath[], caller?: string, options?: LookupAskOptions) => Promise<LanguageLookupResult | undefined>, private readonly now: () => number = Date.now) {}
 
   /** One answer per request: the kept ones where they answer it, the backend's for the rest (one call, which gets `caller`, the
    *  editor that asked). Undefined when it failed. */
-  async lookup(requests: readonly LanguageLookupPath[], caller?: string): Promise<LanguageLookupAnswer[] | undefined> {
+  async lookup(requests: readonly LanguageLookupPath[], caller?: string, options?: LookupAskOptions): Promise<LanguageLookupAnswer[] | undefined> {
     const now = this.now()
     const answers: (LanguageLookupAnswer | undefined)[] = requests.map(request => this.find(request, now))
     const missing = requests.filter((_, index) => !answers[index])
     if (!missing.length) return answers as LanguageLookupAnswer[]
     const generation = this.generation
-    const result = await this.ask(missing, caller)
+    const result = await this.ask(missing, caller, options)
     if (!result) return undefined
     const current = generation === this.generation
     if (current) this.index = result.index
@@ -54,9 +62,9 @@ export class LookupCache {
       const answer = result.answers[next++]
       if (!answer) return undefined
       answers[index] = answer
-      // An answer the backend's total cut short of its own limit is not kept: asked alone, it would hold more.
+      // An answer the backend's total cut short of its own limit, or one still building/loading, is not kept.
       const short = answer.truncated && answer.items.length < (requests[index].limit ?? languageLookupLimits.defaultItems)
-      if (current && result.index === 'ready' && answer.state !== 'building' && !short) this.keep(requests[index], answer, this.now())
+      if (current && result.index === 'ready' && answer.state !== 'building' && answer.state !== 'loading' && !short) this.keep(requests[index], answer, this.now())
     }
     return answers as LanguageLookupAnswer[]
   }

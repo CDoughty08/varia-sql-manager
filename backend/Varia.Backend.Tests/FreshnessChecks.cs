@@ -736,6 +736,7 @@ internal static class FreshnessChecks
             search.RoutineRead(id, Billing, "sales", "fn_total", new Routine { RoutineType = "SCALAR_FUNCTION", LastModifiedTime = 1_700_000_100_000, DefinitionBody = "x + 1", Arguments = [] });
             check(search.BigQueryRefreshes.Refreshed == 0, "details read anyway that say what the index holds (a table's, a routine's) change nothing");
             search.TableRead(id, Billing, "sales", "orders", Shaped("col_0", "col_1", "col_2", "added_in_place"));
+            await search.FlushPendingApplyAsync();
             await search.Store.Idle();
             check(search.BigQueryRefreshes.Refreshed == 1 && Hits(search, id, "added_in_place") == 1 && Hits(search, id, "customers") == 1 && search.Store.Counts.Saved == saved + 1,
                 "details read anyway that differ (a column added in place) replace the object's entry, keep the rest of the dataset, and save it");
@@ -749,7 +750,11 @@ internal static class FreshnessChecks
         {
             var again = Guid.NewGuid().ToString();
             await Build(next, source, again);
-            check(Hits(next, again, "added_in_place") == 1 && source.TableCalls == 0, "a new session loads the refreshed details from the saved index, with no tables.get");
+            var salesUnit = next.IndexOf(again)?.Get(Billing + "\u0001sales");
+            // T-4 tiered reload keeps Children cold at connect; loading Children on demand from disk surfaces the refreshed column with zero tables.get.
+            var loadedPart = await next.LoadPartAsync(again, Billing + "\u0001sales", IndexLedgerTier.Children);
+            check(salesUnit is not null && loadedPart == PartLoadOutcome.Attached && Hits(next, again, "added_in_place") == 1 && source.TableCalls == 0,
+                "a new session loads the refreshed details from the saved index, with no tables.get");
         }
     }
 

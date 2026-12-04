@@ -20,6 +20,42 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// The saved index's page size (docs/index-tiering-plan.md, T-1b), run by hand: measures only, no checks.
+if (args is [IndexPageSizeBench.Argument, ..])
+{
+    await IndexPageSizeBench.RunAsync(args);
+    return;
+}
+// The saved index's disk cache sweep, vacuum and churn (docs/index-tiering-plan.md, T-1c), run by hand: measures only, no checks.
+if (args is [IndexCacheBench.Argument, ..])
+{
+    await IndexCacheBench.RunAsync(args);
+    return;
+}
+// The cache core's eviction throughput/latency and D17 two-connection memory (docs/index-tiering-plan.md, T-3a-2), run by hand: measures only, no checks.
+if (args is [IndexCacheCoreBench.Argument, ..])
+{
+    await IndexCacheCoreBench.RunAsync(args);
+    return;
+}
+// Lane T-5 cold search benchmarks (2 GiB definitions + 5,000-unit child names), run by hand: measures only, no checks.
+if (args is [ColdSearchBench.Argument, ..])
+{
+    await ColdSearchBench.RunAsync(args);
+    return;
+}
+// Rebuilds with cold parts fallback measurements at 512 MiB (docs/index-tiering-plan.md, T-3b), run by hand: measures only, no checks.
+if (args is [IndexRebuildBench.Argument, ..])
+{
+    await IndexRebuildBench.RunAsync(args);
+    return;
+}
+// What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
+if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
+{
+    await IndexAllowanceBench.RunAsync(allowanceServer, allowanceDatabase);
+    return;
+}
 // The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
 if (args is [IndexNamesBench.Argument, ..])
 {
@@ -104,6 +140,10 @@ if (args is [ResultWorkBench.Argument, ..])
     return;
 }
 
+// A store's close waits up to a second in the product; a starved runner passes that, and the file then keeps its lock or the
+// store is given up under whichever check is running. Every host the checks make waits longer; a stuck-close check sets the
+// product's limit on its own host. Set once here, before any suite runs beside another.
+Varia.Backend.Search.IndexDbHost.LengthenCloseLimitForChecks(TimeSpan.FromSeconds(30));
 var passed = 0;
 // Every check reads result pages as the product must: through ResultSetBuffer.Body, with the set pinned or leased. A reader
 // that forgets the pin fails whichever check reaches it.
@@ -178,6 +218,77 @@ if (args is ["--seal-packing-checks"])
     Console.WriteLine("Passed " + passed + " seal packing checks.");
     return;
 }
+if (args is [IndexBuildLimitChecks.Argument])
+{
+    await IndexBuildLimitChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index build limit checks.");
+    return;
+}
+if (args is [IndexCacheCoreChecks.Argument])
+{
+    await IndexCacheCoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index cache core checks.");
+    return;
+}
+if (args is [IndexRebuildsChecks.Argument])
+{
+    await IndexRebuildsChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index rebuilds checks.");
+    return;
+}
+if (args is [IndexStubLookupChecks.Argument])
+{
+    await IndexStubLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index stub lookup checks.");
+    return;
+}
+if (args is [IndexK19Checks.Argument])
+{
+    await IndexK19Checks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index K19 checks.");
+    return;
+}
+if (args is [IndexStoreCopiesChecks.Argument])
+{
+    await IndexStoreCopiesChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index store copies checks.");
+    return;
+}
+if (args is [IndexAccountingAdmissionChecks.Argument])
+{
+    await IndexAccountingAdmissionChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index accounting and admission checks.");
+    return;
+}
+if (args is [IndexChangedChecks.Argument])
+{
+    await IndexChangedChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " explorer.index.changed checks.");
+    return;
+}
+if (args is [ColdSearchChecks.Argument])
+{
+    await ColdSearchChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " cold search checks.");
+    return;
+}
+if (args is [IndexEditorLookupChecks.Argument])
+{
+    await IndexEditorLookupChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index editor lookup checks.");
+    return;
+}
+if (args is [IndexReloadTierChecks.Argument])
+{
+    await IndexReloadTierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index reload tier checks.");
+    return;
+}
+if (args is [IndexBuildLimitChecks.BenchArgument])
+{
+    await IndexBuildLimitChecks.BenchBatchAsync();
+    return;
+}
 if (args is ["--index-store-checks"])
 {
     await IndexStoreChecks.RunAsync(Check);
@@ -200,6 +311,18 @@ if (args is ["--sql-reload-checks"])
 {
     await SqlReloadChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " SQL Server reload checks.");
+    return;
+}
+if (args is [IndexUnitCodecChecks.Argument])
+{
+    await IndexUnitCodecChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " index codec checks.");
+    return;
+}
+// The Definitions block format against stored PackedText frames (docs/index-tiering-plan.md, T-1b), run by hand: measures only.
+if (args is [IndexUnitCodecBench.Argument])
+{
+    IndexUnitCodecBench.Run();
     return;
 }
 if (args is ["--index-file-checks"])
@@ -615,7 +738,17 @@ if (liveGroup is null)
         ("Search", Sync(() => SearchChecks.Run(Check))),
         ("IndexFile", () => IndexFileChecks.RunAsync(Check)),
         ("IndexTier", () => IndexTierChecks.RunAsync(Check)),
+        ("IndexUnitCodec", () => IndexUnitCodecChecks.RunAsync(Check)),
         ("IndexStore", () => IndexStoreChecks.RunAsync(Check)),
+        ("IndexBuildLimit", () => IndexBuildLimitChecks.RunAsync(Check)),
+        ("IndexAccountingAdmission", () => IndexAccountingAdmissionChecks.RunAsync(Check)),
+        ("IndexCacheCore", () => IndexCacheCoreChecks.RunAsync(Check)),
+        ("IndexChanged", () => IndexChangedChecks.RunAsync(Check)),
+        ("ColdSearch", () => ColdSearchChecks.RunAsync(Check)),
+        ("IndexEditorLookup", () => IndexEditorLookupChecks.RunAsync(Check)),
+        ("IndexStubLookup", () => IndexStubLookupChecks.RunAsync(Check)),
+        ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
+        ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
@@ -661,7 +794,9 @@ if (liveGroup is null)
         ("Discard", () => DiscardChecks.RunAsync(Check)),
         ("MultiQuerySql", () => MultiQuerySqlChecks.RunAsync(Check)),
         ("MultiQueryBigQuery", () => MultiQueryBigQueryChecks.RunAsync(Check)),
-        ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check))
+        ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
+        ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
+        ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

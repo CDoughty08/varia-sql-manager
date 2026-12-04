@@ -449,8 +449,8 @@ try {
   await expect(poppedTab).toHaveText(name128)
   await expect(poppedTab).toHaveAttribute('title', `${name128} · Result 1`)
   await expect(resultTab(popout, 'Result 2')).toBeVisible()
-  // Progressive disclosure keeps Compare & Transposed visible at 640 px; 560 px exercises folding through `view`.
-  await application.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(560, 480) })
+  // Progressive disclosure keeps Compare & Transposed visible at 640 px; 600 px exercises folding through `view` while keeping the 3-button `show` group visible across font metrics.
+  await application.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(600, 480) })
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout tight view/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })

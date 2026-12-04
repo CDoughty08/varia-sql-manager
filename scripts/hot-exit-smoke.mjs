@@ -9,7 +9,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { activeDocumentName, activeGroupEditorText, backendReady, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
+import { activeDocumentName, activeGroupEditorText, backendReady, cellPreview, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabs, editorGroups, editorGroupTabs, editorTextbox, gridCell, menubar, outputStatus, pinDocumentButton, queryStatus, quickInputBox, quickInputRows, resultGrid, selectOpenDocument, submitConnect, tabNameBox, tabShelfRows, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'hot-exit-profile-'))
@@ -511,6 +511,8 @@ try {
   await page.keyboard.press('F5')
   await expect(outputStatus(page)).toContainText(/^Completed/)
   await gridCell(resultGrid(page), 0, 0).click()
+  await expect(cellPreview(page)).toBeVisible()
+  await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   await expect(queryStatus(page)).toHaveText('XML document')
   const xmlPath = join(folder, 'large-pin.xml')
   const xml = '<pinnedRoot>\r\n' + ('  <row>' + '\u6f22'.repeat(600) + '</row>\r\n').repeat(2830) + '</pinnedRoot>'

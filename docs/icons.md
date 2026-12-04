@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (40)
+## Varia's icons (42)
 
 | Id | Use |
 | --- | --- |
@@ -50,6 +50,8 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `step-cmdexec` | SQL Server Agent: an operating system (CmdExec) job step in the Steps Flow view (a command window). |
 | `step-analysis` | SQL Server Agent: an Analysis Services job step in the Steps Flow view (bars). |
 | `step-other` | SQL Server Agent: a replication or other job step in the Steps Flow view (a page of lines). |
+| `dock-left` | Dock a side panel on the left: a window with its left strip marked (the column profile's Move to Left). |
+| `dock-right` | Dock a side panel on the right: a window with its right strip marked (the column profile's Move to Right). |
 | `agent-schedule` | SQL Server Agent: schedules (a calendar page). |
 | `search-cells` | Cells mode in the results toolbar search box. |
 | `search-columns` | Columns mode in the results toolbar search box. |

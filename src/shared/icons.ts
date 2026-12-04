@@ -49,6 +49,8 @@ export const svgIcons = {
   'step-cmdexec': { path: 'M1.5 2.5h13v11h-13ZM1.5 5.5h13M4 8l1.5 1.5L4 11', use: 'SQL Server Agent: an operating system (CmdExec) job step in the Steps Flow view (a command window).' },
   'step-analysis': { path: 'M2.5 13.5h11M4.5 11.5v-3M7.5 11.5v-6M10.5 11.5v-4', use: 'SQL Server Agent: an Analysis Services job step in the Steps Flow view (bars).' },
   'step-other': { path: 'M3.5 2.5h9v11h-9ZM5.5 5.5h5M5.5 7.5h5M5.5 9.5h3', use: 'SQL Server Agent: a replication or other job step in the Steps Flow view (a page of lines).' },
+  'dock-left': { path: 'M2.5 3.5h11v9h-11ZM6.5 3.5v9M3.5 6.5h2M3.5 8.5h2M3.5 10.5h2', use: 'Dock a side panel on the left: a window with its left strip marked (the column profile\'s Move to Left).' },
+  'dock-right': { path: 'M2.5 3.5h11v9h-11ZM9.5 3.5v9M10.5 6.5h2M10.5 8.5h2M10.5 10.5h2', use: 'Dock a side panel on the right: a window with its right strip marked (the column profile\'s Move to Right).' },
   'agent-schedule': { path: 'M2.5 3.5h11v10h-11ZM2.5 6.5h11M5.5 2v3M10.5 2v3M4.5 9.5h2M7 9.5h2M9.5 9.5h2M4.5 11.5h2M7 11.5h2', use: 'SQL Server Agent: schedules (a calendar page).' },
   'search-cells': { path: 'M2.5 2.5h4v4h-4ZM9.5 2.5h4v4h-4ZM2.5 9.5h4v4h-4ZM9.5 9.5h4v4h-4Z', use: 'Cells mode in the results toolbar search box.' },
   'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' }

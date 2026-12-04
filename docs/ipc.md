@@ -66,6 +66,7 @@ Renderer (sandboxed)                          Main                              
  UI thread                                     BackendSupervisor (generations)               ProtocolHost
   services ─ window.varia.* ─ invoke ───────►  zod → methodPolicies → BackendConnection ═══►  reader thread ─ dispatch (Task)
   BackendStateService ◄─ varia:backend-state   lost registry, watchdog, stderr ring    ◄═══  writer thread: control lane │ bulk lane
+  listenIndexChanged ◄── varia:index-changed   indexChangedEventSchema (global EVENT)
   ResultClient ◄─ windows (transfer) ─┐        ResultsPortHost: portRequestSchema,           SqlService ─ ResultStore (budget)
  results worker: pages, LRU, text ◄═══╪═══════ MessagePort (one per renderer load) ═══►       PageBuilder, ColumnReaders
                                                DATA bodies forwarded opaque (exact size)
@@ -121,7 +122,7 @@ Every frame is a 16-byte little-endian header followed by its body.
 | 1 | HELLO | both; the first frame each way, exactly once | map, see [Handshake](#handshake) |
 | 2 | REQUEST | main → backend | `{ method: str ≤ 64, params: map, credit?: uint }`; `credit` only for stream methods (64 KiB – 16 MiB) |
 | 3 | RESPONSE | backend → main | `{ result: any }` or `{ error: { code: str, message: str ≤ 16,384, details?: map } }` ([details](#error-codes-and-fixed-sentences)); exactly one per REQUEST |
-| 4 | EVENT | backend → main | id of a `query.execute` request: a [query event](#query-events). id 0: `{ type: 'results.memory' or 'explorer.index.memory', usedBytes, globalBytes, seq, detail }` ([Global memory events](#global-memory-events)) |
+| 4 | EVENT | backend → main | id of a `query.execute` request: a [query event](#query-events). id 0: `{ type: 'results.memory' or 'explorer.index.memory', usedBytes, globalBytes, seq, detail }` ([Global memory events](#global-memory-events)), or `{ type: 'explorer.index.changed', connectionId, reason, sequence, … }` ([Global index events](#global-index-events)) |
 | 5 | DATA | backend → main | One [result page](#result-pages); id of a `results.read` request |
 | 6 | CANCEL | main → backend | Empty. arg: 1 user, 2 deadline backstop, 3 consumer gone, 4 shutdown |
 | 7 | CREDIT | main → backend | Empty. arg: bytes, 1 – 16,777,216 |
@@ -247,10 +248,11 @@ noted where it matters.
 | `databases.list` | invoke | unary | metadata | 45 s; for a BigQuery handle, the billing project's datasets |
 | `tables.columns` | invoke | unary | metadata | 45 s; the backend stops its own query after 30 s, answering with an envelope error (`TIMEOUT`, or `SQL_ERROR` when SqlClient reports the cancel), not a result `error` value. Tables and views, read through `QUOTENAME(@db) + '.sys.sp_executesql'` so no pooled connection stays in the database |
 | `language.status`, `language.close` | invoke | unary | control | 10 s |
-| `language.complete`, `language.hover`, `language.diagnostics` | invoke | unary | metadata | 30 s |
+| `language.complete`, `language.hover` | invoke; hover cancel via `varia:language-cancel` | unary | lookup | 30 s. Slotless `lookup` lane so cold-part waits never hold metadata slots. `language.hover` takes an optional UUID `requestId` (`LanguageRequests` registry in main; registered only when `requestId` is present) so Monaco token cancellation stops waiting hovers immediately |
+| `language.diagnostics` | invoke | unary | metadata | 30 s. Takes `LanguageDiagnosticsRequest` (`{ documentId, version, text, context, active?: boolean }`); answers `{ version, items, isIncomplete, coldDatabases?: string[≤16], coldTruncated?: boolean, coldCount?: int, attachSequence?: int }`. Only `active: true` triggers background cold loads; never waits |
 | `language.refresh` | invoke | unary | control | 30 s; on the control lane so it can cancel stale language work while the metadata slots are full |
 | `language.definition` | invoke (F12, Alt+F12, Ctrl+hover, Ctrl+click) | unary | metadata | 15 s, budget 10 s. Takes a `language.complete` request; answers `null` or `{ database, schema, name, kind, subtype?, range }`, read on the Object Explorer pool with constant `DefinitionSql.Lookup` (names as parameters, cross-database through `QUOTENAME(@db) + '.sys.sp_executesql'`) |
-| `language.lookup` | invoke | unary | metadata | 10 s, BigQuery only. The editor's read of the Search Objects index by path or cross-project jump: `{ connectionId, requests: { path: string[] ≤ 3 (each 1 – 1,024), prefix? ≤ 4,608, exact?, limit? 1 – 2,000 (default 500), details?, mode?: 'children' \| 'jump', dataset? ≤ 1,024 }[1..16] }` (`exact` needs `prefix`; `mode: 'jump'` requires empty `path`, `prefix` 2 – 128 chars, `limit` ≤ 50, no `exact`). Answers `{ index: 'none' \| 'building' \| 'ready', answers: { state, path, items, truncated, object?, skip? }[] }` (items may carry `tier`, `namesOnly`, `partial`, `recent`, `indexing`, `project`, `dataset`, `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description`), at most 4,000 items or 12 MiB estimated UTF-8/MessagePack bytes in all, from memory: nothing reaches BigQuery ([Completion from the index](language-services.md#completion-from-the-index)) |
+| `language.lookup` | invoke; waiting cancel via `varia:language-cancel` | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane. The editor's read of the Search Objects index by path or cross-project jump: `{ connectionId, requests: { path: string[] ≤ 3 (each 1 – 1,024), prefix? ≤ 4,608, exact?, limit? 1 – 2,000 (default 500), details?, mode?: 'children' \| 'jump', dataset? ≤ 1,024 }[1..16], wait?: boolean, requestId?: uuid }` (`exact` needs `prefix`; `mode: 'jump'` requires empty `path`, `prefix` 2 – 128 chars, `limit` ≤ 50, no `exact`; `requestId` routes to `LanguageRequests` only when present). Answers `{ index: 'none' \| 'building' \| 'ready', answers: { state: 'ready' \| 'partial' \| 'loading' \| 'building' \| 'skipped' \| 'absent', path, items, truncated, object?, skip? }[] }` (items may carry `tier`, `namesOnly`, `partial`, `recent`, `indexing`, `project`, `dataset`, `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description`), at most 4,000 items or 12 MiB estimated UTF-8/MessagePack bytes in all, loading cold tiers from the disk cache when needed (up to 8 s when `wait: true`, coalesced per `(unit, tier)`, max 1 distinct cold load waited on per connection and 8 waiters across the backend; jumps with `details` never load or wait): nothing reaches BigQuery ([Completion from the index](language-services.md#completion-from-the-index)) |
 | `language.hydrate` | invoke | unary | metadata | 15 s, BigQuery only. Free on-demand REST `tables.get` / `routines.get` schema hydration for referenced BigQuery objects: `{ connectionId, targets: { project ≤ 128, dataset ≤ 1,024, name ≤ 1,024, kind?: 'table' \| 'routine', allowExternal? }[1..8] }`. Answers `{ outcomes: { project, dataset, name, status: 'hydrated' \| 'cached' \| 'notFound' \| 'forbidden' \| 'external' \| 'budget' \| 'throttled' \| 'error', code? }[] }`. Rate-limited per principal and sliding window, cached into `DatabaseIndex` under the shared memory budget, with a short negative cache for 404/403; never runs billed queries |
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
@@ -285,7 +287,9 @@ noted where it matters.
 | `explorer.children` | invoke; `explorerCancel` | unary | explorer | 45 s, budget 40 s |
 | `explorer.index` | invoke; `explorerCancel` | unary with droppable `explorer.index.progress` EVENTs (relayed to the requesting window, ≤ 4/s) | explorer | none; 120 s budget per database, 30 s per BigQuery metadata call ([Search Objects](object-search.md)) |
 | `explorer.indexStatus` | invoke | unary | explorer | 5 s; reads the index's counters only (what a stopped build kept) |
-| `explorer.search` | invoke; `explorerCancel` | unary | explorer | 15 s; stops at 5 s and answers `partial` |
+| `explorer.search` | invoke; `explorerCancel` | unary | explorer | 15 s; stops at 5 s and answers `partial`. Optional `surface` (`tab:<id>`, `quick`, or `explorer`, ≤ 48 chars): only `tab:` opens a live cold scan (`cold`) when relevant tiers are on disk; `quick` and `explorer` never scan disk and return `onDisk` (`definitions`, `columns`, or `objects`) when relevant parts are on disk |
+| `explorer.search.more` | invoke (excluded from `cancellableRequests`) | unary | explorer (`BothMethods`) | 15 s; streams the next bounded batch of cold hits, in-place hot-row `patches`, and progress for a live `searchId` (answers an empty non-done batch if waiting on a scan slot reaches the call budget; idle timer runs only between calls) |
+| `explorer.search.close` | invoke (excluded from `cancellableRequests`) | unary | control (`BothMethods`) | 10 s; cancels a live cold search's token immediately and releases it (`{ closed }`); called by Search Objects tabs on close (including popouts), Stop, new search, server switch, `invalidated`, and disconnect |
 | `explorer.peek` | invoke; `explorerCancel` | unary | explorer (Peek's slot per connection) | 30 s, budget 15 s from when it has the slot |
 | `explorer.peekDependencies` | as `explorer.peek` | unary | as `explorer.peek` | as `explorer.peek` |
 | `explorer.dependencies` | as `explorer.peek` | unary: one level, one direction, ≤ `dependencyLimits.perLevel` objects | as `explorer.peek` | as `explorer.peek` |
@@ -310,6 +314,7 @@ noted where it matters.
 | `agent.counterValues` | invoke | unary: one performance counter's current value per instance for the alert document ([SQL Server Agent](sql-server-agent.md)); SQL Server only | metadata (the actions path, read-only) | 45 s, budget 40 s (the describe budget). At most `counterInstances` values, more set `truncated`; without VIEW SERVER STATE `PERMISSION_DENIED` |
 | `entra.cache.clear` | main only (`varia:entra-cache-clear`, after its confirmation) | unary | control | 10 s. Takes `{}` (unknown members refused); answers `{ cleared: true }` |
 | `results.setMemoryLimit` | main only (`ResultMemoryLimit`, `src/main/backend/result-memory.ts`) | unary | control | 10 s (note 3 below) |
+| `explorer.index.setMemoryLimit` | main only (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`) | unary | control | 10 s (note 6 below) |
 | `debug.results.synthesize` | `__variaTest` and tests only | unary | metadata | 120 s; only with `VARIA_BACKEND_TEST_HOOKS=1` |
 
 Notes:
@@ -338,7 +343,7 @@ Notes:
    full path of at most 2,048 characters whose last part is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
    bytes in base64 (44 characters), present exactly when the mode is `encrypted` (the files' key) or `clearText` (a
    value that only names files). Anything else is `INVALID_PARAMS`, checked in zod (`indexStoreConfigureSchema`) and in
-   C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes }`, where `mode` may
+   C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `mode` may
    also be `unavailable` (the folder cannot be used). The request is sensitive (its frame is zeroed once written). Main
    sends it, one in flight, as each generation becomes ready, when one of the three `objectExplorer.search` saving
    settings changes, and after each successful settings read (`IndexStoreConfig`). It sends nothing (the backend then
@@ -348,12 +353,19 @@ Notes:
    recovery from unresponsive or the next launch sends a new one.
 5. `explorer.indexStore.clear {}` (60 s): deletes every file of the saved index and answers `{ files, bytes, kept }`
    (deleted, their bytes, and files that could not be deleted). Main sends it for Clear Saved Search Indexes
-   (`varia:index-store-clear`) and hands the page only those three counts.
+   (`varia:index-store-clear`) once the user confirms its message box (`clearSavedIndexesPrompt`; Cancel answers the page
+   `null` and sends nothing), and hands the page only those three counts.
+6. `explorer.index.setMemoryLimit { limitMiB }`: a whole number 512 to 16,384 (`indexMemoryLimitSchema`, `ObjectIndexLimits`;
+   else `INVALID_PARAMS`, `Providers.BothMethods`); answers `{ limitBytes }`. Updates the index budget and its shares
+   immediately, and emits a changed `explorer.index.memory` event before answering (or within a second). Main sends it, one in
+   flight, as each generation becomes ready, when `objectExplorer.search.memoryLimitMiB` changes, and after each successful
+   settings read (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`). A failed request is not re-sent: a value set while
+   it was in flight, recovery from unresponsive, the next change or the next launch sends a new one.
 
 `mainOnlyMethods` (`results.copy`, `results.export`, `entra.cache.clear`, `results.setMemoryLimit`,
-`debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`, `explorer.indexStore.configure`,
-`explorer.indexStore.clear`) are sent only by main: they are in no renderer schema (`requestSchemas`) and no port schema
-(`portRequestSchema`).
+`explorer.index.setMemoryLimit`, `debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`,
+`explorer.indexStore.configure`, `explorer.indexStore.clear`) are sent only by main: they are in no renderer schema
+(`requestSchemas`) and no port schema (`portRequestSchema`).
 
 **Microsoft Entra ID.** The six Entra types (`entraMfa`, `entraPassword`, `entraIntegrated`, `entraServicePrincipal`,
 `entraManagedIdentity`, `entraDefault`; `src/shared/auth.ts` and `EntraModes.cs` list all eight `authentication` types)
@@ -823,7 +835,8 @@ default dataset, `maximumBytesBilled` (1 to 2^53 − 1) Tools › Options' cap, 
 sets none, and `prices: false` leaves the dollars out of the job's Messages line; `residence` and `windowCacheMiB` are described under
 [Remote results](#remote-results); SQL Server refuses all of these. A BigQuery query runs as one job
 whose rows are read into the same result store, and its summary adds `job` (`{ project, jobId, location?, statementType?,
-bytesProcessed?, bytesBilled?, cacheHit?, slotMs? }`); SQL Server's options are refused for it ([BigQuery's
+bytesProcessed?, bytesBilled?, cacheHit?, slotMs?, user?, createdAt?, startedAt?, endedAt?, priority?, useLegacySql?,
+maximumBytesBilled?, session?, labels?, destination?, childTables? }`); SQL Server's options are refused for it ([BigQuery's
 Execution](bigquery.md#execution)). `sessionId` is the query tab's UUID: its SQL session
 is one unpooled connection with connection recovery off, opened on first execution and kept until the tab closes, its
 server changes, or it is lost.
@@ -992,7 +1005,7 @@ authoritative; a query's events after it are ignored.
 | type | Emitted |
 | --- | --- |
 | `results.memory` | Checked once a second, and after `results.close` and `results.setMemoryLimit` before their answers; reports the first sample and any change of use or of the global figure. A query summary's `budget` counts as a report and shares this sequence (so an older summary can be discarded); as it has no `detail`, the next check after one always sends, and main keeps the last event's `detail` until then |
-| `explorer.index.memory` | Checked once a second and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (a fall below the last walk's figure waits for the next walk, at the first check 5 s after the last) or in its limit (`globalBytes`, which a build's `memoryLimitMiB` sets), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes }`, never a path, a key or a name. Own sequence |
+| `explorer.index.memory` | Checked once a second, after `explorer.index.setMemoryLimit` before its answer, and after a disconnect drops a connection's index; reports the first sample, changes in the shared index budget's use (any fall below the last walk's figure walks and publishes immediately; growth between walks refreshes without walking up to 5 s) or in its limit (`globalBytes`, set by `explorer.index.setMemoryLimit` or a build's `memoryLimitMiB`), a build's end, a disconnect and a finished search (whose time `detail` carries), and a change in the saved index's figures. Once main has configured the saved index it also carries `store` (`indexStoreStatusSchema`): `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `pagesBytes` (`(page_count - freelist_count) * page_size`) and `fileBytes` (the database file's size on disk, `index-<n>.db` alone: its `-wal` file is outside the limit) appear while saving, and never a path, a key or a name. Own sequence |
 
 Both are droppable; a refused sample consumes no sequence number and stays eligible. Main pairs each sequence with the
 generation, keeps the latest per feature, and replays both when a results port opens.
@@ -1023,9 +1036,38 @@ it to the page as the report's `index`.
 | `definitions`, `packedDefinitions` | Objects with a definition, and those whose definition is packed |
 | `definitionTexts`, `packedTexts` | The distinct definitions the held tables hold (modules, constraint and computed column expressions, plan guides: texts an object names as its definition, and packed ones, including one pooled for a row a read then left out), and how many are zstd frames (`PackedText`) |
 | `packedBytes`, `packedTextBytes` | What the packed definitions cost the budget, and what they would as strings |
-| `recordBytes`, `nameBytes`, `definitionBytes`, `readingBytes` | The budget's use by what holds it: records (with each read's slots for its texts, and the column types, keys and index columns the editor reads), names, definitions, and what reads still running have added (their records and pooled texts; a rebuild's records count against the table they replace until it is swapped in, so only growth beyond it shows). They add up to `usedBytes`. The walk behind them runs at once after a build's end (finished, stopped or failed) or a disconnect, else at the first check 5 s after the last: between walks a budget at or above the last walk's counts the change as reading, and a fall below it is sent with the next walk. A walk that still shows reading is repeated at the first check 5 s after it, though nothing moved (holding a read changes no byte), and sends an event only when the detail changed |
+| `recordBytes`, `stubBytes`, `listingBytes`, `nameBytes`, `definitionBytes`, `leasedEvictedBytes`, `readingBytes` | The budget's use by what holds it: records (with each read's slots for its texts, column types, keys and lookup arrays, less stubs and hot listings), compact unit stubs (`IndexStub.Bytes` per held unit), hot SQL Server catalog listings (`Extra`), names, definitions, evicted tiers kept alive by active reader leases, and what reads still running have added (their records and pooled texts; a rebuild's records count against the table they replace until it is swapped in, so only growth beyond it shows). They are disjoint and add up to `usedBytes`. The walk behind them runs at once after a build's end (finished, stopped or failed), a disconnect, or any fall below the last walk's figure, else at the first check 5 s after the last: between walks a budget at or above the last walk's refreshes live counters and counts growth as reading. A walk that still shows reading is repeated at the first check 5 s after it, though nothing moved (holding a read changes no byte), and sends an event only when the detail changed |
+| `scratchBytes`, `pendingWriteBytes`, `sqliteNativeBytes` | Active cold-scan and read-alone scratch (held back inside the memory limit, not charged to `usedBytes`); queued store saves plus BigQuery `pendingPass2` bytes (overlapping held units, reported as a counter only); and SQLite's pinned connection caches outside the budget (~9 MiB while the store is open, 0 when store-less) |
 | `cut`, `childrenLeftOut` | Definitions left out or cut short; held databases read without their children (`CHILDREN_LEFT_OUT`), whatever later builds reported |
 | `lastBuildMs`, `lastSearchMs` | The last finished build's and search's time; absent before the first |
+
+### Global index events
+
+`{ type: 'explorer.index.changed', connectionId, reason, sequence, databases?, datasets?, targets?, truncated? }` (id 0;
+`IndexChangedEvent`, sent by `IndexChangedNotifier`) tells the page that a connection's index changed under it:
+
+| `reason` | Sent | Carries |
+| --- | --- | --- |
+| `attached` | A unit's tier attached; at most one every 500 ms per connection, coalescing what attached meanwhile | `databases` (SQL Server) or `datasets` (`{ project, dataset }`, BigQuery) |
+| `evicted` | Hydrated targets left memory; at most one every 500 ms per connection | `targets`: `{ project, dataset, name }` |
+| `invalidated` | The index starts over (Clear Saved Search Indexes, a new key, a mode change, or turning saving off); at once, never coalesced | nothing |
+
+- `sequence` is the connection's attach sequence, raised by every attach; each list names at most 64, and `truncated: true`
+  says there were more (a truncated `evicted` means every target of the connection). A name past main's bounds (database
+  and project 128 characters, dataset and name 1,024) is left out and marks the event truncated.
+- An edge is never lost to the control lane. `Publish` refuses a droppable event while that lane is full, so the backend
+  keeps each connection's unsent state (a sticky invalidated flag, the pending attached and evicted sets), clears an edge
+  only once its frame is queued, and offers what was refused again on the 1 s memory timer. Publish runs outside the
+  notifier's lock, one sender at a time; a disconnect forgets the connection's state.
+- Main parses it with `indexChangedEventSchema` (strict, each reason with only its own lists) in `onGlobalEvent`, drops it
+  unless it comes from the generation main runs now, and sends the known fields, stamped with `generation`, to the main
+  window on `varia:index-changed` (`window.varia.onIndexChanged`, which returns its unsubscribe). It is not a results-port
+  message and has no keep-latest replay: an edge lost while the page loads is lost with the backend generation the reload
+  ends.
+- The renderer (`listenIndexChanged`) ignores an event for a connection gone or of another generation. On `evicted` it
+  un-records the targets in BigQuery completion's hydrate records (all of them when truncated), so the next hover hydrates
+  again; on `invalidated` it clears both engines' lookup caches and the jump cache, and runs `explorer.index` once for a
+  connection that had an index or was building one. `attached` changes nothing yet.
 
 ## Result pages
 
@@ -1871,14 +1913,20 @@ escaping is ASCII (plus U+2028/U+2029 as their three bytes).
 Transposed rows are read by per-row page lookups (`RowAccess`), copying no rows; the writer yields at each 1 MiB chunk
 and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
 
-- **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, viewId?, transposed?,
-  headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint inclusive row ranges (last row 2⁵³ − 1 runs to the
-  end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end at the rows available at start (`partial`: set still
-  open). An upper-bound `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers)
-  over `maxBytes` answers `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results
-  As instead.") with no DATA. Otherwise DATA bodies of at most 1 MiB under credit, checked for cancellation per page,
-  then `{ rows, bytes, truncatedCells, partial, capped }` (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with
-  `transposed: true` (`INVALID_PARAMS`).
+- **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, format?: 'tsv' | 'raw' |
+  'quotedTsv' | 'csv' | 'json', viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
+  inclusive row ranges (last row 2⁵³ − 1 runs to the end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end
+  at the rows available at start (`partial`: set still open). `format` defaults to `'tsv'` (flattened tab-separated);
+  `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
+  `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
+  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
+  transposed JSON always emits column names even when `headers` is false). For `'tsv'` and `'raw'`, an upper-bound
+  `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers) over `maxBytes` answers
+  `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results As instead.") with no
+  DATA; `'quotedTsv'`, `'csv'`, and `'json'` enforce `maxBytes` strictly while draining chunks. Otherwise DATA bodies of
+  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped }`
+  (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
+  (`INVALID_PARAMS`).
 - **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
   viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete
@@ -2086,10 +2134,15 @@ applied at once; the next wake uses them. An unknown subscription is `NOT_FOUND`
 at the end takes back all but `kept`. Closing the port cancels live streams (reason 3) and takes back their results; a
 `sourceEnded` answer already on its way then has no reader, so main closes its `kept` with `results.close`.
 
-**Backend** (`Live/LiveService.cs`): a registry by subscription id, at most 32 in the backend and 8 per SQL Server (`BUSY`:
+**Backend** (`Live/LiveService.cs`): a registry by subscription id, at most 128 in the backend and 32 per SQL Server (`BUSY`:
 "Too many live views are open for this server. Close one and retry."); a duplicate id is `DUPLICATE_REQUEST`. The server is
-`SERVERPROPERTY('ServerName')` probed at connect (else the data source), so connections with other logins share its 8; a
-source reaching no server counts by connection id. Refusals come before the sampler is built, and a sampler acquires nothing
+`SERVERPROPERTY('ServerName')` probed at connect (else the data source), so connections with other logins share its 32; a
+source reaching no server counts by connection id. A server's subscriptions sample in turn (`Live/LiveTurns.cs`): 8 at once
+a server and 2 a connection (the live gates' share), the rest queued first come, first served, so waiting for a turn is never
+a failure. While a server has more subscriptions than turns, each returns its session to the pool after its turn. A tick
+that waited at least 250 ms for its turn, or sampled while its server had more subscriptions than turns, carries `shared`
+(how many subscriptions that server has) and reports as `effectiveIntervalMs` the interval it achieves (an EWMA of the
+time between its samples, rounded to a second) once that is at least 1.5 times the one in force, so the view says slowed. Refusals come before the sampler is built, and a sampler acquires nothing
 until it runs. Each subscription is one task with its own schedule running due probes through an `ILiveSampler`.
 `debug.synthetic` (`SyntheticSampler.cs`) runs no SQL and uses the same table writers; its probes cover metrics (a wave),
 a moving snapshot table, status, a two-table grid (view, facets, departed rows, tones; `errorEvery` fails one table), an
@@ -2217,11 +2270,13 @@ behaviour.
 - **Open.** `live.open(spec, owner)` subscribes with catalogue default intervals unless asked otherwise. `documentOwner(tabId)`
   is visible while its tab is shown in its editor group (the active document without groups) and the editor area
   shows, follows the tab's connection and closes with it. The SSIS tree's views
-  (`SsisTreeProbe`) belong to Object Explorer and hold ordinary slots. At most 16 views hold a slot per window (main's 16
-  port streams). A `background` view (`LiveSpec.background`: Object Explorer status via `ExplorerStatusService`) takes only a
-  free slot, at most 8: without one it waits (`dormant`, `waiting: true`, running nothing). A view opening when all 16 are
-  taken takes the newest running background view's slot, which stops and waits again; the new view subscribes once that
-  stream's end has arrived, so main never sees a 17th. A closing view hands its slot to the oldest waiting background view,
+  (`SsisTreeProbe`) belong to Object Explorer and hold ordinary slots. At most 64 views hold a slot per window (main's 64
+  port streams); a view that ended, or stopped while hidden, holds none. A `background` view (`LiveSpec.background`: Object
+  Explorer status via `ExplorerStatusService`, `AgentTreeLive`) takes only a free slot, at most 16: without one it first
+  takes the slot of a hidden, paused view (which stops as its stop delay would, and waits for a slot when shown again), else
+  it waits (`dormant`, `waiting: true`, running nothing). A view opening when all 64 are taken takes the newest running
+  background view's slot, which stops and waits again; the new view subscribes once that stream's end has arrived, so main
+  never sees a 65th. A dormant view shown again with every slot taken does the same, or waits (`waiting: true`). A closing view hands its slot to the oldest waiting background view,
   which subscribes after the closed stream ended (or stays dormant while hidden). With every slot held by other views, or
   unknown probes, the handle ends at once with `TOO_MANY_REQUESTS` or `INVALID_PARAMS` as a value. A view the backend
   refuses with `BUSY` before it opens takes the newest running background view's slot on the same server (`serverOf`: the
@@ -2341,7 +2396,7 @@ Every request naming a result (all but credit, cancel, close, live and liveUpdat
 or earlier-generation ids answers `{ closed: 0, usedBytes: 0 }`) must name the current generation and a result the renderer owns (from a
 query summary or event, at most 100,000 per generation), else `RESULT_UNAVAILABLE`; at most 64 requests may be
 outstanding. A `live` request needs the current, ready generation (`RESULT_UNAVAILABLE`) and a subscription id not
-already running on the port (`DUPLICATE_REQUEST`); at most 16 live streams per port (`TOO_MANY_REQUESTS`), counted
+already running on the port (`DUPLICATE_REQUEST`); at most 64 live streams per port (`TOO_MANY_REQUESTS`), counted
 apart from the 64. A `liveUpdate` counts among the 64 and must name a live stream of the port and generation
 (`NOT_FOUND`) with the same source (`INVALID_REQUEST`). `credit` grants a read stream more bytes or acknowledges a live event; `cancel` stops the read, operation or live stream
 with that rid.
@@ -2529,7 +2584,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Backend concurrency | 288 requests in flight; 8 metadata slots; 1,000 query sessions; 16 concurrent `results.read`; Object Explorer statements 4 per connection and 8 in all, 1,024 registered loads; SSIS reads 2 per connection and 4 in all, 256 registered; SSIS writes 1 per connection and 2 in all, 64 registered | backend |
 | Credit | 64 KiB – 16 MiB per grant (worker 4 MiB); 16 MiB outstanding per stream, 64 MiB per port; one page of overdraft | main and backend |
 | Results port | 64 outstanding requests; 100 invalid messages close it; 10 opens a minute per page load | main |
-| Live subscriptions | 16 per results port, 32 per backend, 8 per SQL Server; 8 probes each, 4 snapshot and 4 append tables per probe, 8 tables a tick; one unacknowledged EVENT (64 KiB initial credit), ≤ 256 KiB (catalogue worst case 192 KiB); interval 1 s – 1 h; 64 series, 16 status values of 128 characters, 8 probe errors of 2,000; sort 4 columns, filter 400 characters on 8, track 64 keys of 512; resume 256; 64 kept results; snapshot revisions ≤ 10,000 rows, append segments 200,000 rows or 32 MiB (2 segments' worth kept, ≤ 8 results a table), ≤ 10,000 new append rows a tick; 64 MiB of tables per subscription, all live tables ≤ 25 % of the result budget; facets 7 columns × 100 values × 128 characters, ≤ 32 KiB of facet text a tick; live statements 2 per connection and 8 in the backend; statement budget 0.8 × interval within 500 ms – 10 s (5 s default); back-off up to 60 s (or the interval); LOCK_TIMEOUT 1 s; connection back to the pool when idle 30 s | zod, main and backend |
+| Live subscriptions | 64 per results port, 128 per backend, 32 per SQL Server (8 sampling at once, the rest in turn); 8 probes each, 4 snapshot and 4 append tables per probe, 8 tables a tick; one unacknowledged EVENT (64 KiB initial credit), ≤ 256 KiB (catalogue worst case 192 KiB); interval 1 s – 1 h; 64 series, 16 status values of 128 characters, 8 probe errors of 2,000; sort 4 columns, filter 400 characters on 8, track 64 keys of 512; resume 256; 64 kept results; snapshot revisions ≤ 10,000 rows, append segments 200,000 rows or 32 MiB (2 segments' worth kept, ≤ 8 results a table), ≤ 10,000 new append rows a tick; 64 MiB of tables per subscription, all live tables ≤ 25 % of the result budget; facets 7 columns × 100 values × 128 characters, ≤ 32 KiB of facet text a tick; live statements 2 per connection and 8 in the backend; statement budget 0.8 × interval within 500 ms – 10 s (5 s default); back-off up to 60 s (or the interval); LOCK_TIMEOUT 1 s; connection back to the pool when idle 30 s | zod, main and backend |
 | Results worker | 64 MiB / 512 cached pages (pending windows answer early past 64 MiB); windows of 4,096 rows, 262,144 cells, 4,000,000 characters | worker |
 | Results grid | tiles of 128 rows × 32 columns; 512 characters per displayed cell; one window cache of 256 windows / 16,777,216 UTF-16 units; at most 12 grids mounted, 2 a frame | renderer |
 | Timers | HELLO 20 s; PING every 5 s; unresponsive after 15 s; stop grace 2 s (130 s with a pending Create Catalog, which the backend waits up to 120 s for); backstop deadline + 5 s; progress ≤ 10/s; messages every 100 ms | main and backend |
@@ -2608,7 +2663,7 @@ terminal for live probes. Display login text is never identity proof.
 
 | Origin | Codes |
 | --- | --- |
-| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured) |
+| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it) |
 | GOAWAY | `PROTOCOL_ERROR`, `PROTOCOL_UNSUPPORTED`, `BACKEND_CRASH` |
 | Main | `BACKEND_LOST`, `BACKEND_UNAVAILABLE`, `CONNECTION_LOST`, `SESSION_LOST` (`query.session.state` of an ended generation or with no backend), `RESULT_UNAVAILABLE`, `TOO_MANY_REQUESTS`, `STREAM_PROTOCOL`, `PORT_CLOSED`, `TIMEOUT`, `CANCELLED` and `DUPLICATE_REQUEST` (Object Explorer loads, scripting, object actions and SSIS requests), `JOB_BUSY`, `TOO_LARGE` and `INVALID_REQUEST` (results jobs), `STALE` (a shortcuts save based on an older revision), `UNSUPPORTED_PROVIDER` (refused before sending), `DUPLICATE_REQUEST` and `NOT_FOUND` (live streams of the results port); an unknown backend code becomes `BACKEND_ERROR` |
 | Renderer | `PAGE_INVALID`, `RESULT_DECODER_FAILED` |
@@ -2652,7 +2707,7 @@ terminal for live probes. Display login text is never identity proof.
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |
 | Banner: different build | "The SQL backend is from a different build (protocol {x}, expected 2{; missing: method}). Run npm run backend:build, then restart." (packaged: "Reinstall Varia SQL Manager.") |
-| `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." |
+| `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." While another process holds the store's lock (Varia waiting for it or running without saving): "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted." |
 | `SESSION_LIMIT` | "This query was not executed: 1,000 query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again." |
 | `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 | Execute hint, lost connection | "This query's connection was lost when the SQL backend restarted. Reconnect to run queries." |
@@ -2859,9 +2914,12 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   then a search inside 10,000 compressed procedure definitions (42 M characters) that matches none, so every one is
   unpacked and scanned (`node.search.definitionScanP95Ms`).
   Its `--index-file-bench` mode (`IndexFileBench.cs`) reads one database of about 300,000 objects (tables with typed
-  columns, indexes, constraints, 30,000 distinct definitions) through the index's real reader, saves it with the index's
-  on-disk format (`IndexFile`) to a file, flushed, and loads it back into an empty pool, encrypted and in clear text
-  (`node.indexFile.*`): the times, the file's size against the memory the unit holds, and reading the header alone.
+  columns, indexes, constraints, 30,000 distinct definitions) through the index's real reader, saves it through the
+  saved index's store (`IndexStore`: sections encoded, sealed, written in block batches and swapped in, WAL committed)
+  and loads it back whole into an empty pool, encrypted and in clear text (`node.indexFile.*`): the times, the
+  unit's stored bytes against the memory it holds, and reading one unit's sealed header row. It then saves 5,000 small
+  SQL Server database units one after another (`node.indexStore.savesPerSecond`) and lists their scope as a start does
+  (`node.indexStore.startupMs`), which a BigQuery project's datasets take the same way.
   Its `--find-bench` mode (`FindBench.cs`) times Find's culture matcher over 400,000 fictional multilingual cells in a
   Latin1_General_CI_AS column on one thread, with and without the pre-check (`node.find.*`). A quarter of its cells hold
   characters the fold does not vouch for (Thai, Hindi, ligatures, voiced half-width kana), so its ratio (about 1.9) sits
@@ -2912,10 +2970,12 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Results picker: 1,251 views of 1,000 results listed, filtered and windowed per keystroke | ≥ 2,000 ops/s | ≥ 500 ops/s | – | – |
 | Object search: one letter over 1,000,000 indexed objects (700,000 hits), p95 | ≤ 75 ms | ≤ 500 ms | 55 ms (Windows, 24 CPUs) | not measured |
 | Object search: memory allocated by that search, median | ≤ 16 MB | ≤ 64 MB | 9 MB | not measured |
-| Index file: save a 300,000-object database unit, encrypted and flushed to disk, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 48 ms, clear text 53 ms (Windows, 24 CPUs) | not measured |
-| Index file: load that unit into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 135 ms, clear text 120 ms (Windows, 24 CPUs) | not measured |
-| Index file: that unit's bytes on disk ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.29 (9.7 MB for 33.6 MB) | not measured |
-| Index file: open that file and read its header alone, mean of 200 | ≤ 1 ms | reported only | 0.2 ms (Windows, 24 CPUs) | not measured |
+| Index store: save a 300,000-object database unit, encrypted, its blocks and swap committed, median of 5 | ≤ 150 ms | ≤ 1,500 ms | 122 ms (Windows, 24 CPUs) | not measured |
+| Index store: load that unit whole into an empty pool and budget, every check made, median of 5 | ≤ 300 ms | ≤ 3,000 ms | 152 ms (Windows, 24 CPUs) | not measured |
+| Index store: that unit's stored bytes ÷ the bytes of the index's budget it holds | ≤ 0.35 | ≤ 0.6 | 0.30 | not measured |
+| Index store: read that unit's row and open its sealed header alone, mean of 200 | ≤ 1 ms | reported only | 0.016 ms (Windows, 24 CPUs) | not measured |
+| Index store: 5,000 small database units saved one after another, encrypted, saves a second | ≥ 2,000 saves/s | reported only | 2,292 saves/s (Windows, 24 CPUs) | not measured |
+| Index store: a new session's List of those 5,000 units (names sizes, then keyset batches of 256) | ≤ 50 ms | reported only | 31 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 2,000 operators, 1,999 ordered inputs, p95 | ≤ 20 ms | ≤ 500 ms | 2.8 – 4.1 ms (Windows, 24 CPUs) | not measured |
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |

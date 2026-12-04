@@ -312,6 +312,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         long keptRows = 0;
         var discarded = 0;
         var succeededChildren = 0;
+        var childTables = new List<BigQueryChildTable>();
         var statementSlot = 0;
         var crossEngineSelectCount = 0;
         var stopAsked = 0;
@@ -350,9 +351,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var slot = statementSlot++;
                 if (target.DiscardResults)
                 {
-                    nameBinder?.TakeChild(child, incompleteListing, discarded: true);
+                    var discardedName = nameBinder?.TakeChild(child, incompleteListing);
                     discarded++;
                     target.Quota.RecordDiscarded();
+                    SqlService.TryAddChildTable(childTables, est => target.Quota.TryReserveChildTableBytes(est, SqlService.MaxChildTableBytes), sets.Count + discarded, discardedName, child, location, rows: null);
                     return;
                 }
                 var first = await service.ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
@@ -397,6 +399,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var childArgs = target.MaxRows <= 0 ? targetArgs : left > 0 ? targetArgs with { MaxRows = (int)left } : targetArgs with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
+                SqlService.TryAddChildTable(childTables, est => target.Quota.TryReserveChildTableBytes(est, SqlService.MaxChildTableBytes), index + 1, childName, child, location, rows);
                 currentSet = set;
                 await service.IngestBigQueryChildResultAsync(childArgs, connection, project, child.Id, child.Location ?? location,
                     childPlan, first, set, target.Budget, rows, roomWaited, target.Events, warn, target.Messages, target.MaxRows, keptBefore, token, state.Residence);
@@ -707,7 +710,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     EmitTargetState(target, "commitInDoubt", 1, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary.BytesProcessed, inDoubtError);
                     var inDoubtOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "commitInDoubt",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                        BytesProcessed: summary.BytesProcessed, Job: summary, Error: inDoubtError);
+                        BytesProcessed: summary.BytesProcessed, Job: SqlService.WithChildTables(summary, childTables), Error: inDoubtError);
                     return new(new MultiTargetPhase1Result(inDoubtOutcome, sets, NeedsCommit: false, discarded));
                 }
 
@@ -726,7 +729,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     EmitTargetState(target, "failed", 1, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary.BytesProcessed, txErr);
                     var abortedOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "failed",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                        BytesProcessed: summary.BytesProcessed, Job: summary, Error: txErr);
+                        BytesProcessed: summary.BytesProcessed, Job: SqlService.WithChildTables(summary, childTables), Error: txErr);
                     return new(new MultiTargetPhase1Result(abortedOutcome, sets, NeedsCommit: false, discarded));
                 }
 
@@ -844,6 +847,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (BigQueryCost.Summary(summary, target.Prices != false) is { } cost)
                     target.Messages.Add(cost, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
 
+                var finalJob = SqlService.WithChildTables(summary, childTables);
                 // In Transaction mode, session.Transaction was already verified Open above; enter the coordinated barrier.
                 if (isTransaction && session is not null)
                 {
@@ -852,14 +856,14 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     leaseTransferred = true;
                     var readyOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "succeeded",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                        BytesProcessed: summary.BytesProcessed, Job: summary);
+                        BytesProcessed: summary.BytesProcessed, Job: finalJob);
                     return new(new MultiTargetPhase1Result(readyOutcome, sets, NeedsCommit: true, discarded), phase2);
                 }
 
                 EmitTargetState(target, "succeeded", 1, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary.BytesProcessed, null);
                 var doneOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "succeeded",
                     1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                    BytesProcessed: summary.BytesProcessed, Job: summary);
+                    BytesProcessed: summary.BytesProcessed, Job: finalJob);
                 return new(new MultiTargetPhase1Result(doneOutcome, sets, NeedsCommit: false, discarded));
             }
             finally
@@ -1031,7 +1035,9 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             EmitTargetState(target, status, 0, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary?.BytesProcessed, targetError);
             var outcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, status,
                 0, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
-                BytesProcessed: summary?.BytesProcessed, Job: summary ?? (wasCreated ? new BigQueryJobSummary(project, jobId, curLocation) : null), Error: targetError);
+                BytesProcessed: summary?.BytesProcessed,
+                Job: SqlService.WithChildTables(summary ?? (wasCreated ? new BigQueryJobSummary(project, jobId, curLocation) : null), childTables),
+                Error: targetError);
             return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded));
         }
         finally

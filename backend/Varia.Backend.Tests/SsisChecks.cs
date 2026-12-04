@@ -30,6 +30,7 @@ internal static class SsisChecks
         await TreeAsync(check);
         await GatesAsync(check);
         await SsisActionChecks.RunAsync(check);
+        SsisConfigureChecks.Run(check);
         await SsisCreateChecks.RunAsync(check);
         await SsisExecutionChecks.RunAsync(check);
     }
@@ -38,7 +39,7 @@ internal static class SsisChecks
     {
         var catalog = SsisCatalog.Current;
         var explorer = ExplorerCatalog.Current;
-        check(catalog.CatalogDatabase == "SSISDB" && catalog.Views.SequenceEqual(["catalog", "folder", "project", "package", "environment"])
+        check(catalog.CatalogDatabase == "SSISDB" && catalog.Views.SequenceEqual(["catalog", "folder", "project", "package", "environment", "packages"])
             && catalog.Views.All(view => explorer.Kind(catalog.KindOf(view)!) is { } kind && kind.Scope.StartsWith("ssis", StringComparison.Ordinal))
             && catalog.KindOf("run") is null, "the embedded SSIS catalogue loads, and each view describes one of Object Explorer's SSIS kinds");
         check(catalog.Features.SequenceEqual(SsisFeatures.Names) && catalog.Limit("packageName") == explorer.KindOf("ssisPackage").MaxName && catalog.Limit("name") == ExplorerRefs.MaxIdentifier,
@@ -67,9 +68,9 @@ internal static class SsisChecks
         var lists = SsisCatalog.Current.Views.ToDictionary(view => view, view => SsisSql.Statements(view, render).Count(statement => statement.List));
         var unmarked = SsisCatalog.Current.Views.SelectMany(view => SsisSql.Statements(view, render).Where(statement => !statement.List && statement.Text.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
             .Select(statement => view + ": " + statement.Text)).ToList();
-        check(lists is { Count: 5 } && lists["catalog"] == 1 && lists["folder"] == 0 && lists["project"] == 3 && lists["package"] == 1 && lists["environment"] == 1 && unmarked.Count == 0
+        check(lists is { Count: 6 } && lists["catalog"] == 2 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
             && SsisSql.Describe("project", render) == string.Join("\n", SsisSql.Statements("project", render).Select(statement => statement.Text)),
-            "each describe view marks every statement that lists rows (the catalog's properties, a project's packages, parameters and references, a package's parameters, an environment's variables), so the lint bounds each one: "
+            "each describe view marks every statement that lists rows (the catalog's properties and customized logging levels, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
             + string.Join("; ", unmarked));
         // The tree's SSIS listings follow the same rules, in every filter shape they take.
         var tree = new List<string>();
@@ -170,7 +171,7 @@ internal static class SsisChecks
             "a folder's revision is a SHA-256 of what a write would change: stable, the same when only its counts change, different when its name or description does");
         var parameter = new SsisParameterDto("Server", "String", true, false, "The server", "design", "live", "V", true, null);
         var project = new SsisProjectModel("project", 7, "Finance", "Loads", null, 1, "CONTOSO\\dba", "2026-10-21T14:05:00+00:00", "2026-10-01T09:00:00+00:00", 42, "N", null,
-            [new("Daily.dtsx", true, null, "1.0.1")], [parameter], [new(3, "R", null, "Env", "N")], false);
+            [new("Daily.dtsx", true, null, "1.0.1")], [parameter], [new(3, "R", null, "Env", "N")], [new("Finance", "Env", 2)], [], [], false);
         var projectRevision = SsisService.Revision(project);
         check(projectRevision is { Length: 64 } && projectRevision == SsisService.Revision(project with { ValidationStatus = "S", Validated = "2026-10-22T08:00:00+00:00", References = [new(3, "R", null, "Env", "V")] })
             && projectRevision != SsisService.Revision(project with { Parameters = [parameter with { Value = "other" }] }) && projectRevision != SsisService.Revision(project with { VersionLsn = 43 })
@@ -246,6 +247,10 @@ internal static class SsisChecks
             && Value(bound, "@project") is "Loads" && Value(bound, "@name") is string name && name.Length == 260 && Value(bound, "@take") is 2049 && Value(bound, "@chars") is 4000 && Value(bound, "@admin") is true
             && Value(service.Bind("folder", folder, profile), "@folder") is "Fin]ance' --" && Value(service.Bind("project", new ObjectRefDto("ssisProject", Name: "Loads", SsisFolder: "F"), profile), "@project") is "Loads",
             "a describe binds the target's names as parameters, verbatim, the package name up to 260");
+        var index = service.Bind("packages", new ObjectRefDto("ssisCatalog", Name: "SSISDB"), profile);
+        check(Value(index, "@take") is 5001 && Value(index, "@folder") is DBNull && Value(index, "@name") is DBNull,
+            "the packages view binds no names and lists up to the catalogue's 5,000 packages, one more to tell a cut list");
+        check(SsisService.Revision(new SsisPackagesModel("packages", [new("F", "P", "K.dtsx", true)], false)) is null, "the packages view backs no write, so it has no revision");
         try { service.Bind("package", package with { Name = new string('p', 261) }, profile); check(false, "an over-long name is bound"); }
         catch (InvalidOperationException) { check(true, "a name longer than its parameter is refused rather than cut by SqlClient"); }
 

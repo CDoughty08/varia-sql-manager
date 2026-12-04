@@ -200,6 +200,44 @@ internal readonly record struct SqlListingRow(int Id, int Parent, long Modified,
     public bool Same(SqlListingRow other) => Modified == other.Modified && Checksum == other.Checksum && Parent == other.Parent;
 }
 
+/// <summary>Zero-copy view over a saved SQL Server listing (<see cref="SqlListing.ToBytes"/>), verified to be strictly in
+/// ascending object_id order with every entry in <c>[-1, entries)</c>. Avoids building a <c>Dictionary&lt;int, SqlListingRow&gt;</c>
+/// (about 64 MiB at 1.2M rows; K22).</summary>
+internal readonly struct SqlListingView(ReadOnlyMemory<byte> bytes, int count)
+{
+    public int Count { get; } = count;
+    public ReadOnlyMemory<byte> Bytes { get; } = bytes;
+
+    public SqlListingRow this[int index]
+    {
+        get
+        {
+            var slot = Bytes.Span.Slice(5 + index * SqlListing.RowBytes, SqlListing.RowBytes);
+            return new SqlListingRow(
+                BinaryPrimitives.ReadInt32LittleEndian(slot),
+                BinaryPrimitives.ReadInt32LittleEndian(slot[4..]),
+                BinaryPrimitives.ReadInt64LittleEndian(slot[8..]),
+                BinaryPrimitives.ReadInt64LittleEndian(slot[16..]),
+                BinaryPrimitives.ReadInt32LittleEndian(slot[24..]));
+        }
+    }
+
+    public bool TryGetValue(int id, out SqlListingRow row)
+    {
+        int low = 0, high = Count - 1;
+        while (low <= high)
+        {
+            var mid = low + (high - low) / 2;
+            var current = this[mid];
+            if (current.Id == id) { row = current; return true; }
+            if (current.Id < id) low = mid + 1;
+            else high = mid - 1;
+        }
+        row = default;
+        return false;
+    }
+}
+
 /// <summary>
 /// A SQL Server read's listing of its sys.objects rows, kept in its file's body (<see cref="DatabaseIndex.Extra"/>): what a
 /// later listing is compared with to find what changed, and which entry each saved object is.
@@ -210,6 +248,8 @@ internal static class SqlListing
     /// <summary>2: each row's 8-byte <see cref="ObjectSearchSql.ObjectHash"/>.</summary>
     public const byte Version = 2;
     public const int RowBytes = 28;
+    /// <summary>In-memory size of one <see cref="SqlListingRow"/> (28 bytes padded to 32) charged while a selective re-read holds the current listing (K22).</summary>
+    public const long MemoryRowBytes = 32;
     /// <summary>The most rows a listing holds: as many as a file's extra bytes (<see cref="IndexFileLimits.ExtraBytes"/>) fit, so a
     /// listing read is never longer than one a file can save.</summary>
     public const int MostRows = (IndexFileLimits.ExtraBytes - 5) / RowBytes < IndexFileLimits.Objects ? (IndexFileLimits.ExtraBytes - 5) / RowBytes : IndexFileLimits.Objects;
@@ -236,22 +276,24 @@ internal static class SqlListing
         return bytes;
     }
 
-    /// <summary>The rows a file's extra bytes hold, by id; null when they are not a listing this version reads, repeat an id, or
-    /// name an entry outside a table of <paramref name="entries"/>.</summary>
-    public static Dictionary<int, SqlListingRow>? From(ReadOnlySpan<byte> bytes, int entries)
+    /// <summary>Zero-copy view over a saved listing's bytes, validated to have strictly ascending ids and entries within
+    /// <paramref name="entries"/>; null when corrupt, unsorted, duplicated, or out of range (K22).</summary>
+    public static SqlListingView? View(ReadOnlyMemory<byte> bytes, int entries)
     {
-        if (bytes.Length < 5 || bytes[0] != Version) return null;
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[1..]);
-        if (count < 0 || count > MostRows || bytes.Length != BytesFor(count)) return null;
-        var rows = new Dictionary<int, SqlListingRow>(count);
+        var span = bytes.Span;
+        if (span.Length < 5 || span[0] != Version) return null;
+        var count = BinaryPrimitives.ReadInt32LittleEndian(span[1..]);
+        if (count < 0 || count > MostRows || span.Length != BytesFor(count)) return null;
+        var prevId = 0;
         for (var at = 0; at < count; at++)
         {
-            var slot = bytes.Slice(5 + at * RowBytes, RowBytes);
-            var row = new SqlListingRow(BinaryPrimitives.ReadInt32LittleEndian(slot), BinaryPrimitives.ReadInt32LittleEndian(slot[4..]), BinaryPrimitives.ReadInt64LittleEndian(slot[8..]),
-                BinaryPrimitives.ReadInt64LittleEndian(slot[16..]), BinaryPrimitives.ReadInt32LittleEndian(slot[24..]));
-            if (row.Entry < -1 || row.Entry >= entries || !rows.TryAdd(row.Id, row)) return null;
+            var slot = span.Slice(5 + at * RowBytes, RowBytes);
+            var id = BinaryPrimitives.ReadInt32LittleEndian(slot);
+            var entry = BinaryPrimitives.ReadInt32LittleEndian(slot[24..]);
+            if (entry < -1 || entry >= entries || (at > 0 && id <= prevId)) return null;
+            prevId = id;
         }
-        return rows;
+        return new SqlListingView(bytes, count);
     }
 }
 
@@ -260,10 +302,10 @@ internal static class SqlListing
 /// differs; a changed child (a trigger, key or constraint) changes its parent; each changed top-level object is read again with
 /// every child the listing gives it now, and every other saved object is kept as it was.
 /// </summary>
-internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, HashSet<int> Current, int Changed)
+internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, IReadOnlyList<SqlListingRow> CurrentRows, int Changed, bool Overflow = false)
 {
     /// <summary>Whether reading <see cref="Reread"/> costs little enough against a whole read of <paramref name="objects"/>.</summary>
-    public bool Worth(int objects) => Reread.Count <= MostReread && Reread.Count <= Math.Max(MinShare, objects / 4);
+    public bool Worth(int objects) => !Overflow && Reread.Count <= MostReread && Reread.Count <= Math.Max(MinShare, objects / 4);
 
     /// <summary>The most ids one selective re-read names (its JSON parameter stays a few hundred KB).</summary>
     public const int MostReread = 20_000;
@@ -271,29 +313,73 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
     public const int MinShare = 256;
 
     /// <summary>Whether the saved object <paramref name="id"/> is kept as it was: the listing still has it, and it is not read again.</summary>
-    public bool Keeps(int id) => Current.Contains(id) && !Reread.Contains(id);
+    public bool Keeps(int id) => BinarySearch(CurrentRows, id) >= 0 && !Reread.Contains(id);
 
-    public static SqlReloadPlan Of(IReadOnlyDictionary<int, SqlListingRow> saved, IReadOnlyList<SqlListingRow> current)
+    /// <summary>Direct two-pointer merge of the two sorted listings (K22), stopping as soon as <see cref="Units"/> passes
+    /// <see cref="MostReread"/>, followed by one pass over <paramref name="current"/> adding changed units' children to
+    /// <see cref="Reread"/>.</summary>
+    public static SqlReloadPlan Of(SqlListingView saved, IReadOnlyList<SqlListingRow> current)
     {
+        var sortedCurrent = EnsureSorted(current);
         var units = new HashSet<int>();
         var changed = 0;
         void Change(SqlListingRow row) => units.Add(row.Parent != 0 ? row.Parent : row.Id);
-        var seen = new HashSet<int>();
-        foreach (var row in current)
+        int s = 0, c = 0;
+        while (s < saved.Count || c < sortedCurrent.Count)
         {
-            seen.Add(row.Id);
-            if (saved.TryGetValue(row.Id, out var before) && before.Same(row)) continue;
-            changed++;
-            Change(row);
-            if (saved.TryGetValue(row.Id, out var old)) Change(old);
+            if (s < saved.Count && c < sortedCurrent.Count)
+            {
+                var sRow = saved[s];
+                var cRow = sortedCurrent[c];
+                if (sRow.Id == cRow.Id)
+                {
+                    if (!sRow.Same(cRow))
+                    {
+                        changed++;
+                        Change(cRow);
+                        Change(sRow);
+                    }
+                    s++;
+                    c++;
+                }
+                else if (cRow.Id < sRow.Id)
+                {
+                    changed++;
+                    Change(cRow);
+                    c++;
+                }
+                else
+                {
+                    changed++;
+                    Change(sRow);
+                    s++;
+                }
+            }
+            else if (c < sortedCurrent.Count)
+            {
+                changed++;
+                Change(sortedCurrent[c++]);
+            }
+            else
+            {
+                changed++;
+                Change(saved[s++]);
+            }
+            if (units.Count > MostReread)
+                return new(units, new HashSet<int>(units), sortedCurrent, changed, Overflow: true);
         }
-        foreach (var (id, row) in saved)
-            if (!seen.Contains(id)) { changed++; Change(row); }
-        return new(units, Children(units, current), seen, changed);
+        return new(units, Children(units, sortedCurrent), sortedCurrent, changed);
+    }
+
+    private static IReadOnlyList<SqlListingRow> EnsureSorted(IReadOnlyList<SqlListingRow> rows)
+    {
+        for (var i = 1; i < rows.Count; i++)
+            if (rows[i].Id < rows[i - 1].Id) return rows.OrderBy(row => row.Id).ToArray();
+        return rows;
     }
 
     /// <summary>The index of the row with <paramref name="id"/> in a listing in id order, or a negative number when it has none.</summary>
-    private static int BinarySearch(IReadOnlyList<SqlListingRow> rows, int id)
+    internal static int BinarySearch(IReadOnlyList<SqlListingRow> rows, int id)
     {
         int low = 0, high = rows.Count - 1;
         while (low <= high)
@@ -323,28 +409,35 @@ internal sealed record SqlReloadPlan(HashSet<int> Units, HashSet<int> Reread, Ha
     /// server no longer reports once a table's history was dropped or swapped. Each joins the units, and <see cref="Reread"/> is
     /// derived again, so an added table's children are read again too (check <see cref="Worth"/> again).
     /// </summary>
-    public SqlReloadPlan Widen(IEnumerable<int> related, IReadOnlyDictionary<int, SqlListingRow> saved, ObjectTable table, IReadOnlyList<SqlListingRow> current)
+    public SqlReloadPlan Widen(IEnumerable<int> related, SqlListingView saved, ObjectTable table, IReadOnlyList<SqlListingRow> current)
     {
+        var sortedCurrent = ReferenceEquals(current, CurrentRows) ? CurrentRows : EnsureSorted(current);
         var units = new HashSet<int>(Units);
         // The related ids' parents, found by binary search: the listing is in id order, so nothing the size of the database is built.
         foreach (var id in related)
         {
-            var at = BinarySearch(current, id);
-            units.Add(at >= 0 && current[at].Parent != 0 ? current[at].Parent : id);
+            var at = BinarySearch(sortedCurrent, id);
+            units.Add(at >= 0 && sortedCurrent[at].Parent != 0 ? sortedCurrent[at].Parent : id);
         }
         // Saved history tables shown below a re-read table: an entry's id only for the entries some saved row is shown below.
         List<(int Id, int Via)>? shown = null;
-        foreach (var (id, row) in saved)
-            if (row.Entry >= 0 && row.Entry < table.Count && table.Via(row.Entry) is var via and >= 0) (shown ??= []).Add((id, via));
+        for (var i = 0; i < saved.Count; i++)
+        {
+            var row = saved[i];
+            if (row.Entry >= 0 && row.Entry < table.Count && table.Via(row.Entry) is var via and >= 0) (shown ??= []).Add((row.Id, via));
+        }
         if (shown is not null)
         {
             var below = new Dictionary<int, int>(shown.Count);
             foreach (var (_, via) in shown) below[via] = 0;
-            foreach (var (id, row) in saved)
-                if (row.Entry >= 0 && below.ContainsKey(row.Entry)) below[row.Entry] = id;
+            for (var i = 0; i < saved.Count; i++)
+            {
+                var row = saved[i];
+                if (row.Entry >= 0 && below.ContainsKey(row.Entry)) below[row.Entry] = row.Id;
+            }
             foreach (var (id, via) in shown)
                 if (below.TryGetValue(via, out var shownBelow) && shownBelow != 0 && Reread.Contains(shownBelow)) units.Add(id);
         }
-        return units.Count == Units.Count ? this : this with { Units = units, Reread = Children(units, current) };
+        return units.Count == Units.Count ? this : this with { Units = units, Reread = Children(units, sortedCurrent), CurrentRows = sortedCurrent };
     }
 }

@@ -38,6 +38,14 @@ export interface ParsedSettings {
 export const renamedSettings: Readonly<Record<string, readonly SettingKey[]>> = {
   'queryResults.grid.includeColumnHeaders': ['queryResults.grid.copyColumnHeaders', 'queryResults.grid.saveColumnHeaders']
 }
+/**
+ * Settings whose minimum was raised: a stored integer in the old valid range `[previousMin, def.min - 1]` is clamped
+ * up to `def.min` before validation rather than treated as invalid and salvaged. Values outside that range (0,
+ * negatives, fractions, non-numbers, values above max) still go through the invalid-value salvage path.
+ */
+export const clampedSettings: Readonly<Partial<Record<SettingKey, { readonly previousMin: number }>>> = {
+  'objectExplorer.search.memoryLimitMiB': { previousMin: 64 }
+}
 const defsByKey = new Map<string, SettingDef>(settingDefs.map(def => [def.key, def]))
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -56,7 +64,10 @@ export function parseStoredSettings(value: unknown): ParsedSettings | undefined 
   for (const def of settingDefs) {
     const key = def.key as SettingKey
     if (!Object.hasOwn(source, key)) continue
-    const parsed = valueSchema(def).safeParse(source[key])
+    let raw = source[key]
+    const clamp = clampedSettings[key]
+    if (clamp && def.type === 'integer' && typeof raw === 'number' && Number.isInteger(raw) && raw >= clamp.previousMin && raw < def.min) raw = def.min
+    const parsed = valueSchema(def).safeParse(raw)
     if (!parsed.success) invalidKeys.push(key)
     else if (parsed.data !== defaultSettings[key]) overrides[key] = parsed.data
   }

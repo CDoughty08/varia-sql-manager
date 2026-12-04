@@ -174,7 +174,9 @@ export interface LiveSample<D = BackendResultDescriptor> {
   resorted?: true
 }
 export interface LiveOpenedEvent { type: 'live.opened'; seq: 0; source: LiveSourceId; band?: number; spid?: number; isolation?: 'readUncommitted' | 'readCommitted'; probes: LiveOpenedProbe[] }
-export interface LiveTickEvent<D = BackendResultDescriptor> { type: 'live.tick'; seq: number; sampledAt: number; spid?: number; resume?: string; samples: LiveSample<D>[]; errors?: LiveProbeError[] }
+/** A tick. `shared`: the views reading the subscription's server, when this tick waited its turn to sample (or the server has
+ *  more views than turns): the view says it shares the server, and its samples' effectiveIntervalMs is the interval it keeps. */
+export interface LiveTickEvent<D = BackendResultDescriptor> { type: 'live.tick'; seq: number; sampledAt: number; spid?: number; resume?: string; samples: LiveSample<D>[]; errors?: LiveProbeError[]; shared?: number }
 /** An EVENT body as the backend sends it. */
 export type BackendLiveEvent = LiveOpenedEvent | LiveTickEvent
 /** An event as main forwards it: every descriptor stamped with its generation. */
@@ -409,7 +411,8 @@ export function buildLiveSchemas(catalog: LiveCatalogShape, o: { test: boolean }
       spid: z.number().int().min(1).max(32_767).optional(),
       resume: resumeToken.optional(),
       samples: z.array(sample).max(L.probes),
-      errors: z.array(probeError).min(1).max(L.errors).optional()
+      errors: z.array(probeError).min(1).max(L.errors).optional(),
+      shared: z.number().int().min(1).max(L.perServerViews).optional()
     }).strict().superRefine((value, ctx) => {
       if (value.samples.length === 0 && value.errors === undefined) ctx.addIssue({ code: 'custom', message: 'A tick reports a sample or an error.' })
       checkSamples(value.samples, ctx)

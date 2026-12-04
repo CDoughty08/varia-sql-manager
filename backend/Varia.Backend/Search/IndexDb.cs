@@ -62,20 +62,48 @@ internal enum IndexDbOpenProblem
     Damaged,
     /// <summary>The file has another schema version (development builds delete it).</summary>
     Incompatible,
+    /// <summary>The file was made under another mode or key (<see cref="IndexDbOptions.Mode"/>, <see cref="IndexDbOptions.KeyCheckFor"/>):
+    /// main has a new key, or the mode changed. Nothing was written to it; the store starts over in a new file.</summary>
+    Mismatch,
     /// <summary>This backend does not hold the store lock.</summary>
     NotHolder,
     /// <summary>A store file, or the folder, is a link or not a regular file.</summary>
     Refused
 }
 
-/// <summary>How a store opens. Mode and key check belong to T-1b's protocol; the engine only stores them in <c>meta</c>.</summary>
+/// <summary>How a store opens. Mode and key check are the store's protocol (<see cref="IndexStore"/>); the engine stores them in
+/// <c>meta</c> when it makes a file and compares them when it opens one.</summary>
 internal sealed record IndexDbOptions
 {
-    /// <summary>One of 4, 8, 16 or 32 KiB. Fixed when a file is made; T-1b's bench picks the shipped value.</summary>
+    /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try (the checks shorten it for their own file).</summary>
+    internal TimeSpan TruncateBackoff { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>How often lower-numbered files whose delete was refused are tried again while the store is open (the checks shorten it for their own file).</summary>
+    internal TimeSpan LeftoversEvery { get; init; } = TimeSpan.FromMinutes(1);
+    /// <summary>One of 4, 8, 16 or 32 KiB. Fixed when a file is made; 16 KiB ships (`--index-page-size-bench`: 4 and 8 KiB write and read slower, 32 KiB gains a few percent, and `unit_use` batches write the same at each).</summary>
     public int PageSize { get; init; } = DefaultPageSize;
     public int Mode { get; init; }
-    public byte[] KeyCheck { get; init; } = [];
+    /// <summary>The key check for a store id (an HMAC of it under the store's "key-check" subkey), or null for none: a file whose
+    /// mode or key check differs opens as <see cref="IndexDbOpenProblem.Mismatch"/>.</summary>
+    public Func<byte[], byte[]>? KeyCheckFor { get; init; }
+    /// <summary>The lowest number a new file may take: a replacement's (a Clear, a key reset, a mode change, a damaged file) is
+    /// above the file it replaces even when that file's delete has gone through and nothing of it is left to number past.</summary>
+    public int MinNumber { get; init; }
+    /// <summary>What the open is for: the store itself, or only the cleanup a store-less mode does under the lock.</summary>
+    public IndexDbPurpose Purpose { get; init; }
     public const int DefaultPageSize = 16384;
+}
+
+/// <summary>What a host's open does once it holds the lock.</summary>
+internal enum IndexDbPurpose
+{
+    /// <summary>Opens the store.</summary>
+    Open,
+    /// <summary>Saving is off: every store file, its sidecars and the damaged copy are deleted, and nothing is opened.</summary>
+    DeleteAll,
+    /// <summary>No key store: a clear-text file is deleted with its sidecars and the damaged copy; an encrypted one is left as it is.</summary>
+    DeleteClearText,
+    /// <summary>The folder can't be used now: nothing is opened or deleted, and the lock is let go (the file opens again once it can).</summary>
+    Release
 }
 
 /// <summary>What <see cref="IndexDb.Open"/> made of the folder.</summary>
@@ -99,9 +127,12 @@ internal sealed record IndexDbOpenResult(IndexDb? Db, IndexDbOpenProblem Problem
 internal sealed class IndexDb : IDisposable
 {
     public const int ReadersPerPool = 2;
+    /// <summary>Pinned SQLite native memory outside the index budget: 1 writer (2 MiB cache) + 3 reader pools × 2 (1 MiB each) + ~1 MiB overhead (9 MiB).</summary>
+    public const long PinnedNativeMemoryBytes = (2L + 3 * ReadersPerPool + 1) * 1024 * 1024;
+    public const int StoreIdBytes = 16;
     public const int CheckpointPages = 1000;
     /// <summary>How long an idle TRUNCATE that failed or a reader blocked waits before the next try, so the writer never spins on it.</summary>
-    internal static TimeSpan TruncateBackoff { get; set; } = TimeSpan.FromSeconds(30);
+    internal TimeSpan TruncateBackoff { get; private init; } = TimeSpan.FromSeconds(30);
     /// <summary>The idle TRUNCATE's busy wait (ms): it is opportunistic, and a shutdown can't interrupt a busy wait.</summary>
     private const int TruncateBusyMs = 100;
     public const int BusyRetries = 3;
@@ -135,7 +166,7 @@ internal sealed class IndexDb : IDisposable
     private bool checkpointQueued;
     private long checkpoints, truncates;
     private int damaged, damageReported, gaveUpReported;
-    private volatile Action? damagedHandler, gaveUpHandler;
+    private volatile Action? damagedHandler, gaveUpHandler, truncatedHandler;
 
     /// <summary>The counter's reservation for this store, one delegate so the counter can tell which store is attached.</summary>
     private readonly Func<long, Task<bool>> reservation;
@@ -160,6 +191,12 @@ internal sealed class IndexDb : IDisposable
     public string Path => System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number));
     public int PageSize { get; }
     public byte[] StoreId { get; }
+    /// <summary>The file's <c>meta.mode</c> and key check, as it opened: the store takes a database only for the mode and key it
+    /// was opened under (one opened for an earlier configuration is never another's).</summary>
+    public long Mode { get; private init; }
+    public byte[] KeyCheck { get; private init; } = [];
+    /// <summary>The longest key check <c>meta</c> may hold (the store's is a 32-byte HMAC): a longer one is damage, never loaded.</summary>
+    public const int KeyCheckMostBytes = 64;
     public bool Closing => closing;
     /// <summary>The store gave up for the session (a counter reservation failed its retries).</summary>
     public bool GivenUp { get { lock (writeGate) return givenUp; } }
@@ -180,8 +217,22 @@ internal sealed class IndexDb : IDisposable
     public Action? Damaged { get => damagedHandler; set { damagedHandler = value; FlushDamage(); } }
     /// <summary>Runs once when the store gives up for the session, or at once when set after it did.</summary>
     public Action? GaveUp { get => gaveUpHandler; set { gaveUpHandler = value; FlushGaveUp(); } }
+    /// <summary>Runs on the thread pool after an idle <c>wal_checkpoint(TRUNCATE)</c> completes, so the store refreshes its file size.</summary>
+    public Action? Truncated { get => truncatedHandler; set => truncatedHandler = value; }
     /// <summary>Set before <see cref="Shutdown"/> to delete the file once every connection has closed (a Clear pending at exit).</summary>
     public bool DeleteOnClose { get; set; }
+
+    /// <summary>Marks an idle <c>wal_checkpoint(TRUNCATE)</c> due (after heavy deletes or <c>incremental_vacuum</c> steps) so the
+    /// database and <c>-wal</c> files shrink once no reader slice is in flight.</summary>
+    public void RequestTruncate()
+    {
+        lock (writeGate)
+        {
+            if (closing || stopping) return;
+            if (pagesSinceTruncate < CheckpointPages) pagesSinceTruncate = CheckpointPages;
+            Monitor.PulseAll(writeGate);
+        }
+    }
 
     // ---- Opening ----
 
@@ -194,6 +245,7 @@ internal sealed class IndexDb : IDisposable
     /// </summary>
     public static IndexDbOpenResult Open(string folder, IndexDbLock storeLock, IndexCounter counter, IndexDbOptions options, Func<string, string>? walAnswer = null)
     {
+        if (options.Purpose != IndexDbPurpose.Open) return Cleanup(folder, storeLock, options.Purpose, IndexDbNative.Ready);
         if (!storeLock.Held) return new(null, IndexDbOpenProblem.NotHolder, -1, false);
         if (!IndexDbNative.Ready) return new(null, IndexDbOpenProblem.Unavailable, -1, false);
         if (PageSizeText(options.PageSize) is not { } pageSizeText) throw new ArgumentOutOfRangeException(nameof(options), "page size");
@@ -205,6 +257,7 @@ internal sealed class IndexDb : IDisposable
         }
         catch (Exception error) when (IndexDbFiles.IsIo(error)) { return new(null, IndexDbOpenProblem.Unavailable, -1, false); }
         var (number, created) = survey.Choose();
+        if (number < options.MinNumber) (number, created) = (options.MinNumber, true);
         if (number > IndexDbFiles.MaxNumber) return new(null, IndexDbOpenProblem.Unavailable, number, false);
         if (!IndexDbFiles.FamilyPlain(folder, number)) return new(null, IndexDbOpenProblem.Refused, number, created);
         var path = System.IO.Path.Combine(folder, IndexDbFiles.Database(number));
@@ -233,12 +286,31 @@ internal sealed class IndexDb : IDisposable
             }
             Pragmas(writer, IndexDbSql.WriterCacheSize);
             Exec(writer, IndexDbSql.NoAutoCheckpoint);
-            byte[] storeId;
-            using (var read = Command(writer, IndexDbSql.ReadMeta))
+            byte[] storeId, keyCheck;
+            long mode;
+            using (var read = MetaRead(writer))
             using (var row = read.ExecuteReader())
             {
                 if (!row.Read() || row.GetInt64(0) != IndexDbSql.SchemaVersion) { Close(writer); writer = null; return new(null, IndexDbOpenProblem.Incompatible, number, created); }
-                storeId = (byte[])row.GetValue(1);
+                // A store id or key check that is not a blob of its size (a flipped type, a crafted file) is damage: the file is
+                // moved aside once and replaced, rather than failing every open the same way. Their bytes are read first, and
+                // each is selected only within its bound, so one longer than it can be is never loaded, by SQLite or here.
+                var id = BoundedBlob(row, 1, 5, StoreIdBytes);
+                var check = BoundedBlob(row, 3, 6, KeyCheckMostBytes);
+                if (id is not { Length: StoreIdBytes } || options.KeyCheckFor is not null && check is null)
+                {
+                    Close(writer);
+                    writer = null;
+                    return new(null, IndexDbOpenProblem.Damaged, number, created);
+                }
+                (storeId, keyCheck, mode) = (id, check ?? [], row.GetInt64(2));
+                // Another key or mode: the file is left as it was, and the store starts over in a new one.
+                if (options.KeyCheckFor is { } keyCheckFor && (mode != options.Mode || !CryptographicOperations.FixedTimeEquals(keyCheck, keyCheckFor(storeId))))
+                {
+                    Close(writer);
+                    writer = null;
+                    return new(null, IndexDbOpenProblem.Mismatch, number, created);
+                }
             }
             foreach (var pool in Enum.GetValues<IndexDbPool>())
             {
@@ -254,10 +326,10 @@ internal sealed class IndexDb : IDisposable
                 }
                 readers.Add(set);
             }
-            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId);
+            var db = made = new IndexDb(folder, number, storeLock, counter, writer, [.. readers], options.PageSize, storeId) { Mode = mode, KeyCheck = keyCheck, TruncateBackoff = options.TruncateBackoff };
             // The counter becomes the highest of the store's numbers and its own, and that range's ceiling is committed now,
             // so a file made after a Clear never starts below the numbers of units announced to it again.
-            var floor = Scalar(writer, IndexDbSql.CounterFloor);
+            var floor = CounterFloor(writer);
             var ceiling = counter.Attach(floor, db.reservation);
             attached = true;
             Transaction(writer, () => { ReserveCommand(writer, ceiling); return true; }, closingCheck: null);
@@ -266,8 +338,11 @@ internal sealed class IndexDb : IDisposable
             // never checkpoint it: one left behind makes both checkpoints due, so the idle TRUNCATE resets it soon after open.
             if (walLeft) db.pagesSinceCheckpoint = db.pagesSinceTruncate = CheckpointPages;
             db.writerThread.Start();
-            // Leftovers are retried at the next open; a folder error here must not close a writer that already runs.
-            try { IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
+            // Leftovers (a file another program held through a Clear) are tried again about once a minute while this store is open,
+            // and at the next open; a folder error here must not close a writer that already runs.
+            int leftovers;
+            try { leftovers = IndexDbFiles.DeleteBelow(folder, number); } catch (Exception error) when (IndexDbFiles.IsIo(error)) { leftovers = 1; }
+            if (leftovers > 0) db.leftoverRetry = new Timer(_ => db.SweepLeftovers(), null, options.LeftoversEvery, options.LeftoversEvery);
             return new(db, IndexDbOpenProblem.None, number, created);
         }
         // Anything else a bad file can throw (a meta value of the wrong type) closes what was opened too.
@@ -285,6 +360,55 @@ internal sealed class IndexDb : IDisposable
             return new(null, failure == IndexDbFailure.Damaged ? IndexDbOpenProblem.Damaged : IndexDbOpenProblem.Unavailable, number, created);
         }
     }
+
+    /// <summary>
+    /// A store-less mode's cleanup under the lock (the caller holds it), opening nothing: saving off deletes every store file, its
+    /// sidecars and the damaged copy; no key store deletes the highest file only when its <c>meta</c> says clear text (with
+    /// every lower one, the damaged copy and the sidecars), and leaves an encrypted one, which may open again once the key
+    /// store is back. A native library that did not load (<paramref name="nativeReady"/> false) can't read <c>meta</c>, so under no
+    /// key store the file is kept then too. Each file is link-checked; what can't be deleted is left to the next start or
+    /// <c>Dispose</c>. <see cref="IndexDbPurpose.Release"/> touches nothing.
+    /// </summary>
+    internal static IndexDbOpenResult Cleanup(string folder, IndexDbLock storeLock, IndexDbPurpose purpose, bool nativeReady)
+    {
+        if (!storeLock.Held) return new(null, IndexDbOpenProblem.NotHolder, -1, false);
+        if (purpose == IndexDbPurpose.Release) return new(null, IndexDbOpenProblem.None, -1, false);
+        try
+        {
+            if (!IndexStore.RealFolder(folder)) return new(null, IndexDbOpenProblem.Refused, -1, false);
+            var survey = IndexDbFiles.Scan(folder);
+            // A file not known to be clear text is kept: an encrypted store must never go for a read that failed or could not run.
+            if (purpose == IndexDbPurpose.DeleteClearText && survey.HighestHasDatabase && (!nativeReady || !ClearTextFile(folder, survey.Highest)))
+                return new(null, IndexDbOpenProblem.None, survey.Highest, false);
+            // A database that stays (another program holds it without delete sharing) must never be the highest number left: the
+            // next open would adopt the file this cleanup was to delete. An empty sidecar above it makes that open start a new file.
+            if (IndexDbFiles.DeleteBelow(folder, int.MaxValue) > 0 && IndexDbFiles.Scan(folder) is { HighestHasDatabase: true, Highest: var stuck } && stuck < IndexDbFiles.MaxNumber)
+                IndexDbFiles.CreateEmpty(System.IO.Path.Combine(folder, IndexDbFiles.Database(stuck + 1) + "-journal"));
+            IndexDbFiles.DeleteDamaged(folder);
+            return new(null, IndexDbOpenProblem.None, -1, false);
+        }
+        catch (Exception error) when (IndexDbFiles.IsIo(error)) { return new(null, IndexDbOpenProblem.Unavailable, -1, false); }
+    }
+
+    /// <summary>Whether the file's <c>meta</c> says clear text. A file that can't be read, or has no such row, is not known to be
+    /// clear text, so it is kept: an encrypted store must never go for a read that failed.</summary>
+    private static bool ClearTextFile(string folder, int number)
+    {
+        if (!IndexDbFiles.FamilyPlain(folder, number)) return false;
+        SqliteConnection? connection = null;
+        try
+        {
+            connection = Connect(System.IO.Path.Combine(folder, IndexDbFiles.Database(number)));
+            Exec(connection, IndexDbSql.QueryOnly);
+            using var command = Command(connection, IndexDbSql.ReadMode);
+            return command.ExecuteScalar() is long mode && mode == ClearTextMode;
+        }
+        catch (Exception error) when (error is SqliteException or InvalidOperationException || IndexDbFiles.IsIo(error)) { return false; }
+        finally { if (connection is not null) Close(connection); }
+    }
+
+    /// <summary><c>meta.mode</c> of a clear-text store (<see cref="IndexStore"/>'s modes: 0 encrypted, 1 clear text).</summary>
+    public const int EncryptedMode = 0, ClearTextMode = 1;
 
     private static string? PageSizeText(int pageSize) => pageSize switch
     {
@@ -332,7 +456,7 @@ internal sealed class IndexDb : IDisposable
         Exec(connection, IndexDbSql.ForeignKeysOff);
         Exec(connection, IndexDbSql.JournalSizeLimit);
         Exec(connection, IndexDbSql.NoMmap);
-        var storeId = RandomNumberGenerator.GetBytes(16);
+        var storeId = RandomNumberGenerator.GetBytes(StoreIdBytes);
         // Another schema's file is read, not written: its version is checked before any DDL or meta row touches it.
         var compatible = Transaction(connection, () =>
         {
@@ -342,7 +466,7 @@ internal sealed class IndexDb : IDisposable
             insert.Parameters.AddWithValue("@version", IndexDbSql.SchemaVersion);
             insert.Parameters.AddWithValue("@storeId", storeId);
             insert.Parameters.AddWithValue("@mode", options.Mode);
-            insert.Parameters.AddWithValue("@keyCheck", options.KeyCheck);
+            insert.Parameters.AddWithValue("@keyCheck", options.KeyCheckFor?.Invoke(storeId) ?? []);
             insert.ExecuteNonQuery();
             return true;
         }, closingCheck: null);
@@ -402,6 +526,39 @@ internal sealed class IndexDb : IDisposable
     {
         using var command = Command(connection, text);
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>The open's read of <c>meta</c>, its two blobs selected only within their bounds (<see cref="IndexDbSql.ReadMeta"/>).</summary>
+    private static SqliteCommand MetaRead(SqliteConnection connection)
+    {
+        var command = Command(connection, IndexDbSql.ReadMeta);
+        command.Parameters.AddWithValue("@mostStoreId", (long)StoreIdBytes);
+        command.Parameters.AddWithValue("@mostKeyCheck", (long)KeyCheckMostBytes);
+        return command;
+    }
+
+    /// <summary>A blob column whose bytes (SQLite's <c>octet_length()</c>, selected beside it at <paramref name="bytesColumn"/>) are at
+    /// most <paramref name="most"/>, or null: NULL, longer, or another storage class (never loaded then).</summary>
+    private static byte[]? BoundedBlob(SqliteDataReader row, int column, int bytesColumn, long most) =>
+        row.IsDBNull(column) || row.IsDBNull(bytesColumn) || row.GetInt64(bytesColumn) > most || row.GetFieldType(column) != typeof(byte[]) ? null : (byte[])row.GetValue(column);
+
+    /// <summary>A number no real store reaches (a billion numbers a second for over a century): one above it is damage, and keeps
+    /// the counter's ceilings (<see cref="IndexCounter.Range"/> past it) from wrapping negative.</summary>
+    internal const long MostCounter = long.MaxValue / 2;
+
+    /// <summary>The store's counter floor (<see cref="IndexDbSql.CounterFloor"/>). A counter or a units number that is not an
+    /// integer, or one past <see cref="MostCounter"/>, is damage: the file is moved aside once and replaced, rather than every
+    /// open failing the same way.</summary>
+    private static long CounterFloor(SqliteConnection connection)
+    {
+        using var command = Command(connection, IndexDbSql.CounterFloor);
+        command.Parameters.AddWithValue("@integer", "integer");
+        using var row = command.ExecuteReader();
+        if (!row.Read() || row.GetInt64(1) != 1 || row.GetInt64(3) != 0 || row.GetFieldType(2) != typeof(long))
+            throw new IndexDbException(IndexDbFailure.Damaged, "The store's counter is not an integer.");
+        var floor = Math.Max(row.GetInt64(0), row.GetInt64(2));
+        if (floor > MostCounter) throw new IndexDbException(IndexDbFailure.Damaged, "The store's counter is past its bound.");
+        return floor;
     }
 
     private static long Scalar(SqliteConnection connection, string text)
@@ -588,6 +745,9 @@ internal sealed class IndexDb : IDisposable
 
         /// <summary>Counts an <c>incremental_vacuum</c> step's pages, which the step bounds.</summary>
         public void VacuumPages(long pages) => db.CountPages(Math.Max(0, pages));
+
+        /// <summary>Reads <c>page_count</c> and <c>freelist_count</c> from the database header.</summary>
+        public (long PageCount, long FreelistCount) PageStats() => (Scalar(db.writer, IndexDbSql.ReadPageCount), Scalar(db.writer, IndexDbSql.ReadFreelistCount));
     }
 
     private void CountPages(long pages)
@@ -625,7 +785,11 @@ internal sealed class IndexDb : IDisposable
                 done = rows.Read() && rows.GetInt64(0) == 0;
             }
             finally { if (truncate) Exec(writer, IndexDbSql.BusyTimeout); }
-            if (done) Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+            if (done)
+            {
+                Interlocked.Increment(ref truncate ? ref truncates : ref checkpoints);
+                if (truncate && truncatedHandler is { } onTruncated) ThreadPool.QueueUserWorkItem(_ => onTruncated());
+            }
         }
         catch (SqliteException error)
         {
@@ -699,7 +863,9 @@ internal sealed class IndexDb : IDisposable
         }
     }
 
-    private void GiveUp()
+    /// <summary>Gives the store up for the session (a counter reservation, or a mark the store could not write after its retries):
+    /// nothing more is written, and the host's <see cref="GaveUp"/> makes it terminal until a restart.</summary>
+    internal void GiveUp()
     {
         lock (writeGate)
         {
@@ -726,6 +892,7 @@ internal sealed class IndexDb : IDisposable
     internal sealed class IndexDbSlice(SqliteConnection connection, long started)
     {
         public SqliteCommand Command(string text) => IndexDb.Command(connection, text);
+        public (long PageCount, long FreelistCount) PageStats() => (Scalar(connection, IndexDbSql.ReadPageCount), Scalar(connection, IndexDbSql.ReadFreelistCount));
         public bool Expired => Elapsed >= SliceBudget;
         internal TimeSpan Elapsed => Stopwatch.GetElapsedTime(started);
     }
@@ -740,6 +907,12 @@ internal sealed class IndexDb : IDisposable
         if (closing) throw new IndexDbException(IndexDbFailure.Closed, "The saved index is closing.");
         var slots = readerSlots[(int)pool];
         await slots.WaitAsync(token).ConfigureAwait(false);
+        return Slice(pool, slots, slice);
+    }
+
+    // Runs one slice on a reader of the pool, whose slot the caller has taken (and this gives back).
+    private T Slice<T>(IndexDbPool pool, SemaphoreSlim slots, Func<IndexDbSlice, T> slice)
+    {
         Reader? reader = null;
         try
         {
@@ -791,6 +964,18 @@ internal sealed class IndexDb : IDisposable
         }
     }
 
+    /// <summary>
+    /// <see cref="ReadAsync"/> for a caller that is synchronous already (a whole unit's decode, which pulls its blocks as it goes on
+    /// a thread of its own): waits for a reader of <paramref name="pool"/> on this thread, then runs one slice the same way.
+    /// </summary>
+    public T Read<T>(IndexDbPool pool, Func<IndexDbSlice, T> slice, CancellationToken token = default)
+    {
+        if (closing) throw new IndexDbException(IndexDbFailure.Closed, "The saved index is closing.");
+        var slots = readerSlots[(int)pool];
+        slots.Wait(token);
+        return Slice(pool, slots, slice);
+    }
+
     // ---- Shutdown ----
 
     /// <summary>
@@ -806,12 +991,42 @@ internal sealed class IndexDb : IDisposable
     /// </summary>
     public bool Shutdown() => Shutdown(ShutdownLimit);
 
-    internal bool Shutdown(TimeSpan limit)
+    /// <summary>
+    /// Closes the store as <see cref="Shutdown()"/> does but keeps the lock, for a replacement (a Clear, a key reset, a mode
+    /// change, a damaged file) or a close for saving off, after which the same backend makes or opens a file under the lock it
+    /// still holds. With <see cref="MoveAsideOnClose"/> the file is moved aside as the damaged copy instead of being deleted.
+    /// True when every connection closed within the limit (the files were then deleted or moved).
+    /// </summary>
+    public bool Close() => Shutdown(ShutdownLimit, keepLock: true);
+
+    /// <summary>Set with <see cref="DeleteOnClose"/>: the file and its sidecars become the damaged copy rather than being deleted.</summary>
+    public bool MoveAsideOnClose { get; set; }
+
+    private volatile Timer? leftoverRetry;
+
+    /// <summary>The retry of refused deletes: every store file below this one, each link-checked, under the shutdown gate so no close
+    /// or the next file's open runs meanwhile (a close in progress skips it). Stops once nothing is left.</summary>
+    private void SweepLeftovers()
+    {
+        if (!Monitor.TryEnter(shutdownGate)) return;
+        try
+        {
+            if (shutdownDone) return;
+            int left;
+            try { left = IndexDbFiles.DeleteBelow(Folder, Number); }
+            catch (Exception error) when (IndexDbFiles.IsIo(error)) { return; }
+            if (left == 0) leftoverRetry?.Dispose();
+        }
+        finally { Monitor.Exit(shutdownGate); }
+    }
+
+    internal bool Shutdown(TimeSpan limit, bool keepLock = false)
     {
         lock (shutdownGate)
         {
             if (shutdownDone) return released;
             shutdownDone = true;
+            leftoverRetry?.Dispose();
             var started = Stopwatch.GetTimestamp();
             TimeSpan Left() => limit - Stopwatch.GetElapsedTime(started);
             var dropMarks = DeleteOnClose;
@@ -857,6 +1072,8 @@ internal sealed class IndexDb : IDisposable
                 counter.Detach(reservation);
                 // A Clear can't delete a file still open, but its marker needs no connection closed: the next open starts above.
                 if (DeleteOnClose) IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
+                // Nothing has the damaged copy open: it goes even when this file can't.
+                if (DeleteOnClose && !MoveAsideOnClose) DeleteDamagedCopy();
                 return released = false;
             }
             // 4. Every connection closes with SQLite's checkpoint on close off, so a full -wal never holds up the close.
@@ -865,8 +1082,12 @@ internal sealed class IndexDb : IDisposable
             // 5. Only now, since Windows refuses the delete while any connection has the file open.
             // Lower numbers DeleteBelow could not remove go too, or one would be the highest left and reopen as the store. If
             // anything stays, an empty sidecar past this number makes the next open start a new file above them all.
+            if (DeleteOnClose && MoveAsideOnClose) IndexDbFiles.MoveDamaged(Folder, Number);
+            // A Clear, a key reset or a mode change: no old text outlives it, the damaged copy's included.
+            else if (DeleteOnClose) DeleteDamagedCopy();
             if (DeleteOnClose && DeleteForClear() > 0)
                 IndexDbFiles.CreateEmpty(System.IO.Path.Combine(Folder, IndexDbFiles.Database(Number + 1) + "-journal"));
+            if (keepLock) return released = true;
             if (Left() < TimeSpan.Zero) return released = false;
             // 6. The lock last.
             storeLock.Release();
@@ -875,6 +1096,12 @@ internal sealed class IndexDb : IDisposable
     }
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    private void DeleteDamagedCopy()
+    {
+        try { IndexDbFiles.DeleteDamaged(Folder); }
+        catch (Exception error) when (IndexDbFiles.IsIo(error)) { }
+    }
 
     // A folder that can't be listed counts as a delete that failed: the marker still goes down and the lock is still let go.
     private int DeleteForClear()

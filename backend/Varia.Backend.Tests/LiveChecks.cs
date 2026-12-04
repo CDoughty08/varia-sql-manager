@@ -78,7 +78,7 @@ internal static class LiveChecks
     private static void CatalogChecks(Action<bool, string> check)
     {
         var catalog = LiveCatalog.Current;
-        check(catalog.Limits is { PortStreams: 16, BackendSubscriptions: 32, PerServer: 8, Probes: 8, InitialCredit: Credit, EventBody: ProtocolLimits.EventBody, FrameBudget: 192 * 1024 }
+        check(catalog.Limits is { PortStreams: 64, BackendSubscriptions: 128, PerServer: 8, PerServerViews: 32, Probes: 8, InitialCredit: Credit, EventBody: ProtocolLimits.EventBody, FrameBudget: 192 * 1024 }
             && catalog.Sources.TryGetValue(SyntheticSampler.Source, out var source) && source.TestOnly
             && source.Probes.SequenceEqual([SyntheticSampler.MetricsProbe, SyntheticSampler.TableProbe, SyntheticSampler.StatusProbe, SyntheticSampler.GridProbe, SyntheticSampler.LogProbe, SyntheticSampler.WideProbe])
             && catalog.Probes[SyntheticSampler.TableProbe].Tables is [{ Mode: "snapshot", Key: ["id"], Columns.Count: 3 }],
@@ -303,18 +303,19 @@ internal static class LiveChecks
         host.Hello();
         var connections = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid().ToString()).ToArray();
         uint id = 0;
-        var answers = new List<string?>();
-        // Eight on the first connection, then a ninth.
-        for (var i = 0; i < 9; i++) host.Request(++id, "live.subscribe", Subscribe(Guid.NewGuid().ToString(), connections[0], [SyntheticSampler.StatusProbe]), credit: Credit);
+        const int PerServer = 32, Backend = 128;
+        // Thirty-two on the first connection, then one more.
+        for (var i = 0; i <= PerServer; i++) host.Request(++id, "live.subscribe", Subscribe(Guid.NewGuid().ToString(), connections[0], [SyntheticSampler.StatusProbe]), credit: Credit);
         // Requests run on their own tasks, so which one is refused is not fixed; how many is.
-        var ninth = host.Next(FrameKind.Response);
-        var perConnection = ninth?.Header.Id <= 9 && ErrorCode(ninth) == "BUSY" && SpinWait.SpinUntil(() => service.Live.Count == 8, 15_000);
-        for (var c = 1; c < 5; c++) for (var i = 0; i < 8; i++) host.Request(++id, "live.subscribe", Subscribe(Guid.NewGuid().ToString(), connections[c], [SyntheticSampler.StatusProbe]), credit: Credit);
-        // 24 more fit (32 in all); the last connection's eight do not.
-        var over = Enumerable.Range(0, 8).Select(_ => host.Next(FrameKind.Response)).ToList();
-        check(perConnection && over.All(answer => ErrorCode(answer) == "BUSY") && over.All(answer => answer?.Header.Id > 9)
-            && SpinWait.SpinUntil(() => service.Live.Count == 32, 15_000),
-            "at most 8 live subscriptions per server (a connection id that reaches none counts as its own) and 32 in the backend; the next is BUSY");
+        var extra = host.Next(FrameKind.Response);
+        var firstIds = (uint)(PerServer + 1);
+        var perConnection = extra?.Header.Id <= firstIds && ErrorCode(extra) == "BUSY" && SpinWait.SpinUntil(() => service.Live.Count == PerServer, 15_000);
+        for (var c = 1; c < 5; c++) for (var i = 0; i < PerServer; i++) host.Request(++id, "live.subscribe", Subscribe(Guid.NewGuid().ToString(), connections[c], [SyntheticSampler.StatusProbe]), credit: Credit);
+        // 96 more fit (128 in all); the last connection's 32 do not.
+        var over = Enumerable.Range(0, PerServer).Select(_ => host.Next(FrameKind.Response)).ToList();
+        check(perConnection && over.All(answer => ErrorCode(answer) == "BUSY") && over.All(answer => answer?.Header.Id > firstIds)
+            && SpinWait.SpinUntil(() => service.Live.Count == Backend, 15_000),
+            "at most 32 live subscriptions per server (a connection id that reaches none counts as its own) and 128 in the backend; the next is BUSY");
         var duplicate = Guid.NewGuid().ToString();
         host.Request(++id, "live.subscribe", Subscribe(duplicate, connections[4], [SyntheticSampler.StatusProbe]), credit: Credit);
         var full = host.Next(FrameKind.Response);
@@ -322,17 +323,17 @@ internal static class LiveChecks
         // A disconnect ends that connection's subscriptions; the backend's shutdown ends the rest.
         host.Request(++id, "connections.disconnect", new { connectionId = connections[0] });
         var ended = new Dictionary<uint, string?>();
-        while (ended.Count < 9 && host.Next(FrameKind.Response) is { } answer) ended[answer.Header.Id] = Body(answer).TryGetProperty("result", out var result) && result.TryGetProperty("ended", out var reason) ? reason.GetString() : "disconnect";
-        check(ErrorCode(full) == "BUSY" && ended.Count(item => item.Value == "disconnected") == 8 && ended.Keys.Where(key => ended[key] == "disconnected").All(key => key <= 9)
-            && SpinWait.SpinUntil(() => service.Live.Count == 24, 15_000), "a disconnect ends that connection's live subscriptions, answered ended disconnected");
+        while (ended.Count < PerServer + 1 && host.Next(FrameKind.Response) is { } answer) ended[answer.Header.Id] = Body(answer).TryGetProperty("result", out var result) && result.TryGetProperty("ended", out var reason) ? reason.GetString() : "disconnect";
+        check(ErrorCode(full) == "BUSY" && ended.Count(item => item.Value == "disconnected") == PerServer && ended.Keys.Where(key => ended[key] == "disconnected").All(key => key <= firstIds)
+            && SpinWait.SpinUntil(() => service.Live.Count == Backend - PerServer, 15_000), "a disconnect ends that connection's live subscriptions, answered ended disconnected");
         host.Request(++id, "live.subscribe", Subscribe(duplicate, Guid.NewGuid().ToString(), [SyntheticSampler.StatusProbe]), credit: Credit);
         host.Request(++id, "live.subscribe", Subscribe(duplicate, Guid.NewGuid().ToString(), [SyntheticSampler.StatusProbe]), credit: Credit);
         var second = host.Next(FrameKind.Response);
         check(second?.Header.Id >= id - 1 && ErrorCode(second) == "DUPLICATE_REQUEST", "a subscription id already running is DUPLICATE_REQUEST");
         service.CancelAll();
         var shutdown = new List<string?>();
-        while (shutdown.Count < 25 && host.Next(FrameKind.Response) is { } answer) shutdown.Add(Result(answer).GetProperty("ended").GetString());
-        check(shutdown.Count == 25 && shutdown.All(reason => reason == "shutdown") && SpinWait.SpinUntil(() => service.Live.Count == 0, 15_000), "the backend's shutdown ends every live subscription with ended shutdown");
+        while (shutdown.Count < Backend - PerServer + 1 && host.Next(FrameKind.Response) is { } answer) shutdown.Add(Result(answer).GetProperty("ended").GetString());
+        check(shutdown.Count == Backend - PerServer + 1 && shutdown.All(reason => reason == "shutdown") && SpinWait.SpinUntil(() => service.Live.Count == 0, 15_000), "the backend's shutdown ends every live subscription with ended shutdown");
     }
 
     private static void EndChecks(Action<bool, string> check)
@@ -530,12 +531,13 @@ internal static class LiveChecks
             tasks.Clear();
         }
 
-        // 8 per server: two connections to server A share its 8; server B has its own.
-        var first = Enumerable.Range(0, 8).Select(index => Code(Start(ids[index % 2]))).ToList();
-        var ninth = Code(Start(ids[1]));
+        // 32 per server: two connections to server A share its 32 (which take 8 turns at once); server B has its own.
+        var perServer = catalog.Limits.PerServerViews;
+        var first = Enumerable.Range(0, perServer).Select(index => Code(Start(ids[index % 2]))).ToList();
+        var extra = Code(Start(ids[1]));
         var other = Code(Start(ids[2]));
-        check(first.All(code => code == "running") && ninth == "BUSY" && other == "running" && service.Count == 9,
-            "at most 8 live subscriptions per SQL Server, counted across every connection that reaches it: " + string.Join(", ", first) + ", " + ninth + ", " + other);
+        check(perServer == 32 && first.All(code => code == "running") && extra == "BUSY" && other == "running" && service.Count == perServer + 1,
+            "at most 32 live subscriptions per SQL Server, counted across every connection that reaches it: " + string.Join(", ", first.Distinct()) + ", " + extra + ", " + other);
         await Settle();
 
         string Subscribed(LiveProbeArgs probe) => Code(Start(ids[2], probe));

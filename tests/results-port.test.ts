@@ -3,7 +3,7 @@ import { ResultsPortHost, toExactArrayBuffer, type FrameLike, type LiveStreamHan
 import { BackendError } from '../src/main/backend/errors'
 import type { StreamSink } from '../src/main/backend/connection'
 import type { QueryEvent, QueryMultiResult, ResultDescriptor, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsFindRowsParams, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsRowBytesParams, ResultsRowIdsParams, ResultsSearchParams, ResultsSearchResult, ResultsViewCloseParams, ResultsViewParams, ResultsViewResult } from '../src/shared/contracts'
-import { cancelReasons, type CancelReason } from '../src/shared/ipc/wire/protocol'
+import { cancelReasons, limits, type CancelReason } from '../src/shared/ipc/wire/protocol'
 import { buildPortRequestSchema, type PortMessage, type portRequestSchema } from '../src/shared/ipc/port-messages'
 import { buildLiveSchemas } from '../src/shared/live/schema'
 import type { LiveProbeSpec, LiveSourceSpec } from '../src/shared/live/catalog'
@@ -1146,23 +1146,24 @@ describe('ResultsPortHost live subscriptions', () => {
     expect(test.lives.map(item => [item.generation, item.params, item.credit])).toEqual([[1, params, 64 * 1024]])
   })
 
-  it('counts up to 16 live streams apart from the 64 outstanding requests, and refuses a duplicate subscription', () => {
+  it('counts up to its live streams apart from the 64 outstanding requests, and refuses a duplicate subscription', () => {
     const { host, read, reads, live, lives, port } = fixture()
+    const streams = limits.live.portStreams
     host.own([descriptor(7)])
     for (let rid = 1; rid <= 64; rid++) read(rid, 7, { credit: 64 * 1024 })
-    for (let rid = 101; rid <= 117; rid++) live(rid)
+    for (let rid = 1001; rid <= 1001 + streams; rid++) live(rid)
     expect(reads).toHaveLength(64)
-    expect(lives).toHaveLength(16)
-    expect(host.liveCount).toBe(16)
-    expect(codes(port())).toEqual([[117, 'TOO_MANY_REQUESTS']])
+    expect(lives).toHaveLength(streams)
+    expect(host.liveCount).toBe(streams)
+    expect(codes(port())).toEqual([[1001 + streams, 'TOO_MANY_REQUESTS']])
     const repeat = lives[0].params.subscriptionId
     lives[1].resolve(ended())
     return settle().then(() => {
       live(118, { subscriptionId: repeat })
       expect(codes(port()).at(-1)).toEqual([118, 'DUPLICATE_REQUEST'])
       // The same rid as a running read or stream is refused too.
-      live(101)
-      expect(codes(port()).at(-1)).toEqual([101, 'INVALID_REQUEST'])
+      live(1001)
+      expect(codes(port()).at(-1)).toEqual([1001, 'INVALID_REQUEST'])
     })
   })
 
