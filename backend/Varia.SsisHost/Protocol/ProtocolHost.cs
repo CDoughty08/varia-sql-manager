@@ -88,6 +88,8 @@ internal sealed class ProtocolHost
             if (first is null || Interlocked.CompareExchange(ref helloState, 1, 0) != 0) return Shutdown();
             if (first.Value.Header.Kind != FrameKind.Hello || first.Value.Oversize)
                 return Fatal("PROTOCOL_ERROR", "The first frame must be HELLO.", ExitProtocolError, "frame before hello");
+            if (first.Value.Header.Id != 0 || first.Value.Header.Arg != 0)
+                return Fatal("PROTOCOL_ERROR", "HELLO must have id 0 and arg 0.", ExitProtocolError, "hello header");
             var refused = Hello(first.Value.Body);
             if (refused.HasValue) return refused.Value;
             while (reader.Read() is Frame frame)
@@ -178,6 +180,8 @@ internal sealed class ProtocolHost
                     return Fatal("PROTOCOL_ERROR", "Invalid CREDIT.", ExitProtocolError, "credit");
                 return null;
             case FrameKind.Ping:
+                if (header.Id != 0)
+                    return Fatal("PROTOCOL_ERROR", "PING must have id 0.", ExitProtocolError, "ping id");
                 // Answered immediately on the dedicated MTA reader thread so modal WinForms dialogs never trip the watchdog.
                 outbound.Control(Frames.Encode(FrameKind.Pong, 0, header.Arg, Array.Empty<byte>()));
                 return null;
@@ -308,7 +312,7 @@ internal sealed class ProtocolHost
     }
 
     private static byte[] CancelledError(RequestContext context) => context.Reason == CancelReason.Expired
-        ? Error("TIMEOUT", "The operation exceeded its time limit of " + (context.DeadlineMs + 999) / 1000 + " seconds.")
+        ? Error("TIMEOUT", "The operation exceeded its time limit of " + (((long)context.DeadlineMs + 999) / 1000) + " seconds.")
         : Error("CANCELLED", "The operation was cancelled.");
 
     private static byte[] Failure(RequestContext context, Exception error)
@@ -385,6 +389,8 @@ internal sealed class ProtocolHost
             writer.WriteInt64(ProtocolLimits.Version);
         }
         outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer.ToArray()));
+        // Zero any staged sensitive buffers before abnormal exit.
+        try { dispatcher?.Dispose(); } catch { }
         return Terminate(exit);
     }
 

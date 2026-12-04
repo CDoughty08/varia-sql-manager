@@ -1,6 +1,7 @@
 /**
  * Coordinates unconditional sidecar shutdown during Electron's `will-quit` before `installArmedUpdate()` (`Varia.Updater.exe swap`).
- * Stops `ssisHost` unconditionally EVEN WHEN `backendStopped || !backend`, so no locked `Varia.SsisHost.exe` blocks updates or outlives the app.
+ * Stops `ssisHost` unconditionally EVEN WHEN `backendStopped || !backend`, and uses `Promise.allSettled` so a failure in
+ * another cleanup task never lets `installArmedUpdate()` race ahead of `stopSsisHost()` or leak an unhandled rejection.
  */
 export interface WillQuitShutdownDeps {
   readonly stopBackend?: () => Promise<unknown>
@@ -20,13 +21,16 @@ export function runWillQuitShutdown(deps: WillQuitShutdownDeps): Promise<void> |
   deps.releaseSingleInstanceLock()
 
   const tasks: Promise<unknown>[] = []
-  if (deps.stopBackend) tasks.push(deps.stopBackend())
-  if (deps.stopSsisHost) tasks.push(deps.stopSsisHost())
-  tasks.push(deps.flushWindowTracker())
+  if (deps.stopBackend) tasks.push(Promise.resolve().then(() => deps.stopBackend!()))
+  if (deps.stopSsisHost) tasks.push(Promise.resolve().then(() => deps.stopSsisHost!()))
+  tasks.push(Promise.resolve().then(() => deps.flushWindowTracker()))
 
-  return Promise.all(tasks).finally(async () => {
+  return Promise.allSettled(tasks).then(async () => {
     deps.markStopped()
-    await deps.installArmedUpdate()
-    deps.exit(0)
-  }).then(() => undefined)
+    try {
+      await deps.installArmedUpdate()
+    } finally {
+      deps.exit(0)
+    }
+  })
 }

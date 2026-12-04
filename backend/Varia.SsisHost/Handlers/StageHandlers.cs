@@ -22,7 +22,8 @@ internal sealed class StageBeginHandler : ISsisHostHandler
         context.Token.ThrowIfCancellationRequested();
 
         var kind = ParamValidation.RequireString(parameters, "kind", 1, 32);
-        var totalBytes = ParamValidation.RequireInt64(parameters, "totalBytes", 1, StageStore.MaxTotalBytes);
+        // Allow values > MaxTotalBytes to reach StageStore.Begin so callers receive TOO_LARGE rather than INVALID_PARAMS.
+        var totalBytes = ParamValidation.RequireInt64(parameters, "totalBytes", 1, MsgPackReader.MaxSafeInteger);
         var expectedChunks = (int)ParamValidation.RequireInt64(parameters, "expectedChunks", 1, StageStore.MaxChunksPerStage);
         var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 1, 16);
 
@@ -55,8 +56,9 @@ internal sealed class StageChunkHandler : ISsisHostHandler
 
         var stageId = ParamValidation.RequireString(parameters, "stageId", 1, 64);
         var index = (int)ParamValidation.RequireInt64(parameters, "index", 0, StageStore.MaxChunksPerStage - 1);
-        var dataBase64 = ParamValidation.RequireString(parameters, "dataBase64", 1, ((StageStore.MaxChunkBytes + 2) / 3) * 4 + 4);
-        var bytes = ParamValidation.DecodeBoundedBase64(dataBase64, StageStore.MaxChunkBytes, "dataBase64");
+        // Let oversized base64 strings reach DecodeBoundedBase64 so callers receive TOO_LARGE rather than INVALID_PARAMS.
+        var dataBase64 = ParamValidation.RequireString(parameters, "dataBase64", 1, ProtocolLimits.RequestBody);
+        var bytes = ParamValidation.DecodeBoundedBase64(dataBase64, StageStore.MaxChunkBytes, "dataBase64", requireNonEmpty: true);
 
         var (receivedChunks, receivedBytes) = store.AddChunk(stageId, index, bytes);
         var result = new Dictionary<string, object?>(StringComparer.Ordinal)

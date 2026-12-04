@@ -61,9 +61,9 @@ internal static class ParamValidation
         return value;
     }
 
-    public static byte[] DecodeBoundedBase64(string base64, int maxDecodedBytes, string paramName)
+    public static byte[] DecodeBoundedBase64(string base64, int maxDecodedBytes, string paramName, bool requireNonEmpty = true)
     {
-        // Base64 expands 3 bytes into 4 characters (+ padding); reject oversized strings before allocating.
+        // Reject oversized base64 strings before allocating; check decoded size strictly after decoding.
         var maxChars = ((maxDecodedBytes + 2) / 3) * 4 + 4;
         if (base64.Length > maxChars)
             throw new RequestException("TOO_LARGE", $"Parameter '{paramName}' exceeds the maximum allowed size.");
@@ -72,6 +72,11 @@ internal static class ParamValidation
         catch (FormatException)
         {
             throw new RequestException("INVALID_PARAMS", $"Parameter '{paramName}' is not valid base64.");
+        }
+        if (requireNonEmpty && decoded.Length == 0)
+        {
+            SecureBuffer.Zero(decoded);
+            throw new RequestException("INVALID_PARAMS", $"Parameter '{paramName}' must not be empty.");
         }
         if (decoded.Length > maxDecodedBytes)
         {

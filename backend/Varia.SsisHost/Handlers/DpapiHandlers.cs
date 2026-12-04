@@ -22,16 +22,17 @@ internal sealed class DpapiProtectHandler : ISsisHostHandler
         ParamValidation.EnsureOnlyKeys(parameters, "dataBase64", "entropyBase64");
         context.Token.ThrowIfCancellationRequested();
 
-        var dataBase64 = ParamValidation.RequireString(parameters, "dataBase64", 1, ((MaxPlaintextBytes + 2) / 3) * 4 + 4);
-        var entropyBase64 = ParamValidation.OptionalString(parameters, "entropyBase64", 1, ((MaxEntropyBytes + 2) / 3) * 4 + 4);
+        // Let oversized base64 strings reach DecodeBoundedBase64 so callers receive TOO_LARGE rather than INVALID_PARAMS.
+        var dataBase64 = ParamValidation.RequireString(parameters, "dataBase64", 1, ProtocolLimits.RequestBody);
+        var entropyBase64 = ParamValidation.OptionalString(parameters, "entropyBase64", 1, ProtocolLimits.RequestBody);
 
         byte[]? plain = null;
         byte[]? entropy = null;
         try
         {
-            plain = ParamValidation.DecodeBoundedBase64(dataBase64, MaxPlaintextBytes, "dataBase64");
+            plain = ParamValidation.DecodeBoundedBase64(dataBase64, MaxPlaintextBytes, "dataBase64", requireNonEmpty: true);
             if (entropyBase64 is not null)
-                entropy = ParamValidation.DecodeBoundedBase64(entropyBase64, MaxEntropyBytes, "entropyBase64");
+                entropy = ParamValidation.DecodeBoundedBase64(entropyBase64, MaxEntropyBytes, "entropyBase64", requireNonEmpty: true);
             var cipher = ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser);
             var result = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -67,17 +68,18 @@ internal sealed class DpapiUnprotectHandler : ISsisHostHandler
         ParamValidation.EnsureOnlyKeys(parameters, "protectedBase64", "entropyBase64");
         context.Token.ThrowIfCancellationRequested();
 
-        var protectedBase64 = ParamValidation.RequireString(parameters, "protectedBase64", 1, ((MaxCiphertextBytes + 2) / 3) * 4 + 4);
-        var entropyBase64 = ParamValidation.OptionalString(parameters, "entropyBase64", 1, ((MaxEntropyBytes + 2) / 3) * 4 + 4);
+        // Let oversized base64 strings reach DecodeBoundedBase64 so callers receive TOO_LARGE rather than INVALID_PARAMS.
+        var protectedBase64 = ParamValidation.RequireString(parameters, "protectedBase64", 1, ProtocolLimits.RequestBody);
+        var entropyBase64 = ParamValidation.OptionalString(parameters, "entropyBase64", 1, ProtocolLimits.RequestBody);
 
         byte[]? cipher = null;
         byte[]? entropy = null;
         byte[]? plain = null;
         try
         {
-            cipher = ParamValidation.DecodeBoundedBase64(protectedBase64, MaxCiphertextBytes, "protectedBase64");
+            cipher = ParamValidation.DecodeBoundedBase64(protectedBase64, MaxCiphertextBytes, "protectedBase64", requireNonEmpty: true);
             if (entropyBase64 is not null)
-                entropy = ParamValidation.DecodeBoundedBase64(entropyBase64, MaxEntropyBytes, "entropyBase64");
+                entropy = ParamValidation.DecodeBoundedBase64(entropyBase64, MaxEntropyBytes, "entropyBase64", requireNonEmpty: true);
             plain = ProtectedData.Unprotect(cipher, entropy, DataProtectionScope.CurrentUser);
             var result = new Dictionary<string, object?>(StringComparer.Ordinal)
             {

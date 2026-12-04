@@ -45,7 +45,12 @@ internal sealed class RequestContext : IDisposable
             Interlocked.CompareExchange(ref reason, (int)CancelReason.Expired, 0);
             Announce();
         });
-        if (deadlineMs > 0) source.CancelAfter(TimeSpan.FromMilliseconds(deadlineMs));
+        if (deadlineMs > 0)
+        {
+            // .NET Framework 4.8 CancelAfter rejects values > int.MaxValue; clamp safely so a large uint header arg never crashes the reader thread.
+            var clampedMs = deadlineMs > int.MaxValue ? int.MaxValue : (int)deadlineMs;
+            source.CancelAfter(clampedMs);
+        }
     }
 
     public uint Id { get; }

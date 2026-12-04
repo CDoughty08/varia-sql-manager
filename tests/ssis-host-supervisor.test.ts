@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec, type SsisHostSpawnSpec } from '../src/main/ssis-host'
-import { ssisHostStageLimits, type SsisHostState } from '../src/shared/ssis-host/methods'
+import { FrameKind, FrameParser } from '../src/shared/ipc/wire/frames'
+import { ssisHostDpapiLimits, ssisHostStageLimits, type SsisHostState } from '../src/shared/ssis-host/methods'
 import { classifyVitestIsolation, classifyVitestOsScope } from '../scripts/vitest-scope.mjs'
 import { needsBackend } from '../scripts/check.mjs'
 
@@ -88,6 +89,71 @@ describe('SsisHostSupervisor (Node mock sidecar)', () => {
     expect(probe17.supported && probe17.runtime.includes('17.0')).toBe(true)
     expect(supervisor.currentGeneration).toBe(2)
     expect(supervisor.targetBand).toBe('17.0')
+  })
+
+  it('switches generation from undefined band to explicit band and never spawns an orphan when stop() races band switch', async () => {
+    const supervisor = track(new SsisHostSupervisor(mockSpec('ok'), { platform: 'win32' }))
+    const initial = await supervisor.probe()
+    expect(initial.supported).toBe(true)
+    expect(supervisor.currentGeneration).toBe(1)
+    expect(supervisor.targetBand).toBeUndefined()
+
+    const switched = await supervisor.probe('16.0')
+    expect(switched.supported && switched.runtime.includes('16.0')).toBe(true)
+    expect(supervisor.currentGeneration).toBe(2)
+    expect(supervisor.targetBand).toBe('16.0')
+
+    // If stop() is called while retireActive('bandSwitch') is awaiting process exit, no replacement host may spawn.
+    let spawns = 0
+    const racing = track(new SsisHostSupervisor(mockSpec('slow-exit'), {
+      platform: 'win32',
+      spawn: ((...args: Parameters<typeof nodeSpawn>) => {
+        spawns++
+        return nodeSpawn(...args)
+      }) as typeof nodeSpawn
+    }))
+    await racing.probe('15.0')
+    expect(spawns).toBe(1)
+    const switchPromise = racing.probe('16.0')
+    const stopPromise = racing.stop()
+    await expect(switchPromise).rejects.toMatchObject({ code: 'HOST_UNAVAILABLE' })
+    await stopPromise
+    expect(spawns).toBe(1)
+    expect(racing.current).toBeUndefined()
+  })
+
+  it('zeroes sensitive response frame bodies on main side and enforces DPAPI input bounds and stageSnapshot commit integrity', async () => {
+    const supervisor = track(new SsisHostSupervisor(mockSpec('ok'), { platform: 'win32' }))
+    const secret = new TextEncoder().encode('dpapi-response-zero-check')
+    const cipher = await supervisor.dpapiProtect(secret)
+
+    // Capture the exact Uint8Array body decoded for ssisHost.dpapi.unprotect and verify connection.ts zeroes it in finally.
+    const capturedBodies: Uint8Array[] = []
+    const origPush = FrameParser.prototype.push
+    const pushSpy = vi.spyOn(FrameParser.prototype, 'push').mockImplementation(function (this: FrameParser, chunk: Uint8Array) {
+      const frames = origPush.call(this, chunk)
+      for (const frame of frames) {
+        if (!frame.oversize && frame.kind === FrameKind.RESPONSE) capturedBodies.push(frame.body)
+      }
+      return frames
+    })
+    try {
+      const plain = await supervisor.dpapiUnprotect(cipher)
+      expect(new TextDecoder().decode(plain)).toBe('dpapi-response-zero-check')
+    } finally {
+      pushSpy.mockRestore()
+    }
+    expect(capturedBodies.length).toBeGreaterThan(0)
+    expect(capturedBodies.at(-1)!.every(byte => byte === 0)).toBe(true)
+
+    // Oversized dpapiUnprotect ciphertext is rejected before spawning/sending.
+    const oversizedCipher = 'A'.repeat(Math.ceil(ssisHostDpapiLimits.maxCiphertextBytes / 3) * 4 + 16)
+    await expect(supervisor.dpapiUnprotect(oversizedCipher)).rejects.toMatchObject({ code: 'TOO_LARGE' })
+
+    // Corrupted stageSnapshot commit digest fails with BACKEND_ERROR and aborts the stage.
+    const tampered = track(new SsisHostSupervisor(mockSpec('bad-commit-sha'), { platform: 'win32' }))
+    await expect(tampered.stageSnapshot(new Uint8Array([1, 2, 3, 4]), { kind: 'package' })).rejects.toMatchObject({ code: 'BACKEND_ERROR' })
+    expect(tampered.stderr.some(line => line.includes('mock-ssishost: aborted'))).toBe(true)
   })
 
   it('streams bounded sensitive chunks for stageSnapshot, verifies SHA-256, and aborts on mid-upload failure', async () => {
@@ -199,6 +265,33 @@ describe('SsisHostSupervisor (Node mock sidecar)', () => {
         expect(order, scenario.name).toContain('backend.stop')
       }
     }
+
+    // Even if stopBackend rejects immediately while stopSsisHost is still async, ssisHost.stop completes before installArmedUpdate without unhandled rejections.
+    const failureOrder: string[] = []
+    let releaseSsisStop!: () => void
+    const ssisStopGate = new Promise<void>(resolveStop => { releaseSsisStop = resolveStop })
+    const shutdownWithFailure = runWillQuitShutdown({
+      stopBackend: () => Promise.reject(new Error('backend stop failed')),
+      stopSsisHost: async () => {
+        await ssisStopGate
+        failureOrder.push('ssisHost.stop')
+      },
+      preventDefault: () => {},
+      releaseSingleInstanceLock: () => {},
+      flushWindowTracker: async () => { failureOrder.push('windowTracker.flush') },
+      markStopped: () => { failureOrder.push('markStopped') },
+      installArmedUpdate: async () => { failureOrder.push('installArmedUpdate') },
+      exit: code => { failureOrder.push(`exit:${code}`) }
+    })
+    expect(shutdownWithFailure).toBeDefined()
+    // Let the rejected stopBackend settle on microtasks and verify installArmedUpdate has NOT started yet.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(failureOrder).not.toContain('installArmedUpdate')
+    releaseSsisStop()
+    await shutdownWithFailure
+    expect(failureOrder.indexOf('ssisHost.stop')).toBeLessThan(failureOrder.indexOf('installArmedUpdate'))
+    expect(failureOrder.indexOf('installArmedUpdate')).toBeLessThan(failureOrder.indexOf('exit:0'))
 
     // When both are already stopped, will-quit does not block Electron exit.
     expect(runWillQuitShutdown({

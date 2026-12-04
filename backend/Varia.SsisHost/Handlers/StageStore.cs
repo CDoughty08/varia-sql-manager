@@ -108,10 +108,15 @@ internal sealed class StageStore : IDisposable
 
     public (int ReceivedChunks, long ReceivedBytes) AddChunk(string stageId, int index, byte[] data)
     {
-        if (data.Length < 1 || data.Length > MaxChunkBytes)
+        if (data.Length < 1)
         {
             SecureBuffer.Zero(data);
-            throw new RequestException("TOO_LARGE", "Stage chunk must be between 1 byte and 2 MiB.");
+            throw new RequestException("INVALID_PARAMS", "Stage chunk must not be empty.");
+        }
+        if (data.Length > MaxChunkBytes)
+        {
+            SecureBuffer.Zero(data);
+            throw new RequestException("TOO_LARGE", "Stage chunk must be at most 2 MiB.");
         }
 
         lock (gate)

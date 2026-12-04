@@ -97,6 +97,15 @@ function handleRequest(id, envelope) {
         stages.delete(params.stageId)
         return respondErr(id, 'INVALID_PARAMS', 'SHA-256 mismatch.')
       }
+      if (mode === 'bad-commit-sha') {
+        respondOk(id, {
+          stageId: params.stageId,
+          committed: true,
+          bytes: full.length,
+          sha256: '0'.repeat(64)
+        })
+        return
+      }
       respondOk(id, {
         stageId: params.stageId,
         committed: true,
@@ -166,5 +175,9 @@ process.stdin.on('data', chunk => {
 })
 
 process.stdin.on('end', () => {
+  if (mode === 'slow-exit') {
+    setTimeout(() => process.exit(0), 60)
+    return
+  }
   process.exit(0)
 })

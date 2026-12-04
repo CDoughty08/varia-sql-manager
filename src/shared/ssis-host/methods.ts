@@ -91,6 +91,8 @@ export interface SsisHostMethodPolicy {
   readonly deadlineMs: number
   /** Request carries sensitive payload (package snapshot chunk or DPAPI secret): wire frame is zeroed on both sides. */
   readonly sensitive?: boolean
+  /** Response carries sensitive plaintext (e.g. DPAPI unprotect): response frame body is zeroed on both sides. */
+  readonly sensitiveResponse?: boolean
 }
 
 const backstopGraceMs = 5000
@@ -102,14 +104,17 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.stage.commit': { kind: 'unary', deadlineMs: 15_000 },
   'ssisHost.stage.abort': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.dpapi.protect': { kind: 'unary', deadlineMs: 10_000, sensitive: true },
-  'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true }
+  'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */
 export const ssisHostMethods = Object.keys(ssisHostMethodPolicies) as readonly SsisHostMethod[]
 
-/** Sensitive sidecar methods (mirrored by SsisHostDispatcher.SensitiveMethods in backend/Varia.SsisHost/SsisHostDispatcher.cs). */
+/** Sensitive sidecar request methods (mirrored by SsisHostDispatcher.SensitiveMethods in backend/Varia.SsisHost/SsisHostDispatcher.cs). */
 export const ssisHostSensitiveMethods = ssisHostMethods.filter(method => ssisHostMethodPolicies[method].sensitive === true)
+
+/** Sensitive sidecar response methods (mirrored by IsSensitiveResponse => true handlers in backend/Varia.SsisHost/Handlers/). */
+export const ssisHostSensitiveResponseMethods = ssisHostMethods.filter(method => ssisHostMethodPolicies[method].sensitiveResponse === true)
 
 export function isSsisHostMethod(method: string): method is SsisHostMethod {
   return Object.hasOwn(ssisHostMethodPolicies, method)

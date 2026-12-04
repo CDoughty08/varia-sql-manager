@@ -80,12 +80,14 @@ const stageAbortResultSchema = z.object({
   aborted: z.boolean()
 }).strict()
 
+const maxBase64Chars = (maxBytes: number): number => Math.ceil(maxBytes / 3) * 4 + 4
+
 const dpapiProtectResultSchema = z.object({
-  protectedBase64: z.string().min(1)
+  protectedBase64: z.string().min(1).max(maxBase64Chars(ssisHostDpapiLimits.maxCiphertextBytes))
 }).strict()
 
 const dpapiUnprotectResultSchema = z.object({
-  dataBase64: z.string().min(1)
+  dataBase64: z.string().min(1).max(maxBase64Chars(ssisHostDpapiLimits.maxPlaintextBytes))
 }).strict()
 
 interface Retired {
@@ -206,6 +208,9 @@ export class SsisHostSupervisor {
         stageId: begun.stageId,
         sha256
       }, { generation: boundGeneration })
+      if (committed.bytes !== bytes.byteLength || committed.sha256.toLowerCase() !== sha256) {
+        throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
+      }
       return { stageId: committed.stageId, generation: boundGeneration, bytes: committed.bytes, sha256: committed.sha256 }
     } catch (error) {
       // Best-effort abort so partial sensitive buffers are zeroed immediately if the generation is still alive.
@@ -236,6 +241,9 @@ export class SsisHostSupervisor {
   async dpapiUnprotect(protectedBase64: string, entropy?: Uint8Array): Promise<Uint8Array> {
     if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
     if (!protectedBase64) throw new SsisHostError('INVALID_PARAMS', 'Protected data is required.')
+    if (protectedBase64.length > maxBase64Chars(ssisHostDpapiLimits.maxCiphertextBytes)) {
+      throw new SsisHostError('TOO_LARGE', ssisHostSentences.tooLarge)
+    }
     if (entropy && entropy.byteLength > ssisHostDpapiLimits.maxEntropyBytes) {
       throw new SsisHostError('TOO_LARGE', ssisHostSentences.tooLarge)
     }
@@ -258,15 +266,22 @@ export class SsisHostSupervisor {
       if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
+      if (options.targetBand !== undefined && this.activeBand !== options.targetBand) {
+        throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+      }
     }
 
     if (this.snapshot.status === 'failed') {
       throw this.unavailable()
     }
 
-    // Switching ManagedDTS target band retires the current host cleanly so the new generation loads the exact target band.
-    if (options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== undefined && this.activeBand !== options.targetBand) {
+    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active host cleanly,
+    // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
+    while (options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
       await this.retireActive('bandSwitch')
+      if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+      if (this.state.status === 'failed') throw this.unavailable()
+      if (options.generation !== undefined) throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
     }
 
     const connection = this.ensureLaunched(options.targetBand)

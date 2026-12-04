@@ -100,6 +100,7 @@ function decoded(body: Uint8Array): { value: unknown } | undefined {
 interface Pending {
   readonly id: number
   readonly method: SsisHostMethod
+  readonly sensitiveResponse: boolean
   readonly resolve: (value: unknown) => void
   readonly reject: (error: SsisHostError) => void
   readonly onEvent?: (event: unknown, bytes: number) => boolean | void
@@ -121,6 +122,7 @@ export class SsisHostConnection {
   private readonly parser: FrameParser
   private readonly pending = new Map<number, Pending>()
   private readonly abandoned = new Set<number>()
+  private readonly sensitiveResponseIds = new Set<number>()
   private readonly lossListeners: ((loss: SsisHostLoss) => void)[] = []
   private readonly queue: { frame: Uint8Array; sensitive: boolean; id?: number }[] = []
   private readonly exited: Promise<void>
@@ -229,8 +231,9 @@ export class SsisHostConnection {
     let resolve!: (value: unknown) => void
     let reject!: (error: SsisHostError) => void
     const done = new Promise<unknown>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
-    const pending: Pending = { id, method, resolve, reject, onEvent: o.onEvent }
+    const pending: Pending = { id, method, sensitiveResponse: policy.sensitiveResponse === true, resolve, reject, onEvent: o.onEvent }
     this.pending.set(id, pending)
+    if (pending.sensitiveResponse) this.sensitiveResponseIds.add(id)
     const backstopMs = o.backstopMs ?? 0
     if (backstopMs > 0) pending.timer = this.clock.setTimeout(() => this.backstop(pending, backstopMs), backstopMs)
     this.write(frame, sensitive, id)
@@ -278,30 +281,37 @@ export class SsisHostConnection {
 
   private route(frame: ParsedFrame): void {
     const id = frame.id
-    if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
-    if (this.abandoned.has(id)) { this.lateFrames++; return }
     const pending = this.pending.get(id)
-    if (!pending || frame.oversize) return this.contained(pending)
-    if (frame.kind === FrameKind.DATA) return this.contained(pending)
+    const zeroSensitive = !frame.oversize && (pending?.sensitiveResponse === true || this.sensitiveResponseIds.has(id))
+    try {
+      if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
+      if (this.abandoned.has(id)) { this.lateFrames++; return }
+      if (!pending || frame.oversize) return this.contained(pending)
+      if (frame.kind === FrameKind.DATA) return this.contained(pending)
 
-    const body = decoded(frame.body)
-    if (!body) return this.contained(pending)
-    if (frame.kind === FrameKind.EVENT) {
-      if (pending.onEvent?.(body.value, frame.body.length) === false) this.contained(pending)
-      return
-    }
-    const value = body.value
-    const keys = value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
-    if (keys.length !== 1) return this.contained(pending)
-    if (keys[0] === 'result') {
+      const body = decoded(frame.body)
+      if (!body) return this.contained(pending)
+      if (frame.kind === FrameKind.EVENT) {
+        if (pending.onEvent?.(body.value, frame.body.length) === false) this.contained(pending)
+        return
+      }
+      const value = body.value
+      const keys = value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
+      if (keys.length !== 1) return this.contained(pending)
+      if (keys[0] === 'result') {
+        this.settle(pending)
+        this.sensitiveResponseIds.delete(id)
+        pending.resolve((value as { result: unknown }).result)
+        return
+      }
+      const error = keys[0] === 'error' ? errorSchema.safeParse((value as { error: unknown }).error) : undefined
+      if (!error?.success) return this.contained(pending)
       this.settle(pending)
-      pending.resolve((value as { result: unknown }).result)
-      return
+      this.sensitiveResponseIds.delete(id)
+      pending.reject(new SsisHostError(knownCodes.has(error.data.code) ? error.data.code as SsisHostErrorCode : 'BACKEND_ERROR', error.data.message))
+    } finally {
+      if (zeroSensitive) frame.body.fill(0)
     }
-    const error = keys[0] === 'error' ? errorSchema.safeParse((value as { error: unknown }).error) : undefined
-    if (!error?.success) return this.contained(pending)
-    this.settle(pending)
-    pending.reject(new SsisHostError(knownCodes.has(error.data.code) ? error.data.code as SsisHostErrorCode : 'BACKEND_ERROR', error.data.message))
   }
 
   private accept(body: Uint8Array): void {
@@ -364,7 +374,11 @@ export class SsisHostConnection {
 
   private abandon(id: number): void {
     this.abandoned.add(id)
-    if (this.abandoned.size > this.limits.abandoned) this.abandoned.delete(this.abandoned.values().next().value!)
+    if (this.abandoned.size > this.limits.abandoned) {
+      const oldest = this.abandoned.values().next().value!
+      this.abandoned.delete(oldest)
+      this.sensitiveResponseIds.delete(oldest)
+    }
   }
 
   private schedulePing(): void {
@@ -416,6 +430,7 @@ export class SsisHostConnection {
     this.clock.clearTimeout(this.pingTimer)
     const pending = [...this.pending.values()]
     this.pending.clear()
+    this.sensitiveResponseIds.clear()
     const unavailable = ssisHostFailureMessage(cause, this.packaged)
     for (const request of pending) {
       this.clock.clearTimeout(request.timer)

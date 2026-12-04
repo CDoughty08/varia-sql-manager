@@ -28,9 +28,11 @@ internal static class Program
         RunSuite("Protocol v2 framing & MessagePack", CheckProtocolAndMsgPack);
         RunSuite("Non-STA Protocol I/O isolated from [STAThread] WinForms pump", CheckNonStaIsolationAndHeartbeat);
         RunSuite("Runtime Assembly.Load + Reflection.Emit.TypeBuilder mock ManagedDTS", CheckRuntimeAssemblyAndTypeBuilder);
+        RunSuite("ManagedDTS SDK identity & x64 architecture verification", CheckManagedDtsIdentityVerification);
         RunSuite("ProbeHandler band detection", CheckProbeHandler);
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);
+        RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
 
         Console.WriteLine($"Varia.SsisHost.Tests: {passed} passed, {failed} failed.");
@@ -193,6 +195,14 @@ internal static class Program
         var probeReply = mainReader.Read();
         Check(probeReply.HasValue && probeReply.Value.Header.Kind == FrameKind.Response && probeReply.Value.Header.Id == 1, "ssisHost.probe answered while STA is blocked");
 
+        // Verify a caller cancelled while the STA pump is blocked wakes immediately instead of hanging behind the modal block.
+        using (var cts = new CancellationTokenSource())
+        {
+            var pendingSta = sta.InvokeAsync(() => 99, cts.Token);
+            cts.Cancel();
+            Check(Task.WhenAny(pendingSta, Task.Delay(2000)).GetAwaiter().GetResult() == pendingSta && pendingSta.IsCanceled, "Cancelled StaDispatcher.InvokeAsync wakes immediately while STA is blocked");
+        }
+
         releaseSta.Set();
         Check(blockedStaTask.GetAwaiter().GetResult() == 1, "STA task unblocked cleanly");
 
@@ -242,6 +252,121 @@ internal static class Program
         Check(captured.Count == 2, "Proxy captured both OnInformation and inherited OnError");
         Check(captured[0].Method == "OnInformation" && (string?)captured[0].Args[0] == "Task1" && (bool?)captured[0].Args[2] == true, "OnInformation received incoming ref bool=true");
         Check(captured[1].Method == "OnError" && (int?)captured[1].Args[1] == 500, "Inherited IBaseEvents.OnError forwarded properly");
+    }
+
+    private static void CheckManagedDtsIdentityVerification()
+    {
+        var token = new byte[] { 0x89, 0x84, 0x5d, 0xcd, 0x80, 0x80, 0xcc, 0x91 };
+        AssemblyName Make(string name, Version version, ProcessorArchitecture arch, byte[]? pkt)
+        {
+            var an = new AssemblyName(name) { Version = version, ProcessorArchitecture = arch };
+            if (pkt is not null) an.SetPublicKeyToken(pkt);
+            return an;
+        }
+
+        Check(WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, token), 16), "Accepts matching MSIL ManagedDTS 16.0");
+        Check(WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(17, 0, 1, 0), ProcessorArchitecture.Amd64, token), 17), "Accepts matching Amd64 ManagedDTS 17.0");
+        Check(!WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.X86, token), 16), "Rejects X86 assembly in x64 host");
+        Check(!WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(15, 0, 0, 0), ProcessorArchitecture.MSIL, token), 16), "Rejects wrong major version");
+        Check(!WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Fake.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, token), 16), "Rejects wrong assembly simple name");
+        Check(!WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), 16), "Rejects wrong PublicKeyToken");
+        Check(!WindowsManagedDtsLocator.IsVerifiedManagedDtsIdentity(Make("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, null), 16), "Rejects unsigned assembly");
+
+        // ProbeBands must ignore unverified SDK files, and LoadBand must throw BadImageFormatException instead of loading them.
+        var badLocator = new WindowsManagedDtsLocator(
+            tryLoadByFullName: _ => null,
+            findSdkFile: folder => folder == "160" ? @"C:\fake\160\Microsoft.SqlServer.ManagedDTS.dll" : null,
+            readAssemblyName: _ => Make("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.X86, token));
+        var probed = badLocator.ProbeBands();
+        Check(probed.All(b => !b.Installed), "ProbeBands refuses unverified X86 SDK file");
+        CheckThrows<BadImageFormatException>(() => badLocator.LoadBand("16.0"), "LoadBand throws BadImageFormatException on unverified X86 SDK file");
+    }
+
+    private static void CheckProtocolHostEdgeCases()
+    {
+        // High #3: uint deadlineMs > int.MaxValue must not throw ArgumentOutOfRangeException or overflow uint.
+        using (var largeCtx = new RequestContext(1, ProbeHandler.MethodName, uint.MaxValue))
+        {
+            Check(largeCtx.DeadlineMs == uint.MaxValue, "RequestContext accepts uint.MaxValue deadline without crashing");
+        }
+
+        // Low #9: oversized totalBytes & base64 report TOO_LARGE, empty/whitespace base64 reports INVALID_PARAMS.
+        using (var store = new StageStore())
+        {
+            var begin = new StageBeginHandler(store);
+            var chunk = new StageChunkHandler(store);
+            var dpapiProtect = new DpapiProtectHandler();
+            var dpapiUnprotect = new DpapiUnprotectHandler();
+            using var ctx = new RequestContext(1, StageBeginHandler.MethodName, 5000);
+
+            try { begin.HandleAsync(new Dictionary<string, object?> { ["kind"] = "package", ["totalBytes"] = StageStore.MaxTotalBytes + 1, ["expectedChunks"] = 1L }, ctx).GetAwaiter().GetResult(); Check(false, "Expected TOO_LARGE for totalBytes > 256 MiB"); }
+            catch (RequestException ex) { Check(ex.Code == "TOO_LARGE", $"Oversized totalBytes returned {ex.Code} (expected TOO_LARGE)"); }
+
+            var stageId = store.Begin("package", 16, 1, null);
+            try { chunk.HandleAsync(new Dictionary<string, object?> { ["stageId"] = stageId, ["index"] = 0L, ["dataBase64"] = "   " }, ctx).GetAwaiter().GetResult(); Check(false, "Expected INVALID_PARAMS for whitespace chunk base64"); }
+            catch (RequestException ex) { Check(ex.Code == "INVALID_PARAMS", $"Whitespace stage chunk returned {ex.Code} (expected INVALID_PARAMS)"); }
+
+            try { chunk.HandleAsync(new Dictionary<string, object?> { ["stageId"] = stageId, ["index"] = 0L, ["dataBase64"] = new string('A', ((StageStore.MaxChunkBytes + 2) / 3) * 4 + 16) }, ctx).GetAwaiter().GetResult(); Check(false, "Expected TOO_LARGE for oversized chunk base64"); }
+            catch (RequestException ex) { Check(ex.Code == "TOO_LARGE", $"Oversized stage chunk base64 returned {ex.Code} (expected TOO_LARGE)"); }
+
+            try { dpapiProtect.HandleAsync(new Dictionary<string, object?> { ["dataBase64"] = "   " }, ctx).GetAwaiter().GetResult(); Check(false, "Expected INVALID_PARAMS for whitespace DPAPI protect"); }
+            catch (RequestException ex) { Check(ex.Code == "INVALID_PARAMS", $"Whitespace DPAPI protect returned {ex.Code} (expected INVALID_PARAMS)"); }
+
+            try { dpapiProtect.HandleAsync(new Dictionary<string, object?> { ["dataBase64"] = new string('A', ((DpapiProtectHandler.MaxPlaintextBytes + 2) / 3) * 4 + 16) }, ctx).GetAwaiter().GetResult(); Check(false, "Expected TOO_LARGE for oversized DPAPI protect"); }
+            catch (RequestException ex) { Check(ex.Code == "TOO_LARGE", $"Oversized DPAPI protect returned {ex.Code} (expected TOO_LARGE)"); }
+
+            try { dpapiUnprotect.HandleAsync(new Dictionary<string, object?> { ["protectedBase64"] = "   " }, ctx).GetAwaiter().GetResult(); Check(false, "Expected INVALID_PARAMS for whitespace DPAPI unprotect"); }
+            catch (RequestException ex) { Check(ex.Code == "INVALID_PARAMS", $"Whitespace DPAPI unprotect returned {ex.Code} (expected INVALID_PARAMS)"); }
+        }
+
+        // Low #9: HELLO with non-zero id/arg fails with GOAWAY PROTOCOL_ERROR.
+        {
+            using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
+            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.GetClientHandleAsString());
+            using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
+            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.GetClientHandleAsString());
+            var exit = -1;
+            var host = new ProtocolHost(toHostC, toMainC, () => new SsisHostDispatcher(new MockDtsLocator()), new HostOptions { Exit = code => exit = code, Diagnostic = _ => { } });
+            var runTask = Task.Run(() => host.Run());
+            WriteFrame(toHostS, FrameKind.Hello, 1, 0, MsgPackWriter.EncodeControl(new Dictionary<string, object?> { ["versions"] = new List<object?> { 2L, 2L }, ["generation"] = 1L }));
+            var frame = new FrameReader(toMainS, FrameDirection.ToMain, ProtocolLimits.ResponseBody).Read();
+            Check(frame.HasValue && frame.Value.Header.Kind == FrameKind.GoAway, "Non-zero HELLO id triggers GOAWAY");
+            Check(runTask.Wait(TimeSpan.FromSeconds(5)) && exit == ProtocolHost.ExitProtocolError, "Non-zero HELLO id exits 64");
+        }
+
+        // High #3 + Medium #7 + Low #9: uint.MaxValue deadline succeeds, and Fatal (PING with id != 0) disposes StageStore and zeroes buffers.
+        {
+            using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
+            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.GetClientHandleAsString());
+            using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
+            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.GetClientHandleAsString());
+            SsisHostDispatcher? createdDispatcher = null;
+            var exit = -1;
+            var host = new ProtocolHost(toHostC, toMainC, () => createdDispatcher = new SsisHostDispatcher(new MockDtsLocator()), new HostOptions { Exit = code => exit = code, Diagnostic = _ => { } });
+            var runTask = Task.Run(() => host.Run());
+            var reader = new FrameReader(toMainS, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+
+            WriteFrame(toHostS, FrameKind.Hello, 0, 0, MsgPackWriter.EncodeControl(new Dictionary<string, object?> { ["versions"] = new List<object?> { 2L, 2L }, ["generation"] = 1L }));
+            Check(reader.Read()?.Header.Kind == FrameKind.Hello, "HELLO succeeded for edge-case host");
+
+            // Send REQUEST with uint.MaxValue deadline.
+            WriteFrame(toHostS, FrameKind.Request, 1, uint.MaxValue, MsgPackWriter.EncodeControl(new Dictionary<string, object?> { ["method"] = ProbeHandler.MethodName, ["params"] = new Dictionary<string, object?>() }));
+            var probeResp = reader.Read();
+            Check(probeResp.HasValue && probeResp.Value.Header.Kind == FrameKind.Response && probeResp.Value.Header.Id == 1, "REQUEST with uint.MaxValue deadline succeeded without crashing reader thread");
+
+            // Stage sensitive bytes, then trigger Fatal via PING with non-zero id and assert StageStore buffer is zeroed!
+            var stageId = createdDispatcher!.StageStore.Begin("package", 8, 1, null);
+            createdDispatcher.StageStore.AddChunk(stageId, 0, new byte[] { 11, 22, 33, 44, 55, 66, 77, 88 });
+            createdDispatcher.StageStore.Commit(stageId, null);
+            var assembled = createdDispatcher.StageStore.PeekAssembledForTest(stageId)!;
+            Check(assembled.Any(b => b != 0), "Staged buffer is non-zero before Fatal");
+
+            WriteFrame(toHostS, FrameKind.Ping, 99, 0, Array.Empty<byte>());
+            var goAway = reader.Read();
+            Check(goAway.HasValue && goAway.Value.Header.Kind == FrameKind.GoAway, "PING with non-zero id triggers GOAWAY");
+            Check(runTask.Wait(TimeSpan.FromSeconds(5)) && exit == ProtocolHost.ExitProtocolError, "PING with non-zero id exits 64");
+            Check(assembled.All(b => b == 0), "Fatal protocol error disposed StageStore and zeroed sensitive buffers");
+        }
     }
 
     private static void CheckProbeHandler()
