@@ -1721,11 +1721,11 @@ Transposed is how a grid is drawn (columns as rows), not a result: nothing is re
 The results toolbar's search runs in the backend over held rows in the grid's order (`Results/ResultSearch.cs`).
 
 - **`results.search { resultId, text: 1 – 1,024 characters, fromRow, maxMatches: 1 – 10,000, backward?, viewId? }`**
-  answers `{ rows, total, first, matchRows, matchColumns, complete, approximate }`, over the rows sealed now or a view's
+  answers `{ rows, total, first, matchRows, matchColumns, complete, approximate, matchedColumns? }`, over the rows sealed now or a view's
   positions (`VIEW_NOT_FOUND`), in parallel runs (one per 32,768 rows). It counts every match (`total`) and returns whole
   rows from `fromRow` on (with `backward`, the last rows before it) until it holds `maxMatches`, so a run passes
   `maxMatches` by at most its last row's columns (main accepts up to `maxMatches` + `page.maxColumns`). `matchRows[k]`/`matchColumns[k]` are
-  cells in row, column order; `first` counts matches before the run (or before `fromRow` when empty). `complete`: the rows searched were
+  cells in row, column order; `first` counts matches before the run (or before `fromRow` when empty); `matchedColumns` lists every distinct column index that held at least one match across all searched rows (ascending, up to `page.maxColumns`, verified against the result's column count and `total`). `complete`: the rows searched were
   every row of a finished set; `approximate`: a truncated prefix did not match. It reserves no budget (at most 1 MiB of page layouts), except one- or two-page rooms to
   read a packed result and, through a view far from a packed result's pages (a sort), the view's inverse, 4 bytes a row of the result (not of the view),
   as it reads that result in page order instead of unpacking it (`TOO_LARGE`), and the memo it keeps for narrowing (below), as spare memory

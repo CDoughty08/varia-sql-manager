@@ -4,7 +4,8 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import type { ResultHandle } from '../results/ResultClient'
 
 /** Values mode: matched cells (`cellKey(row, column)`, rows of `handle`, the order the matches number) and the active one.
- *  Columns mode: each column matched (1) or not (0), and the active one. */
+ *  Columns mode: each column is 1 (name matched) or 0 (dimmed), and the active one.
+ *  Both mode: cells plus `columns` where 1 = name matched, 2 = kept (has cell matches or search pending), 0 = dimmed. */
 export interface GridMarks {
   readonly handle?: ResultHandle
   readonly cells?: ReadonlySet<number>

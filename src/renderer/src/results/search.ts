@@ -16,13 +16,14 @@ import { isRemoteView } from './remote-views'
 
 export type { GridMarks }
 
-export type SearchMode = 'values' | 'columns'
+export type SearchMode = 'values' | 'columns' | 'both'
 
 /**
- * One tab's search. `total` counts the matches (values) or matching columns (columns) over every grid, `current` is the
- * active one's place among them (-1 for none). `partial`: a grid was still loading, so more rows may match; `approximate`:
- * a truncated value was searched by its stored prefix; `skipped`: a windowed BigQuery result was not searched (its rows
- * are not in memory) while others were, so the count leaves its matches out. `reveal` changes when the active match should scroll into view
+ * One tab's search. `total` counts the matches (values), matching columns (columns), or both (both) over every grid,
+ * `current` is the active one's place among them (-1 for none). `columnHits` and `cellHits` break the total down for
+ * both mode. `partial`: a grid was still loading, so more rows may match; `approximate`: a truncated value was searched
+ * by its stored prefix; `skipped`: a windowed BigQuery result was not searched (its rows are not in memory) while others
+ * were, so the count leaves its matches out. `reveal` changes when the active match should scroll into view
  * (`revealEntry` is its grid's entry; `revealSelect`: the grid also makes it its active cell, for a step taken from a
  * grid); `focus` when the search box should take the focus. `marks` and `revealEntry` are by entry key, and name only
  * entries the run still has. `announcement` is what the box's live region says: the count once it
@@ -36,6 +37,10 @@ export interface TabSearch {
   readonly current: number
   /** Columns mode: the columns of every grid. */
   readonly columns: number
+  /** Matching column names across every grid (columns and both modes). */
+  readonly columnHits: number
+  /** Matching cells across every grid (values and both modes). */
+  readonly cellHits: number
   readonly partial: boolean
   readonly approximate: boolean
   readonly skipped?: boolean
@@ -48,8 +53,8 @@ export interface TabSearch {
   readonly announcement: string
 }
 
-/** A grid's search: the entry it searched (`key`), what it searched (`handle`, `signature`), how many matched, and the
- *  run of matches held. */
+/** A grid's search: the entry it searched (`key`), what it searched (`handle`, `signature`), how many matched, the
+ *  run of matches held, and every distinct column index that held a match across the searched rows. */
 interface GridRun {
   readonly key: EntryKey
   readonly handle: ResultHandle
@@ -63,12 +68,17 @@ interface GridRun {
   first: number
   rows: readonly number[]
   columns: readonly number[]
+  /** Every distinct column that matched across all searched rows (used in both mode to keep those columns undimmed). */
+  matchedColumns: readonly number[]
 }
+type ActiveMatch = { readonly kind: 'cell'; readonly grid: GridRun; readonly local: number } | { readonly kind: 'column'; readonly key: EntryKey; readonly column: number }
 interface TabState {
   text: string
   mode: SearchMode
   status: TabSearch['status']
   error?: string
+  /** Run-level cell-search failure kept across step-level ensureRun failures/recoveries in both mode. */
+  partialError?: string
   /** A windowed result answered REMOTE_RESULT while others were searched. */
   skipped?: boolean
   current: number
@@ -89,6 +99,8 @@ interface TabState {
   revealSelect: boolean
   /** The reveal a grid has carried out. */
   revealed?: number
+  /** True while a fresh search has not yet revealed its first match (survives an interrupting resultsChanged re-run). */
+  revealPending?: boolean
   /** The signature a released run read searched again at, so a read that fails again says so instead of looping. */
   retried?: string
   announcement: string
@@ -100,7 +112,7 @@ interface TabState {
   published?: TabSearch
 }
 
-const idle: TabSearch = { text: '', mode: 'values', status: 'idle', total: 0, current: -1, columns: 0, partial: false, approximate: false, marks: new Map(), reveal: 0, revealSelect: false, focus: 0, announcement: '' }
+const idle: TabSearch = { text: '', mode: 'values', status: 'idle', total: 0, current: -1, columns: 0, columnHits: 0, cellHits: 0, partial: false, approximate: false, marks: new Map(), reveal: 0, revealSelect: false, focus: 0, announcement: '' }
 const isAbort = (error: unknown) => error instanceof DOMException && error.name === 'AbortError'
 /** Column names match ignoring case and accents, as identifiers do under the usual _CI_AI collations. */
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
@@ -159,9 +171,9 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     tab.current = tab.current < 0 ? (delta > 0 ? 0 : total - 1) : (tab.current + delta + total) % total
     this.reveal(tab, select)
     // A failed run read said so; this step reads again if it needs to, and says so again if that fails.
-    if (tab.status === 'failed') { tab.status = 'done'; tab.error = undefined }
+    if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
     this.publishTab(tabId, tab)
-    if (tab.mode === 'values') void this.ensureRun(tabId, tab)
+    if (tab.mode !== 'columns') void this.ensureRun(tabId, tab)
   }
 
   /** Whether the grid of the entry `key` should scroll the active match into view: the tab's latest reveal is in it and no
@@ -225,8 +237,12 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     tab.current = -1
     tab.grids = []
     tab.names = new Map()
+    tab.columnCount = 0
     tab.error = undefined
+    tab.partialError = undefined
     tab.skipped = false
+    tab.retried = undefined
+    tab.revealPending = !!tab.text
     tab.status = tab.text ? 'searching' : 'idle'
     // A new search empties the live region, so a count it settles on is said even when it is the last search's.
     tab.announcement = ''
@@ -265,31 +281,41 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     }
   }
 
+  /** Matches column names across `results` ignoring case and accents. */
+  private matchColumnNames(text: string, results: TabResults | undefined): { names: Map<EntryKey, number[]>; columnCount: number } {
+    const query = fold(text)
+    const names = new Map<EntryKey, number[]>()
+    let columnCount = 0
+    for (const set of results?.sets ?? []) {
+      // Hidden columns (a tone, a diff's marker and row numbers) are never matched, nor counted among the columns.
+      const hits: number[] = []
+      set.descriptor.columns.forEach((column, index) => { if (!isHiddenColumn(column) && fold(column.name).includes(query)) hits.push(index) })
+      names.set(set.key, hits)
+      columnCount += set.descriptor.columns.filter(column => !isHiddenColumn(column)).length
+    }
+    return { names, columnCount }
+  }
+
   /** Searches every grid in turn (one search at a time, as each reads all its rows). `fresh`: a new text or mode, whose
    *  first match becomes active and scrolls into view; otherwise the active match keeps its place where it can. */
   private run(tabId: string, tab: TabState, fresh: boolean): void {
     const results = this.results.getSnapshot()[tabId]
     tab.signature = this.signatureOf(tabId, results)
     const targets = this.targets(tabId, results)
+    const both = tab.mode === 'both'
+    const matched = tab.mode === 'columns' || both ? this.matchColumnNames(tab.text, results) : undefined
     if (tab.mode === 'columns') {
-      const query = fold(tab.text)
       // The active column and the entries that stood before its entry, to find it again among the new matches.
       const at = fresh ? undefined : this.locateColumn(tab), before = new Set<EntryKey>()
       if (at) for (const key of tab.names.keys()) { if (key === at.key) break; before.add(key) }
-      tab.names = new Map()
-      tab.columnCount = 0
-      for (const set of results?.sets ?? []) {
-        // Hidden columns (a tone, a diff's marker and row numbers) are never matched, nor counted among the columns.
-        const hits: number[] = []
-        set.descriptor.columns.forEach((column, index) => { if (!isHiddenColumn(column) && fold(column.name).includes(query)) hits.push(index) })
-        tab.names.set(set.key, hits)
-        tab.columnCount += set.descriptor.columns.filter(column => !isHiddenColumn(column)).length
-      }
+      tab.names = matched!.names
+      tab.columnCount = matched!.columnCount
       tab.status = 'done'
       const total = this.total(tab)
       tab.current = total === 0 ? -1 : fresh || tab.current < 0 ? 0 : !at ? Math.min(tab.current, total - 1)
         : placeAmong([...tab.names].map(([key, hits]) => ({ key, total: hits.length })), at.key, before, () => Math.max(0, tab.names.get(at.key)!.indexOf(at.column)), total)
-      if (fresh && total > 0) this.reveal(tab)
+      if (tab.revealPending && total > 0) this.reveal(tab)
+      tab.revealPending = false
       this.publishTab(tabId, tab)
       return
     }
@@ -307,15 +333,29 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     }
     const grids: GridRun[] = []
     let skipped = false
+    let cellError: string | undefined
     const end = (failure: string | undefined) => {
       tab.abort = undefined
-      if (!fresh) tab.current = this.placeIn(tab, grids)
+      if (!fresh) {
+        tab.current = both ? this.placeInBoth(tab, matched!.names, grids) : this.placeIn(tab, grids)
+      }
+      if (both) { tab.names = matched!.names; tab.columnCount = matched!.columnCount }
       tab.grids = grids
-      // Shown again as the step showed it: a step from a grid still moves its active cell.
-      if (!fresh && tab.reveal !== steps && tab.current >= 0) this.reveal(tab, tab.revealSelect)
-      tab.status = failure && grids.length === 0 ? 'failed' : 'done'
-      tab.error = failure && grids.length === 0 ? failure : undefined
-      tab.skipped = skipped && grids.length > 0
+      const stepped = !fresh && tab.reveal !== steps
+      if (tab.revealPending && this.total(tab) > 0) {
+        if (tab.current < 0) tab.current = 0
+        this.reveal(tab)
+      } else if (stepped && tab.current >= 0) {
+        // Shown again as the step showed it: a step from a grid still moves its active cell.
+        this.reveal(tab, tab.revealSelect)
+      }
+      tab.revealPending = false
+      const hasColHits = both && this.columnHitsOf(tab) > 0
+      const failedAll = !!failure && grids.length === 0 && !hasColHits
+      tab.status = failedAll ? 'failed' : 'done'
+      tab.partialError = !failedAll && both && cellError ? cellError : undefined
+      tab.error = failedAll ? failure : tab.partialError
+      tab.skipped = skipped && (grids.length > 0 || hasColHits)
       this.publishTab(tabId, tab)
       // A kept place may be outside the runs the searches returned.
       if (tab.current >= 0) void this.ensureRun(tabId, tab)
@@ -326,34 +366,72 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       end(undefined)
       return
     }
-    if (fresh) { tab.grids = grids; tab.current = -1; tab.skipped = false }
+    if (fresh) {
+      tab.grids = grids
+      tab.current = -1
+      tab.skipped = false
+      if (both) {
+        tab.names = matched!.names
+        tab.columnCount = matched!.columnCount
+        // In both mode, if the first grid already has a column-name hit it is always match 0 and can reveal at once.
+        const firstKey = targets[0]?.key
+        if (firstKey !== undefined && (tab.names.get(firstKey)?.length ?? 0) > 0) { tab.current = 0; this.reveal(tab) }
+      }
+    }
     tab.status = 'searching'
     const abort = tab.abort = new AbortController()
     this.publishTab(tabId, tab)
     void (async () => {
       let failure: string | undefined
-      for (const target of targets) {
+      const orderOf = new Map(targets.map((target, at) => [target.key, at]))
+      for (let index = 0; index < targets.length; index++) {
+        const target = targets[index]
         if (abort.signal.aborted) return
         const unchanged = same(target)
         if (unchanged) { grids.push(unchanged); continue }
         try {
           const found = await target.handle.search(tab.text, 0, { maxMatches: this.maxMatches, signal: abort.signal })
           if (abort.signal.aborted) return
-          grids.push(this.gridRun(target, found))
+          const run = this.gridRun(target, found)
+          // In fresh both mode, the user may have stepped onto a later grid's column hit before this grid's cells
+          // resolved; inserting this grid's cell hits shifts that later match's index by run.total.
+          if (fresh && both && tab.current >= 0 && run.total > 0) {
+            const active = this.locateMatch(tab)
+            const activeKey = active ? (active.kind === 'column' ? active.key : active.grid.key) : undefined
+            if (activeKey !== undefined && (orderOf.get(activeKey) ?? -1) > index) tab.current += run.total
+          }
+          grids.push(run)
         } catch (error) {
           if (abort.signal.aborted || isAbort(error)) return
           if (error instanceof ResultError && error.code === 'REMOTE_RESULT') skipped = true
+          else if (!(error instanceof ResultError && error.code === 'RESULT_RELEASED')) cellError ??= error instanceof Error ? error.message : searchFailed
           // A released or lost result has nothing to find; any other failure is said once the others are searched.
           failure ??= error instanceof Error ? error.message : searchFailed
-          continue
         }
         if (!fresh) continue
-        if (tab.current < 0 && this.total(tab) > 0) { tab.current = 0; this.reveal(tab) }
+        if (tab.current < 0 && this.firstMatchReady(tab, targets, index)) { tab.current = 0; this.reveal(tab) }
         this.publishTab(tabId, tab)
       }
       if (abort.signal.aborted) return
       end(failure)
     })()
+  }
+
+  /** Whether match 0 is settled after searching through `searchedIndex` of `targets`: in values mode any match found so
+   *  far is already first; in both mode match 0 cannot shift once every grid before the matching entry has been searched. */
+  private firstMatchReady(tab: TabState, targets: readonly { readonly key: EntryKey }[], searchedIndex: number): boolean {
+    if (this.total(tab) === 0) return false
+    if (tab.mode !== 'both') return true
+    const byKey = new Map(tab.grids.map(grid => [grid.key, grid]))
+    for (let i = 0; i < targets.length; i++) {
+      const key = targets[i].key
+      const colHits = tab.names.get(key)?.length ?? 0
+      const cellHits = byKey.get(key)?.total ?? 0
+      if (colHits > 0) return i <= searchedIndex + 1
+      if (cellHits > 0) return true
+      if (i > searchedIndex) return false
+    }
+    return false
   }
 
   /**
@@ -372,16 +450,51 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     return placeAmong(grids, at.grid.key, before, count => Math.min(at.local, count - 1), total)
   }
 
-  private gridRun(target: { key: EntryKey; handle: ResultHandle; signature: string }, found: ResultsSearchResult): GridRun {
-    return { key: target.key, handle: target.handle, signature: target.signature, total: found.total, approximate: found.approximate, complete: found.complete, searched: found.rows,
-      first: found.first, rows: found.matchRows, columns: found.matchColumns }
+  private placeInBoth(tab: TabState, nextNames: Map<EntryKey, number[]>, grids: readonly GridRun[]): number {
+    const byKey = new Map(grids.map(grid => [grid.key, grid]))
+    const entries = [...nextNames].map(([key, colHits]) => {
+      const grid = byKey.get(key)
+      return { key, colHits, grid, total: colHits.length + (grid?.total ?? 0) }
+    })
+    let total = 0
+    for (const entry of entries) total += entry.total
+    if (total === 0) return -1
+    const at = this.locateMatch(tab)
+    if (!at) return tab.current < 0 ? 0 : Math.min(tab.current, total - 1)
+    const atKey = at.kind === 'column' ? at.key : at.grid.key
+    const before = new Set<EntryKey>()
+    for (const key of tab.names.keys()) { if (key === atKey) break; before.add(key) }
+    const target = entries.find(entry => entry.key === atKey)
+    return placeAmong(entries, atKey, before, count => {
+      if (!target) return 0
+      if (at.kind === 'column') return Math.max(0, target.colHits.indexOf(at.column))
+      if (target.grid && target.grid.total > 0) return target.colHits.length + Math.min(at.local, target.grid.total - 1)
+      return Math.min(Math.max(0, target.colHits.length - 1), count - 1)
+    }, total)
   }
 
-  private total(tab: TabState): number {
-    if (tab.mode === 'columns') { let total = 0; for (const hits of tab.names.values()) total += hits.length; return total }
+  private gridRun(target: { key: EntryKey; handle: ResultHandle; signature: string }, found: ResultsSearchResult): GridRun {
+    const matchedColumns = found.matchedColumns ?? [...new Set(found.matchColumns)].sort((a, b) => a - b)
+    return { key: target.key, handle: target.handle, signature: target.signature, total: found.total, approximate: found.approximate, complete: found.complete, searched: found.rows,
+      first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns }
+  }
+
+  private columnHitsOf(tab: TabState): number {
+    let total = 0
+    for (const hits of tab.names.values()) total += hits.length
+    return total
+  }
+
+  private cellHitsOf(tab: TabState): number {
     let total = 0
     for (const grid of tab.grids) total += grid.total
     return total
+  }
+
+  private total(tab: TabState): number {
+    if (tab.mode === 'columns') return this.columnHitsOf(tab)
+    if (tab.mode === 'both') return this.columnHitsOf(tab) + this.cellHitsOf(tab)
+    return this.cellHitsOf(tab)
   }
 
   /** The grid holding match `current`, and the match's place among that grid's. */
@@ -405,15 +518,32 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     return undefined
   }
 
+  /** The active match across all three modes: in both mode, each grid's column-name hits come before its cell hits. */
+  private locateMatch(tab: TabState): ActiveMatch | undefined {
+    if (tab.mode === 'columns') { const hit = this.locateColumn(tab); return hit && { kind: 'column', ...hit } }
+    if (tab.mode === 'values') { const hit = this.locate(tab); return hit && { kind: 'cell', ...hit } }
+    let offset = tab.current
+    if (offset < 0) return undefined
+    const byKey = new Map(tab.grids.map(grid => [grid.key, grid]))
+    for (const [key, hits] of tab.names) {
+      if (offset < hits.length) return { kind: 'column', key, column: hits[offset] }
+      offset -= hits.length
+      const grid = byKey.get(key)
+      if (grid && offset < grid.total) return { kind: 'cell', grid, local: offset }
+      offset -= grid?.total ?? 0
+    }
+    return undefined
+  }
+
   /** Reads the run that holds the active match when the grid's run does not: the next one forward or back from the run it
    *  has, or the first or last when a step wrapped around. */
   private async ensureRun(tabId: string, tab: TabState): Promise<void> {
-    const at = this.locate(tab)
-    if (!at) return
-    const { grid, local } = at
-    // A read for an earlier step is stale either way: left running, it would replace the run that holds the active match.
+    // A read for an earlier step is stale either way, including when stepping onto a column-name hit in both mode.
     tab.fetch?.abort()
     tab.fetch = undefined
+    const at = this.locateMatch(tab)
+    if (!at || at.kind !== 'cell') return
+    const { grid, local } = at
     if (local >= grid.first && local < grid.first + grid.rows.length) return
     const abort = tab.fetch = new AbortController()
     const last = grid.rows.length > 0 ? grid.rows[grid.rows.length - 1] : -1
@@ -423,8 +553,12 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       const found = await grid.handle.search(tab.text, fromRow, { maxMatches: this.maxMatches, backward, signal: abort.signal })
       if (abort.signal.aborted) return
       tab.fetch = undefined
-      Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns })
-      if (tab.status === 'failed') { tab.status = 'done'; tab.error = undefined }
+      const mergedColumns = found.matchedColumns ?? found.matchColumns
+      const matchedColumns = mergedColumns.length > 0
+        ? [...new Set([...grid.matchedColumns, ...mergedColumns])].sort((a, b) => a - b)
+        : grid.matchedColumns
+      Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns })
+      if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
       this.publishTab(tabId, tab)
     } catch (error) {
       if (abort.signal.aborted || isAbort(error)) return
@@ -449,8 +583,10 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
 
   private reveal(tab: TabState, select = false): void {
     tab.reveal++
+    tab.revealPending = false
     tab.revealSelect = select
-    tab.revealKey = tab.mode === 'columns' ? this.locateColumn(tab)?.key : this.locate(tab)?.grid.key
+    const active = this.locateMatch(tab)
+    tab.revealKey = active ? (active.kind === 'column' ? active.key : active.grid.key) : undefined
   }
 
   private cellsOf(grid: GridRun): ReadonlySet<number> {
@@ -478,6 +614,30 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
         for (const column of tab.names.get(set.key) ?? []) columns[column] = 1
         marks.set(set.key, active?.key === set.key ? { columns, currentColumn: active.column } : { columns })
       }
+    } else if (tab.mode === 'both' && tab.text) {
+      const active = this.locateMatch(tab)
+      const byKey = new Map(tab.grids.map(grid => [grid.key, grid]))
+      for (const set of sets) {
+        const grid = byKey.get(set.key)
+        if (grid) { partial ||= !grid.complete; approximate ||= grid.approximate }
+        // In both mode: 1 = column name matched, 2 = kept (has cell matches, or cells still searching/skipped), 0 = dimmed.
+        const columns = new Uint8Array(set.descriptor.columns.length)
+        if (grid) {
+          for (const column of grid.matchedColumns) if (column < columns.length) columns[column] = 2
+        } else {
+          columns.fill(2)
+        }
+        for (const column of tab.names.get(set.key) ?? []) if (column < columns.length) columns[column] = 1
+        const currentColumn = active?.kind === 'column' && active.key === set.key ? active.column : undefined
+        let mark: GridMarks = currentColumn === undefined ? { columns } : { columns, currentColumn }
+        if (grid && grid.rows.length > 0) {
+          const cells = this.cellsOf(grid)
+          const at = active?.kind === 'cell' && active.grid === grid ? active.local - grid.first : -1
+          const current = at >= 0 && at < grid.rows.length ? { row: grid.rows[at], column: grid.columns[at] } : undefined
+          mark = { ...mark, handle: grid.handle, cells, ...current ? { current } : {} }
+        }
+        marks.set(set.key, mark)
+      }
     } else if (tab.text) {
       const active = this.locate(tab)
       for (const grid of tab.grids) {
@@ -490,9 +650,11 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
         marks.set(grid.key, current ? { handle: grid.handle, cells, current } : { handle: grid.handle, cells })
       }
     }
+    const columnHits = tab.mode === 'values' ? 0 : this.columnHitsOf(tab)
+    const cellHits = tab.mode === 'columns' ? 0 : this.cellHitsOf(tab)
     tab.published = {
-      text: tab.text, mode: tab.mode, status: tab.status, total: this.total(tab), current: tab.current, columns: tab.columnCount, partial, approximate,
-      ...tab.error ? { error: tab.error } : {}, ...tab.skipped && tab.mode === 'values' ? { skipped: true } : {}, marks, reveal: tab.reveal, ...revealEntry === undefined ? {} : { revealEntry }, revealSelect: tab.revealSelect, focus: tab.focus,
+      text: tab.text, mode: tab.mode, status: tab.status, total: this.total(tab), current: tab.current, columns: tab.columnCount, columnHits, cellHits, partial, approximate,
+      ...tab.error ? { error: tab.error } : {}, ...tab.skipped && tab.mode !== 'columns' ? { skipped: true } : {}, marks, reveal: tab.reveal, ...revealEntry === undefined ? {} : { revealEntry }, revealSelect: tab.revealSelect, focus: tab.focus,
       announcement: tab.announcement
     }
     this.announce(tabId, tab, tab.published)
@@ -551,29 +713,59 @@ export function searchBoxKeyAction(event: Pick<KeyboardEvent, 'key' | 'shiftKey'
 
 /** What the live region says for a search: its count and what it counts ("2 of 8 matches"), the failure, or nothing while it
  *  runs or the box is empty. */
-export function searchAnnouncement(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'>, format: (n: number) => string): string {
+export function searchAnnouncement(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'> & Partial<Pick<TabSearch, 'columnHits' | 'cellHits'>>, format: (n: number) => string): string {
   const said = searchAnnouncementOf(search, format)
-  return said && search.skipped ? `${said}. ${skippedText}` : said
+  if (!said) return ''
+  const notes = [search.skipped ? skippedText : '', search.status !== 'failed' && search.error ? `Cell search failed: ${search.error}` : ''].filter(Boolean)
+  return notes.length ? `${said}. ${notes.join('. ')}` : said
 }
 
 /** Said after the count when a windowed BigQuery result could not be searched. */
 export const skippedText = 'A result windowed in BigQuery was not searched'
 
-function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error'>, format: (n: number) => string): string {
+function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'> & Partial<Pick<TabSearch, 'columnHits' | 'cellHits'>>, format: (n: number) => string): string {
   if (!search.text || search.status === 'searching') return ''
   if (search.status === 'failed') return search.error ? `Search failed: ${search.error}` : 'Search failed'
   if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
   if (search.total === 0) return 'No matches'
-  return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${search.partial ? '+' : ''} matches`
+  const more = search.partial || !!search.error ? '+' : ''
+  const base = `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more} matches`
+  if (search.mode === 'both' && search.columnHits !== undefined && search.cellHits !== undefined) {
+    const colLabel = `${format(search.columnHits)} ${search.columnHits === 1 ? 'column' : 'columns'}`
+    if (search.error && search.cellHits === 0) return `${base}, ${colLabel}`
+    const cellMore = search.partial || search.skipped || !!search.error ? '+' : ''
+    const cellLabel = `${format(search.cellHits)}${cellMore} ${search.cellHits === 1 && !cellMore ? 'cell' : 'cells'}`
+    return `${base}, ${colLabel} and ${cellLabel}`
+  }
+  return base
 }
 
-/** The search box's count: "3 of 1,204" (values), "2 of 40 columns" (columns), "No matches", or nothing before a search. */
+/** The search box's count: "3 of 1,204" (values or both), "2 of 40 columns" (columns), "No matches", or nothing before a search. */
 export function searchCount(search: TabSearch, format: (n: number) => string): string {
   if (!search.text) return ''
   if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
   if (search.status === 'failed') return 'Search failed'
   // A windowed result left unsearched may hold matches: "No matches+" says the count is not the whole story.
-  if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped ? 'No matches+' : 'No matches'
-  const more = search.partial || search.skipped || search.status === 'searching' ? '+' : ''
+  if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped || !!search.error ? 'No matches+' : 'No matches'
+  const more = search.partial || search.skipped || !!search.error || search.status === 'searching' ? '+' : ''
   return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more}`
+}
+
+/** The tooltip for the search box's count: includes the column/cell breakdown in both mode and any error or skipped note. */
+export function searchCountTitle(search: TabSearch, count: string, format: (n: number) => string): string | undefined {
+  if (search.status === 'failed') return search.error || count || undefined
+  if (!count) return undefined
+  const more = search.partial || search.skipped || !!search.error || search.status === 'searching' ? '+' : ''
+  const colLabel = `${format(search.columnHits)} ${search.columnHits === 1 ? 'column' : 'columns'}`
+  const cellLabel = `${format(search.cellHits)}${more} ${search.cellHits === 1 && !more ? 'cell' : 'cells'}`
+  const base = search.mode === 'both'
+    ? search.total > 0
+      ? search.error
+        ? `${count} (${search.cellHits > 0 ? `${colLabel}, ${cellLabel}` : colLabel}; cell search failed: ${search.error.replace(/\.$/, '')})`
+        : `${count} (${colLabel}, ${cellLabel})`
+      : search.error
+        ? `${count} (cell search failed: ${search.error.replace(/\.$/, '')})`
+        : count
+    : count
+  return search.skipped ? `${base}. ${skippedText}` : base
 }

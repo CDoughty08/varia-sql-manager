@@ -188,7 +188,8 @@ export const diffSeekResultSchema = z.union([
 const maxRun = limits.search.maxMatches + limits.page.maxColumns
 export const searchResultSchema = z.object({
   rows: count, total: count, first: count, matchRows: z.array(count).max(maxRun), matchColumns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1)).max(maxRun),
-  complete: z.boolean(), approximate: z.boolean()
+  complete: z.boolean(), approximate: z.boolean(),
+  matchedColumns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1)).max(limits.page.maxColumns).optional()
 }).strict()
 const lengths = z.object({ min: count, max: count, average: z.number().min(0).max(Number.MAX_SAFE_INTEGER), exact: z.boolean() }).strict()
 const profileValue = z.string().max(limits.profile.valueChars + 1).optional()

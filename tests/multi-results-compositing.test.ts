@@ -1707,7 +1707,7 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     const searchSnap = f.resultsSearch.getSnapshot()
     vi.spyOn(f.resultsSearch, 'getSnapshot').mockReturnValue({
       ...searchSnap,
-      [doc.id]: { text: 'foo', mode: 'values', status: 'done', total: 1, current: 0, columns: 0, partial: false, approximate: false, marks: new Map(), reveal: 99, revealEntry: w2Key, revealSelect: false, focus: 0, announcement: '' }
+      [doc.id]: { text: 'foo', mode: 'values', status: 'done', total: 1, current: 0, columns: 0, columnHits: 0, cellHits: 1, partial: false, approximate: false, marks: new Map(), reveal: 99, revealEntry: w2Key, revealSelect: false, focus: 0, announcement: '' }
     })
     act(() => { (f.resultsSearch as unknown as { publish(v: unknown): void }).publish(f.resultsSearch.getSnapshot()) })
     expect(allBtn.getAttribute('aria-pressed')).toBe('true')
