@@ -26,6 +26,8 @@ import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { TargetService } from '../../src/renderer/src/services/targets'
 import { PaneService } from '../../src/renderer/src/services/panes'
+import { WorkspaceService } from '../../src/renderer/src/services/workspace'
+import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
@@ -513,6 +515,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
+  const workspace = new WorkspaceService({ settings })
   const updates = new UpdateService(api)
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
@@ -527,6 +530,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorOptions,
     inputMode,
     panes,
+    workspace,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -671,9 +675,11 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     proxyDocuments,
     credentialDocuments,
     objectSearch,
-    inspector
+    inspector,
+    workspace
   }
   const contributions = [
+    workspaceContribution({ commands, workspace }),
     queryContribution(workbench, api),
     filesContribution(workbench, api),
     editorContribution(workbench),
@@ -787,6 +793,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisExplorer.dispose()
     ssisExecute.dispose()
     notifications.dispose()
+    workspace.dispose()
     updates.dispose()
     releaseNotes.dispose()
     help.dispose()
@@ -815,6 +822,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorDialogs,
     monaco,
     panes,
+    workspace,
     explorer,
     databaseList,
     resultSelection,

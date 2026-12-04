@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (524)
+## Commands (527)
 
 ### File
 
@@ -110,6 +110,9 @@ keys it uses are listed below.
 | Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
 | Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
 | Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
+| Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
+| Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
 | Next Query | `document.next` | Ctrl+Tab, Ctrl+PageDown (`!resultsFocus \|\| !multipleResults`) | Ctrl+Tab, Ctrl+PageDown (`!resultsFocus \|\| !multipleResults`) | ⌃⇥ | `multipleDocuments` | Window › Next Query |
 | Previous Query | `document.previous` | Ctrl+Shift+Tab, Ctrl+PageUp (`!resultsFocus \|\| !multipleResults`) | Ctrl+Shift+Tab, Ctrl+PageUp (`!resultsFocus \|\| !multipleResults`) | ⌃⇧⇥ | `multipleDocuments` | Window › Previous Query |
 | Go to Query 1 | `document.goToQuery1` | Ctrl+1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | Ctrl+1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | ⌘1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | `hasActiveDocument` | — |
@@ -750,6 +753,8 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
+| `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |
 | `1_layout` | **L**oad Layout… | `layout.load` | Always |
 | `1_layout` | **R**eset Layout | `layout.reset` | Always |
@@ -1476,7 +1481,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (225)
+## Context keys (227)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1514,6 +1519,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `peekEditorFocus` | boolean | focus | Focus is in Peek's read-only definition editor (a card's or a Peek tab's), its find widget included. It is not the query editor: editorFocus and editorTextFocus stay false, so query commands (Execute, Parse and the rest) leave it alone. |
 | `objectInspectorFocus` | boolean | focus | Focus is inside a unified object inspector (Peek card, Peek tab or Properties document), so Ctrl+1 to Ctrl+9 (⌘1 to ⌘9 on macOS) jump between its sections. |
 | `quickInputVisible` | boolean | state | The command palette or a picker is open. |
+| `activeWorkspace` | `'sql'`, `'ssis'` | state | The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio. |
+| `ssisStudioEnabled` | boolean | state | SSIS Studio is enabled in Tools › Options (ssisStudio.enabled). |
 | `backendStatus` | `'starting'`, `'ready'`, `'unresponsive'`, `'restarting'`, `'failed'`, `'stopped'`, `''` | state | The SQL backend's state; '' before the workbench has heard from main. |
 | `backendReady` | boolean | state | `backendStatus == 'ready'`. |
 | `hasActiveDocument` | boolean | state | A query is open. |

@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (42)
+## Varia's icons (53)
 
 | Id | Use |
 | --- | --- |
@@ -34,7 +34,18 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `plan-parallel` | Execution plan parallel exchanges. |
 | `plan-compute` | Execution plan scalar and constant computations. |
 | `agent-job` | SQL Server Agent: jobs, and Object Explorer's running-jobs chip. |
-| `ssis-package` | Integration Services packages (planned). |
+| `ssis-package` | Integration Services packages and the SSIS Studio workspace. |
+| `ssis-dataflow` | SSIS Studio: Data Flow tasks and pipeline surfaces. |
+| `ssis-controlflow` | SSIS Studio: Control Flow tasks and precedence constraints. |
+| `ssis-container` | SSIS Studio: Sequence, For Loop, and Foreach Loop containers. |
+| `ssis-expression` | SSIS Studio: expression indicators (fx) and the Expression Editor. |
+| `ssis-parameters` | SSIS Studio: project and package parameters. |
+| `ssis-deploy` | SSIS Studio: deploy project (.ispac) to SSISDB. |
+| `ssis-import` | SSIS Studio: import a project from SSISDB or a local .ispac archive. |
+| `ssis-solution` | SSIS Studio: multi-project solutions (.sln / .slnx). |
+| `ssis-script` | SSIS Studio: C# Script Task and Script Component editors. |
+| `ssis-host` | SSIS Studio: native Windows Varia.SsisHost runtime and WinForms editors. |
+| `ssis-workspace-switch` | Toggle between SQL Workbench and SSIS Studio workspaces. |
 | `drive` | Drives in the server file picker. |
 | `ssis-environment` | Integration Services environments (planned). |
 | `transpose` | Transpose: the results toolbar's Transpose button and the Transpose commands. |

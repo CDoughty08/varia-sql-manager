@@ -640,15 +640,15 @@ describe('menu state publisher', () => {
     expect(pending.size).toBe(1)
     publisher.flush()
     expect(pending.size).toBe(0)
-    // Line numbers, results as tabs and row size are on by default, so their toggles are checked too.
-    expect(send.mock.lastCall![0].checked).toEqual(['editor.toggleWordWrap', 'editor.toggleLineNumbers', 'output.toggleResultsTabs', 'output.toggleRowSize'])
+    // SQL Workbench, line numbers, results as tabs and row size are on by default, so their toggles are checked too.
+    expect(send.mock.lastCall![0].checked).toEqual(['workspace.switchSql', 'editor.toggleWordWrap', 'editor.toggleLineNumbers', 'output.toggleResultsTabs', 'output.toggleRowSize'])
     registration.dispose()
     publisher.dispose()
     expect(pending.size).toBe(0)
   })
   it('lists every menu command without a handler as disabled', () => {
     const commands = new CommandService()
-    expect(computeMenuState(commands)).toEqual({ disabled: [...menuCommandIds], checked: [] })
+    expect(computeMenuState(commands)).toEqual({ disabled: [...menuCommandIds], checked: ['workspace.switchSql'] })
   })
 })
 

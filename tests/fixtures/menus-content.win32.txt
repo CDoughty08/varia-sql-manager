@@ -84,6 +84,9 @@ View
   Se&arch…  Ctrl+Q  ++++
   Search Ob&jects…  -+++
   ---
+  SQL &Workbench [x]  ++++
+  SSIS St&udio [ ]  ++++
+  ---
   &Save Layout…  ++++
   &Load Layout…  ++++
   &Reset Layout  ++++
