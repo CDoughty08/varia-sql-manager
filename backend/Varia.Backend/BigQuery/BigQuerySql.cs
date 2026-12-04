@@ -14,9 +14,17 @@ internal static partial class BigQuerySql
     public const string AbortSessionParameter = "session_id";
     /// <summary>Commits the session's open transaction, run in the session.</summary>
     public const string Commit = "COMMIT TRANSACTION";
+    /// <summary>Reads the session's default project and dataset (docs/bigquery.md, Session defaults), run in the session after
+    /// a job that names them. System variables bill nothing.</summary>
+    public const string SessionDefaults = "SELECT @@dataset_project_id AS dataset_project_id, @@dataset_id AS dataset_id";
+
+    /// <summary>Reset a session's default project or dataset (Reset in the query bar), one statement each: BigQuery has no
+    /// tuple SET for system variables.</summary>
+    public const string ResetDefaultProject = "SET @@dataset_project_id = NULL";
+    public const string ResetDefaultDataset = "SET @@dataset_id = NULL";
 
     /// <summary>Every statement above, for the lint.</summary>
-    public static readonly IReadOnlyList<string> All = [AbortSession, Commit];
+    public static readonly IReadOnlyList<string> All = [AbortSession, Commit, SessionDefaults, ResetDefaultProject, ResetDefaultDataset];
 
     // A sort, filter or value list over a windowed result (docs/bigquery.md, Sort and filter in BigQuery): these fragments,
     // with names only through BqNames (the destination table, the result's own columns) and every value a parameter.

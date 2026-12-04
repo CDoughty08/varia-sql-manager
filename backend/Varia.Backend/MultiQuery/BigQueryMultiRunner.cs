@@ -207,7 +207,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
     {
         try
         {
-            var estimate = await bigQuery.EstimateAsync(connection, ctx.Sql, token, dataset: dataset, location: location);
+            // Estimated as it will run: a script that assigns @@dataset_project_id goes without the default dataset.
+            var estimate = await bigQuery.EstimateAsync(connection, ctx.Sql, token, dataset: GoogleSqlScanner.SessionDefaults(ctx.Sql).SetsProject ? null : dataset, location: location);
             return (true, estimate, null);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -565,7 +566,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     {
                         Query = target.Sql,
                         UseLegacySql = false,
-                        DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
+                        // The ephemeral session starts clean: only the script's own SET of the project can make BigQuery refuse it.
+                        DefaultDataset = BigQueryService.DefaultDatasetFor(project, dataset, null, GoogleSqlScanner.SessionDefaults(target.Sql).SetsProject),
                         MaximumBytesBilled = cap,
                         CreateSession = null,
                         ConnectionProperties = session?.Id is { } sessionId ? [new ConnectionProperty { Key = "session_id", Value = sessionId }] : null

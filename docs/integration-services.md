@@ -178,7 +178,7 @@ Everything is in `tests/fixtures/ssisdb/`:
 | --- | --- | --- |
 | `manifest.json` | The catalog's shape per SQL Server band: every `catalog` view's columns, every `catalog` procedure's and function's parameters, the `internal` tables' identities, indexes and foreign keys, the procedures that refuse SQL Server authentication, SSISDB's SSIS-to-SQL type map, the catalog's error texts, and, for the record only, where it was read, the database settings and the catalog properties | Rewritten by the .NET checks with `VARIA_TEST_SQL_SCRATCH=1 VARIA_TEST_SSIS=1 VARIA_UPDATE_SSIS_MANIFEST=1` (from `SSISDB` when it exists, otherwise from the catalog backup); never by hand |
 | `schema.sql` | The fake catalog's tables, one per catalog view, with the view's columns, types and nullability, identities where the view reads its internal table's identity, and that table's indexes | Generated from the newest manifest entry: `npx vitest run tests/ssisdb-fixtures.test.ts -u` |
-| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `start_execution`, `stop_operation`, `create_environment_reference` and `delete_environment_reference` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
+| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `set_execution_property_override_value`, `start_execution`, `stop_operation`, `create_environment_reference` and `delete_environment_reference` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
 | `probe.sql` | The read-only probe for a person to run against a real catalog (`sqlcmd -S <server> -E -C -v CatalogDatabase=SSISDB -i tests/fixtures/ssisdb/probe.sql`). It changes nothing, and unlike Varia's own SQL it uses metadata built-ins | By hand |
 
 The fake catalog is a marked scratch database, `VariaScratch_…_ssis`, that the .NET checks create from `schema.sql` and
@@ -194,7 +194,7 @@ SSIS behaviour.
 The fake has no `internal` schema, so `SsisProfile` finds its features in the catalog's views instead, which the fake
 has as tables with the manifest's columns: `eventMessageGuid` is `catalog.event_messages.event_message_guid` and
 `executedCount` is `catalog.executions.executed_count` (D-ssis 4.1 named `internal` tables), so the fake reads as the
-2025 catalog does. It has none of the catalog's functions and only four of its procedures, so `operationLogSize` and
+2025 catalog does. It has none of the catalog's functions and only eight of its procedures, so `operationLogSize` and
 `checkSchemaVersion` read as absent there.
 
 What the checks prove:

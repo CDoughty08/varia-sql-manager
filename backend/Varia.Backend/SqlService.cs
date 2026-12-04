@@ -41,7 +41,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
-        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.setDefaultDataset",
+        "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
@@ -632,6 +632,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.properties" => await bigQuery.PropertiesAsync(Read<BigQueryPropertiesArgs>(parameters, json), Token(context)),
         "bigquery.jobs.get" => await bigQuery.JobDetailsAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
         "bigquery.jobs.cancel" => await bigQuery.CancelHistoryJobAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.resetSessionDefaults" => await ResetSessionDefaultsAsync(Read<BigQueryResetDefaultsArgs>(parameters, json), Token(context)),
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),
         "language.complete" => await language.CompleteAsync(Read<LanguageRequest>(parameters, json), Token(context)),

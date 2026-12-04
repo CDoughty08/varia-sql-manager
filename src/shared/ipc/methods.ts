@@ -99,6 +99,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // jobs.cancel, which BigQuery answers at once, so it fits the control lane.
   'bigquery.jobs.get': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
   'bigquery.jobs.cancel': { ...control, deadlineMs: 30_000, providers: ['bigquery'] },
+  // Reset in the query bar: up to two SET jobs and a read of the defaults in the tab's session (docs/bigquery.md, Session defaults).
+  'bigquery.resetSessionDefaults': { ...metadata, deadlineMs: 60_000, providers: ['bigquery'] },
   // The bulk index path's estimate: datasets.list per project and a dry run of each location's queries, all free (docs/object-search.md).
   'bigquery.indexEstimate': { ...metadata, deadlineMs: 120_000, providers: ['bigquery'] },
   // GSSAPI reads the credential cache without contacting the KDC; one lookup at a time (SqlService.IdentityAsync).
@@ -300,6 +302,7 @@ export function optionsAllow(method: BackendMethod, provider: ProviderId | undef
   const options = params as Partial<BackendMethods['query.execute']['params']>
   if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics
   return options.dataset === undefined && options.noDefaultDataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
+    && options.noSession === undefined
 }
 
 /** The header deadline and main's backstop for one request, in ms (0 = none). */

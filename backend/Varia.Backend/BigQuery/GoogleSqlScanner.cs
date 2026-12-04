@@ -114,6 +114,65 @@ internal static class GoogleSqlScanner
     /// changed no object, so the index marks nothing for it.</summary>
     public static bool MayChangeObjects(string sql) => Tokens(sql).Any(token => token.Kind == Kind.Word && ObjectWords.Contains(sql.Substring(token.Start, token.Length)));
 
+    /// <summary>How <paramref name="sql"/> touches the session's default project and dataset (docs/bigquery.md, Session
+    /// defaults): whether it names <c>@@dataset_project_id</c> or <c>@@dataset_id</c> at all (outside strings, identifiers and
+    /// comments, or in an <c>EXECUTE IMMEDIATE</c> script's strings), so the session's values are read after it runs, and
+    /// whether a statement assigns <c>@@dataset_project_id</c> (a SET target, or named in an <c>EXECUTE IMMEDIATE</c> script), so the job goes without a default dataset that
+    /// BigQuery would refuse.</summary>
+    public static (bool Mentions, bool SetsProject) SessionDefaults(string sql)
+    {
+        if (sql.IndexOf("@@", StringComparison.Ordinal) < 0) return (false, false);
+        var mentions = false;
+        var setsProject = false;
+        var statements = SplitStatements(Tokens(sql));
+        for (var index = 0; index < statements.Count; index++)
+        {
+            var statement = statements[index];
+            // A SET's targets run from SET to its `=` at the same depth: `SET @@dataset_project_id = …` and the tuple form
+            // assign it; `SET x = @@dataset_project_id` and `UPDATE t SET c = @@dataset_project_id` only read it.
+            int? target = null;
+            Token? previous = null;
+            int? immediate = null;
+            // IMMEDIATE's operand and the token after it: a string literal followed by nothing, USING or INTO is run as it is.
+            Token? operand = null, following = null;
+            foreach (var token in statement)
+            {
+                if (immediate is { } after && token.Start >= after)
+                {
+                    if (operand is null) operand = token;
+                    else following ??= token;
+                }
+                if (target is { } depth && token.Depth == depth && IsChar(sql, token, '=')) target = null;
+                // ALTER … SET OPTIONS (name = value) assigns options, never a system variable.
+                if (target is not null && token.Kind == Kind.Word && Is(sql, token, "OPTIONS")) target = null;
+                if (token.Kind == Kind.Word && Is(sql, token, "SET")) target = token.Depth;
+                else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate ??= token.Start + token.Length;
+                else if (token.Kind == Kind.Word && token.Start >= 2 && sql[token.Start - 1] == '@' && sql[token.Start - 2] == '@')
+                {
+                    var project = Is(sql, token, "dataset_project_id");
+                    if (project || Is(sql, token, "dataset_id"))
+                    {
+                        mentions = true;
+                        if (project && target is not null) setsProject = true;
+                    }
+                }
+                previous = token;
+            }
+            // EXECUTE IMMEDIATE may set them from its string, which the tokens skip: naming the project there counts as assigning
+            // it (no default dataset is always accepted). A lone literal is searched alone; SQL from a variable, a concatenation
+            // or FORMAT may come from any string in the script, so the whole text is searched then.
+            if (immediate is { } from)
+            {
+                var literal = operand is { Kind: Kind.Other } text && sql.AsSpan(text.Start, text.Length).IndexOfAny('\'', '"') is >= 0 and <= 2
+                    && (following is not { } next || next.Kind == Kind.Word && (Is(sql, next, "USING") || Is(sql, next, "INTO")));
+                var span = literal ? sql.AsSpan(operand!.Value.Start, operand.Value.Length) : sql.AsSpan();
+                if (span.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase)) { mentions = true; setsProject = true; }
+                else if (span.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase)) mentions = true;
+            }
+        }
+        return (mentions, setsProject);
+    }
+
     /// <summary>Whether <paramref name="sql"/> is a read-only <c>DECLARE* + single (SELECT | WITH ... SELECT)</c> script
     /// (allowing parenthesized queries and a single optional trailing semicolon, rejecting empty statements, multi-SELECT
     /// scripts, and non-SELECT/WITH statements).</summary>

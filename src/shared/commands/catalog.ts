@@ -339,6 +339,18 @@ export const commandCatalog = {
     keybindings: [{ win: 'alt+shift+s', linux: 'alt+shift+s', when: 'editorFocus || queryBarFocus' }],
     menus: [{ menu: 'query', group: '1_execute', order: 7, mnemonic: 's' }]
   },
+  // The Session chip's mode switch (docs/bigquery.md, Session defaults): Fresh each run ends the tab's session first.
+  'query.toggleBigQuerySessionMode': {
+    title: 'Toggle Session Mode', category: 'BigQuery', icon: 'history', keywords: ['bigquery', 'session', 'fresh', 'temp', 'variables', 'console', 'studio'],
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy', providers: ['bigquery'],
+    unavailableHint: 'Open a BigQuery query tab first.'
+  },
+  // Reset in the query bar: the tab's BigQuery session's @@dataset_project_id and @@dataset_id back to NULL.
+  'query.resetBigQuerySessionDefaults': {
+    title: 'Reset Session Default Project and Dataset', category: 'BigQuery', icon: 'discard', keywords: ['bigquery', 'session', 'default', 'project', 'dataset', 'reset'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !activeDocumentIsMultiServer && !queryRunning', providers: ['bigquery'], methods: ['bigquery.resetSessionDefaults'],
+    unavailableHint: 'Connect this BigQuery query tab and let its query finish first.'
+  },
   'query.resetClientStatistics': {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 'r' }]

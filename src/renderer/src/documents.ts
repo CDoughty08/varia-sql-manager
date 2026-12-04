@@ -3,6 +3,9 @@ import type { IconId } from '../../shared/icons'
 import type { ProviderContext, ProviderId } from '../../shared/providers'
 import { ssisDocumentKinds, ssisDocumentSpecs, type SsisDocumentKind } from '../../shared/ssis/catalog.ts'
 
+/** How a BigQuery query tab runs: in its session, or fresh each run (queryExecution.bigQuery.queryMode). */
+export type BigQueryMode = 'session' | 'fresh'
+
 export interface MultiDocumentTarget {
   readonly targetId?: string
   readonly connectionId?: string
@@ -46,6 +49,9 @@ export interface QueryDocument {
   /** A BigQuery query's job key (docs/bigquery.md, Re-attaching to jobs): main records its jobs under it, and hot exit and
    *  AutoRecover keep it, so a restored tab re-attaches to them. Given at its first BigQuery execution. */
   readonly jobKey?: string
+  /** A BigQuery query's mode, set from its Session chip (docs/bigquery.md, Session defaults): `fresh` runs every Execute outside
+   *  any session. Absent, queryExecution.bigQuery.queryMode decides; a restart forgets it, as it forgets the session. */
+  readonly bigQueryMode?: BigQueryMode
   /** Absent for single-server queries; 'same' for Same-Engine Multi-Server, 'cross' for Cross-Engine SELECT. */
   readonly multiMode?: 'same' | 'cross'
   /** Participating servers and databases/datasets for a multi-server or cross-engine query tab. */
@@ -138,3 +144,7 @@ export function afterClose<T extends { id: string }>(tabs: readonly T[], activeI
   const remaining = tabs.filter(tab => tab.id !== closingId)
   return { tabs: remaining, activeId: activeId === closingId ? remaining[Math.min(index, remaining.length - 1)]?.id ?? '' : activeId }
 }
+
+/** Whether this single-server query runs each Execute outside any BigQuery session: its own mode, else the setting's. */
+export const runsFresh = (document: { readonly bigQueryMode?: BigQueryMode; readonly multiMode?: unknown } | undefined, setting: BigQueryMode): boolean =>
+  !!document && !document.multiMode && (document.bigQueryMode ?? setting) === 'fresh'

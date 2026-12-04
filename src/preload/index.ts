@@ -87,6 +87,7 @@ const api: VariaApi = {
   bigQueryProperties: params => request('bigquery.properties', params),
   bigQueryJob: params => request('bigquery.jobs.get', params),
   bigQueryCancelJob: params => request('bigquery.jobs.cancel', params),
+  bigQueryResetSessionDefaults: params => request('bigquery.resetSessionDefaults', params),
   bigQueryIndexEstimate: params => request('bigquery.indexEstimate', params),
   databases: connectionId => request('databases.list', { connectionId }),
   tableColumns: (connectionId, database, schema, name) => request('tables.columns', { connectionId, database, schema, name }),

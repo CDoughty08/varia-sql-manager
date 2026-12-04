@@ -2,7 +2,7 @@ import type { ApiResult, ConnectionInfo, DatabaseInfo, VariaApi } from '../../..
 import type { Workbench } from '../core/workbench'
 import type { Disposable } from '../core/types'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
-import { isQueryDocument } from '../documents'
+import { documentProvider, isQueryDocument, runsFresh } from '../documents'
 import { executeMultiTab } from '../services/multi-execute'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
@@ -121,6 +121,26 @@ export function queryContribution(
       run: args => {
         const tab = targetTab(args?.tabId)
         if (tab && isQueryDocument(tab) && !tab.multiMode) documents.update(tab.id, { includeLivePlan: !tab.includeLivePlan })
+      }
+    }),
+    commands.register('query.toggleBigQuerySessionMode', {
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab || !isQueryDocument(tab) || tab.multiMode || documentProvider(tab) !== 'bigquery') return
+        const fresh = runsFresh(tab, settings?.get('queryExecution.bigQuery.queryMode') ?? 'session')
+        await targets.setBigQueryMode(tab.id, fresh ? 'session' : 'fresh')
+      }
+    }),
+    commands.register('query.resetBigQuerySessionDefaults', {
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' && !!tab.connectionId
+        // A Fresh each run tab has no session to reset.
+        && !runsFresh(tab, settings?.get('queryExecution.bigQuery.queryMode') ?? 'session') },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId) return
+        const error = await queries.resetBigQueryDefaults(tab.id)
+        if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error')
       }
     }),
     commands.register('query.includeClientStatistics', {

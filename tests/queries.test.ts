@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ApiResult, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
+import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
@@ -923,5 +923,139 @@ describe('BigQuery cost gate', () => {
     f.queries.setCostGate(async () => true)
     await f.queries.execute(f.tab.id)
     expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ residence: 'windowed', windowCacheMiB: 256 })
+  })
+})
+
+describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
+  const info = { defaultProject: 'acme-analytics', defaultProjectSet: true as const, tempTables: ['recent_orders'], tempTableCount: 1, transaction: 'none' as const }
+  const bigQuery = (settings: Partial<SettingsValues> = {}) => {
+    const f = fixture(undefined, undefined, settings)
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    return f
+  }
+  it('keeps the session a run reports, carries it through the next run, and drops it when the session ends', async () => {
+    const f = bigQuery()
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toEqual({ connectionId: 'server-a', info })
+    // A run that reports none in a session (it opened none) clears it; one that fails ending the session does too.
+    const pending = deferred<ApiResult<QueryResult>>()
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queryApi.execute).toHaveBeenCalledTimes(2))
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info).toEqual(info)
+    pending.resolve({ ok: true, value: output({ bigQuerySession: { ...info, tempTables: [], tempTableCount: 0 } }) })
+    await run
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
+    f.queries.sessionEnded(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+  })
+  it('runs Fresh each run outside any session, keeps the mode of the first run, and leaves no session state', async () => {
+    const f = bigQuery({ 'queryExecution.bigQuery.queryMode': 'fresh' })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
+    expect(f.documents.get(f.tab.id)).toMatchObject({ bigQueryMode: 'fresh' })
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+    // In a session by default: the tab keeps that mode once it has run, whatever the setting later says.
+    const g = bigQuery()
+    await g.queries.execute(g.tab.id)
+    expect(g.documents.get(g.tab.id)).toMatchObject({ bigQueryMode: 'session' })
+    expect(g.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+  })
+  it('takes the mode as it is when the cost prompt lets the run go, not as it was at Execute', async () => {
+    const f = bigQuery()
+    const gate = deferred<boolean>()
+    f.queries.setCostGate(() => gate.promise)
+    const run = f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.documents.get(f.tab.id)?.bigQueryMode).toBe('session'))
+    f.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+    gate.resolve(true)
+    await run
+    expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
+  })
+  it('keeps a session that ended while the run waited at the cost prompt ended, whether the run goes or is stopped', async () => {
+    for (const go of [true, false]) {
+      const f = bigQuery()
+      f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+      await f.queries.execute(f.tab.id)
+      const gate = deferred<boolean>()
+      f.queries.setCostGate(() => gate.promise)
+      const run = f.queries.execute(f.tab.id)
+      await vi.waitFor(() => expect(f.queries.getSnapshot()[f.tab.id]?.running).toBeDefined())
+      // Switching to Fresh each run ends the session while the prompt is open.
+      f.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+      f.queries.sessionEnded(f.tab.id)
+      if (go) gate.resolve(true)
+      else await f.queries.cancel(f.tab.id)
+      await run
+      expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+    }
+  })
+  it('clears a Reset that ended while a run waited at the cost prompt, even when that run is stopped, so Reset works again', async () => {
+    const f = bigQuery()
+    const pending = deferred<ApiResult<BigQuerySessionInfo>>()
+    const reset = vi.fn<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>(() => pending.promise)
+    Object.assign(f.queryApi, { bigQueryResetSessionDefaults: reset })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    const first = f.queries.resetBigQueryDefaults(f.tab.id)
+    f.queries.setCostGate(() => new Promise<boolean>(() => {}))
+    void f.queries.execute(f.tab.id)
+    await vi.waitFor(() => expect(f.queries.getSnapshot()[f.tab.id]?.running).toBeDefined())
+    pending.resolve({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } })
+    await first
+    await f.queries.cancel(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]).not.toHaveProperty('resettingBigQuery')
+    reset.mockResolvedValueOnce({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } })
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    expect(reset).toHaveBeenCalledTimes(2)
+  })
+  it('runs Preview Rows outside any session in a Fresh each run tab', async () => {
+    const f = bigQuery({ 'queryExecution.bigQuery.queryMode': 'fresh' })
+    await f.queries.execute(f.tab.id, { project: 'acme', dataset: 'sales', table: 'orders' } as never)
+    expect(f.queryApi.execute.mock.calls[0][0]).toHaveProperty('preview')
+    expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
+    const g = bigQuery()
+    await g.queries.execute(g.tab.id, { project: 'acme', dataset: 'sales', table: 'orders' } as never)
+    expect(g.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+  })
+  it("never sends noSession for SQL Server", async () => {
+    const f = fixture(undefined, undefined, { 'queryExecution.bigQuery.queryMode': 'fresh' })
+    await f.queries.execute(f.tab.id)
+    expect(f.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')
+    expect(f.documents.get(f.tab.id)?.bigQueryMode).toBeUndefined()
+  })
+  it('Reset sends the tab and connection, keeps what the session reports, and ends the session on SESSION_CLOSED', async () => {
+    const f = bigQuery()
+    const reset = vi.fn<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>(async () => ({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } }))
+    Object.assign(f.queryApi, { bigQueryResetSessionDefaults: reset })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    expect(reset).toHaveBeenCalledExactlyOnceWith({ connectionId: 'server-a', sessionId: f.tab.id })
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info).toEqual({ tempTables: [], tempTableCount: 0, transaction: 'none' })
+    reset.mockResolvedValueOnce({ ok: false, error: 'This query has no open BigQuery session.', code: 'SESSION_CLOSED' })
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBe('This query has no open BigQuery session.')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+  })
+  it('sends one Reset at a time: a second while the first is in flight waits for it instead of failing as busy', async () => {
+    const f = bigQuery()
+    const pending = deferred<ApiResult<BigQuerySessionInfo>>()
+    const reset = vi.fn<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>(() => pending.promise)
+    Object.assign(f.queryApi, { bigQueryResetSessionDefaults: reset })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    const first = f.queries.resetBigQueryDefaults(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.resettingBigQuery).toBe(true)
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    // A run started meanwhile (the backend queues it behind the Reset) keeps the Reset marked in flight.
+    await f.queries.execute(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.resettingBigQuery).toBe(true)
+    pending.resolve({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } })
+    expect(await first).toBeUndefined()
+    expect(reset).toHaveBeenCalledOnce()
+    expect(f.queries.getSnapshot()[f.tab.id]).not.toHaveProperty('resettingBigQuery')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
   })
 })

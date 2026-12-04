@@ -497,10 +497,14 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
-        (string Id, string? Location)? session = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: { } id } held && held.Connection == connection ? (id, held.Location) : null;
+        var tabSession = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: not null } held && held.Connection == connection ? held : null;
+        (string Id, string? Location)? session = tabSession is { Id: { } id } ? (id, tabSession.Location) : null;
         // The default dataset and its location from one snapshot: bigquery.setDefaultDataset may change both meanwhile.
         var bound = connection.Binding;
         var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? bound.Options.Dataset;
+        // The same default dataset Execute would send (docs/bigquery.md, Session defaults), so the estimate is not refused where
+        // the query would run.
+        if (DefaultDatasetFor(bound.Options.Project, resolvedDataset, tabSession, GoogleSqlScanner.SessionDefaults(args.Sql).SetsProject) is null) resolvedDataset = null;
         string? location = null;
         if (session is null && bound.Options.Location is null && resolvedDataset is not null)
         {

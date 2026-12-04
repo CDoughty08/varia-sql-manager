@@ -2,6 +2,7 @@
 // requests are validated with portRequestSchema; backend payloads main forwards are validated with the schemas below.
 import { z } from 'zod'
 import { isBigQueryName } from '../bigquery/names'
+import { bigQuerySessionInfoSchema } from '../bigquery/session'
 import { clientStatisticsSchema } from '../client-statistics'
 import type { BackendStatus, IndexMemoryDetail, IndexStoreStatus, MemoryOrder, QueryEvent, ResultMemoryDetail, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsReadResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsViewCloseResult, ResultsViewResult } from '../contracts'
 import { multiQueryModes, multiQueryTargetPhases, multiQueryTargetStatuses, queryMultiStatuses } from '../contracts'
@@ -316,6 +317,8 @@ export const queryResultSchema = z.object({
   job: bigQueryJobSummarySchema.optional(),
   // BigQuery: the newest stale mark the connection's Search Objects index has not spent (docs/object-search.md, BigQuery).
   indexStale: count.min(1).optional(),
+  // BigQuery: the tab's session after the run (docs/bigquery.md, Session defaults).
+  bigQuerySession: bigQuerySessionInfoSchema.optional(),
   budget: z.object({ usedBytes: count, globalBytes: count, queryBytes: count, seq: count, stoppedBytes: count.min(1).optional() }).strict(), completedAt: z.string().max(40),
   // The session's @@SPID (a smallint) and SUSER_SNAME(), read when it opened.
   ...session, spid: session.spid.optional()
