@@ -1042,38 +1042,36 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             cloned.AddFirst(propsEl);
         }
 
+        var verifierProp = propsEl.Elements()
+            .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "PasswordVerifier");
+
+        if (verifierProp is null)
         {
-            var verifierProp = propsEl.Elements()
-                .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "PasswordVerifier");
-
-            if (verifierProp is null)
-            {
-                verifierProp = new XElement(
-                    SsisNamespaces.Ssis + "Property",
-                    new XAttribute(SsisNamespaces.Ssis + "Name", "PasswordVerifier"),
-                    new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
-                    PasswordVerifierPlaintext);
-                propsEl.Add(verifierProp);
-            }
-            else
-            {
-                RemoveSsisEncryptionAttributes(verifierProp);
-                verifierProp.SetAttributeValue(SsisNamespaces.Ssis + "Sensitive", "1");
-                verifierProp.Value = PasswordVerifierPlaintext;
-            }
-
-            var verifierStandalone = new XElement(
+            verifierProp = new XElement(
                 SsisNamespaces.Ssis + "Property",
                 new XAttribute(SsisNamespaces.Ssis + "Name", "PasswordVerifier"),
                 new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
-                new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
                 PasswordVerifierPlaintext);
-
-            var encVerifier = EncryptElementAsSsisAttributePayload(verifierStandalone, passwordUtf8, algorithm);
-            verifierProp.RemoveNodes();
-            SetSsisEncryptionAttributes(verifierProp, encVerifier, algorithm);
-            verifierProp.Value = encVerifier.CiphertextBase64;
+            propsEl.Add(verifierProp);
         }
+        else
+        {
+            RemoveSsisEncryptionAttributes(verifierProp);
+            verifierProp.SetAttributeValue(SsisNamespaces.Ssis + "Sensitive", "1");
+            verifierProp.Value = PasswordVerifierPlaintext;
+        }
+
+        var verifierStandalone = new XElement(
+            SsisNamespaces.Ssis + "Property",
+            new XAttribute(SsisNamespaces.Ssis + "Name", "PasswordVerifier"),
+            new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
+            new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
+            PasswordVerifierPlaintext);
+
+        var encVerifier = EncryptElementAsSsisAttributePayload(verifierStandalone, passwordUtf8, algorithm);
+        verifierProp.RemoveNodes();
+        SetSsisEncryptionAttributes(verifierProp, encVerifier, algorithm);
+        verifierProp.Value = encVerifier.CiphertextBase64;
 
         EncryptSensitiveSsisParameterProperties(cloned, passwordUtf8, algorithm);
         return cloned;
@@ -1937,13 +1935,6 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
     }
 
-    private static readonly HashSet<string> ReservedWindowsNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    };
-
     private static void ValidateArchiveBounds(ZipArchive archive)
     {
         if (archive.Entries.Count > MaxIspacEntries)
@@ -1986,34 +1977,21 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
 
         var normalized = entryName.Replace('\\', '/');
-        if (normalized.StartsWith('/')
-            || normalized.EndsWith('/')
-            || normalized.Contains(':', StringComparison.Ordinal))
+        if (normalized.StartsWith('/') || normalized.EndsWith('/'))
         {
             throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains an unsafe entry path.");
         }
 
-        var segments = normalized.Split('/');
-        foreach (var seg in segments)
+        foreach (var seg in normalized.Split('/'))
         {
-            if (seg.Length == 0
-                || seg is "." or ".."
-                || seg.Equals(".git", StringComparison.OrdinalIgnoreCase)
-                || seg.EndsWith('.')
-                || seg.EndsWith(' '))
+            if (seg.Length == 0 || seg == ".")
             {
-                throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains a prohibited or traversal path segment.");
-            }
-
-            var dot = seg.IndexOf('.');
-            var stem = dot >= 0 ? seg[..dot] : seg;
-            if (ReservedWindowsNames.Contains(stem))
-            {
-                throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains a reserved device name.");
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains an empty or '.' path segment.");
             }
         }
 
-        return normalized;
+        // Delegate segment/reserved-name/wildcard/ADS/traversal validation to SsisPathGuard for full parity.
+        return SsisPathGuard.NormalizeRelativeSsisPath(normalized);
     }
 
     private static void WriteArchiveEntry(ZipArchive archive, string entryName, string content)

@@ -612,8 +612,8 @@ internal static class SsisCryptoChecks
             && !crypto.TryVerifyProjectPassword(encMinimalManifest, "WrongPass!999"),
             "EncryptProjectManifestXml creates <SSIS:Properties> and PasswordVerifier when manifest omits <SSIS:Properties>");
 
-        // 4. .ispac entry validation (reserved device names, .git, trailing dot/space, control chars, duplicate keys, missing manifest)
-        foreach (var badEntry in new[] { ".git/config", "CON.dtsx", "sub/aux.conmgr", "pkg.dtsx ", "pkg.dtsx.", "sub /pkg.dtsx", "sub./pkg.dtsx", "bad\0name.dtsx", "bad\nname.dtsx", "dir/", "sub/." })
+        // 4. .ispac entry validation (reserved device names, .git, trailing dot/space, wildcards, control chars, duplicate keys, missing manifest)
+        foreach (var badEntry in new[] { ".git/config", "CON.dtsx", "CON .dtsx", "COM0.dtsx", "LPT0.dtsx", "bad*name.dtsx", "sub/aux.conmgr", "pkg.dtsx ", "pkg.dtsx.", "sub /pkg.dtsx", "sub./pkg.dtsx", "bad\0name.dtsx", "bad\nname.dtsx", "dir/", "sub/." })
         {
             var badContent = new SsisDecryptedIspac(
                 minimalManifest,
