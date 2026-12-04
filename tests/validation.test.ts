@@ -604,4 +604,30 @@ describe('IPC validation', () => {
     expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
     expect(ssisHostSensitiveResponseMethods).toEqual(['ssisHost.dpapi.unprotect'])
   })
+  it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
+    const ssisStudioMethods = [
+      'ssisStudio.openSolution',
+      'ssisStudio.openProject',
+      'ssisStudio.createProject',
+      'ssisStudio.closeSolution',
+      'ssisStudio.loadProject',
+      'ssisStudio.unloadProject',
+      'ssisStudio.unlockProject',
+      'ssisStudio.openStandalonePackage',
+      'ssisStudio.setSecret'
+    ] as const
+    for (const method of ssisStudioMethods) {
+      expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+      expect(methodPolicies[method].lane, `${method}.lane`).toBe('ssisStudio')
+    }
+    expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.openProject'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.createProject'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
+  })
 })

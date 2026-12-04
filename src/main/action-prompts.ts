@@ -14,7 +14,7 @@ export const actionMessageBox = (box: ActionPromptBox, signal?: AbortSignal): Me
 export { actionPromptAnswer }
 
 /** The page's long runs, as it last reported them; a reloaded or crashed page has none. */
-export const noLongRuns: LongRunState = Object.freeze({ runs: [], total: 0 })
+export const noLongRuns: LongRunState = Object.freeze({ runs: [], total: 0, serverTotal: 0 })
 export const parseLongRuns = (value: unknown): LongRunState => longRunStateSchema.parse(value)
 /** The reload prompt's detail: the running work it would stop, first, then what AutoRecover keeps. */
 export const reloadDetail = (runs: LongRunState, loss: string): string => [longRunMessages.reload(runs), loss].filter(Boolean).join('\n\n')

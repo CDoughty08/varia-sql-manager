@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (527)
+## Commands (538)
 
 ### File
 
@@ -484,6 +484,17 @@ keys it uses are listed below.
 | Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Refresh Catalog Properties | `ssisCatalogProperties.refresh` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Stop Applying Catalog Properties | `ssisCatalogProperties.stop` | — | — | — | `activeDocumentIsSsisCatalog` | — |
+| Open SSIS Solution / Project… | `ssisStudio.openSolution` | — | — | — | `ssisStudioEnabled` | File › Open SSIS Solution / Project… |
+| New SSIS Project… | `ssisStudio.newProject` | — | — | — | `ssisStudioEnabled` | File › New SSIS Project…; SSIS Solution Explorer context menu › Add New SSIS Project… |
+| Open Standalone .dtsx Package… | `ssisStudio.openStandalone` | — | — | — | `ssisStudioEnabled` | File › Open Standalone .dtsx Package… |
+| Close SSIS Solution | `ssisStudio.closeSolution` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | File › Close SSIS Solution; SSIS Solution Explorer context menu › Close Solution |
+| Manage Saved SSIS Passwords… | `ssisStudio.manageVault` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Saved Passwords…; SSIS Solution Explorer context menu › Manage Saved Passwords… |
+| Load SSIS Project (not in the palette) | `ssisStudio.loadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Load Project |
+| Unload SSIS Project (not in the palette) | `ssisStudio.unloadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unload Project |
+| Unlock Encrypted SSIS Project… (not in the palette) | `ssisStudio.unlockProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unlock Project… |
+| Set as Startup Project (not in the palette) | `ssisStudio.setStartupProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Set as Startup Project |
+| Trust SSIS Workspace Folder (not in the palette) | `ssisStudio.trustFolder` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Trust Folder |
+| Revoke SSIS Workspace Trust (not in the palette) | `ssisStudio.revokeTrust` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Revoke Folder Trust |
 
 ### Tools
 
@@ -661,6 +672,10 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_file` | **S**ave | `file.save` | Always |
 | `1_file` | Save **A**s… | `file.saveAs` | Always |
 | `1_file` | Save A**l**l | `file.saveAll` | Always |
+| `1_ssis` | Open SS**I**S Solution / Project… | `ssisStudio.openSolution` | Always |
+| `1_ssis` | New SSIS Pro**j**ect… | `ssisStudio.newProject` | Always |
+| `1_ssis` | Open Standalone .dtsx Pac**k**age… | `ssisStudio.openStandalone` | Always |
+| `1_ssis` | Close SSIS Sol**u**tion | `ssisStudio.closeSolution` | Always |
 | `2_close` | **C**lose Query | `file.close` | Always |
 | `2_close` | Reo**p**en Closed Query | `file.reopenClosed` | Always |
 | `7_recent` | Recent **F**iles › | Submenu: File › Recent Files | Always |
@@ -812,6 +827,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_options` | **O**ptions… | `preferences.options` | Always |
+| `3_ssis` | SSIS Sa**v**ed Passwords… | `ssisStudio.manageVault` | Always |
 
 #### Window (Alt+W)
 
@@ -1272,6 +1288,22 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | `8_view` | **R**efresh | `ssis.refreshOperations` | Always |
 | `8_view` | **P**ause | `ssis.pauseOperations` | Always |
 
+#### SSIS Solution Explorer context menu (`ssisExplorer.context`)
+
+Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, and Close Solution.
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `0_solution` | **A**dd New SSIS Project… | `ssisStudio.newProject` | `ssisNodeKind == 'solution'` |
+| `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
+| `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
+| `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
+| `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
+| `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
+| `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
+
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
 
 Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is greyed once the selected row's cells are read, and its reason shows in the details pane.
@@ -1481,7 +1513,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (227)
+## Context keys (233)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1521,6 +1553,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `quickInputVisible` | boolean | state | The command palette or a picker is open. |
 | `activeWorkspace` | `'sql'`, `'ssis'` | state | The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio. |
 | `ssisStudioEnabled` | boolean | state | SSIS Studio is enabled in Tools › Options (ssisStudio.enabled). |
+| `ssisSolutionOpen` | boolean | state | An SSIS solution, project, or standalone package is open in SSIS Studio. |
+| `ssisWorkspaceTrusted` | boolean | state | The open SSIS Studio workspace root is trusted (not in Restricted Mode). |
 | `backendStatus` | `'starting'`, `'ready'`, `'unresponsive'`, `'restarting'`, `'failed'`, `'stopped'`, `''` | state | The SQL backend's state; '' before the workbench has heard from main. |
 | `backendReady` | boolean | state | `backendStatus == 'ready'`. |
 | `hasActiveDocument` | boolean | state | A query is open. |
@@ -1710,6 +1744,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
+| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
+| `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
+| `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |

@@ -428,6 +428,12 @@ export default function App() {
     setExplorerError('This connection has no verified target. Reconnect it before changing its state.')
   }
 
+  const ssisState = useServiceSnapshot(workbench.ssisStudio)
+  const ssisWorkspace = ssisState.workspace
+  const ssisHostLabel = workbench.platform === 'win32'
+    ? `Varia.SsisHost · ${ssisWorkspace.hostState.status === 'ready' ? 'Ready' : ssisWorkspace.hostState.status === 'starting' ? 'Starting' : 'Standby'}`
+    : 'Varia.Ssis.Core · Cross-Platform'
+
   const ssisHeaderActions = <div className="header-toolbar" role="toolbar" aria-label="SSIS Studio actions">
     <button type="button" className="ui-button icon-button" aria-label="Connect to Server" title="Connect to Server…" disabled={!canConnect}
       onClick={() => void commands.execute('connection.connect', undefined, 'toolbar')}><Icon name="plug" /></button>
@@ -487,7 +493,8 @@ export default function App() {
     <footer className="status-bar" aria-label="Status bar" data-state={backendDown ? 'error' : activeWorkspace === 'sql' && activeRunning ? 'executing' : activeWorkspace === 'sql' && !activeConnected ? 'disconnected' : 'ready'} style={{ borderTop: activeWorkspace === 'sql' && accent ? `2px solid ${accent}` : undefined }}>
       {activeWorkspace === 'ssis' ? <>
         <span className="backend-status" title={backendTooltip}><span className={`status-dot ${backendState.status === 'ready' ? 'online' : ''}`} />{backendStatusText(backendState)}</span>
-        <span className="ssis-status-segment"><span className="status-dot" aria-hidden="true" />{workbench.platform === 'win32' ? 'Varia.SsisHost · Standby' : 'Varia.Ssis.Core · Cross-Platform'}</span>
+        <span className="ssis-status-segment"><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{ssisHostLabel}</span>
+        {ssisWorkspace.kind !== 'none' && <span className="ssis-status-segment">{ssisWorkspace.name} · {ssisWorkspace.trusted ? 'Trusted' : 'Restricted Mode'}</span>}
         <span className="ssis-status-spacer" />
         <span className="ssis-status-segment">SSIS Studio</span>
         <UpdateStatus />

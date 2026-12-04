@@ -8,8 +8,9 @@ namespace Varia.Backend.Protocol;
 /// completion and hover without holding metadata slots under the search service's own waiter caps (at most 1 distinct cold
 /// load waited on per connection and 8 waiters across the backend). A live subscription takes no
 /// slot: it samples on its own task, one tick at a time, and answers only when it ends; its statements, and a unary live
-/// method's (activity.details, through LiveService.RunGatedAsync), run under the live gates.</summary>
-internal enum RequestLane { Control, Metadata, Query, Results, Explorer, Actions, Live, Ssis, Lookup }
+/// method's (activity.details, through LiveService.RunGatedAsync), run under the live gates. ssisStudio runs SSIS Studio
+/// workspace, XML model, and secret-slot operations isolated from metadata and SSISDB catalog lanes.</summary>
+internal enum RequestLane { Control, Metadata, Query, Results, Explorer, Actions, Live, Ssis, SsisStudio, Lookup }
 
 /// <summary>Why a request's token was cancelled: CANCEL frame reasons 1–4, or its own header deadline.</summary>
 internal enum CancelReason { None = 0, User = 1, Deadline = 2, ConsumerGone = 3, Shutdown = 4, Expired = 5 }

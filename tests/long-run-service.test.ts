@@ -61,8 +61,38 @@ describe('LongRunService', () => {
     expect(last.runs).toHaveLength(longRunLimits.runs)
     expect(last.runs[0].server).toHaveLength(longRunLimits.server)
     handles.forEach(handle => handle.dispose())
-    expect(api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0 })
+    expect(api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0, serverTotal: 0 })
     expect(api.setLongRuns).toHaveBeenCalledTimes(2 * handles.length)
+  })
+  it('gates restartRefusal and disconnectRefusal on server-scoped runs while keeping local runs in closeRefusal and prioritizing server runs in the 16-item slice', () => {
+    const { api, runs } = service()
+    const localRefused = vi.fn<(message: string) => void>()
+    const local = runs.begin({ kind: 'ssis.localRun', connectionId: 'local', server: 'SalesEtl.dtsx', refused: localRefused })
+    expect(runs.restartRefusal()).toBeUndefined()
+    expect(runs.disconnectRefusal('local')).toBeUndefined()
+    expect(runs.closeRefusal()).toBe(longRunMessages.close({ kind: 'ssis.localRun', server: 'SalesEtl.dtsx' }))
+    expect(localRefused).toHaveBeenCalledOnce()
+    expect(api.setLongRuns).toHaveBeenLastCalledWith({
+      runs: [{ kind: 'ssis.localRun', scope: 'local', server: 'SalesEtl.dtsx' }],
+      total: 1,
+      serverTotal: 0
+    })
+
+    // Fill more than 16 local runs, then register a server-scoped ssis.deploy run: server runs come first in the slice.
+    const extras = Array.from({ length: longRunLimits.runs }, (_, i) => runs.begin({ kind: 'ssis.localRun', connectionId: `l-${i}`, server: `Pkg${i}.dtsx` }))
+    const deploy = runs.begin({ kind: 'ssis.deploy', connectionId: 'sql-1', server: 'sql-prod' })
+    expect(runs.restartRefusal()).toBe('An SSIS deployment is running on sql-prod. Stop it first.')
+    expect(runs.disconnectRefusal('sql-1')).toBe('An SSIS deployment is running on sql-prod. Stop it first.')
+    const last = api.setLongRuns.mock.lastCall![0]
+    expect(last.total).toBe(longRunLimits.runs + 2)
+    expect(last.serverTotal).toBe(1)
+    expect(last.runs).toHaveLength(longRunLimits.runs)
+    expect(last.runs[0]).toEqual({ kind: 'ssis.deploy', scope: 'server', server: 'sql-prod' })
+
+    deploy.dispose()
+    extras.forEach(handle => handle.dispose())
+    local.dispose()
+    expect(api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0, serverTotal: 0 })
   })
   it('stays usable when main cannot be told, and stops telling it once disposed', async () => {
     const { api, runs } = service()

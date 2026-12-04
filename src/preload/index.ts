@@ -10,6 +10,7 @@ import type { ActionProgress } from '../shared/actions/schema'
 import type { ObjectIndexProgress } from '../shared/explorer/search'
 import type { SettingsState } from '../shared/settings/schema'
 import type { UpdateState } from '../shared/updates'
+import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studio/contracts.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -287,6 +288,40 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, hidden: unknown) => callback(hidden === true)
     ipcRenderer.on('varia:window-hidden', listener)
     return () => { ipcRenderer.removeListener('varia:window-hidden', listener) }
+  },
+  ssisStudio: {
+    getWorkspace: () => ipcRenderer.invoke('varia:ssis-studio-get-workspace'),
+    openSolutionDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-solution-dialog'),
+    openStandaloneDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-standalone-dialog'),
+    pickProjectFolder: () => ipcRenderer.invoke('varia:ssis-studio-pick-folder'),
+    createProject: input => ipcRenderer.invoke('varia:ssis-studio-create-project', input),
+    closeSolution: () => ipcRenderer.invoke('varia:ssis-studio-close-solution'),
+    loadProject: projectId => ipcRenderer.invoke('varia:ssis-studio-load-project', { projectId }),
+    unloadProject: projectId => ipcRenderer.invoke('varia:ssis-studio-unload-project', { projectId }),
+    unlockProject: input => ipcRenderer.invoke('varia:ssis-studio-unlock-project', input),
+    setStartupProject: projectId => ipcRenderer.invoke('varia:ssis-studio-set-startup-project', { projectId }),
+    trustWorkspace: projectId => ipcRenderer.invoke('varia:ssis-studio-trust-workspace', projectId ? { projectId } : {}),
+    revokeTrust: projectId => ipcRenderer.invoke('varia:ssis-studio-revoke-trust', projectId ? { projectId } : {}),
+    listVault: () => ipcRenderer.invoke('varia:ssis-studio-list-vault'),
+    forgetProjectPassword: entryId => ipcRenderer.invoke('varia:ssis-studio-forget-project-password', { entryId }),
+    clearVault: () => ipcRenderer.invoke('varia:ssis-studio-clear-vault'),
+    listRecent: () => ipcRenderer.invoke('varia:ssis-studio-list-recent'),
+    openRecent: id => ipcRenderer.invoke('varia:ssis-studio-open-recent', { id }),
+    pinRecent: (id, pinned) => ipcRenderer.invoke('varia:ssis-studio-pin-recent', { id, pinned }),
+    removeRecent: id => ipcRenderer.invoke('varia:ssis-studio-remove-recent', { id }),
+    probeHost: () => ipcRenderer.invoke('varia:ssis-studio-probe-host'),
+    setSecret: input => ipcRenderer.invoke('varia:ssis-studio-set-secret', input),
+    cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
+    onWorkspaceChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
+      ipcRenderer.on('varia:ssis-studio-workspace-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-workspace-changed', listener) }
+    },
+    onRecentChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, items: readonly SsisRecentView[]) => callback(items)
+      ipcRenderer.on('varia:ssis-studio-recent-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-recent-changed', listener) }
+    }
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

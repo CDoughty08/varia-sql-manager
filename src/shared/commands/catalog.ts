@@ -1846,6 +1846,87 @@ export const commandCatalog = {
     providerContext: 'own',
     title: 'Copy Plan Property Values', category: 'Query', palette: false,
     menus: [{ menu: 'plan.properties.context', group: '1_copy', order: 2, title: 'Copy Value', mnemonic: 'v' }]
+  },
+  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio-plan.md, PR 2A).
+  'ssisStudio.openSolution': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Solution / Project…', category: 'Integration Services', icon: 'ssis-solution',
+    keywords: ['ssis', 'solution', 'project', 'sln', 'slnx', 'dtproj', 'open'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'file', group: '1_ssis', order: 1, title: 'Open SSIS Solution / Project…', mnemonic: 'i' }]
+  },
+  'ssisStudio.newProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'New SSIS Project…', category: 'Integration Services', icon: 'add',
+    keywords: ['ssis', 'new', 'project', 'dtproj', 'solution', 'create'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [
+      { menu: 'file', group: '1_ssis', order: 2, mnemonic: 'j' },
+      { menu: 'ssisExplorer.context', group: '0_solution', order: 1, title: 'Add New SSIS Project…', mnemonic: 'a', when: "ssisNodeKind == 'solution'" }
+    ]
+  },
+  'ssisStudio.openStandalone': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Standalone .dtsx Package…', category: 'Integration Services', icon: 'file-code',
+    keywords: ['ssis', 'dtsx', 'package', 'standalone', 'open'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'file', group: '1_ssis', order: 3, mnemonic: 'k' }]
+  },
+  'ssisStudio.closeSolution': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Close SSIS Solution', category: 'Integration Services', icon: 'close',
+    keywords: ['ssis', 'close', 'solution', 'project'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'No SSIS solution or project is open.',
+    menus: [
+      { menu: 'file', group: '1_ssis', order: 4, mnemonic: 'u' },
+      { menu: 'ssisExplorer.context', group: '9_close', order: 1, title: 'Close Solution', mnemonic: 'c', when: "ssisNodeKind == 'solution'" }
+    ]
+  },
+  'ssisStudio.manageVault': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Manage Saved SSIS Passwords…', category: 'Integration Services', icon: 'key',
+    keywords: ['ssis', 'vault', 'password', 'secret', 'keyring', 'credentials'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [
+      { menu: 'tools', group: '3_ssis', order: 1, title: 'SSIS Saved Passwords…', mnemonic: 'v' },
+      { menu: 'ssisExplorer.context', group: '5_security', order: 2, title: 'Manage Saved Passwords…', mnemonic: 'm', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project'" }
+    ]
+  },
+  'ssisStudio.loadProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Load SSIS Project', category: 'Integration Services', icon: 'refresh', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 1, title: 'Load Project', mnemonic: 'l', when: "ssisNodeKind == 'project' && ssisProjectState == 'unloaded'" }]
+  },
+  'ssisStudio.unloadProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Unload SSIS Project', category: 'Integration Services', icon: 'circle-slash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 2, title: 'Unload Project', mnemonic: 'u', when: "ssisNodeKind == 'project' && ssisProjectState != 'unloaded'" }]
+  },
+  'ssisStudio.unlockProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Unlock Encrypted SSIS Project…', category: 'Integration Services', icon: 'unlock', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 3, title: 'Unlock Project…', mnemonic: 'k', when: "ssisNodeKind == 'project' && ssisProjectState == 'locked'" }]
+  },
+  'ssisStudio.setStartupProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Set as Startup Project', category: 'Integration Services', icon: 'star-full', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_startup', order: 1, title: 'Set as Startup Project', mnemonic: 's', when: "ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'" }]
+  },
+  'ssisStudio.trustFolder': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Trust SSIS Workspace Folder', category: 'Integration Services', icon: 'workspace-trusted', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '5_security', order: 1, title: 'Trust Folder', mnemonic: 't', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'project') && !ssisProjectTrusted" }]
+  },
+  'ssisStudio.revokeTrust': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Revoke SSIS Workspace Trust', category: 'Integration Services', icon: 'lock', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '5_security', order: 1, title: 'Revoke Folder Trust', mnemonic: 'r', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'project') && ssisProjectTrusted" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

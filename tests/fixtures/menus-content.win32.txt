@@ -10,6 +10,11 @@ File
   Save &As…  +++-
   Save A&ll  Ctrl+Shift+S  ----
   ---
+  Open SS&IS Solution / Project…  ++++
+  New SSIS Pro&ject…  ++++
+  Open Standalone .dtsx Pac&kage…  ++++
+  Close SSIS Sol&ution  ----
+  ---
   &Close Query  Ctrl+W  +++-
   Reo&pen Closed Query  Ctrl+Shift+T  ----
   ---
@@ -143,6 +148,8 @@ Query
   &Ask Before Costly Queries in This Tab [ ]  ----
 Tools
   &Options…  ++++
+  ---
+  SSIS Sa&ved Passwords…  ++++
 Window
   &Object Explorer  F8  ++++
   Query &Editor  ++++

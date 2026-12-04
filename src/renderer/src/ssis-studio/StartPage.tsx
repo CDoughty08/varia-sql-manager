@@ -21,6 +21,8 @@ export interface SsisStartPageProps {
   readonly onImportSsisdb?: () => void
   readonly onOpenStandalone?: () => void
   readonly onOpenRecent?: (id: string) => void
+  readonly onPinRecent?: (id: string, pinned: boolean) => void
+  readonly onRemoveRecent?: (id: string) => void
   readonly onManageVault?: () => void
   readonly statusNotice?: string
   readonly onDismissNotice?: () => void
@@ -81,6 +83,8 @@ export default function StartPage({
   onImportSsisdb,
   onOpenStandalone,
   onOpenRecent,
+  onPinRecent,
+  onRemoveRecent,
   onManageVault,
   statusNotice,
   onDismissNotice
@@ -157,15 +161,38 @@ export default function StartPage({
               <strong>No recent solutions or projects yet</strong>
               <span>Open an existing <code>.sln</code>, <code>.slnx</code>, <code>.dtproj</code>, or standalone <code>.dtsx</code> to pin and revisit it here.</span>
             </div>
-          </div> : recentEntries.map(entry => <button key={entry.id} type="button" className="ssis-recent-row" onClick={() => onOpenRecent?.(entry.id)}>
-            <span className="ssis-recent-icon" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>
-            <span className="ssis-recent-body">
-              <span className="ssis-recent-name">{entry.name}</span>
-              <span className="ssis-recent-path">{entry.path}</span>
-            </span>
-            {entry.pinned && <span className="ssis-pill neutral"><Icon name="pinned" />Pinned</span>}
-            {entry.targetSqlVersion && <span className="ssis-pill info">{entry.targetSqlVersion}</span>}
-          </button>)}
+          </div> : recentEntries.map(entry => <div key={entry.id} className="ssis-recent-row-wrap">
+            <button type="button" className="ssis-recent-row" onClick={() => onOpenRecent?.(entry.id)}>
+              <span className="ssis-recent-icon" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>
+              <span className="ssis-recent-body">
+                <span className="ssis-recent-name">{entry.name}</span>
+                <span className="ssis-recent-path">{entry.path}</span>
+              </span>
+              {entry.pinned && <span className="ssis-pill neutral"><Icon name="pinned" />Pinned</span>}
+              {entry.targetSqlVersion && <span className="ssis-pill info">{entry.targetSqlVersion}</span>}
+              {entry.projectCount !== undefined && entry.projectCount > 0 && <span className="ssis-pill neutral">{entry.projectCount} {entry.projectCount === 1 ? 'project' : 'projects'}</span>}
+            </button>
+            {(onPinRecent || onRemoveRecent) && <div className="ssis-recent-actions">
+              {onPinRecent && <button
+                type="button"
+                className="ui-button icon-button"
+                title={entry.pinned ? 'Unpin from Recent' : 'Pin to Top'}
+                aria-label={entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name}`}
+                onClick={() => onPinRecent(entry.id, !entry.pinned)}
+              >
+                <Icon name={entry.pinned ? 'pinned' : 'pin'} />
+              </button>}
+              {onRemoveRecent && <button
+                type="button"
+                className="ui-button icon-button"
+                title="Remove from Recent"
+                aria-label={`Remove ${entry.name} from Recent`}
+                onClick={() => onRemoveRecent(entry.id)}
+              >
+                <Icon name="close" />
+              </button>}
+            </div>}
+          </div>)}
         </div>
       </section>
 

@@ -22,10 +22,10 @@ describe('menu model', () => {
     const windowMenu = ['window.explorer', 'window.editor', 'window.results', 'window.messages', 'window.plan', 'view.toggleResultsPane', 'window.togglePanelTabs', 'window.statistics', 'output.toggleResultsTabs', 'output.goToResult', '-', 'document.next', 'document.previous', 'file.closeAll', '-', 'editor.splitRight', 'editor.splitDown', 'editor.joinGroups', '-', 'layout.save@window', 'layout.load@window', 'layout.reset@window']
     for (const platform of ['win32', 'linux'] as const) {
       // Exit (Windows) and Quit (Linux): macOS quits from its app menu.
-      expect(outline('file', platform)).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent', '-', 'window.close'])
+      expect(outline('file', platform)).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'ssisStudio.openSolution', 'ssisStudio.newProject', 'ssisStudio.openStandalone', 'ssisStudio.closeSolution', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent', '-', 'window.close'])
       expect(outline('window', platform)).toEqual(windowMenu)
     }
-    expect(outline('file', 'darwin')).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent'])
+    expect(outline('file', 'darwin')).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'ssisStudio.openSolution', 'ssisStudio.newProject', 'ssisStudio.openStandalone', 'ssisStudio.closeSolution', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent'])
     expect(outline('window', 'darwin')).toEqual([...windowMenu, '-', 'role:minimize', 'role:zoom'])
     for (const platform of platforms) {
       // SSMS's Edit menu: its submenus in the Visual Studio shell's order, Advanced before Bookmarks.
@@ -44,7 +44,7 @@ describe('menu model', () => {
       expect(raw('query', platform)).toEqual(outline('query', platform))
       expect(outline('query.connection', platform)).toEqual(['connection.connect@query.connection', 'query.disconnect', 'query.disconnectAll', 'connection.reconnect@query.connection', '-', 'query.changeConnection', 'connection.environment'])
       expect(outline('theme', platform)).toEqual(['preferences.colorTheme'])
-      expect(outline('tools', platform)).toEqual(['preferences.options'])
+      expect(outline('tools', platform)).toEqual(['preferences.options', '-', 'ssisStudio.manageVault'])
     }
     expect(buildMenuModel('file', 'win32').at(-1)).toMatchObject({ id: 'window.close', title: 'Exit', role: 'quit', accelerator: 'Alt+F4' })
     expect(buildMenuModel('file', 'linux').at(-1)).toMatchObject({ id: 'window.close', title: 'Quit', role: 'quit', accelerator: 'Ctrl+Q' })
@@ -450,7 +450,8 @@ describe('menu state', () => {
       'output.goToResult1', 'output.goToResult2', 'output.goToResult3', 'output.goToResult4', 'output.goToResult5', 'output.goToResult6', 'output.goToResult7', 'output.goToResult8', 'output.goToLastResult',
       'document.goToQuery1', 'document.goToQuery2', 'document.goToQuery3', 'document.goToQuery4', 'document.goToQuery5', 'document.goToQuery6', 'document.goToQuery7', 'document.goToQuery8', 'document.goToLastQuery',
       'inspector.goToTab1', 'inspector.goToTab2', 'inspector.goToTab3', 'inspector.goToTab4', 'inspector.goToTab5', 'inspector.goToTab6', 'inspector.goToTab7', 'inspector.goToTab8', 'inspector.goToLastTab',
-      'workspace.toggle']
+      'workspace.toggle',
+      'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.setStartupProject', 'ssisStudio.trustFolder', 'ssisStudio.revokeTrust']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

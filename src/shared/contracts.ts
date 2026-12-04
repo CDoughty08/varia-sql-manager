@@ -48,6 +48,18 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type {
+  SsisCreateProjectInput,
+  SsisHostStatusView,
+  SsisPickedFolder,
+  SsisRecentView,
+  SsisSetSecretInput,
+  SsisStudioMainMethods,
+  SsisUnlockProjectInput,
+  SsisUnlockProjectResult,
+  SsisVaultListResult,
+  SsisWorkspaceSnapshot
+} from './ssis-studio/contracts.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1058,7 +1070,7 @@ export interface DebugMethods {
 /** Every method main sends to the backend. */
 /** Main compresses plan input before the existing 4 MiB request boundary. Renderers can supply only raw XML. */
 export interface PlanMethods { 'plans.parse': { params: { xml: string; encoding: 'gzip' }; result: PlanDocument } }
-export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, DebugMethods {
+export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, SsisStudioMainMethods, DebugMethods {
   'connections.connect': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: ConnectionInfo }
   'connections.databases': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: DatabaseInfo[] }
 }
@@ -1465,6 +1477,35 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+  /** SSIS Studio: opaque-handle workspace, trust, OS-encrypted vault, recent list, and host readiness API. */
+  ssisStudio?: SsisStudioApi
+}
+
+export interface SsisStudioApi {
+  getWorkspace(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  openSolutionDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
+  createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  loadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  unloadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  unlockProject(input: SsisUnlockProjectInput): Promise<ApiResult<SsisUnlockProjectResult>>
+  setStartupProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  trustWorkspace(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  revokeTrust(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  listVault(): Promise<ApiResult<SsisVaultListResult>>
+  forgetProjectPassword(entryId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  clearVault(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  listRecent(): Promise<ApiResult<readonly SsisRecentView[]>>
+  openRecent(id: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  pinRecent(id: string, pinned: boolean): Promise<ApiResult<readonly SsisRecentView[]>>
+  removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
+  probeHost(): Promise<ApiResult<SsisHostStatusView>>
+  setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
+  cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
+  onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
+  onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

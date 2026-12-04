@@ -1422,3 +1422,91 @@ internal sealed class RequestException(string code, string message, ErrorDetails
 /// <summary>A droppable op.progress EVENT on a results request (view, profile, distinct, pivot, diff): its phase, and a
 /// percentage of the whole 0 – 99 that never goes back, absent while the phase has no total.</summary>
 internal sealed record OperationProgressEvent(string Type, string Phase, int? Percent);
+
+// ============================================================================
+// SSIS Studio main-only backend RPC contracts (dedicated ssisStudio lane)
+// ============================================================================
+
+internal sealed record SsisStudioOpenSolutionArgs(string RootPath, string SolutionPath);
+internal sealed record SsisStudioOpenProjectArgs(string RootPath, string ProjectPath, string ProjectKey, string? SolutionSessionId = null);
+internal sealed record SsisStudioCreateProjectArgs(
+    string RootPath,
+    string ProjectName,
+    string DeploymentModel,
+    string TargetServerVersion,
+    string ProtectionLevel,
+    bool CleanGitMode,
+    string? SolutionPath = null,
+    string? SolutionName = null);
+internal sealed record SsisStudioCloseSolutionArgs(string SolutionSessionId);
+internal sealed record SsisStudioLoadProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
+internal sealed record SsisStudioUnloadProjectArgs(string SolutionSessionId, string ProjectKey);
+internal sealed record SsisStudioUnlockProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey, string Password);
+internal sealed record SsisStudioOpenStandaloneArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioSetSecretArgs(string SolutionSessionId, string ProjectKey, string SlotKind, string OwnerId, string SecretName, string Value);
+
+internal sealed record SsisStudioPackageInfoDto(
+    string Name,
+    string RelativePath,
+    bool EntryPoint,
+    string? DtsId,
+    string ProtectionLevel,
+    int ExecutableCount,
+    bool HasLayoutSidecar);
+
+internal sealed record SsisStudioConnectionInfoDto(
+    string Name,
+    string RelativePath,
+    string CreationName,
+    bool HasSensitive);
+
+internal sealed record SsisStudioScriptInfoDto(
+    string Name,
+    string RelativePath,
+    string PackageName,
+    string TaskName);
+
+internal sealed record SsisStudioLayoutInfoDto(
+    string Name,
+    string RelativePath);
+
+internal sealed record SsisStudioSolutionProjectEntryDto(
+    string Name,
+    string RelativePath,
+    string ProjectGuid,
+    bool IsExternal);
+
+internal sealed record SsisStudioOpenSolutionResult(
+    string SolutionSessionId,
+    string Name,
+    string Format,
+    List<SsisStudioSolutionProjectEntryDto> Projects);
+
+internal sealed record SsisStudioProjectResult(
+    string SolutionSessionId,
+    string ProjectKey,
+    string Name,
+    string DeploymentModel,
+    string TargetServerVersion,
+    string ProtectionLevel,
+    bool RequiresPassword,
+    bool Locked,
+    bool HasProjectParams,
+    int ProjectParamCount,
+    int SensitiveParamCount,
+    List<SsisStudioPackageInfoDto> Packages,
+    List<SsisStudioConnectionInfoDto> ConnectionManagers,
+    List<SsisStudioScriptInfoDto> ExternalScripts,
+    List<SsisStudioLayoutInfoDto> VariaLayouts);
+
+internal sealed record SsisStudioCreateProjectResult(
+    string SolutionSessionId,
+    string? SolutionPath,
+    string ProjectPath,
+    string ProjectGuid,
+    SsisStudioProjectResult Project);
+
+internal sealed record SsisStudioCloseSolutionResult(bool Closed);
+internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
+internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
+internal sealed record SsisStudioSetSecretResult(bool Stored);

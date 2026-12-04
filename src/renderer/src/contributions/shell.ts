@@ -87,7 +87,7 @@ const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { con
  * main's exit flow (which waits for that subscription) always finds a `window.close` handler. The panel commands act on
  * the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisStudio'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -137,7 +137,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
       try {
         // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
         await startupReconnect.whenActiveSettled()
-        await files.closeWindow(async () => { await host.flushLayout().catch(() => {}) }, () => longRuns.closeRefusal())
+        await files.closeWindow(async () => { await host.flushLayout().catch(() => {}) }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard)
       } finally {
         // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
         if (!files.exiting) { paused.dispose(); host.layoutCloseCancelled() }
