@@ -362,8 +362,9 @@ internal sealed record ResultsSearchArgs(uint ResultId, string Text, long FromRo
 /// <summary>Rows is how many rows were searched (the rows sealed so far, or the view's); Total counts every match among them;
 /// MatchRows[k] and MatchColumns[k] are the run's matches in row then column order, First the matches before the run's
 /// first (when it is empty, those before FromRow). Complete says the rows searched were all the result's; Approximate that
-/// a truncated value was searched by its stored prefix.</summary>
-internal sealed record ResultsSearchResult(long Rows, long Total, long First, long[] MatchRows, int[] MatchColumns, bool Complete, bool Approximate);
+/// a truncated value was searched by its stored prefix. MatchedColumns lists every distinct column that held a match
+/// across the searched rows, ascending.</summary>
+internal sealed record ResultsSearchResult(long Rows, long Total, long First, long[] MatchRows, int[] MatchColumns, bool Complete, bool Approximate, int[] MatchedColumns);
 /// <summary>results.profile: aggregates for 0 to 32 distinct columns over a result's rows, or its view's (ViewId); 0 columns
 /// answers only the rows' byte sizes.</summary>
 internal sealed record ResultsProfileArgs(uint ResultId, int[] Columns, uint? ViewId = null);
@@ -419,7 +420,7 @@ internal sealed record CopyPartArgs(long[][] Rows, int[][] Columns);
 /// ViewId copies through a view of the result (results.view): rows are view positions.
 /// Transposed copies the parts as a transposed grid draws them: a line per column and a field per row, for the rows at the
 /// view's first 4,095 positions; HeaderColumn (with Transposed only) names the fields by that column's values.
-internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null);
+internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null);
 /// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv or json; NullText is
 /// "empty" or "NULL"; TemporaryId (32 hex digits) names the temporary file, .varia-{id}.tmp beside the target, which main
 /// removes if the backend dies while writing it.</summary>
@@ -557,7 +558,7 @@ internal sealed record BigQueryBulkStatus(int Locations, int Failed = 0, string?
 /// <summary>A database the index could not read: its code (NO_DB_ACCESS, TIMEOUT, TOO_LARGE, CATALOG_ERROR) and a sentence.</summary>
 /// <summary>Agent: SQL Server Agent's objects were left out, not the database named (msdb, where they are read).</summary>
 /// <summary>Project: a BigQuery dataset's project (Database is the dataset, or empty when the project's listing failed).</summary>
-internal sealed record ObjectIndexSkip(string Database, string Code, string Message, bool? Agent = null, string? Project = null, bool? Details = null);
+internal sealed record ObjectIndexSkip(string Database, string Code, string Message, bool? Agent = null, bool? Ssis = null, string? Project = null, bool? Details = null);
 /// <summary>The index as a search finds it. State: none (never built), building, or ready. BuiltAt: UTC, when the last build ended.</summary>
 /// <summary>BigQuery: Databases and Indexed count datasets; Phase is projects, names (pass 1) or details (pass 2) while building; NamesOnly lists
 /// projects whose details could not be read due to the memory budget; Bulk is the last full build's billed bulk path, when it ran;

@@ -111,7 +111,7 @@ export interface LiveOutput {
   canFilter(column: number): boolean
   sorted(): boolean
   filtered(): boolean
-  copy(headers: boolean): void
+  copy(headers: boolean, format?: 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'): void
   selectAll(): void
   /** Sorts by the column, alone or (`add`) as a further key. */
   sort(column: number, descending: boolean, add: boolean): void
@@ -176,20 +176,22 @@ export type MenuTarget =
   | PlanPropertiesTarget
   /** The column profile panel beside the results: Move to Left or Right, Selected Columns Only, and Close. */
   | { readonly kind: 'columnProfile'; readonly tabId: string }
+  /** The cell preview panel beside the results: Move to Left or Right, and Close. */
+  | { readonly kind: 'cellPreview'; readonly tabId: string }
   /** A step in a job document's Steps › Flow view (its node, or its item in the graph's accessible tree); its menu acts on that step. */
   | { readonly kind: 'agentStep'; readonly tabId: string; readonly key: string }
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
   editor: 'editor.context', explorer: 'explorer.context', explorerTools: 'explorer.tools', tableDesigner: 'tableDesigner.context', documentTab: 'documentTab.context', output: 'output.context', dockTab: 'dockTab.context', input: 'input.context',
   ssisOperations: 'ssis.operation.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
-  planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context', columnProfile: 'output.profile.context'
+  planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context', columnProfile: 'output.profile.context', cellPreview: 'output.preview.context'
 }
 /** Each context menu's accessible name. */
 export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'editor.context': 'Query editor', 'explorer.context': 'Object Explorer', 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
   'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
-  'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile'
+  'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'
 }
 
 /** A folder whose objects Filter Settings can narrow (Tables, Views, Databases, Logins…). */
@@ -228,6 +230,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerToolsPopout: target?.kind === 'explorerTools' && target.popout,
     documentTabPopout: target?.kind === 'documentTab' && !!target.popout,
     searchHitSchema: target?.kind === 'searchHit' && searchHitNames(target.hit.object).schema !== undefined,
+    searchHitQualified: target?.kind === 'searchHit' && searchHitNames(target.hit.object).qualified !== undefined,
+    searchHitBracketed: target?.kind === 'searchHit' && searchHitNames(target.hit.object).bracketed !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined
   }
 }

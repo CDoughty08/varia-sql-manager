@@ -256,6 +256,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly targetBindings: CustomDocumentTargets
   /** Create several's columns, built once per table from its template. */
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
+  /** A step name asked for before the job's first describe lands (Search Objects › Open Step in Job). */
+  private readonly pendingSteps = new Map<string, string>()
   private disposed = false
   /** The History section of each job document (AG-6d). */
   readonly history: JobHistoryService
@@ -313,13 +315,24 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
 
   /** A job's document: brought forward if open on this connection, otherwise a tab opens at once, loading. With `section` (the
-   *  Activity Monitor's job link opens History, AG-16) the document shows that section, scrolled to. */
-  openJob(connectionId: string, name: string, section?: AgentJobSection): string {
+   *  Activity Monitor's job link opens History, AG-16) the document shows that section, scrolled to. With `stepName` (Search
+   *  Objects), opens the Steps section and selects that step once loaded. */
+  openJob(connectionId: string, name: string, section?: AgentJobSection, stepName?: string): string {
     const connection = this.connection(connectionId)
     const existing = Object.values(this.getSnapshot().documents).find(state => state.target.kind === 'agentJob' && state.target.name === name && this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId))
     const id = existing ? existing.id : this.create(connection, { kind: 'agentJob', name })
     if (existing) this.options.documents.activate(id)
-    if (section) { const state = this.get(id); if (state) this.setFrame(id, revealSection(state.frame, jobSections, section)) }
+    const targetSection = section ?? (stepName ? 'steps' : undefined)
+    if (targetSection) { const state = this.get(id); if (state) this.setFrame(id, revealSection(state.frame, jobSections, targetSection)) }
+    if (stepName) {
+      const state = this.get(id)
+      const steps = state?.draft?.steps.steps
+      if (steps) {
+        this.pendingSteps.delete(id)
+        const found = steps.find(step => step.name === stepName) ?? steps.find(step => step.name.toLowerCase() === stepName.toLowerCase())
+        if (found) this.patch(id, { step: found.key })
+      } else this.pendingSteps.set(id, stepName)
+    } else this.pendingSteps.delete(id)
     return id
   }
   /** New Job: a tab with the start panel (Blank, or Copy an existing job); nothing is created until Save. */
@@ -742,17 +755,21 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const current = this.get(id)
     if (!current) return
     if (failure || !model) {
+      this.pendingSteps.delete(id)
       const shown = failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, error: notice ? { ...shown, message: `${jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
-    if (kept) { this.restoreOn(id, kept, model); return }
+    if (kept) { this.pendingSteps.delete(id); this.restoreOn(id, kept, model); return }
     const create = !model.job
     const like = create ? current.like : undefined
+    const wantedStep = this.pendingSteps.get(id)
+    if (wantedStep !== undefined) this.pendingSteps.delete(id)
+    const matchedStep = wantedStep === undefined ? undefined : model.steps.find(step => step.name === wantedStep) ?? model.steps.find(step => step.name.toLowerCase() === wantedStep.toLowerCase())
     this.patch(id, {
       phase: create ? 'choosing' : 'ready', model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
       notice, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
-      step: this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
+      step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
       ...this.restartScheduleReads(id), scheduleSelected: undefined,
       // A read starts the document over: a copy's source and its Replace and Compare go with the draft (AG-6e).
@@ -1112,6 +1129,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.pendingSteps.delete(id)
     this.restartScheduleReads(id)
     this.scheduleReads.delete(id)
     this.scheduleGenerations.delete(id)
@@ -1142,6 +1160,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.requests.clear()
     this.previews.clear()
     this.previewTimers.clear()
+    this.pendingSteps.clear()
     this.registration.dispose()
     this.unsubscribe.forEach(unsubscribe => unsubscribe())
     this.clearListeners()

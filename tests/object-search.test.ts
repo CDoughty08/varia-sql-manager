@@ -8,7 +8,7 @@ import { requestSchemas } from '../src/main/validation'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
 import { indexProgressRelay } from '../src/main/index-progress'
 import {
-  childrenLeftOut, unknownKindBadge, objectIndexParamsSchema, objectIndexStatusParamsSchema, objectIndexProgressEventSchema, objectSearchLimits, objectSearchParamsSchema, searchKindBadge, searchKinds, searchKindTones, searchTypeKinds, searchTypes, unindexedKinds, agentSearchKinds,
+  childrenLeftOut, unknownKindBadge, objectIndexParamsSchema, objectIndexStatusParamsSchema, objectIndexProgressEventSchema, objectSearchLimits, objectSearchParamsSchema, searchKindBadge, searchKinds, searchKindTones, searchOnlyKinds, searchTypeKinds, searchTypes, unindexedKinds, agentSearchKinds, ssisSearchKinds,
   bigQuerySearchKinds, bigQuerySearchVariants, providerSearchKinds, searchHitNames, searchKindFilters,
   type ObjectIndexProgress, type ObjectIndexResult, type ObjectIndexStatus, type ObjectSearchHit, type ObjectSearchResult
 } from '../src/shared/explorer/search'
@@ -16,8 +16,9 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Timers } from '../src/renderer/src/core/timers'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
-import { explorerSearchId, hitServer, mergeAnswers, ObjectSearchService, quickSearchHits, quickSearchId, revealPaths, serverGroups, shownHits, unknownKindReveal, type ObjectSearchOptions, type RevealHost } from '../src/renderer/src/search/ObjectSearchService'
-import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { explorerSearchId, hitKey, hitServer, mergeAnswers, ObjectSearchService, quickSearchHits, quickSearchId, revealPaths, serverGroups, serverHitKey, shownHits, unknownKindReveal, type ObjectSearchOptions, type RevealHost } from '../src/renderer/src/search/ObjectSearchService'
+import { hitIcon, hitOpenTitle, openHit, searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { objectRow } from '../src/renderer/src/contributions/palette'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
 import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
@@ -76,10 +77,12 @@ describe('object search contracts', () => {
     expect(settingDef('objectExplorer.search.memoryLimitMiB')).toMatchObject({ type: 'integer', min: memory.min, max: memory.max, default: memory.default, unit: 'MiB' })
   })
 
-  it('indexes every kind Object Explorer lists but the server, return values and the SSIS Catalog\'s', () => {
-    const listed = nodeKinds.filter(kind => !['server', 'childUnnamed'].includes(kindSpecs[kind].scope) && !kindSpecs[kind].scope.startsWith('ssis') && !kindSpecs[kind].scope.startsWith('bq') && !(unindexedKinds as readonly string[]).includes(kind))
-    expect([...searchKinds].sort()).toEqual([...listed].sort())
+  it('indexes every kind Object Explorer lists (plus Agent/SSIS search-only kinds) but the server, return values and SSIS catalog root', () => {
+    const listed = nodeKinds.filter(kind => !['server', 'childUnnamed', 'ssisCatalog'].includes(kindSpecs[kind].scope) && !kindSpecs[kind].scope.startsWith('bq') && !(unindexedKinds as readonly string[]).includes(kind))
+    expect([...searchKinds].sort()).toEqual([...listed, ...searchOnlyKinds].sort())
     expect(searchKinds.length).toBeLessThanOrEqual(objectSearchLimits.kinds)
+    // Agent and SSIS search kind subsets are all in searchKinds.
+    for (const kind of [...agentSearchKinds, ...ssisSearchKinds]) expect(searchKinds).toContain(kind)
     // BigQuery: every kind Object Explorer lists but the project, which is the index's own unit.
     const bigQuery = nodeKinds.filter(kind => kindSpecs[kind].scope.startsWith('bq') && kind !== 'bqProject')
     expect([...bigQuerySearchKinds].sort()).toEqual([...bigQuery].sort())
@@ -100,8 +103,12 @@ describe('object search contracts', () => {
       for (const kind of type.kinds) expect(type.providers as readonly string[], `${type.id}: ${kind}`).toContain(kind.startsWith('bq') ? 'bigquery' : 'sqlserver')
   })
 
-  it('gives every kind a one-letter badge in a tone the theme colours', () => {
-    expect(searchKinds.map(kind => searchKindBadge(kind)).every(badge => /^[A-Z]$/.test(badge.letters) && searchKindTones.includes(badge.tone))).toBe(true)
+  it('gives every kind a 1-2 letter badge in a tone the theme colours', () => {
+    expect(searchKinds.map(kind => searchKindBadge(kind)).every(badge => /^[A-Z]{1,2}$/.test(badge.letters) && searchKindTones.includes(badge.tone))).toBe(true)
+    expect((['agentJob', 'agentJobStep', 'agentSchedule', 'agentAlert', 'agentOperator', 'agentProxy', 'agentCategory'] as const).map(kind => Object.values(searchKindBadge(kind)).join(' ')))
+      .toEqual(['J agent', 'ST agent', 'SC schedule', 'A agent', 'O agent', 'PX agent', 'CT agent'])
+    expect((['ssisFolder', 'ssisProject', 'ssisPackage', 'ssisEnvironment', 'ssisParameter', 'ssisEnvironmentVariable'] as const).map(kind => Object.values(searchKindBadge(kind)).join(' ')))
+      .toEqual(['FD ssis', 'PJ ssis', 'PK ssis', 'EN ssis', 'PA ssis', 'EV ssis'])
     // BigQuery's, as its mock draws them: one letter, but ML for a model.
     expect(bigQuerySearchKinds.map(kind => searchKindBadge(kind).letters)).toEqual(['D', 'T', 'V', 'M', 'E', 'R', 'ML', 'C'])
     expect(bigQuerySearchKinds.every(kind => searchKindTones.includes(searchKindBadge(kind).tone))).toBe(true)
@@ -139,8 +146,9 @@ describe('object search contracts', () => {
     expect(ok({ match: 'fuzzy', regex: true })).toBe(false)
     expect(ok({ match: 'soundex' })).toBe(false)
     expect(ok({ match: true })).toBe(false)
-    for (const bad of [{ text: '' }, { text: 'a\u0000' }, { in: 'columns' }, { kinds: [] }, { kinds: ['ssisPackage'] }, { kinds: Array(objectSearchLimits.kinds + 1).fill('table') }, { limit: 0 }, { limit: objectSearchLimits.hits + 1 }, { database: 'd'.repeat(129) }, { columns: true }])
+    for (const bad of [{ text: '' }, { text: 'a\u0000' }, { in: 'columns' }, { kinds: [] }, { kinds: ['ssisCatalog'] }, { kinds: ['agentErrorLog'] }, { kinds: Array(objectSearchLimits.kinds + 1).fill('table') }, { limit: 0 }, { limit: objectSearchLimits.hits + 1 }, { database: 'd'.repeat(129) }, { columns: true }])
       expect(ok(bad), JSON.stringify(bad)).toBe(false)
+    expect(ok({ kinds: ['agentJobStep', 'agentSchedule', 'agentCategory', 'ssisPackage', 'ssisParameter', 'ssisEnvironmentVariable'] })).toBe(true)
     // BigQuery's: a project and dataset (a dataset needs its project, and neither goes with a database), and the kinds' variants.
     expect(ok({ project: 'varia-alpha', dataset: 'sales', kinds: ['bqTable:clone', 'bqColumn'] })).toBe(true)
     expect(ok({ kinds: providerSearchKinds('bigquery') })).toBe(true)
@@ -922,11 +930,14 @@ describe('ObjectSearchService', () => {
     const id = service.open('a')!
     service.setQuery(id, { text: 'nightly' })
     timers.run()
-    // Every kind when none is chosen; Other with its Agent kinds when it is.
+    // Every kind when none is chosen; dedicated Agent and SSIS chips cover all Agent and SSIS kinds cleanly.
     expect(calls.search[0]).not.toHaveProperty('kinds')
-    service.setQuery(id, { types: ['other'] })
-    expect(calls.search[1].kinds).toEqual(searchTypeKinds(['other']))
+    service.setQuery(id, { types: ['agentJobs', 'agentSteps', 'agentSchedules', 'agentOther'] })
+    expect(calls.search[1].kinds).toEqual(searchTypeKinds(['agentJobs', 'agentSteps', 'agentSchedules', 'agentOther']))
     expect(calls.search[1].kinds).toEqual(expect.arrayContaining([...agentSearchKinds]))
+    service.setQuery(id, { types: ['ssisPackages', 'ssisCatalog'] })
+    expect(calls.search[2].kinds).toEqual(searchTypeKinds(['ssisPackages', 'ssisCatalog']))
+    expect(calls.search[2].kinds).toEqual(expect.arrayContaining([...ssisSearchKinds]))
   })
 
   it('walks the hits with Enter: searching at once when the answer is not in, wrapping round, and starting over on a new answer', async () => {
@@ -1327,7 +1338,7 @@ describe('ObjectSearchService', () => {
     const seek = vi.fn()
     expect(await service.reveal({ seek }, 'a', future)).toEqual({ ok: false, message: unknownKindReveal })
     expect(seek).not.toHaveBeenCalled()
-    expect(insertTextFor({ type: 'object', object: future.object })).toBeUndefined()
+    expect(insertTextFor({ type: 'object', object: future.object as never })).toBeUndefined()
     const explorer = { objectNode: (connectionId: string, object: ObjectSearchHit['object'], label: string) => ({ connectionId, ref: { type: 'object' as const, object }, kind: object.kind, label, linux: false, lost: false }) }
     expect(searchHitTarget(explorer as never, 'a', 'tab', 0, future, false)).toMatchObject({ kind: 'searchHit', hit: future })
     service.dispose()
@@ -2275,5 +2286,125 @@ describe('refreshBigQueryScopes', () => {
     expect(service.getSnapshot().indexes.c1?.error).toBeUndefined()
     expect(service.getSnapshot().indexes.c1?.status).toEqual(readyStatus)
     service.dispose()
+  })
+})
+
+describe('Agent and SSISDB search behavior', () => {
+  it('formats labels, paths, copy names and reveal paths for Agent and SSISDB hits', () => {
+    const step: ObjectSearchHit = { object: { kind: 'agentJobStep', schema: 'Nightly ETL', name: 'Load Billing' }, folder: 'agentJobs', label: 'Nightly ETL.Load Billing', subtype: 'TSQL' }
+    expect(searchHitPath(step)).toBe('SQL Server Agent › Jobs · TSQL')
+    expect(searchHitNames(step.object)).toEqual({ name: 'Load Billing', qualified: 'Nightly ETL.Load Billing' })
+    expect(revealPaths(step)).toEqual([[{ type: 'object', object: { kind: 'agent' } }, { type: 'folder', owner: { kind: 'agent' }, folder: 'agentJobs' }, { type: 'object', object: { kind: 'agentJob', name: 'Nightly ETL' } }]])
+
+    const sched: ObjectSearchHit = { object: { kind: 'agentSchedule', name: 'Daily 2 AM' }, folder: '', label: 'Daily 2 AM', subtype: 'disabled' }
+    expect(searchHitPath(sched)).toBe('SQL Server Agent › Schedules · Disabled')
+    expect(revealPaths(sched)).toEqual([[{ type: 'object', object: { kind: 'agent' } }]])
+
+    const cat: ObjectSearchHit = { object: { kind: 'agentCategory', name: 'Database Maintenance' }, folder: '', label: 'Database Maintenance', subtype: 'job' }
+    expect(searchHitPath(cat)).toBe('SQL Server Agent › Job Categories')
+    expect(revealPaths(cat)).toEqual([[{ type: 'object', object: { kind: 'agent' } }, { type: 'folder', owner: { kind: 'agent' }, folder: 'agentJobs' }]])
+
+    const pkg: ObjectSearchHit = { object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'LoadSales.dtsx' }, folder: 'ssisPackages', label: 'Finance.BillingETL.LoadSales.dtsx', range: [19, 9], subtype: 'entryPoint' }
+    expect(searchHitLabel(pkg)).toEqual({ text: 'LoadSales.dtsx', range: [0, 9] })
+    expect(searchHitPath(pkg)).toBe('SSISDB › Finance › BillingETL › Packages')
+    expect(searchHitNames(pkg.object)).toEqual({ name: 'LoadSales.dtsx', qualified: '\\SSISDB\\Finance\\BillingETL\\LoadSales.dtsx' })
+    const ssisRoot = { type: 'folder', owner: { kind: 'server' }, folder: 'integrationServicesCatalogs' }
+    const ssisCat = { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } }
+    const ssisFolder = { type: 'object', object: { kind: 'ssisFolder', name: 'Finance' } }
+    const ssisProj = { type: 'object', object: { kind: 'ssisProject', ssisFolder: 'Finance', name: 'BillingETL' } }
+    expect(revealPaths(pkg)).toEqual([[ssisRoot, ssisCat, ssisFolder, { type: 'folder', owner: ssisFolder.object, folder: 'ssisProjects' }, ssisProj, { type: 'folder', owner: ssisProj.object, folder: 'ssisPackages' }, { type: 'object', object: pkg.object }]])
+
+    const pkgParam: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'LoadSales.dtsx', name: 'BatchDays' }, folder: 'ssisProjects', label: 'Finance.BillingETL.LoadSales.dtsx.BatchDays', range: [34, 5], subtype: 'package' }
+    expect(searchHitLabel(pkgParam)).toEqual({ text: 'BatchDays', range: [0, 5] })
+    expect(searchHitPath(pkgParam)).toBe('SSISDB › Finance › BillingETL › LoadSales.dtsx · Package parameter')
+    expect(searchHitNames(pkgParam.object)).toEqual({ name: 'BatchDays', qualified: '\\SSISDB\\Finance\\BillingETL\\LoadSales.dtsx\\BatchDays' })
+    expect(revealPaths(pkgParam)[0].at(-1)).toEqual({ type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'LoadSales.dtsx' } })
+    expect(objectRow(pkgParam, 'sql01')).toMatchObject({ label: 'BatchDays', description: 'sql01 › SSISDB › Finance › BillingETL › LoadSales.dtsx' })
+    expect(objectRow(step, 'sql01')).toMatchObject({ label: 'Nightly ETL.Load Billing', description: 'sql01 › SQL Server Agent › Jobs › Nightly ETL' })
+    expect(objectRow(sched, 'sql01')).toMatchObject({ label: 'Daily 2 AM', description: 'sql01 › SQL Server Agent › Schedule' })
+
+    // Category hits sharing a name across classes have distinct hit keys.
+    const catJob: ObjectSearchHit = { object: { kind: 'agentCategory', name: '[Uncategorized (Local)]' }, folder: '', label: '[Uncategorized (Local)]', subtype: 'job' }
+    const catAlert: ObjectSearchHit = { object: { kind: 'agentCategory', name: '[Uncategorized (Local)]' }, folder: '', label: '[Uncategorized (Local)]', subtype: 'alert' }
+    expect(hitKey(catJob)).not.toBe(hitKey(catAlert))
+    expect(serverHitKey('c1', catJob)).not.toBe(serverHitKey('c1', catAlert))
+
+    // Disabled Agent objects pass status: 'disabled' rather than an invalid subtype so scripting and actions stay enabled.
+    const disabledJob: ObjectSearchHit = { object: { kind: 'agentJob', name: 'Paused' }, folder: 'agentJobs', label: 'Paused', subtype: 'disabled' }
+    const explorerStub = { objectNode: vi.fn((connectionId: string, object: unknown, label: string, subtype?: string, status?: string) => ({ connectionId, ref: { type: 'object', object }, kind: (object as { kind: string }).kind, label, ...(subtype ? { subtype } : {}), ...(status ? { status } : {}), linux: false, lost: false })) }
+    const disabledTarget = searchHitTarget(explorerStub as never, 'c1', 's1', 0, disabledJob, false)
+    expect(explorerStub.objectNode).toHaveBeenCalledWith('c1', disabledJob.object, 'Paused', undefined, 'disabled')
+    expect(disabledTarget.state.explorerScriptTitle).toBeTruthy()
+
+    const envVar: ObjectSearchHit = { object: { kind: 'ssisEnvironmentVariable', ssisFolder: 'Finance', schema: 'Prod_Env', name: 'ApiSecret' }, folder: 'ssisEnvironments', label: 'Finance.Prod_Env.ApiSecret', range: [17, 9], subtype: 'sensitive' }
+    expect(searchHitLabel(envVar)).toEqual({ text: 'ApiSecret', range: [0, 9] })
+    expect(searchHitPath(envVar)).toBe('SSISDB › Finance › Prod_Env · Sensitive')
+    expect(searchHitNames(envVar.object)).toEqual({ name: 'ApiSecret', qualified: '\\SSISDB\\Finance\\Prod_Env\\ApiSecret' })
+    expect(revealPaths(envVar)[0].at(-1)).toEqual({ type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: 'Prod_Env' } })
+  })
+
+  it('opens dedicated Agent and SSIS documents on double-click/Enter in tab layout', () => {
+    const jobDocuments = { openJob: vi.fn() }
+    const schedules = { open: vi.fn() }
+    const alertDocuments = { open: vi.fn() }
+    const operatorDocuments = { open: vi.fn() }
+    const proxyDocuments = { openProxy: vi.fn() }
+    const ssisProperties = { open: vi.fn() }
+    const explorer = { objectNode: vi.fn((connectionId: string, object: unknown, label: string, subtype?: string) => ({ connectionId, ref: { type: 'object', object }, kind: (object as { kind: string }).kind, label, subtype, linux: false, lost: false })) }
+    const commands = { execute: vi.fn(), reportError: vi.fn() }
+    const objectSearch = { reveal: vi.fn(async () => ({ ok: true as const, nodeId: 1 })) }
+    const wb = { commands, objectSearch, explorer, jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } as never
+
+    const stepHit: ObjectSearchHit = { object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, folder: 'agentJobs', label: 'Nightly.Step 2' }
+    openHit(wb, 'c1', stepHit, false)
+    expect(jobDocuments.openJob).toHaveBeenCalledWith('c1', 'Nightly', 'steps', 'Step 2')
+    expect(hitOpenTitle(stepHit, false)).toContain('Open Step in Job')
+
+    const schedHit: ObjectSearchHit = { object: { kind: 'agentSchedule', name: 'Daily 2 AM' }, folder: '', label: 'Daily 2 AM' }
+    openHit(wb, 'c1', schedHit, false)
+    expect(schedules.open).toHaveBeenCalledWith('c1', false, 'Daily 2 AM')
+
+    const alertHit: ObjectSearchHit = { object: { kind: 'agentAlert', name: 'Sev 17' }, folder: 'agentAlerts', label: 'Sev 17' }
+    openHit(wb, 'c1', alertHit, false)
+    expect(alertDocuments.open).toHaveBeenCalledWith('c1', { kind: 'agentAlert', name: 'Sev 17' })
+
+    const opHit: ObjectSearchHit = { object: { kind: 'agentOperator', name: 'OnCall' }, folder: 'agentOperators', label: 'OnCall' }
+    openHit(wb, 'c1', opHit, false)
+    expect(operatorDocuments.open).toHaveBeenCalledWith('c1', { kind: 'agentOperator', name: 'OnCall' })
+
+    const proxyHit: ObjectSearchHit = { object: { kind: 'agentProxy', name: 'SsisProxy' }, folder: 'agentProxies', label: 'SsisProxy' }
+    openHit(wb, 'c1', proxyHit, false)
+    expect(proxyDocuments.openProxy).toHaveBeenCalledWith('c1', 'SsisProxy')
+
+    const paramHit: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'Load.dtsx', name: 'Days' }, folder: 'ssisProjects', label: 'Load.dtsx.Days' }
+    openHit(wb, 'c1', paramHit, false)
+    expect(ssisProperties.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ssisPackage', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'Load.dtsx' } } }))
+  })
+
+  it('reports skipped SSIS Catalog reads separately without counting SSISDB as a skipped database', () => {
+    const ssisSkipped = status({ skipped: [{ database: 'SSISDB', code: 'NO_DB_ACCESS', message: 'denied', ssis: true }] })
+    expect(indexSummary(undefined, ssisSkipped)).toContain('SSIS Catalog objects skipped')
+    expect(indexSummary(undefined, ssisSkipped)).not.toContain('database skipped')
+    expect(indexGap({ connectionId: 'a', done: 1, total: 1, objects: 10, status: ssisSkipped })).toBe('SSIS Catalog objects skipped')
+  })
+
+  it('refreshes SSISDB on Object Explorer Refresh of an SSIS node and resolves step subsystem icons case-insensitively', async () => {
+    const { service, calls, connections, pendingIndex } = harness()
+    connections.set([connection('a')])
+    pendingIndex[0]({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
+    service.refreshNode('a', { type: 'object', object: { kind: 'ssisFolder', name: 'Finance' } })
+    expect(calls.index.at(-1)).toMatchObject({ connectionId: 'a', stale: true, database: 'SSISDB' })
+    pendingIndex.at(-1)!({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
+    service.refreshNode('a', { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } })
+    expect(calls.index.at(-1)).toMatchObject({ connectionId: 'a', stale: true, database: 'msdb' })
+    pendingIndex.at(-1)!({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
+    service.dispose()
+
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 1' }, subtype: 'tsql' })).toBe('step-tsql')
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, subtype: 'powershell' })).toBe('step-powershell')
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 3' }, subtype: 'cmdexec' })).toBe('step-cmdexec')
   })
 })

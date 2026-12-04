@@ -22,8 +22,11 @@ Right-click a header or cell, or Shift+F10 in the grid. The menu keeps the query
 for (popped-out panels too); column actions refuse a result replaced by another run or lost with the backend. Column
 commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
 
-- **Copy Column Name**: the raw name only (an unnamed column copies an empty string). **Copy** and **Copy with
-  Headers** are unchanged.
+- **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row.
+- **Copy Raw** copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
+- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), and **Copy as JSON** (JSON array of row objects, one object per line).
+- **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
+- **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
@@ -89,7 +92,8 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   result's caption takes them off one at a time.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
-  Its **Columns** mode searches column names instead and fades the columns that do not match.
+  Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
+  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -114,6 +118,18 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
   (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot, at least 200 px where there is room), with the
   arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
+- **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
+  JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel with a read-only
+  Monaco editor for inspecting full cell contents without leaving the grid. Execution-plan links still open directly in a
+  plan tab, and the header's **Open Value in New Tab** button promotes JSON, XML or plan values to a full tab on demand.
+  Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
+  column's SQL type, line count, UTF-8 byte size, stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
+  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted with a
+  warning banner), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
+  Space**, **Find** (`Ctrl+F` inside the editor), and **Copy Raw**. Like Column Profile, it docks on the right or left
+  (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
+  to 900 px; double-click resets to 380 px). When both Column Profile and Cell Preview are open on the same side, they sit
+  side by side with **Column Profile closest to the grid**.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.
@@ -483,10 +499,10 @@ only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so th
 widths.
 
 The toolbar fits its own pane, so a docked or popped-out Results panel folds like a narrow window. Tools give way in
-order: **Tabs**; the search box's magnifier, Previous and Next (Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
+order: **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
 padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
-group. The search field keeps its placeholder ("Search all results" or "Search column names") and narrows last. Below
-400 px, the tools move to a second row so the search field, **Data**, **Columns**, **⋯**, and **Close Results** stay
+group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below
+400 px, the tools move to a second row so the search field, **Cells**, **Columns**, **Both**, **⋯**, and **Close Results** stay
 available beside the pane's other controls. A short pane's Pivot builder drops its explanations so **Build Pivot** stays
 whole.
 

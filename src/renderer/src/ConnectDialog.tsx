@@ -86,6 +86,8 @@ interface Props {
   reviewOpen?: boolean
   review?: ReactNode
   initialAutoReconnect?: ConnectionDetails['autoReconnect']
+  /** The engine the dialog was opened for (F5 on a query tab, Activity Monitor): it stays on that Server type. */
+  initialEngine?: ProviderId
   onConnected(info: ConnectionInfo, options: ProviderConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[]): Promise<void>
   onClose(): void
 }
@@ -224,7 +226,7 @@ function ConnectFooterReset({ disabled, onReset }: { readonly disabled: boolean;
   return useDialogWindow().inWindow ? null : <button className="ui-button" data-control-variant="secondary" type="button" disabled={disabled} onClick={onReset}>Reset Form</button>
 }
 
-export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, onConnected, onClose }: Props) {
+export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, initialEngine, onConnected, onClose }: Props) {
   const { theme, platform, gestures, connections, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
   const defaultCostThreshold = useServiceSnapshot(settings).values['queryExecution.bigQuery.costThreshold']
   const executionTimeout = settings.get('queryExecution.executionTimeout')
@@ -251,7 +253,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // The form as editing began; its shape is taken when compared, against the saved choices as they are then.
   const bigQueryBaseline = useRef<{ readonly options: BigQueryConnectionOptions; readonly autoReconnect: ConnectionDetails['autoReconnect'] } | undefined>(undefined)
   // A dialog opened with nothing chosen (no target, the default form) takes the type of the connection used last.
-  const fresh = useRef(!initialTargetId && initialAutoReconnect === undefined && initial.provider !== 'bigquery' && shape({ ...initial, password: '' }, 'inherit') === shape(connectionDefaults(platform), 'inherit'))
+  const fresh = useRef(!initialTargetId && initialAutoReconnect === undefined && !initialEngine && initial.provider !== 'bigquery' && shape({ ...initial, password: '' }, 'inherit') === shape(connectionDefaults(platform), 'inherit'))
   const [autoReconnect, setAutoReconnect] = useState(initial.provider === 'bigquery' ? 'inherit' : initialAutoReconnect ?? 'inherit')
   // BigQuery's Reconnect on startup, apart from SQL Server's: switching Server type keeps each type's own.
   const [bigQueryReconnect, setBigQueryReconnect] = useState<ConnectionDetails['autoReconnect']>(initial.provider === 'bigquery' ? initialAutoReconnect ?? 'inherit' : 'inherit')

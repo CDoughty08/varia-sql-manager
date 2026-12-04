@@ -222,9 +222,11 @@ describe('Job Activity Monitor', () => {
     jobActivity.setText(id, ' night ')
     expect(handle().probes).toEqual([{ probe: 'agent.jobs.list', patch: { view: 'failed' } }, { probe: 'agent.jobs.list', patch: { filter: { text: 'night', columns: [...agentJobTextColumns] } } }])
     jobActivity.setColumnFilter(id, 'category', { values: ['ETL'] })
+    // Column filters recompute in memory without sending refresh: true.
+    expect(handle().refreshes).toBe(0)
     jobActivity.toggleExpanded(id, { id: nightly.toUpperCase(), name: 'Nightly' })
     expect(handle().args).toEqual([{ filters: [{ column: 'category', values: ['ETL'] }] }, { expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] }])
-    // A new expanded job reads at once, so the panel never shows another job's run; a filter waits for the next sample.
+    // Expanding a job requires a SQL reread of its last run and passes { refresh: true } so it is not stalled by the load guard.
     expect(handle().refreshes).toBe(1)
     // Until a list sample comes, the last run table is another job's (or none): the panel says it is reading.
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
@@ -241,7 +243,10 @@ describe('Job Activity Monitor', () => {
     handle().set({ status: 'live', probes: { 'agent.jobs.list': { state: 'failing', intervalMs: 5000, effectiveIntervalMs: 5000, error: { probe: 'agent.jobs.list', code: 'AGENT_DISABLED', message: 'Agent XPs are off.', retryInMs: 0, terminal: true } } } } as never)
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     expect(jobActivity.lastRunWaiting(id)).toEqual({ text: 'The last run is read once SQL Server Agent can run jobs again.', failed: true })
+    // Expanding another job while the list has a terminal error sends a single refresh via setArgs (not a duplicate handle.refresh()).
+    const refreshesBefore = handle().refreshes
     jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
+    expect(handle().refreshes).toBe(refreshesBefore + 1)
     // Between retries is a Status filter; pressed again it comes off. Running is the view chip.
     jobActivity.applyTile(id, agentJobTiles[2].applies)
     expect(jobActivity.tilePressed(id, agentJobTiles[2].applies)).toBe(true)

@@ -118,6 +118,9 @@ const groups = {
     'searchKind.keyBackground': ['X', '$neutral', 'Kind badge of keys, constraints, indexes and statistics in Search Objects results.', 'css'],
     'searchKind.securityBackground': ['X', '$yellow', 'Kind badge of logins, users, roles and other security objects in Search Objects results.', 'css'],
     'searchKind.databaseBackground': ['X', '$iconFolder', 'Kind badge of databases and schemas in Search Objects results.', 'css'],
+    'searchKind.agentBackground': ['X', '$orange', 'Kind badge of SQL Server Agent jobs, steps, alerts, operators, proxies and categories in Search Objects results.', 'css'],
+    'searchKind.scheduleBackground': ['X', '$yellow', 'Kind badge of SQL Server Agent schedules in Search Objects results.', 'css'],
+    'searchKind.ssisBackground': ['X', '$teal', 'Kind badge of SSIS Catalog folders, projects, packages, environments, parameters and variables in Search Objects results.', 'css'],
     'searchKind.otherBackground': ['X', '$neutral', 'Kind badge of every other kind in Search Objects results.', 'css']
   },
   'Dock and docking compass': {

@@ -231,8 +231,9 @@ internal sealed class LiveTableSet(ResultStore store, string subscriptionId, Liv
 
     /// <summary>Re-emits each due probe's snapshot tables from the rows their newest revisions held, in the probe's new sort: no
     /// SQL, no facets (the rows did not change). A table that holds no rows (not written yet, out of the hold allowance, its last
-    /// revision not stored) or whose order would not change is left out; one the budget cut is a BUDGET error, as a sample's.</summary>
-    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due)
+    /// revision not stored) or whose order would not change is left out; one the budget cut is a BUDGET error, as a sample's.
+    /// Tables listed in <paramref name="skip"/> were already written in the same tick (e.g. by an in-memory recompute).</summary>
+    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due, IReadOnlySet<int>? skip = null)
     {
         var samples = new List<LiveSample>();
         var errors = new List<LiveProbeError>();
@@ -243,6 +244,7 @@ internal sealed class LiveTableSet(ResultStore store, string subscriptionId, Liv
             var full = new List<int>();
             for (var index = 0; index < spec.Tables.Count; index++)
             {
+                if (skip?.Contains(index) == true) continue;
                 if (!snapshots.TryGetValue((spec.Id, index), out var table) || table.Resort(item.Sort, item.Tracks.GetValueOrDefault(index)) is not { } write) continue;
                 if (write.Sample is { } sample) written.Add(sample);
                 if (write.Budget) full.Add(index);

@@ -411,8 +411,9 @@ const libraryOf = async (deps: Pick<ConnectionRequestDeps, 'connections'>): Prom
   return read.trusted === false ? null : read.library
 }
 
-/** Main calls this only after the reuse coordinator proved identical live credentials/settings. No new history/open. */
-export async function settleReused(prepared: PreparedRequest, connected: ConnectionInfo, deps: ConnectionRequestDeps, freshlyAuthenticated = false): Promise<Settled> {
+/** Main calls this only after the reuse coordinator proved identical live credentials/settings. No new open; History records
+ *  the connect only when it changed a BigQuery connection's default dataset (`rebound`), as a new connection's would. */
+export async function settleReused(prepared: PreparedRequest, connected: ConnectionInfo, deps: ConnectionRequestDeps, freshlyAuthenticated = false, rebound = false): Promise<Settled> {
   try {
     if (!connected.targetId) throw new Error('The live connection has no authenticated target.')
     const pin = deps.authentication.resolve(connected.targetId)
@@ -422,7 +423,8 @@ export async function settleReused(prepared: PreparedRequest, connected: Connect
     const { credentialUpdated: _credentialUpdated, ...base } = connected
     const info: ConnectionInfo = { ...base, authentication: connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...(pin.credential ? { credential: pin.credential } : {}) }) }
     const context = prepared.context, params = prepared.params as ConnectionOptions
-    if (context?.mode !== 'background' && context?.autoReconnect !== undefined) {
+    // A changed dataset's entry is recorded below with the preference.
+    if (context?.mode !== 'background' && context?.autoReconnect !== undefined && !rebound) {
       try {
         if (!await deps.connections.setAutoReconnect(options, context.autoReconnect, context.selectedProfileId)) throw new Error('The saved connection is unavailable.')
       } catch { info.historyWarning ??= 'Connected successfully, but the reconnect preference could not be saved.' }
@@ -435,6 +437,12 @@ export async function settleReused(prepared: PreparedRequest, connected: Connect
         options: bigQueryOptions,
         targetId: context?.targetId ?? connected.targetId
       }).catch(() => {})
+    }
+    if (rebound && bigQueryOptions && context?.mode !== 'background') {
+      try {
+        const entry = await deps.connections.rememberEntry(bigQueryOptions, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
+        if (entry.environment && !bigQueryOptions.environment) info.environment = entry.environment
+      } catch { info.historyWarning ??= 'Connected successfully, but recent connections could not be saved.' }
     }
     if (context?.mode !== 'background' && bigQueryOptions?.costPrompt !== undefined) {
       try {

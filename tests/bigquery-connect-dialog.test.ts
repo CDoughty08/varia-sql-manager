@@ -17,7 +17,7 @@ afterEach(() => { cleanups.splice(0).reverse().forEach(cleanup => cleanup()); vi
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const keyFile = '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
 
-async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: BigQueryConnectionProfile[]; sqlLastConnected?: string } = {}) {
+async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: BigQueryConnectionProfile[]; sqlLastConnected?: string; initialEngine?: 'sqlserver' | 'bigquery' } = {}) {
   const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
   workbench.api.push(readyBackend())
   let bigQuery: BigQueryConnectionProfile[] = setup.bigQuery ?? []
@@ -49,7 +49,7 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
   const onConnected = vi.fn<ComponentProps<typeof ConnectDialog>['onConnected']>(async () => {}), onClose = vi.fn()
   const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
   const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
-  await act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.initial ?? connectionDefaults('win32'), onConnected, onClose }) })))
+  await act(async () => root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(ConnectDialog, { initial: setup.initial ?? connectionDefaults('win32'), initialEngine: setup.initialEngine, onConnected, onClose }) })))
   cleanups.push(() => {
     act(() => root.unmount()); workbench.dispose(); host.remove()
     if (original) Object.defineProperty(window, 'varia', original)
@@ -102,6 +102,14 @@ describe('Connect dialog: BigQuery', () => {
     expect(view.serverType()).toBe('bigquery')
     await vi.waitFor(() => expect(view.host.querySelector('.bq-account')?.textContent).toContain('Signed in to gcloud as ada@example.com'))
     expect(view.api.bigQueryAccount).toHaveBeenLastCalledWith({ authentication: 'gcloud' })
+  })
+
+  it('stays on the engine it was opened for (F5 on a T-SQL tab, Activity Monitor), whatever History used last', async () => {
+    const profile: BigQueryConnectionProfile = { id: id(1), options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }, favorite: false, lastConnected: '2026-11-10T10:00:00.000Z' }
+    const view = await mount({ bigQuery: [profile], sqlLastConnected: '2026-11-09T10:00:00.000Z', initialEngine: 'sqlserver' })
+    await vi.waitFor(() => expect(view.api.loadConnectionLibrary).toHaveBeenCalled())
+    await act(async () => {})
+    expect(view.serverType()).toBe('sqlserver')
   })
 
   it('asks Google nothing while SQL Server shows: the account line is read once BigQuery is chosen', async () => {

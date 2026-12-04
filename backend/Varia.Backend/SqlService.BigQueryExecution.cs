@@ -116,7 +116,10 @@ internal sealed partial class SqlService
             throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
-        var dataset = args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset;
+        // The connection's default dataset and location from one snapshot, as bigquery.setDefaultDataset may change both
+        // meanwhile; a dataset other than the connection's current one has its own location looked up (TabLocationAsync).
+        var bound = connection.Binding;
+        var dataset = args.NoDefaultDataset ? null : args.Dataset ?? bound.Options.Dataset;
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
@@ -202,7 +205,7 @@ internal sealed partial class SqlService
         long recordsAffected = -1;
         var discarded = 0;
         var jobId = attach?.JobId ?? BigQueryService.NewJobId();
-        string? location = attach is null ? connection.Location : attach.Location ?? connection.Location;
+        string? location = attach is null ? bound.Location : attach.Location ?? bound.Location;
         // Sent: an insert went out, so the job may exist; created: BigQuery answered that it does; complete: it finished.
         var sent = false;
         var created = false;
@@ -908,7 +911,10 @@ internal sealed partial class SqlService
     /// </summary>
     private async Task<string?> TabLocationAsync(BigQueryTabSession? session, BigQueryConnection connection, string? dataset, CancellationToken token)
     {
-        var datasetLocation = await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
+        // The connection's own dataset pairs with its location from one snapshot, as bigquery.setDefaultDataset may change both.
+        var bound = connection.Binding;
+        var own = dataset is not null && string.Equals(dataset, bound.Options.Dataset, StringComparison.Ordinal);
+        var datasetLocation = own ? (bound.Options.Location is null ? bound.Location : null) : await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
         if (session?.Id is not null && session.Location is { } sessionLocation)
         {
             if (datasetLocation is not null && !string.Equals(datasetLocation, sessionLocation, StringComparison.OrdinalIgnoreCase))
@@ -916,7 +922,7 @@ internal sealed partial class SqlService
                     + ". Choose the dataset again with Query › Change Database… to switch the tab to " + datasetLocation + ", which ends its session.");
             return sessionLocation;
         }
-        return datasetLocation ?? connection.Location;
+        return datasetLocation ?? (own ? bound.Location : connection.Location);
     }
 
     /// <summary>Reads the result's rows into its set, page by page, until BigQuery has no more or the set stores no more (the

@@ -565,6 +565,40 @@ internal static class LiveSchedulerChecks
                 "a view or filter change brings the probe's next read forward (within its gap), and leaves a stopped probe, or one the load guard slowed, alone: due " + scheduled + " then " + soon);
         }
 
+        // An in-memory recompute wakes immediately (0 ms wait, even within IntervalMs.Min and while paused), does not move LastSampleAt
+        // or DueAt, folds in a pending re-sort on the same probe so no tick emits a probe twice, and is cleared when the probe is due.
+        using (var subscription = Subscription(sql, () => 0, ("fx.b", 5000)))
+        {
+            var probe = subscription.Probes[0];
+            subscription.Opened([], 0);
+            var first = subscription.TakeDue(0);
+            subscription.Complete(first, Sample("fx.b"), 10);
+            var lastAt = probe.LastSampleAt;
+            var dueAt = probe.DueAt;
+            probe.Recompute = true;
+            var immediateWait = subscription.WaitMs(lastAt + 50);
+            var (dueNone, recomputes, resortsEmpty) = subscription.TakeWork(lastAt + 50);
+            var lastAfterRecompute = probe.LastSampleAt;
+            var dueAfterRecompute = probe.DueAt;
+            var afterWait = subscription.WaitMs(lastAt + 50);
+            // Simultaneous Recompute + Resort on the same probe: folded into one Recompute entry (Resort: true), none in Resorts.
+            probe.Recompute = true;
+            probe.Resort = true;
+            subscription.SetPaused(true, lastAt + 100);
+            var pausedWait = subscription.WaitMs(lastAt + 100);
+            var (_, folded, foldedResorts) = subscription.TakeWork(lastAt + 100);
+            // When the probe IS due, TakeWork takes it into Due only and clears both Recompute and Resort.
+            subscription.SetPaused(false, dueAt);
+            probe.Recompute = true;
+            probe.Resort = true;
+            var (dueNow, recomputesWhenDue, resortsWhenDue) = subscription.TakeWork(dueAt + 1000);
+            check(immediateWait == 0 && dueNone.Count == 0 && recomputes is [({ Probe: var p1 }, false)] && ReferenceEquals(p1, probe) && resortsEmpty.Count == 0
+                && lastAfterRecompute == lastAt && dueAfterRecompute == dueAt && afterWait > 0
+                && pausedWait == 0 && folded is [(_, true)] && foldedResorts.Count == 0
+                && dueNow.Count == 1 && recomputesWhenDue.Count == 0 && resortsWhenDue.Count == 0 && !probe.Recompute && !probe.Resort,
+                "an in-memory recompute wakes at once without moving LastSampleAt or DueAt, folds in a pending sort on the same probe (even while paused), and yields to a due sample");
+        }
+
         // One probe that fails in two ways beside its sample (a table cut by the budget, a statement that failed) reports both,
         // and an error beside a sample never says terminal: the probe goes on sampling.
         using (var subscription = Subscription(sql, () => 0, ("fx.b", 1000)))
@@ -1142,6 +1176,50 @@ internal static class LiveSchedulerChecks
             check(lookups == 1 && ended == "cancelled" && sampler.PoolClears == 1,
                 "an SSISDB view that ends while it looks up why its catalog's database will not open clears no pool for the lookup, which sent nothing: " + ended + " " + sampler.PoolClears);
         }
+        {
+            // SqlSampler.Recompute end-to-end: recomputing a subset of tables while alsoResort is true skips the recomputed table
+            // in Resort and still re-sorts the remaining stored table; beginTick: false keeps existing tick state; BUDGET on either
+            // Recompute or SampleAsync invokes OnTableBudget; a null Recompute (e.g. after Reset) reports Unrecomputed for fallback reread.
+            var host = new ScriptedOpenHost(id) { Open = (_, _) => Task.CompletedTask };
+            var historySource = LiveCatalog.Current.Sources["agent.history"];
+            var historySpec = LiveCatalog.Current.Probes["agent.history.list"];
+            var probe = new LiveProbeState(historySpec, 15_000);
+            var reader = new StubRecomputeReader(historySpec);
+            using var sampler = new SqlSampler(host, new LiveGates(2, 8, host.IsConnected), Guid.NewGuid().ToString(), id, historySource, LiveCatalog.Current.Limits, null, null, reader);
+            await sampler.OpenAsync([new LiveProbeState(historySpec, 15_000) { Paused = true }], [], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+            var initial = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null, new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000)], CancellationToken.None);
+            var sorted = new LiveDue(probe, null, null, null, [new LiveSortArgs("runJob", true, 0)], new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000);
+            var combined = sampler.Recompute([(sorted, true)], beginTick: false);
+            host.Store.ShareWithLive(0);
+            var budgeted = sampler.Recompute([(sorted, false)]);
+            var sampleBudgeted = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null, new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000)], CancellationToken.None);
+            host.Store.ShareWithLive(0.25);
+            reader.Reset();
+            var missed = sampler.Recompute([(sorted, false)]);
+            check(initial.Samples is [{ Tables: [{ Table: 0 }, { Table: 1 }] }]
+                && combined.Errors.Count == 0 && combined.Samples is [{ Resorted: true, Tables: var combinedTables }]
+                && combinedTables is { Count: 2 } && combinedTables.Select(table => table.Table).Order().SequenceEqual([0, 1])
+                && budgeted.Samples.Count == 0 && budgeted.Errors is [{ Code: "BUDGET", Tables: [1] }]
+                && sampleBudgeted.Errors is [{ Code: "BUDGET", Tables: [0, 1] }]
+                && reader.BudgetTables.SequenceEqual([1, 0, 1])
+                && missed.Unrecomputed is [var missedId] && missedId == historySpec.Id,
+                "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, and reports Unrecomputed when cache was reset");
+        }
+    }
+
+    private sealed class StubRecomputeReader(LiveProbeJson spec) : ILiveSqlReader
+    {
+        private bool hasCache = true;
+        public List<int> BudgetTables { get; } = [];
+        public Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token) => Task.FromResult((42, true));
+        public (string Reason, string Note)? Unavailable(LiveProbeJson probe, ServerProfile profile) => null;
+        private LiveRow Row(int table, string key) => new([.. spec.Tables[table].Columns.Select(column => column.DataType == "nvarchar" ? LiveCell.Of(key) : LiveCell.Null)]);
+        public Task<LiveReaderSample> ReadAsync(SqlConnection connection, string prologue, LiveDue due, Func<string, string, string>? testText, CancellationToken token) =>
+            Task.FromResult(new LiveReaderSample(null, [new LiveReaderTable(0, [Row(0, "a"), Row(0, "b")], 0), new LiveReaderTable(1, [Row(1, "s1")], 0)], []));
+        public LiveReaderSample? Recompute(LiveDue due) => hasCache ? new(null, [new LiveReaderTable(1, [Row(1, "s2")], 0)], []) : null;
+        public void OnTableBudget(string probe, IReadOnlyCollection<int> tables) => BudgetTables.AddRange(tables);
+        public void Apply(object args) { }
+        public void Reset() => hasCache = false;
     }
 
     /// <summary>The activity source through SqlService, with no SQL Server: refused as values before any connection.</summary>

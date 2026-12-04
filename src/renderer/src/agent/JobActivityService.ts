@@ -26,7 +26,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -402,10 +402,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const handle = this.handles.get(id)
     if (!handle) return
     // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
-    handle.setArgs(jobActivityArgs(next))
+    // An expanded-job change reads SQL, so carry refresh in the same update while live (bypassing load-guard slowdowns); column filters recompute in memory.
+    handle.setArgs(jobActivityArgs(next), changed && this.live(id) ? { refresh: true } : undefined)
     if (!this.live(id)) return
-    // New args read again at once (live.update); refresh as well, so a view that failed subscribes again with them.
-    if (changed || handle.getSnapshot().status === 'ended') handle.refresh()
+    const snapshot = handle.getSnapshot()
+    if (snapshot.status === 'ended' || snapshot.status === 'dormant' || (!changed && snapshot.probes[agentJobsProbe]?.error?.terminal)) handle.refresh()
   }
 
   // --- The grid and its selection ----------------------------------------------------------------------------------------
@@ -475,7 +476,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const before = this.get(id)
       if (!before || (before.overCap === overCap && JSON.stringify(before.selected) === JSON.stringify(kept))) return
       this.patch(id, { selected: kept, overCap })
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.grids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   // --- Bulk verbs ----------------------------------------------------------------------------------------------------------

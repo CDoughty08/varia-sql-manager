@@ -173,7 +173,8 @@ describe("the job document's History section", () => {
     // The live table gives Succeeded no tone (as the backend sends it): the run still reads as a success.
     expect(state.runs.map(item => item.tone)).toEqual(['error', 'success'])
     expect(view.args.at(-1)).toEqual({ jobs: [job], usual: true, run: { job, instance: 20 } })
-    expect(view.refreshes).toBe(1)
+    // Live views recompute/reread directly from setArgs without queueing a redundant refresh.
+    expect(view.refreshes).toBe(0)
     // The run's rows: a cut message is read whole through agent.historyMessage.
     const cut = 'Executed as user: sa. Execution ID: 48213, Execution Status:4. ' + 'x'.repeat(agentLimits.gridMessageChars)
     api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: cut + ' The step failed.', elapsedMs: 1 } })
@@ -357,11 +358,12 @@ describe("the History section's service on its own", () => {
     await deliver({ 0: table(0, []) })
     expect(live.handles[0].refreshes).toBe(0)
     expect(history.get('d1')).toMatchObject({ loaded: true, runs: [] })
-    // Failed with no failed runs: one sample for the new filter, then none of its own.
+    // Failed with no failed runs: one setArgs for the new filter, no redundant refresh, then none of its own.
     history.setFailedOnly('d1', true)
     await deliver({ 0: table(0, []) })
     await deliver({ 0: table(0, []) })
-    expect(live.handles[0].refreshes).toBe(1)
+    expect(live.handles[0].args).toHaveLength(1)
+    expect(live.handles[0].refreshes).toBe(0)
     connect(undefined)
     const other = '22222222-2222-2222-2222-222222222222'
     history.attach('d1', other)
@@ -397,5 +399,24 @@ describe("the History section's service on its own", () => {
     finish()
     await copying
     expect(history.get('d1')?.notice).toBeUndefined()
+  })
+  it('ignores transient RESULT_RELEASED rejections during rapid run switches without reporting an unexpected error', async () => {
+    const { history, live, connect, deliver } = service()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      connect('c1')
+      history.attach('d1', job)
+      const releasedTable = {
+        handle: { getWindow: async () => { throw Object.assign(new Error('Result released.'), { code: 'RESULT_RELEASED' }) } },
+        descriptor: { rowsAvailable: 1, columns: [] }
+      } as unknown as LiveTable
+      live.handles[0].tables.set('agent.history.list:1', releasedTable)
+      live.handles[0].deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).not.toHaveBeenCalled()
+      // Subsequent normal tick still populates cleanly.
+      await deliver({ 0: table(0, [runRow(25)]), 1: table(1, [stepRow(25, 0)]), 3: table(3, []) })
+      expect(history.get('d1')?.runs).toHaveLength(1)
+    } finally { errorSpy.mockRestore() }
   })
 })

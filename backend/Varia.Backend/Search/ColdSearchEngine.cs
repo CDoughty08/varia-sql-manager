@@ -993,7 +993,7 @@ internal sealed class ColdSearchSession
         // Scan all Names entries [0..NamesCount).
         var shapes = names.Shapes;
         var kept = query.Kinds is null ? null : shapes.Select(query.Keeps).ToArray();
-        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent ? null : u.Unit.Database;
+        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent or IndexUnitKind.Ssis ? null : u.Unit.Database;
         // Temp region [0..InSlotNamesTempBytes) is disjoint from InSlotStubNames at [InSlotNamesTempBytes..].
         var nameScratch = ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes));
         var bq = u.Kind == IndexUnitKind.Dataset;
@@ -1421,7 +1421,7 @@ internal sealed class ColdSearchSession
         var typeOff = modOff + n * 4;
 
         var bq = u.Kind == IndexUnitKind.Dataset;
-        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent ? null : u.Unit.Database;
+        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent or IndexUnitKind.Ssis ? null : u.Unit.Database;
         // Pick a scratch slice that NEVER aliases raw (nor InSlotStubNames at InSlotNamesChildOffset).
         var nameScratch = stubNames is InSlotStubNames
             ? rawInFirstHalf
@@ -1889,7 +1889,7 @@ internal sealed class ColdSearchSession
         }
 
         var bq = u.Kind == IndexUnitKind.Dataset;
-        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent ? null : u.Unit.Database;
+        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent or IndexUnitKind.Ssis ? null : u.Unit.Database;
         IReadOnlyList<ObjectShapes.Shape> shapes = diskShapes;
         // Temp region [0..InSlotNamesTempBytes) is always disjoint from InSlotStubNames at [InSlotNamesTempBytes..].
         var nameScratch = ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes));

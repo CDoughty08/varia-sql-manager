@@ -3,7 +3,7 @@ import { focusInRun } from '../src/renderer/src/grid/GridView'
 import { cellKey } from '../src/renderer/src/grid/marks'
 import { ResultError, type ResultHandle, type SearchOptions } from '../src/renderer/src/results/ResultClient'
 import { entryOf, type EntryKey, type GridSort, type ResultSetEntry, type TabResults } from '../src/renderer/src/results/ResultsService'
-import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
+import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchCountTitle, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
 import type { ResultColumn, ResultDescriptor, ResultsSearchResult } from '../src/shared/contracts'
 import { manualTimers } from './fixtures/workbench'
 
@@ -20,7 +20,8 @@ function backendOf(matches: readonly (readonly [number, number])[], rows: number
       for (const row of rowsOf(matches.filter(([row]) => row < fromRow)).reverse()) { if (kept.length >= max) break; kept = [...matches.filter(([at]) => at === row), ...kept] }
     }
     const first = kept.length ? matches.indexOf(kept[0]) : o.backward ? 0 : matches.filter(([row]) => row < fromRow).length
-    return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete, approximate: false }
+    const matchedColumns = [...new Set(matches.map(([, column]) => column))].sort((a, b) => a - b)
+    return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete, approximate: false, matchedColumns }
   }
 }
 
@@ -666,5 +667,258 @@ describe('windowed results skipped by search', () => {
     expect(search().skipped).toBeUndefined()
     advance(announceDelayMs)
     expect(search().announcement).not.toMatch(/was not searched/)
+  })
+})
+
+describe('both mode (column names and cell values)', () => {
+  it('matches column names and cells, dims only columns with neither, steps headers then cells per grid, and reports the breakdown', async () => {
+    const { service, set, show, answerAll, search } = fixture()
+    // Grid 1: col 0 (OrderStatus) matches name + cell; col 1 (Name) matches neither -> dimmed; col 2 (Reason) matches cell only -> kept (2)
+    // Grid 2: col 0 (StatusCode) matches name; col 1 (Region) matches neither -> dimmed
+    show([
+      set(0, ['OrderStatus', 'Name', 'Reason'], [[0, 0], [2, 2]]),
+      set(1, ['StatusCode', 'Region'], [[1, 0]])
+    ])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    // While backend cell searches are still running, grid 1's column match is immediately match 0 and non-name columns are not prematurely dimmed.
+    expect(search()).toMatchObject({ mode: 'both', status: 'searching', current: 0, revealEntry: 'e1' })
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 2, 2])
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+
+    await answerAll()
+    // Total = 2 column hits (e1:col0, e2:col0) + 3 cell hits (e1:(0,0), e1:(2,2), e2:(1,0)) = 5.
+    expect(search()).toMatchObject({ status: 'done', total: 5, columnHits: 2, cellHits: 3, current: 0, revealEntry: 'e1' })
+    expect(searchCount(search(), String)).toBe('1 of 5')
+    expect(searchCountTitle(search(), '1 of 5', String)).toBe('1 of 5 (2 columns, 3 cells)')
+    // Dimming: 1 = name hit, 2 = cell-only hit (undimmed), 0 = neither (dimmed).
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 0, 2])
+    expect([...search().marks.get('e2')!.columns!]).toEqual([1, 0])
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+    expect(search().marks.get('e1')!.current).toBeUndefined()
+
+    // Stepping visits e1 header -> e1 cell (0,0) -> e1 cell (2,2) -> e2 header -> e2 cell (1,0) -> wraps to e1 header.
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 1, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.currentColumn).toBeUndefined()
+    expect(search().marks.get('e1')!.current).toEqual({ row: 0, column: 0 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 2, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.current).toEqual({ row: 2, column: 2 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 3, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBe(0)
+    expect(search().marks.get('e2')!.current).toBeUndefined()
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 4, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBeUndefined()
+    expect(search().marks.get('e2')!.current).toEqual({ row: 1, column: 0 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 0, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+  })
+
+  it('keeps columns with cell matches beyond maxMatches undimmed and fetches subsequent runs when stepping in both mode', async () => {
+    const { service, set, show, answerAll, search, searches } = fixture({ maxMatches: 1 })
+    // Match 0 is on row 1 col 0; match 1 (outside first run) is on row 5 col 2; match 2 is on row 8 col 0. Col 1 has no matches at all.
+    show([set(0, ['alpha', 'beta', 'gamma'], [[1, 0], [5, 2], [8, 0]], 10)])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'gamma', true)
+    await answerAll()
+    // Col 2 matched by name (1), col 0 matched by cell (2), col 1 has neither (0 -> dimmed).
+    expect([...search().marks.get('e1')!.columns!]).toEqual([2, 0, 1])
+    expect(search()).toMatchObject({ total: 4, columnHits: 1, cellHits: 3, current: 0 })
+    // Step 1 -> cell (1, 0) in first run; step 2 -> cell (5, 2) triggers forward ensureRun.
+    service.step('t1', 1)
+    expect(search().marks.get('e1')!.current).toEqual({ row: 1, column: 0 })
+    service.step('t1', 1)
+    expect(searches.at(-1)).toMatchObject({ fromRow: 2, o: { backward: false } })
+    await answerAll()
+    expect(search().marks.get('e1')!.current).toEqual({ row: 5, column: 2 })
+  })
+
+  it('keeps column matches and avoids dimming columns on a windowed BigQuery grid in both mode', async () => {
+    const { service, searches, set, show, settle, search } = fixture()
+    show([set(0, ['OrderStatus', 'Total'], [[0, 0]])])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    searches.shift()!.reject(new ResultError('REMOTE_RESULT', 'This result is windowed in BigQuery.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 1, columnHits: 1, cellHits: 0, skipped: true })
+    // Unsearched windowed grid keeps non-name columns undimmed (2) because cell matches are unknown.
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 2])
+    expect(searchCount(search(), String)).toBe('1 of 1+')
+    expect(searchCountTitle(search(), '1 of 1+', String)).toContain('windowed in BigQuery')
+    expect(searchAnnouncement(search(), String)).toBe('1 of 1 matches, 1 column and 0+ cells. A result windowed in BigQuery was not searched')
+  })
+
+  it('keeps the active match on a later grid when an earlier grid resolves during a fresh both search', async () => {
+    const { service, searches, set, show, settle, search } = fixture({ maxMatches: 1 })
+    show([set(0, ['alpha'], [[0, 0], [1, 0], [2, 0]]), set(1, ['StatusCode', 'StatusName'], [[0, 0]])])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    // User steps onto e2's second column hit while e1's backend search is still in flight.
+    service.step('t1', 1)
+    service.step('t1', 1)
+    expect(search().marks.get('e2')!.currentColumn).toBe(1)
+    // e1 finishes with 3 cell hits inserted before e2; current must shift by +3 so e2 col 1 stays active.
+    searches.shift()!.resolve()
+    await settle()
+    expect(search()).toMatchObject({ current: 4, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBe(1)
+    expect(search().marks.get('e1')!.current).toBeUndefined()
+  })
+
+  it('surfaces non-remote cell search failures in both mode instead of reporting 0 cells cleanly', async () => {
+    const { service, searches, set, show, settle, search, advance } = fixture()
+    show([set(0, ['OrderStatus', 'Total'], [[0, 0]])])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    searches.shift()!.reject(new ResultError('TOO_LARGE', 'Not enough memory.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 1, columnHits: 1, cellHits: 0, error: 'Not enough memory.' })
+    expect(searchCount(search(), String)).toBe('1 of 1+')
+    expect(searchCountTitle(search(), '1 of 1+', String)).toBe('1 of 1+ (1 column; cell search failed: Not enough memory)')
+    advance(announceDelayMs)
+    expect(search().announcement).toBe('1 of 1+ matches, 1 column. Cell search failed: Not enough memory.')
+    // Partial failure (grid 0 found 2 cells, grid 1 failed TOO_LARGE): keeps cellHits in tooltip & announcement.
+    show([set(0, ['OrderStatus', 'Note'], [[0, 1], [1, 1]]), set(1, ['Other'], [[0, 0]])], 'q-partial-fail')
+    searches.splice(0)
+    service.setText('t1', 'status', true)
+    searches.shift()!.resolve()
+    await settle()
+    searches.shift()!.reject(new ResultError('TOO_LARGE', 'Not enough memory.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 3, columnHits: 1, cellHits: 2, error: 'Not enough memory.' })
+    expect(searchCountTitle(search(), '1 of 3+', String)).toBe('1 of 3+ (1 column, 2+ cells; cell search failed: Not enough memory)')
+    advance(announceDelayMs)
+    expect(search().announcement).toBe('1 of 3+ matches, 1 column and 2+ cells. Cell search failed: Not enough memory.')
+    // Partial failure in both mode with 0 column hits (both with cellHits > 0 and cellHits === 0).
+    show([set(0, ['Alpha', 'Note'], [[0, 1], [1, 1]]), set(1, ['Other'], [[0, 0]])], 'q-nocol-cells')
+    searches.splice(0)
+    service.setText('t1', 'status', true)
+    searches.shift()!.resolve()
+    await settle()
+    searches.shift()!.reject(new ResultError('TOO_LARGE', 'Not enough memory.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 2, columnHits: 0, cellHits: 2, error: 'Not enough memory.' })
+    expect(searchCount(search(), String)).toBe('1 of 2+')
+    expect(searchCountTitle(search(), '1 of 2+', String)).toBe('1 of 2+ (0 columns, 2+ cells; cell search failed: Not enough memory)')
+    show([set(0, ['Alpha'], []), set(1, ['Other'], [[0, 0]])], 'q-nocol-empty')
+    searches.splice(0)
+    service.setText('t1', 'status', true)
+    searches.shift()!.resolve()
+    await settle()
+    searches.shift()!.reject(new ResultError('TOO_LARGE', 'Not enough memory.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 0, columnHits: 0, cellHits: 0, error: 'Not enough memory.' })
+    expect(searchCount(search(), String)).toBe('No matches+')
+    expect(searchCountTitle(search(), 'No matches+', String)).toBe('No matches+ (cell search failed: Not enough memory)')
+    advance(announceDelayMs)
+    expect(search().announcement).toBe('No matches. Cell search failed: Not enough memory.')
+  })
+
+  it('preserves run-level partialError across ensureRun recovery and merges matchedColumns when ensureRun sees newly matched columns', async () => {
+    const { service, searches, set, show, settle, search } = fixture({ maxMatches: 1 })
+    const g0 = set(0, ['OrderStatus', 'Note'], [[0, 0], [3, 0]], 10, false)
+    const g1 = set(1, ['Other'], [[0, 0]], 10)
+    show([g0, g1])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    // g0 returns match in col 0; g1 fails TOO_LARGE -> partialError set.
+    searches.shift()!.resolve()
+    await settle()
+    searches.shift()!.reject(new ResultError('TOO_LARGE', 'Not enough memory.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', error: 'Not enough memory.' })
+    // Step past held run (match 2 -> cell (3,0)) so ensureRun fails, then step back to header (match 0): partialError stays!
+    service.step('t1', 1)
+    service.step('t1', 1)
+    searches.shift()!.reject(new Error('Transient read error'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'failed', error: 'Transient read error' })
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ status: 'done', current: 0, error: 'Not enough memory.' })
+    // Step back to match 2 and resolve ensureRun with a newly-sealed match in column 1 -> column 1 becomes undimmed (2).
+    service.step('t1', -1)
+    const fetch = searches.shift()!
+    ;(g0.handle.search as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => ({
+      rows: 10, total: 2, first: 1, matchRows: [3], matchColumns: [1], complete: false, approximate: false, matchedColumns: [0, 1]
+    }))
+    fetch.reject(new Error('retry'))
+    await settle()
+    service.step('t1', 1)
+    service.step('t1', -1)
+    await settle()
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 2])
+    expect(search()).toMatchObject({ status: 'done', error: 'Not enough memory.' })
+  })
+
+  it('reveals a fresh search only once and preserves an in-flight F3 step revealSelect when later grids finish', async () => {
+    const { service, searches, set, show, settle, search } = fixture()
+    show([set(0, ['a'], [[0, 0], [1, 0]]), set(1, ['b'], [[0, 0]])])
+    service.setText('t1', 'x', true)
+    searches.shift()!.resolve()
+    await settle()
+    expect(search().reveal).toBe(1)
+    // User presses F3 in Grid 0 while Grid 1 is still searching: revealSelect becomes true, reveal becomes 2.
+    service.step('t1', 1, true)
+    expect(search()).toMatchObject({ current: 1, reveal: 2, revealSelect: true })
+    // Grid 1 finishes: end() must NOT re-reveal or clobber revealSelect.
+    searches.shift()!.resolve()
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', current: 1, reveal: 2, revealSelect: true })
+  })
+
+  it('reveals match 0 on a later grid right after an earlier grid fails, and after resultsChanged interrupts a fresh search', async () => {
+    const { service, searches, set, show, settle, answerAll, search } = fixture()
+    const e1 = set(0, ['alpha'], []), e2 = set(1, ['StatusCode'], [[0, 0]])
+    show([e1, e2])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    expect(search().current).toBe(-1)
+    // e1 rejects as windowed; e2's column hit is now settled as match 0 and reveals while e2's cell search runs.
+    searches.shift()!.reject(new ResultError('REMOTE_RESULT', 'Windowed.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'searching', current: 0, revealEntry: 'e2' })
+    searches.shift()!.resolve()
+    await settle()
+
+    // Interrupt a fresh both search with resultsChanged before e1 resolves: revealPending ensures match 0 still reveals at end.
+    service.setText('t1', 'status', true)
+    expect(search().current).toBe(-1)
+    const e1Fresh = set(0, ['alpha'], []), e2Fresh = set(1, ['StatusCode'], [])
+    show([e1Fresh, e2Fresh], 'q2')
+    await answerAll()
+    expect(search()).toMatchObject({ status: 'done', current: 0, revealEntry: 'e2' })
+  })
+
+  it('aborts a pending ensureRun fetch when stepping onto a column-name hit, pluralizes 1+ cells, and resets columns on restart', async () => {
+    const { service, searches, set, show, answerAll, settle, search, advance } = fixture({ maxMatches: 1 })
+    show([set(0, ['Status', 'Other'], [[1, 1], [5, 1]], 10, false)])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    await answerAll()
+    // partial=true with 1 cell hit in first run (total cellHits=2 -> also test 1+ cells directly via helper).
+    expect(searchCountTitle({ ...search(), cellHits: 1, partial: true }, '1 of 2+', String)).toBe('1 of 2+ (1 column, 1+ cells)')
+    expect(searchAnnouncement({ ...search(), status: 'done', total: 2, columnHits: 1, cellHits: 1, partial: true }, String)).toBe('1 of 2+ matches, 1 column and 1+ cells')
+    // Step to match 2 (cell 5,1) which starts an ensureRun fetch, then wrap forward back to match 0 (column header).
+    service.step('t1', 1)
+    service.step('t1', 1)
+    const pendingFetch = searches.pop()!
+    expect(pendingFetch.o.signal?.aborted).toBe(false)
+    service.step('t1', 1)
+    expect(pendingFetch.o.signal?.aborted).toBe(true)
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+    await settle()
+    advance(announceDelayMs)
+    expect(search().announcement).toContain('1 column and 2+ cells')
+    // Switching back to values resets stale columnCount.
+    service.setMode('t1', 'values')
+    expect(search().columns).toBe(0)
   })
 })

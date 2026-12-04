@@ -327,7 +327,7 @@ internal static class IndexFileUnit
             || unit.Name.Length > IndexFileLimits.NameChars || unit.Dataset is { Length: > IndexFileLimits.NameChars }) throw Limits();
         try
         {
-            if (unit.Kind is < IndexUnitKind.Database or > IndexUnitKind.Resource || resource != unit.Resource is not null || dataset != (unit.Dataset is not null) || dataset != (unit.Facts is not null)
+            if (unit.Kind is < IndexUnitKind.Database or > IndexUnitKind.Ssis || resource != unit.Resource is not null || dataset != (unit.Dataset is not null) || dataset != (unit.Facts is not null)
                 || unit.Detailed && (!dataset || unit.ChildrenLeftOut) || resource && (unit.ChildrenLeftOut || unit.FailedPart || unit.CaseSensitive is not null || unit.DottedI)
                 || unit.ReadAt.Kind != DateTimeKind.Utc) throw Corrupt();
             CheckCounts(unit.Modules, unit.Cut, unit.LeftOut, entries.Length);

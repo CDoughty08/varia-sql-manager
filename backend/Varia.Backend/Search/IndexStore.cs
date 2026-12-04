@@ -5618,6 +5618,9 @@ internal sealed class IndexStoreSink(IndexStore store, IndexStoreScope scope)
         if (KindOf(read) is { } kind) store.Drop(scope, kind, read.Database, read.Dataset);
     }
 
+    /// <summary>An explicitly typed unit (such as SSIS Catalog) that is no longer present on the server: its queued save and stored copy go.</summary>
+    public void Gone(IndexUnitKind kind, DatabaseIndex read) => store.Drop(scope, kind, read.Database, read.Dataset);
+
     public void Stale(string project, string dataset) => store.MarkStale(scope, project, dataset);
 
     public void Released(DatabaseIndex read) => store.Released(read);

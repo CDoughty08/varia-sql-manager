@@ -14,6 +14,7 @@ import RetainedPlans from '../plans/RetainedPlans'
 import type { EstimatedPlanState } from '../services/queries'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
+import CellPreviewPanel from './CellPreviewPanel'
 import ColumnProfilePanel, { profiledEntry, profileTarget, type ProfileTarget } from './ColumnProfilePanel'
 import PivotPanel from './PivotPanel'
 import ComparePopover from './ComparePopover'
@@ -271,6 +272,8 @@ const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 
 function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const { results, panes, queries, queryPlans, retainedPlans, settings, pivot, compare } = useWorkbench()
   const values = useServiceSnapshot(settings).values
+  const previewOpen = values['queryResults.grid.cellPreview']
+  const previewLeft = values['queryResults.grid.cellPreviewPosition'] === 'left'
   const profileOpen = values['queryResults.grid.columnProfile']
   const profileLeft = values['queryResults.grid.columnProfilePosition'] === 'left'
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
@@ -355,10 +358,14 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
     statistics: statistics.length > 0 && <span className="badge">{statistics.length}</span>
   }
-  // The column profile docks on either side of the grids (queryResults.grid.columnProfilePosition), first or last in the
-  // page as on screen so Tab meets it where it is seen; Pivot stays on the right.
-  const profilePanel = !!tab && profileOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined} pivotOpen={pivotOpen} />
+  // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
+  // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
+  const shownKey = tab ? (tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined) : undefined
+  const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
+  const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
+    shown={shownKey} pivotOpen={pivotOpen} /> : null
+  const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
+    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={visible[pane]} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
     : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
@@ -394,9 +401,8 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             const entry = grid?.getAttribute('data-result-entry')
             if (entry) setProfiled({ tabId, target: profileTarget(tab.sets, entry) })
           }}>
-            {/* One keyed list, so a side change moves the panel's element instead of mounting a new one (its cards, scroll and
-                requests stay). */}
-            {profileLeft ? [profilePanel, <Fragment key="grids">{grids}</Fragment>] : [<Fragment key="grids">{grids}</Fragment>, profilePanel]}
+            {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
+            {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
             {compareOpen && shown && tab.sets.length > 0 && visible[pane] && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>

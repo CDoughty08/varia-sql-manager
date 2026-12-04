@@ -253,7 +253,8 @@ export const copyPartSchema = z.object({ rows: rangesSchema(Number.MAX_SAFE_INTE
 /** A grid drawn transposed copies and saves as drawn; only such a request names the column whose values head its fields. */
 const turned = { transposed: z.boolean().optional(), headerColumn: z.number().int().min(0).max(limits.page.maxColumns - 1).optional() }
 const turnedRule = [(request: { transposed?: boolean; headerColumn?: number }) => request.headerColumn === undefined || request.transposed === true, 'Only a transposed request has a header column.'] as const
-export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
+const copyFormatSchema = z.enum(['tsv', 'raw', 'quotedTsv', 'csv', 'json'])
+export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), format: copyFormatSchema.optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
 /** varia:results-save-local: a local table's rows, held to localTableLimits (rows as wide as the columns, 4 Mi characters in all). */
 export const localSaveRequestSchema = z.object({
   suggestedName: z.string().min(1).max(limits.jobs.suggestedName),
@@ -262,6 +263,13 @@ export const localSaveRequestSchema = z.object({
 }).strict()
   .refine(request => request.rows.every(row => row.length === request.columns.length), 'Every row has a cell per column.')
   .refine(request => request.rows.reduce((sum, row) => sum + row.reduce((chars, cell) => chars + (cell?.length ?? 0), 0), 0) <= localTableLimits.textChars, 'The table is too large.')
+/** bigquery.setDefaultDataset, which only main sends (a reused BigQuery connect naming another default dataset), and its
+ *  answer. The backend checks the dataset id again (BigQueryLimits). */
+export const bigQuerySetDefaultDatasetSchema = z.object({ connectionId: z.uuid(), dataset: bigQueryDatasetSchema.optional() }).strict()
+export const bigQuerySetDefaultDatasetResultSchema = z.object({ dataset: z.union([z.literal(''), bigQueryDatasetSchema]) }).strict()
+/** The request main sends for a handle: no `dataset` key clears it. */
+export const bigQuerySetDefaultDatasetParams = (connectionId: string, dataset: string | undefined) =>
+  bigQuerySetDefaultDatasetSchema.parse({ connectionId, ...dataset ? { dataset } : {} })
 /** results.setMemoryLimit, which only main sends (Tools › Options' result memory limit): whole GiB, 0 automatic, at most
  *  1024 as the setting allows. The backend clamps it as at launch (ResultStore.GlobalBytesFor) and checks the same bounds. */
 export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().min(0).max(1024) }).strict()

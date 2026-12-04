@@ -1108,7 +1108,7 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
     return value instanceof Uint8Array ? '0x' + Buffer.from(value).toString('hex').toUpperCase() : String(value)
   }
   let total = 0, before = 0
-  const kept = []
+  const kept = [], hitColumns = new Set()
   for (let row = 0; row < rows; row++) {
     const cells = source.rowAt(row), found = []
     for (let column = 0; column < columns; column++) {
@@ -1117,6 +1117,7 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
       if (shown !== null && shown.toLowerCase().includes(needle)) found.push(column)
     }
     if (!found.length) continue
+    for (const column of found) hitColumns.add(column)
     if (!backward && row >= fromRow && kept.length < maxMatches) {
       if (kept.length === 0) before = total
       for (const column of found) kept.push([row, column])
@@ -1132,7 +1133,8 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
     total += found.length
   }
   const first = backward ? kept.length ? total - kept.length - countFrom(source, needle, display, fromRow, rows) : 0 : kept.length ? before : total
-  return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete: source.complete && (source.sealed ?? source.complete), approximate: false }
+  const matchedColumns = [...hitColumns].sort((a, b) => a - b)
+  return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete: source.complete && (source.sealed ?? source.complete), approximate: false, matchedColumns }
 }
 /** Matches at or after `fromRow` (a backward run's first counts the matches before it). */
 function countFrom(source, needle, display, fromRow, rows) {
@@ -1302,11 +1304,11 @@ function readResults(id, credit, { resultId, firstRow, maxRows, viewId }) {
   streamBodies(id, credit, pages.map(page => page.body), () => ({ nextRow: next, rowsAvailable: available(result), complete: result.complete && next >= result.read, pages: pages.length, rows: pages.reduce((sum, page) => sum + page.rows, 0) }))
 }
 /** results.copy: the text-writer.ts text in DATA chunks of 1 MiB within credit; TOO_LARGE before any DATA. */
-async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, viewId, transposed, headerColumn }) {
+async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, format, viewId, transposed, headerColumn }) {
   const result = sourceOf(id, resultId, viewId)
   if (!result) return
   let copied
-  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', transposed, headerColumn }) }
+  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', format, transposed, headerColumn }) }
   catch { return fail(id, 'INVALID_PARAMS', 'The copy request is invalid.') }
   if (copied.bytes > maxBytes) return fail(id, 'TOO_LARGE', `The selection is too large to copy (${Math.ceil(copied.bytes / 1048576)} MB; the limit is ${Math.floor(maxBytes / 1048576)} MB). Use Save Results As instead.`)
   const chunks = []
@@ -2810,6 +2812,13 @@ async function workbench(id, method, params, credit) {
       if (xml.includes('StatementText=') && xml.includes('SUM(Amount)')) return respond(id, fixturePlan)
       if (xml.includes('IX_Status')) return respond(id, { ...fixturePlan, statements: fixturePlan.statements.map(statement => ({ ...statement, text: '' })) })
       return respond(id, { version: '', build: '', notices: [], statements: [] })
+    }
+    case 'bigquery.setDefaultDataset': {
+      const connection = workbenchConnections.get(params.connectionId)
+      // As the backend's dispatch answers a handle that is not BigQuery's (or not open).
+      if (!connection?.bigQuery) return fail(id, 'UNSUPPORTED_PROVIDER', 'bigquery.setDefaultDataset needs a BigQuery connection.')
+      workbenchConnections.set(params.connectionId, { ...connection, database: params.dataset ?? '' })
+      return respond(id, { dataset: params.dataset ?? '' })
     }
     case 'connections.connect': {
       if (params.provider === 'bigquery') {

@@ -154,6 +154,18 @@ Remember password and credential references, pins the verified principal to the 
 target is `identity-changed`, and an answer without a verifiable principal is refused), records the connect in BigQuery's
 history and registers the handle's provider so methods for the other engine are refused before they reach it.
 
+The default dataset is a setting of the connection, not part of its identity: a connect that matches a live connection in
+everything else (project, location, sign-in and account, key file, impersonation, maximum bytes billed) but names another
+dataset, or none, changes that connection's dataset instead of opening a second Object Explorer root. Main sends
+`bigquery.setDefaultDataset` (main only) to the live handle, which takes the dataset and, when its location is Automatic,
+the dataset's location (`datasets.get`, free); main then moves the target's settings and pin and tells the renderer through
+`varia:connection-bindings-changed`, and History records the connect under the new dataset. New query tabs and the status
+bar follow it; open tabs keep their own dataset and session. A dataset BigQuery cannot find fails the connect and leaves the
+connection's own. Only a connect for a new target changes a live connection's dataset: Reconnect, a startup reconnect or
+a dialog opened for a remembered target keeps that target's own dataset and, when another root of the project is live on
+another one, opens its own handle. A connection the renderer has not yet accepted refuses a change (busy). Once the backend
+has changed the dataset, the change stands even if Stop cancelled the connect; History is not written then.
+
 `connections.disconnect` releases the handle and its client. A windowed result stays open with the blocks it has cached
 (still charged until it is closed); reading a block it lacks answers `NOT_CONNECTED`. A SQL Server method for a BigQuery handle answers
 `UNSUPPORTED_PROVIDER` (docs/ipc.md#providers).
@@ -651,7 +663,7 @@ Messages).
   first, and a pending diagnostics run is dropped. Varia asks in only two cases, each opening with focus on
   Cancel as an alert dialog with a **Cost settings…** link:
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
-    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again for** the connection's name. The threshold is
+    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
     the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
     else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
     prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,
@@ -667,6 +679,22 @@ Messages).
     changed, so a remembered connection never undoes a later Don't ask again, and entries with the same settings share
     one choice (a connect that names one takes effect at once). If the choice cannot be saved, it holds for the session.
     It is a preference, not part of which entry the connection is or of its target.
+
+    **Don't ask again in this tab.** On a query tab, Don't ask again has a scope dropdown beside it, which waits for the box:
+    **in this tab** (the default) or **for *connection*** (the saved choice above, named after the connection; a
+    multi-server or Cross-Engine prompt says **for these N projects** when several are over). The note under the row says how long the chosen scope
+    lasts, and the next prompt's dropdown starts on the scope chosen last this session. In this tab is kept in memory
+    only (`BigQueryCostService.tabSkips`): it covers that tab's connection, or every BigQuery target of a multi-server or
+    Cross-Engine tab, on or off (not only the flagged ones; a target added later still asks), and ends when the tab closes, the app restarts, or the
+    tab moves to another connection (or the target is removed); one with the same project and account counts as the
+    same connection, as for the saved choice. A reconnect, a disconnect and connect again, or turning a target off and on
+    keeps it, and so does turning the connection's own prompt off and on again in Advanced Properties.
+    Other tabs keep asking. Over the threshold, a tab that does not ask (for either reason) shows a muted bell on its
+    chip, whose tooltip says why. **Query › Ask Before Costly Queries in This Tab** (also in the palette) is ticked
+    while the tab asks: unticking it is the same choice, made before the first costly run, and ticking it asks again.
+    It is greyed out when Options or every connection the tab runs on already turns the prompt off; a tab can turn the
+    prompt off for itself, never back on over its connection. Prompts that belong to no tab (Script As, Peek and
+    Properties definitions, the index's billed build) offer only the connection's choice.
   - **An incomplete estimate**, once per tab: a script (estimated only up to its first DDL or control statement),
     a 0-byte estimate for a query that reads tables (right for an empty table or skipped partitions, but external and
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or

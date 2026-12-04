@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { backendConnectionHandleSchema, connectionTargetLimits, connectionTargetOptions, expectedConnectionPrincipalSchema, targetOptionsOf, type BackendConnectionHandle, type BigQueryTargetOptions } from '../shared/connection-targets'
+import { backendConnectionHandleSchema, connectionTargetLimits, connectionTargetOptions, expectedConnectionPrincipalSchema, targetOptionsOf, withBigQueryDataset, type BackendConnectionHandle, type BigQueryTargetOptions } from '../shared/connection-targets'
 import { providerConnectionOptionsSchema } from '../shared/connections'
 import { bigQueryAuthenticationModes } from '../shared/auth'
 import type { ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
@@ -18,6 +18,9 @@ export interface ConnectionReuseRequest {
   readonly credentialIntent?: 'preserve' | 'update-credentials'
   /** Main requires a fresh password proof after a saved binding was rejected, even if an old session is still live. */
   readonly forceAuthenticate?: boolean
+  /** The target already exists with these settings: only a live handle on its own BigQuery dataset may serve it, so
+   *  reconnecting one root never moves another root's dataset. A new target may take any live twin's (`rebindDataset`). */
+  readonly ownDataset?: boolean
   /** Cancels this caller's interest, without disposing a handle another caller accepted. */
   readonly signal?: AbortSignal
 }
@@ -68,7 +71,10 @@ const validPrincipal = (principal: ConnectionPrincipalEvidence) => (bigQueryAuth
   ? typeof principal.id === 'string' && principal.id.startsWith('bigquery:') && expectedConnectionPrincipalSchema.safeParse({ provider: 'bigquery', project: 'varia-check', principal: principal.id }).success
   : expectedConnectionPrincipalSchema.safeParse({ provider: 'sqlserver', ...principal }).success
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
-const affinityKey = (key: ConnectionIdentityKey, principal: ConnectionPrincipalEvidence) => JSON.stringify([key, principal.authentication, principal.id])
+/** BigQuery's default dataset, which its identity key leaves out: a live connection changes it in place (`rebindDataset`). */
+const datasetOf = (options: { readonly provider?: string; readonly dataset?: string }) => options.provider === 'bigquery' ? options.dataset ?? '' : null
+// An offline target is reconnected only with the dataset it had, so affinity names it: another dataset opens its own target.
+const affinityKey = (key: ConnectionIdentityKey, principal: ConnectionPrincipalEvidence, dataset: string | null) => JSON.stringify([key, principal.authentication, principal.id, dataset])
 
 /**
  * Main's sole owner of live Explorer transports and their pending opens. This class never serializes keys or keeps
@@ -103,18 +109,20 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
       ...(request.principal ? { principal: { ...request.principal } } : {}),
       ...(request.expectedPrincipal ? { expectedPrincipal: { ...request.expectedPrincipal } } : {}) }
     const key = this.#key(candidate.options, candidate.principal)
-    if (key && [...this.#live.values()].some(value => value.key === key && value.disconnecting)) return Promise.resolve({ status: 'busy' })
+    // A root of the same project on another dataset disconnecting does not hold this connect up.
+    if (key && [...this.#live.values()].some(value => value.key === key && datasetOf(value.options) === datasetOf(candidate.options) && value.disconnecting)) return Promise.resolve({ status: 'busy' })
     const candidatePrincipal = candidate.principal ?? candidate.expectedPrincipal
-    const live = key ? this.#matchingLive(key, candidatePrincipal) : undefined
+    const live = key ? this.#matchingLive(key, candidatePrincipal, candidate) : undefined
     if (live && !candidate.forceAuthenticate) {
       if ((candidate.expectedPrincipal && !samePrincipal(candidate.expectedPrincipal, live.principal))
         || (candidate.principal && !samePrincipal(candidate.principal, live.principal))) return Promise.resolve({ status: 'identity-changed' })
       return Promise.resolve(this.#outcome(live, 'reused'))
     }
-    if (!live && key && candidatePrincipal && this.#matchingLive(key)) return Promise.resolve({ status: 'identity-changed' })
+    if (!live && key && candidatePrincipal && this.#matchingLive(key, undefined, candidate)) return Promise.resolve({ status: 'identity-changed' })
     // A target already being disconnected cannot acquire a replacement transport during its close preflight/mutation.
     if ([...this.#live.values()].some(value => value.targetId === candidate.targetId) && !(candidate.forceAuthenticate && live?.targetId === candidate.targetId)) return Promise.resolve({ status: 'busy' })
-    const joinKey = key ? JSON.stringify([key, candidate.credentialIntent ?? 'preserve', candidate.expectedPrincipal ?? null, candidate.forceAuthenticate === true]) : undefined
+    // One open serves joined callers with its own settings, so callers naming another BigQuery dataset do not join it.
+    const joinKey = key ? JSON.stringify([key, datasetOf(candidate.options), candidate.credentialIntent ?? 'preserve', candidate.expectedPrincipal ?? null, candidate.forceAuthenticate === true]) : undefined
     const joined = joinKey ? this.#joins.get(joinKey) : undefined
     if (joined) return joined.waiters.size < connectionTargetLimits.targets ? this.#wait(joined, candidate) : Promise.resolve({ status: 'busy' })
     if (this.#pending.size >= connectionTargetLimits.targets || this.#live.size >= connectionTargetLimits.targets && !(candidate.forceAuthenticate && live)) return Promise.resolve({ status: 'busy' })
@@ -153,7 +161,7 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
     if (!live?.disconnecting) return false
     if (succeeded) {
       this.#live.delete(key)
-      if (live.key) this.#offline.set(affinityKey(live.key, live.principal), { targetId: live.targetId, principal: live.principal })
+      if (live.key) this.#offline.set(affinityKey(live.key, live.principal, datasetOf(live.options)), { targetId: live.targetId, principal: live.principal })
       if (this.#offline.size > connectionTargetLimits.targets) this.#offline.delete(this.#offline.keys().next().value!)
     }
     else live.disconnecting = false
@@ -197,7 +205,7 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
   applyBinding(handle: BackendConnectionHandle, change: BackendConnectionBindingChange, password?: string): boolean {
     const live = this.#live.get(handleKey(handle))
     if (!live || live.disconnecting || handle.generation !== this.#generation || change.connectionId !== handle.id || change.bindingRevision <= live.bindingRevision) return false
-    // Binding changes come from SQL Server's object actions only (a login's password, a database renamed).
+    // Object actions are SQL Server's (a login's password, a database renamed); BigQuery's dataset moves through rebindDataset.
     if (live.options.provider === 'bigquery') return false
     const options = connectionTargetOptions({ ...live.options as ConnectionOptions, ...change.newDatabase !== undefined ? { database: change.newDatabase } : {} })
     if (live.credential) {
@@ -210,6 +218,16 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
     live.options = options
     live.bindingRevision = change.bindingRevision
     live.connection = Object.freeze({ ...live.connection, ...change.newDatabase !== undefined ? { database: change.newDatabase } : {}, bindingRevision: change.bindingRevision })
+    this.#forgetAffinity(live.targetId)
+    return true
+  }
+
+  /** A BigQuery connect reused this live handle naming another default dataset, which the backend has now set on it. */
+  rebindDataset(handle: BackendConnectionHandle, dataset: string | undefined): boolean {
+    const live = this.#live.get(handleKey(handle))
+    if (!live || live.disconnecting || handle.generation !== this.#generation || live.options.provider !== 'bigquery') return false
+    live.options = withBigQueryDataset(live.options as BigQueryTargetOptions, dataset)
+    live.connection = Object.freeze({ ...live.connection, database: dataset ?? '' })
     this.#forgetAffinity(live.targetId)
     return true
   }
@@ -244,8 +262,12 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
     for (const [key, value] of this.#offline) if (value.targetId === targetId) this.#offline.delete(key)
   }
 
-  #matchingLive(key: ConnectionIdentityKey, principal?: ConnectionPrincipalEvidence): Live<T> | undefined {
-    const matches = [...this.#live.values()].filter(value => value.key === key && !value.disconnecting && value.connection.generation === this.#generation)
+  #matchingLive(key: ConnectionIdentityKey, principal?: ConnectionPrincipalEvidence, request?: Pick<ConnectionReuseRequest, 'options' | 'ownDataset'>): Live<T> | undefined {
+    const dataset = request ? datasetOf(request.options) : null
+    // A twin already on the requested BigQuery dataset is preferred; an existing target accepts no other.
+    const matches = [...this.#live.values()].filter(value => value.key === key && !value.disconnecting && value.connection.generation === this.#generation
+      && (!request?.ownDataset || datasetOf(value.options) === dataset))
+      .sort((left, right) => Number(datasetOf(right.options) === dataset) - Number(datasetOf(left.options) === dataset))
     if (principal) return matches.find(value => samePrincipal(principal, value.principal))
     // Separately authenticated opens can reveal account recreation during a pending race. An unqualified SQL
     // username/password candidate cannot choose between those actual principals; authenticate it again instead.
@@ -308,21 +330,21 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
         await this.#cleanup(answer.connection)
         outcome = { status: 'identity-changed' }
       } else {
-        const material = this.#identity.authenticatedMaterial(request.options, answer.principal), key = material?.key, equivalent = key ? this.#matchingLive(key, answer.principal) : undefined
+        const material = this.#identity.authenticatedMaterial(request.options, answer.principal), key = material?.key, equivalent = key ? this.#matchingLive(key, answer.principal, request) : undefined
         const occupied = this.#live.get(handleKey(answer.connection))
         if (equivalent) {
           await this.#cleanup(answer.connection)
           // Cleanup crosses an await: a disconnect or generation change may have taken that handle in the meantime.
           outcome = !pending.cancelled && !this.#disposed && this.#live.get(handleKey(equivalent.connection)) === equivalent
             && !equivalent.disconnecting && request.generation === this.#generation ? this.#outcome(equivalent, 'reused', request.forceAuthenticate) : { status: 'cancelled' }
-        } else if (!key || occupied || [...this.#live.values()].some(value => value.targetId === request.targetId || value.key === key && value.disconnecting)) {
+        } else if (!key || occupied || [...this.#live.values()].some(value => value.targetId === request.targetId || value.key === key && datasetOf(value.options) === datasetOf(request.options) && value.disconnecting)) {
           await this.#cleanup(answer.connection)
           outcome = { status: key ? 'busy' : 'identity-changed' }
         } else if (this.#live.size >= connectionTargetLimits.targets) {
           await this.#cleanup(answer.connection)
           outcome = { status: 'busy' }
         } else {
-          const selectedAffinityKey = affinityKey(key, answer.principal), affinity = this.#offline.get(selectedAffinityKey)
+          const selectedAffinityKey = affinityKey(key, answer.principal, datasetOf(request.options)), affinity = this.#offline.get(selectedAffinityKey)
           const targetId = affinity && samePrincipal(affinity.principal, answer.principal) && ![...this.#live.values()].some(value => value.targetId === affinity.targetId) ? affinity.targetId : request.targetId
           const live: Live<T> = { targetId, key, credential: material!.credential, options: targetOptionsOf(request.options),
  bindingRevision: 0, connection: Object.freeze({ ...answer.connection }), principal: Object.freeze({ ...answer.principal }), disconnecting: false }

@@ -355,6 +355,16 @@ export const commandCatalog = {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 'r' }]
   },
+  // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
+  'query.askBeforeCostlyQueries': {
+    title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],
+    precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'",
+    // Every engine: a Cross-Engine tab's file view and T-SQL pane count as SQL Server, and the precondition already
+    // limits it to a tab with a BigQuery connection.
+    providers: both,
+    unavailableHint: 'Connect this tab to BigQuery. If the cost prompt is off in Tools › Options or for the connection (its Advanced Properties), turn it on there first.',
+    menus: [{ menu: 'query', group: '2_cost', order: 1 }]
+  },
   'workbench.showCommands': {
     title: 'Show All Commands', palette: false, providers: both,
     keybindings: [{ key: 'mod+shift+p' }, { key: 'f1' }],
@@ -1204,9 +1214,29 @@ export const commandCatalog = {
     title: 'Copy with Headers', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
     keybindings: [{ key: 'mod+shift+c', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '1_copy', order: 2, mnemonic: 'h', when: "outputView == 'grid' || outputView == 'live'" }]
   },
+  'output.copyRaw': {
+    title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'verbatim'],
+    menus: [{ menu: 'output.context', group: '1_copy', order: 3, when: "outputView == 'grid' || outputView == 'live'" }]
+  },
+  'output.copyAsQuotedTsv': {
+    title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'excel', 'sheets', 'quoted', 'tsv', 'multiline'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 1, title: 'Copy as Quoted TSV (Excel)', mnemonic: 'q' }]
+  },
+  'output.copyAsCsv': {
+    title: 'Copy as CSV', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'csv', 'comma', 'spreadsheet'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 2, title: 'Copy as CSV', mnemonic: 'c' }]
+  },
+  'output.copyAsJson': {
+    title: 'Copy as JSON', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'json'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 3, title: 'Copy as JSON', mnemonic: 'j' }]
+  },
   'output.copyColumnName': {
     title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_copy', order: 3, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]
+    menus: [{ menu: 'output.context', group: '1_copy', order: 5, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.selectAll': {
     title: 'Select All', category: 'Query', palette: false, providers: both,
@@ -1486,10 +1516,35 @@ export const commandCatalog = {
     title: 'Go to Possible Match', category: 'Query', icon: 'link', keywords: ['compare', 'diff', 'possible', 'match', 'partner', 'look', 'alike', 'key', 'row'], precondition: 'comparisonRowHasPartner', providers: both, methods: ['results.diffSeek'],
     menus: [{ menu: 'output.context', group: '3_compare', order: 3, when: 'outputGridComparison' }]
   },
+  // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
+  'output.previewCell': {
+    title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare" }]
+  },
+  'output.toggleCellPreview': {
+    title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
+  },
+  'output.closeCellPreview': {
+    title: 'Close Cell Preview', category: 'Query', icon: 'close', keywords: ['preview', 'cell', 'close', 'hide', 'panel'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: 'z_close', order: 1, mnemonic: 'c' }]
+  },
+  'output.toggleCellPreviewLeft': {
+    title: 'Cell Preview: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
+    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Cell Preview on Left' }]
+  },
+  'output.moveCellPreviewLeft': {
+    title: 'Cell Preview: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: '1_dock', order: 1, title: 'Move to Left', mnemonic: 'm', when: '!resultsCellPreviewLeft' }]
+  },
+  'output.moveCellPreviewRight': {
+    title: 'Cell Preview: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['preview', 'cell', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsCellPreviewLeft' }]
+  },
   // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }]
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
   },
   // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
   'output.closeColumnProfile': {
@@ -1500,13 +1555,13 @@ export const commandCatalog = {
   // (gestures.ts output.profilePeekHover) shows the other list while held.
   'output.toggleProfileSelectedColumns': {
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
+    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
   },
   // Which side of the results the column profile docks on (queryResults.grid.columnProfilePosition): the panel head's Move
   // button runs the toggle, its right-click menu offers the move to the other side, and Pivot stays on the right.
   'output.toggleProfileLeft': {
     title: 'Column Profile: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
-    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile on Left' }]
+    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5, title: 'Column Profile on Left' }]
   },
   'output.moveProfileLeft': {
     title: 'Column Profile: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
@@ -1589,7 +1644,7 @@ export const commandCatalog = {
   },
   'output.toggleRowSize': {
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Row Size', mnemonic: 'z' }]
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },
@@ -1662,12 +1717,12 @@ export const commandCatalog = {
   'search.copyQualifiedName': {
     providerContext: 'own', providers: both,
     title: 'Copy Fully Qualified Name', category: 'Object Explorer', palette: false, precondition: 'hasConnection', unavailableHint: 'Select a search result in a schema.',
-    keybindings: [{ key: 'mod+shift+c', when: 'searchHitsFocus' }], menus: [{ menu: 'search.copy', group: '1_names', order: 3, title: 'Fully Qualified Name', mnemonic: 'f', when: 'searchHitSchema || searchHitBigQuery' }]
+    keybindings: [{ key: 'mod+shift+c', when: 'searchHitsFocus' }], menus: [{ menu: 'search.copy', group: '1_names', order: 3, title: 'Fully Qualified Name', mnemonic: 'f', when: 'searchHitQualified' }]
   },
   'search.copyBracketedName': {
     providerContext: 'own',
     title: 'Copy Bracketed Name', category: 'Object Explorer', palette: false, precondition: 'hasConnection', unavailableHint: 'Select a search result.',
-    menus: [{ menu: 'search.copy', group: '2_brackets', order: 1, title: 'Bracketed Name', mnemonic: 'b', when: '!searchHitBigQuery' }]
+    menus: [{ menu: 'search.copy', group: '2_brackets', order: 1, title: 'Bracketed Name', mnemonic: 'b', when: 'searchHitBracketed' }]
   },
   // Peek's Properties pane (peek.properties.context): the facts whose text is selected, else all of them, as Name<TAB>Value lines.
   'peek.copyProperties': {

@@ -15,7 +15,8 @@ import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters }
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan } from './selection'
+import { copyPlan, isSingleCellSelection } from './selection'
+import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
 
@@ -98,7 +99,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
 function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions }: LocalGridProps) {
-  const { commands, platform } = useWorkbench()
+  const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
   // The keys belong to the columns they were chosen for: derived in render, so the mount that a new table causes
@@ -193,16 +194,22 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       canFilter: column => filterable && column >= 0 && column < columns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
       // Copy and Save read the shown source's table and order together, never this render's table with a later order: a
       // menu opened before a new table holds this LiveOutput.
-      copy: headers => {
+      copy: (headers, format) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
         const parts = source && selection ? copyPlan(selection, source.table.columns.length) : []
         if (!source || !parts.length) return
         setNotice(undefined)
+        const rows = source.order?.length ?? source.table.rows.length
+        const resolvedFormat = format ?? resolveCopyFormat({
+          headers,
+          singleCell: isSingleCellSelection(selection, rows, source.table.columns.length),
+          multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
+        })
         // Only the latest copy, of any grid, writes the clipboard: one still formatting stops at its next page once a later
         // copy begins, and never overwrites it.
         const copy = beginCopy()
         const afterPage = async () => { await yieldToEvents(); if (!latestCopy(copy)) throw new CopySuperseded() }
-        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
+        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
           .then(async copied => {
             if (!latestCopy(copy)) return
             const written = await window.varia.writeClipboardText(copied.text)
@@ -234,7 +241,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       canFind: () => false, find: () => {},
       ...rowKind ? { rows: { kind: rowKind, can: action => !!latest.current.rowActions?.can(action), run: action => latest.current.rowActions?.run(action) } satisfies LiveRowActions } : {}
     }
-  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, sortBy, report, setNotice, rowKind])
+  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, settings, sortBy, report, setNotice, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   useEffect(() => root ? registerLiveOutput(root, output) : undefined, [output, root])
   const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])

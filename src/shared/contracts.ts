@@ -729,8 +729,8 @@ export interface ResultsSearchParams { resultId: number; text: string; fromRow: 
 /** `rows` searched (the rows sealed so far, or the view's); `total` matches among them; the run's matches as
  *  (`matchRows[k]`, `matchColumns[k]`) in row then column order, `first` the matches before the run's first (when it is empty,
  *  those before `fromRow`). `complete`: those rows were all the result's; `approximate`: a truncated value was searched by
- *  its stored prefix. */
-export interface ResultsSearchResult { rows: number; total: number; first: number; matchRows: number[]; matchColumns: number[]; complete: boolean; approximate: boolean }
+ *  its stored prefix. `matchedColumns`: every distinct column that held at least one match across the searched rows, ascending. */
+export interface ResultsSearchResult { rows: number; total: number; first: number; matchRows: number[]; matchColumns: number[]; complete: boolean; approximate: boolean; matchedColumns?: number[] }
 /** results.profile: up to `limits.profile.maxColumns` distinct columns of a result, through its view when `viewId` is
  *  given; no columns answers only the rows' byte sizes. */
 export interface ResultsProfileParams { resultId: number; columns: number[]; viewId?: number }
@@ -803,7 +803,9 @@ export type ResultsFormat = 'csv' | 'tsv' | 'json'
 /** `transposed` copies a grid drawn transposed as it is drawn: the parts still name the result's rows and columns, and each
  *  is written with a line per column and a field per row, for the rows such a grid draws (view positions under
  *  `limits.transpose.maxRows`). `headerColumn` (with `transposed` only) is the column whose values name the fields. */
-export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; viewId?: number; transposed?: boolean; headerColumn?: number }
+/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, or JSON. */
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
+export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
  *  `transposed` and `headerColumn` are as a copy's. */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
@@ -821,7 +823,7 @@ export interface SavedResults extends ResultsJobResult { fileName: string; forma
 /** Pushed on `varia:results-job` at most 4 times a second per job. A save reports once as soon as its file is chosen;
  *  its reports carry the file's name (never its path). */
 export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rowsDone: number; rowsTotal: number; bytes: number; fileName?: string }
-export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
 export interface ResultsExportParams { resultId: number; path: string; format: ResultsFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
@@ -1040,6 +1042,9 @@ export interface BigQueryMainMethods {
   'bigquery.projects': { params: BigQueryCredentialParams & { pageToken?: string; credential: BigQueryCredentialMaterial }; result: BigQueryProjectList }
   /** Before every backend stop main makes: ends idle BigQuery sessions, keeping kept tabs' open transactions. */
   'bigquery.endIdleSessions': { params: { keepJobKeys?: string[] }; result: { failedAborts: number } }
+  /** A BigQuery connect main reused for this live handle named another default dataset (none when absent): sets it, with the
+   *  location it implies on an Automatic connection. Answers the dataset now set ('' for none). */
+  'bigquery.setDefaultDataset': { params: { connectionId: string; dataset?: string }; result: { dataset: string } }
   /** Cancels a saved profile's jobs without a connection handle, ending their sessions. */
   'bigquery.cancelJobs': { params: BigQueryCredentialParams & { project: string; jobs: { jobId: string; location?: string }[]; credential: BigQueryCredentialMaterial }; result: CancelJobsResult }
 }

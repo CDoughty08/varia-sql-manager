@@ -541,8 +541,8 @@ internal static partial class FusedReadChecks
         var view = Call<ResultsViewResult>(service, "results.view", new { resultId = pair.Left.ResultId, sort = new[] { new { column = 3, descending = false, mode = "value" } } });
         var viewed = pair.Store.UsedBytes;
         var sortedSearch = Call<ResultsSearchResult>(service, "results.search", new { resultId = pair.Left.ResultId, viewId = view.ViewId, text = "word7", fromRow = 0, maxMatches = 10 });
-        check(sortedSearch.Total == searched.Total && pair.Left.HasPacked && pair.Left.Unpacks == 0 && pair.Store.UsedBytes == viewed,
-            "results.search through a sorted view of a packed result leaves it packed, holds nothing afterwards and finds as many matches");
+        check(sortedSearch.Total == searched.Total && sortedSearch.MatchedColumns.SequenceEqual(searched.MatchedColumns) && pair.Left.HasPacked && pair.Left.Unpacks == 0 && pair.Store.UsedBytes == viewed,
+            "results.search through a sorted view of a packed result leaves it packed, holds nothing afterwards and finds as many matches and matched columns");
     }
 
     private static void CancelledWhole(Action<bool, string> check)

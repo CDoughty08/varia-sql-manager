@@ -235,24 +235,29 @@ internal static class AgentHistoryChecks
             "with no run selected the steps table is empty; the jobs table lists every job by name with whether it runs; the status carries Agent's history caps");
         reader.Apply(new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5)));
         ran.Clear();
-        var failed = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var failed = reader.Recompute(Due())!;
         var steps = failed.Tables[1].Rows.Select(Texts).ToList();
         check(ran.Count == 0 && failed.Tables[0].Rows.Count == 1 && failed.Tables[0].Rows[0].Cells[6].Text!.EndsWith(":5", StringComparison.Ordinal)
             && steps.Select(row => row[0]).SequenceEqual(["0", "1", "2"]) && steps[0][1] == AgentHistoryReader.OutcomeStepName && steps[2][2] == "Failed" && steps[2][11] == "error"
             && steps[2][8].Length == (int)AgentCatalog.Current.Limit("gridMessageChars") && steps[2][8].EndsWith('…') && steps[2][9] == "4",
-            "an outcome filter and a selected run regroup the last read without SQL; the steps table lists the run's outcome row first, then its steps, messages cut to gridMessageChars: "
+            "an outcome filter and a selected run regroup the last read via Recompute without SQL; the steps table lists the run's outcome row first, then its steps, messages cut to gridMessageChars: "
             + string.Join(", ", ran) + " | " + string.Join(" | ", steps.Select(row => string.Join(",", row))));
         // Typing a job's name in the text filter keeps its runs: no message names the job, and a name's prefix that happens to occur in a
         // message must not be the only way it matches (the run showed for "SSIS Server Ma", matching a step's message, then went at "Mai").
         reader.Apply(new AgentHistoryLiveArgs(Text: "nightly"));
         ran.Clear();
-        var named = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var named = reader.Recompute(Due())!;
         reader.Apply(new AgentHistoryLiveArgs(Text: "STEP 2"));
-        var stepNamed = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var stepNamed = reader.Recompute(Due())!;
         check(ran.Count == 0 && named.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5", "Nightly:2"])
             && stepNamed.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5"]),
-            "the text filter keeps runs whose job name, a step name or a message contains it (case-insensitive), regrouping the last read without SQL: "
+            "the text filter keeps runs whose job name, a step name or a message contains it (case-insensitive), regrouping the last read via Recompute without SQL: "
             + string.Join(" | ", named.Tables[0].Rows.Select(row => string.Join(",", Texts(row)))));
+        reader.Apply(new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5)));
+        ran.Clear();
+        var polled = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(ran.SequenceEqual(["jobActivity", "activities", "clock", "historyAll"]) && polled.Tables[0].Rows.Count == 1 && polled.Tables[1].Rows.Count == 3,
+            "a due SQL poll or explicit refresh (ReadAsync) after an in-memory Apply still queries SQL rather than reusing the cached rows: " + string.Join(", ", ran));
         reader.Apply(new AgentHistoryLiveArgs([Nightly.ToString()], 7));
         ran.Clear();
         var one = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
@@ -400,6 +405,58 @@ internal static class AgentHistoryChecks
         var off = await offReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(off.Tables[0].Rows.Select(row => row.Cells[2].Text).SequenceEqual([AgentHistoryReader.XpsOffLabel, "Succeeded"]),
             "with Agent XPs off (sp_help_job then reports every job idle) and the service not read as stopped, steps with no outcome row read In progress or unknown");
+
+        // Instant in-memory Recompute: selecting a run emits only table 1 (steps) with zero SQL; changing filters emits tables 0 and 1;
+        // changing checked jobs or the window triggers a SQL reread instead; a selection arriving while SQL is in flight is built directly.
+        var recRan = new List<string>();
+        var recReader = new AgentHistoryReader(new()) { Reader = Fake(recRan), TestService = () => (1, 4) };
+        check(recReader.Recomputes(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5))).Count == 0 && recReader.Rereads(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5))) is null,
+            "before the first read, agent.history cannot recompute in memory and requests a SQL reread");
+        await recReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        recRan.Clear();
+        var pickNightly = new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5));
+        check(recReader.Recomputes(pickNightly).SequenceEqual([AgentHistoryReader.ListProbe]) && recReader.Rereads(pickNightly)?.Count == 0,
+            "selecting a run on a cached read schedules an in-memory recompute with no SQL reread");
+        recReader.Apply(pickNightly);
+        var onlySteps = recReader.Recompute(Due());
+        var pickBackup = new AgentHistoryLiveArgs(Run: new(Backup.ToString(), 11));
+        recReader.Apply(pickBackup);
+        var switchedSteps = recReader.Recompute(Due());
+        var filterFailed = new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5));
+        var filterPlan = recReader.ApplyArgs(filterFailed);
+        var filtered = recReader.Recompute(Due());
+        // If table 0 hit BUDGET on that recompute, OnTableBudget clears emitted so the next Recompute re-emits table 0.
+        recReader.OnTableBudget(AgentHistoryReader.ListProbe, [0]);
+        var afterBudget = recReader.Recompute(Due());
+        var changeWindow = new AgentHistoryLiveArgs(Days: 7);
+        var windowPlan = recReader.ApplyArgs(changeWindow);
+        check(recRan.Count == 0
+            && filterPlan.Recomputes.SequenceEqual([AgentHistoryReader.ListProbe]) && filterPlan.Rereads?.Count == 0
+            && onlySteps is { Tables: [{ Table: 1, Rows.Count: 3 }], Status: null }
+            && switchedSteps is { Tables: [{ Table: 1, Rows.Count: 2 }] } && switchedSteps.Tables[0].Rows.All(row => string.Equals(row.Cells[10].Text, Backup.ToString("D"), StringComparison.OrdinalIgnoreCase))
+            && filtered is { Tables: [{ Table: 0, Rows.Count: 1 }, { Table: 1, Rows.Count: 3 }] }
+            && afterBudget is { Tables: [{ Table: 0, Rows.Count: 1 }, { Table: 1, Rows.Count: 3 }, { Table: 3 }] }
+            && windowPlan.Recomputes.Count == 0 && windowPlan.Rereads is null,
+            "ApplyArgs atomically classifies and commits args; Recompute emits only table 1 when only the selected run changed, emits tables 0 and 1 when in-memory filters change or after a table-0 BUDGET, runs zero SQL, and leaves job/window changes to SQL reread");
+
+        // In-flight race: a run selected while ReadServerAsync is still running is built directly into the completing sample.
+        AgentHistoryReader? racing = null;
+        var raceFake = Fake([]);
+        racing = new AgentHistoryReader(new())
+        {
+            Reader = new AgentReader
+            {
+                TestRun = (statement, values, cap) =>
+                {
+                    if (statement.Id == "historyAll") racing!.Apply(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5)));
+                    return raceFake.TestRun!(statement, values, cap);
+                }
+            },
+            TestService = () => (1, 4)
+        };
+        var raced = await racing.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(raced.Tables[1].Rows.Count == 3 && raced.Tables[1].Rows[0].Cells[9].Text == "5",
+            "a run selection arriving while a SQL read is in flight is built directly into that sample");
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

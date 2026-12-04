@@ -791,6 +791,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     activity: activity.context,
     ssis: operations.context,
     jobHistory: jobHistory.context,
+    tabCostPrompts: bigQueryCost.tabPrompts,
     editorGroups,
     editors: () => documents.activeEditors()
   })

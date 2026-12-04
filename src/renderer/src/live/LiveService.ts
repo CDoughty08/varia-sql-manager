@@ -152,8 +152,9 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
    *  setting (sort, view, filter) or restores the default interval. */
   setProbe(probe: LiveProbeId, patch: LiveProbeOptions): void
   /** Replaces the source's arguments (live.update `args`): the subscription, its history and its state carry on, and a
-   *  later subscription (out of dormancy, after a Reconnect) uses them. A refusal is reported on the view. */
-  setArgs(args: LiveArgs): void
+   *  later subscription (out of dormancy, after a Reconnect) uses them. With `options.refresh`, the same update also carries
+   *  `refresh: true` so a SQL-reading change runs in one round-trip without waiting on load-guard slowdowns. A refusal is reported on the view. */
+  setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void
   /** Pause / Resume: no SQL while paused, whatever the view's visibility. */
   setUserPaused(paused: boolean): void
   /** Refresh now: every running probe samples at once. A dormant view subscribes again, and so does one whose subscription
@@ -233,6 +234,12 @@ const invalidSpec = 'This live view names probes its source does not have.'
 export const sameSort = (left?: readonly LiveSort[], right?: readonly LiveSort[]) => (left?.length ?? 0) === (right?.length ?? 0) && (left ?? []).every((key, at) => key.column === right![at].column && key.descending === right![at].descending && key.table === right![at].table)
 const sameFilter = (left?: LiveFilter, right?: LiveFilter) => left === right || (!!left && !!right && left.text === right.text && (left.columns ?? []).join('\u001f') === (right.columns ?? []).join('\u001f') && !!left.columns === !!right.columns)
 const lostCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'RESULT_UNAVAILABLE', 'BACKEND_UNAVAILABLE'])
+const transientResultCodes: ReadonlySet<string> = new Set(['RESULT_RELEASED', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'PORT_CLOSED', 'BACKEND_LOST', 'BACKEND_UNAVAILABLE'])
+/** Whether a live table `getWindow` rejection is a transient revision-retirement, disconnect, or abort error rather than a bug. */
+export function isTransientResultError(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : undefined
+  return (code !== undefined && transientResultCodes.has(code)) || (error instanceof Error && error.name === 'AbortError')
+}
 /** Errors of an update to a stream that is ending: its end reports what happened. Updates wait for live.opened, so a
  *  subscription the backend has not registered yet never answers NOT_FOUND. */
 const endingCodes: ReadonlySet<ErrorCode> = new Set(['NOT_FOUND', 'CANCELLED'])
@@ -517,6 +524,8 @@ class Handle implements LiveHandle {
    *  seq alone, and while one sample runs the grid may send many (each active row of a held Down arrow). */
   private readonly trackHistory = new Map<string, { seq: number; keys: readonly string[] }[]>()
   private args: LiveArgs | undefined
+  private refreshOnArgs = false
+  private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
   readonly background: boolean
   /** A background view without a slot: dormant until LiveService gives it one. */
@@ -616,6 +625,7 @@ class Handle implements LiveHandle {
     const live = this.service.client.live(params, (event, bytes) => this.applyEvent(record, event, bytes))
     record = { live, subscriptionId, connectionId: this.connectionId, sent, tracked: new Map(), opened: false, ready, becameReady, settled: false, results: new Map() }
     this.stream = record
+    this.refreshOnArgs = false
     this.ended = undefined
     this.error = undefined
     this.updateError = false
@@ -781,12 +791,20 @@ class Handle implements LiveHandle {
       const runtime = this.runtime.get(sample.probe)
       if (!runtime) continue
       // A re-sort only reorders the newest rows: the probe was not sampled, so its time, cost and error stay.
+      // An in-memory recompute that stores tables successfully clears a prior BUDGET error on those tables.
       if (!sample.resorted) {
         runtime.lastSampleAt = tick.sampledAt
         runtime.since = now
         runtime.costMs = sample.costMs
         runtime.effectiveIntervalMs = sample.effectiveIntervalMs
         runtime.error = undefined
+      } else if (runtime.error?.code === 'BUDGET' && sample.tables?.length) {
+        if (!runtime.error.tables?.length) runtime.error = undefined
+        else {
+          const delivered = new Set(sample.tables.map(table => table.table))
+          const remaining = runtime.error.tables.filter(table => !delivered.has(table))
+          runtime.error = remaining.length ? { ...runtime.error, tables: remaining } : undefined
+        }
       }
       const ring = this.rings.get(sample.probe)
       if (ring && sample.metrics) ring.push(tick.sampledAt, sample.metrics, sample.gap === 'reset' ? ringGap | ringReset : sample.gap ? ringGap : 0)
@@ -1070,10 +1088,14 @@ class Handle implements LiveHandle {
         if (!ready) return
         const wanted = this.desired()
         const patch = this.patchFor(record.sent, wanted)
+        const refreshSeq = this.refreshArgsSeq
+        const wantRefresh = this.refreshOnArgs && !!patch?.args && !this.pausedNow()
+        const merged = wantRefresh ? { ...patch, refresh: true as const } : patch
         const tracks = [...this.tracks].filter(([key, track]) => record.tracked.get(key) !== track.seq).slice(0, limits.live.probes)
-        const update: LivePatch | undefined = tracks.length ? { ...patch, track: tracks.map(([, track]) => ({ probe: track.probe, table: track.table, seq: track.seq, keys: [...track.keys], ...track.linger !== undefined ? { linger: track.linger } : {} })) } : patch
+        const update: LivePatch | undefined = tracks.length ? { ...merged, track: tracks.map(([, track]) => ({ probe: track.probe, table: track.table, seq: track.seq, keys: [...track.keys], ...track.linger !== undefined ? { linger: track.linger } : {} })) } : merged
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
+          if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1084,6 +1106,7 @@ class Handle implements LiveHandle {
         const result = await record.live.update(update)
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
+        if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
         this.accepted(record, result.value)
@@ -1155,9 +1178,10 @@ class Handle implements LiveHandle {
     this.debounceTimer = this.service.timers.setTimeout(() => { this.debounceTimer = undefined; this.queueSync(); this.changed() }, liveServiceLimits.settingsDebounceMs)
   }
 
-  setArgs(args: LiveArgs): void {
+  setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void {
     if (this.disposed) return
     this.args = args
+    if (options?.refresh) { this.refreshOnArgs = true; this.refreshArgsSeq++ }
     this.queueSync()
   }
 

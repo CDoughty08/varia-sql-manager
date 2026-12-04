@@ -36,7 +36,7 @@ export function queryContribution(
   { commands, queries, documents, connections, targets, quickInput, events, backend, settings, costOptOut, costPrompts, multiExecutePrompts, notifications, bigQueryCost }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
     & Partial<Pick<Workbench, 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>
-    & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings'>> },
+    & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun'>>
 ): Disposable {
   const targetTab = (tabId?: string) => tabId ? documents.get(tabId) : documents.active
@@ -79,7 +79,7 @@ export function queryContribution(
             queries,
             settings,
             api: { bigQueryDryRun: api.bigQueryDryRun ?? (async () => ({ ok: false as const, error: 'BigQuery dry run is unavailable.' })) },
-            optOut: costOptOut,
+            optOut: bigQueryCost?.optOutForTab?.(tab.id) ?? costOptOut,
             costPrompts,
             multiExecutePrompts,
             notify: (message, severity = 'warning') => { notifications?.notify({ severity, message }) },
@@ -103,6 +103,11 @@ export function queryContribution(
     commands.register('query.estimateSessionPlan', {
       when: args => executesAttached(args?.tabId),
       run: args => { if (executesAttached(args?.tabId)) return queries.estimate(args?.tabId, 'session') }
+    }),
+    // Don't ask again in this tab, or ask again: only while the prompt is on in Options and for one of the tab's connections.
+    commands.register('query.askBeforeCostlyQueries', {
+      when: args => { const tab = targetTab(args?.tabId), state = tab ? bigQueryCost?.tabPrompt?.(tab.id) : undefined; return state === 'asks' || state === 'skipped' },
+      run: args => { const tab = targetTab(args?.tabId); if (tab) bigQueryCost?.toggleTabPrompt?.(tab.id) }
     }),
     commands.register('query.includeActualPlan', {
       when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode },

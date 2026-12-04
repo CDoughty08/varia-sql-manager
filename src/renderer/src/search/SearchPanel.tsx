@@ -14,7 +14,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import type { ProviderId } from '../../../shared/providers.ts'
 import { hitServer, serverGroups, serverHitKey, shownHits, type IndexEntry, type SearchDocumentState, type SearchQueryState, type ServerGroup } from './ObjectSearchService'
-import { isCopyKey, revealHit, searchHitTarget } from './hit-actions'
+import { hitOpenTitle, isCopyKey, openHit, searchHitTarget } from './hit-actions'
 import SearchFilters from './SearchFilters'
 import PaneSearchFilters from './PaneSearchFilters'
 import SearchPopover from './SearchPopover'
@@ -96,6 +96,31 @@ export function searchHitPath(hit: ObjectSearchHit): string {
     const where = [object.project, ...object.dataset === undefined ? [] : [object.dataset], ...hit.folder ? [folderSpecs[hit.folder].label] : []].join(' › ')
     const shards = hit.shards && `${count(hit.shards.count, 'shard')}, ${hit.shards.first}–${hit.shards.last}`
     return [where, hit.type, shards].filter(Boolean).join(' · ')
+  }
+  if (object.kind.startsWith('ssis')) {
+    if (object.kind === 'ssisFolder') return 'SSISDB'
+    if (object.kind === 'ssisProject') return ['SSISDB', object.ssisFolder, 'Projects'].filter(Boolean).join(' › ')
+    if (object.kind === 'ssisEnvironment') return ['SSISDB', object.ssisFolder, 'Environments'].filter(Boolean).join(' › ')
+    if (object.kind === 'ssisPackage') return ['SSISDB', object.ssisFolder, object.ssisProject, 'Packages'].filter(Boolean).join(' › ')
+    if (object.kind === 'ssisParameter') {
+      const where = ['SSISDB', object.ssisFolder, object.ssisProject, object.schema].filter(Boolean).join(' › ')
+      return `${where} · ${hit.subtype === 'package' ? 'Package parameter' : 'Project parameter'}`
+    }
+    if (object.kind === 'ssisEnvironmentVariable') {
+      const where = ['SSISDB', object.ssisFolder, object.schema].filter(Boolean).join(' › ')
+      return hit.subtype === 'sensitive' ? `${where} · Sensitive` : where
+    }
+  }
+  if (object.kind === 'agentJobStep') return ['SQL Server Agent › Jobs', hit.subtype].filter(Boolean).join(' · ')
+  if (object.kind === 'agentSchedule') return hit.subtype === 'disabled' ? 'SQL Server Agent › Schedules · Disabled' : 'SQL Server Agent › Schedules'
+  if (object.kind === 'agentCategory') {
+    const group = hit.subtype === 'alert' ? 'Alert Categories' : hit.subtype === 'operator' ? 'Operator Categories' : 'Job Categories'
+    return `SQL Server Agent › ${group}`
+  }
+  if (object.kind === 'agentJob' || object.kind === 'agentAlert' || object.kind === 'agentOperator' || object.kind === 'agentProxy') {
+    const label = hit.folder ? folderSpecs[hit.folder].label : ''
+    const base = label ? `SQL Server Agent › ${label}` : 'SQL Server Agent'
+    return hit.subtype === 'disabled' ? `${base} · Disabled` : base
   }
   if (!hit.folder) return object.database ?? ''
   if (object.database === undefined) {
@@ -250,12 +275,13 @@ export function indexSummary(entry: IndexEntry | undefined, status: ObjectIndexS
   if (!status || status.state === 'none') return `This server has no index yet.${status ? `${storeStateNote(status)}${keyResetNote(status)}` : ''}`
   // The server's own objects are reported under an empty database name; a database kept without its children is still indexed.
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
-  const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent).length
+  const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent && !skip.ssis).length
   const server = status.skipped.some(skip => !skip.database)
   const agent = status.skipped.some(skip => skip.agent)
+  const ssis = status.skipped.some(skip => skip.ssis)
   const onDisk = onDiskUnitsLabel(status)
   const leftOutUnits = leftOutUnitsLabel(status)
-  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '')
+  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '') + (ssis ? ' · SSIS Catalog objects skipped' : '')
     + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '')
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const fresh = freshnessText(entry, status, now)
@@ -332,7 +358,7 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
   const status = entry.status
   if (!status || status.state === 'none') return 'no index yet'
   const bigQuery = status.provider === 'bigquery'
-  const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent && !skip.details).length
+  const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent && !skip.ssis && !skip.details).length
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
   const globalSkips = bigQuery ? status.skipped.filter(skip => !skip.database && !skip.project) : []
   const isMemorySkip = (skip: { readonly code: string; readonly message: string }) => skip.code === 'TOO_LARGE' && /memory limit/i.test(skip.message)
@@ -351,6 +377,7 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
     projectSkips ? bigQuery ? 'projects skipped' : 'server objects skipped' : '',
     status.skipped.some(skip => skip.details) ? 'details missing' : '',
     status.skipped.some(skip => skip.agent) ? 'SQL Server Agent objects skipped' : '',
+    status.skipped.some(skip => skip.ssis) ? 'SSIS Catalog objects skipped' : '',
     partial ? `children left out of ${count(partial, bigQuery ? 'dataset' : 'database')}` : '',
     namesOnly ? `names only in ${count(namesOnly, 'project')}` : '',
     status.leftOut ? `${count(status.leftOut, 'definition')} left out (not enough index memory)` : '',
@@ -585,7 +612,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !(pane && event.key === 'Enter'))) return
     // In Object Explorer's box Enter reveals the next hit (Shift+Enter the one before) in the tree below and keeps focus here,
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
-    if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) reveal(hit) }, onUnexpectedError)
+    if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) openHit(workbench, state.connectionId, hit, true) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
     else if (event.key === 'ArrowDown' && rows().length) {
       objectSearch.markInteracted(searchId)
@@ -665,13 +692,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     objectSearch.pick(searchId, Number(row.dataset.index))
     row.focus()
   }
-  const reveal = (hit: ObjectSearchHit, server = state.connectionId) => revealHit(workbench, server, hit, pane)
-  /** Selects a hit and reveals it, on its own server. */
+  /** Selects a hit and opens its document (Agent / SSIS) or reveals it in Object Explorer. */
   const open = (index: number) => {
     const hit = result?.hits[index], server = hitServer(state, index)
     if (!hit || !server) return
     objectSearch.pick(searchId, index)
-    reveal(hit, server)
+    openHit(workbench, server, hit, pane)
   }
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
@@ -771,13 +797,18 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // One tab stop for the list (listTabStop): the focused header, the selected hit, the first shown, or the first header.
   const stop = shown ? listTabStop(groups.map(group => group.connectionId), shown, current, focusedHead) : { hit: current ?? 0 }
   const tabStop = stop.hit
+  const seenRowKeys = new Map<string, number>()
   const hitRow = (hit: ObjectSearchHit, index: number, server: string) => {
-    const path = searchHitPath(hit), label = searchHitLabel(hit), key = serverHitKey(server, hit)
-    // A click selects; in the tab only a double-click (or Enter) reveals, so a click never takes focus away from the list.
+    const path = searchHitPath(hit), label = searchHitLabel(hit)
+    const baseKey = serverHitKey(server, hit)
+    const count = seenRowKeys.get(baseKey) ?? 0
+    seenRowKeys.set(baseKey, count + 1)
+    const rowKey = count === 0 ? baseKey : `${baseKey}#${count}`
+    // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
     // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
-    return <li key={key} data-anchor-key={key} role="presentation" className="object-search-hit">
+    return <li key={rowKey} data-anchor-key={rowKey} role="presentation" className="object-search-hit">
       <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={index === tabStop ? 0 : -1} aria-selected={index === current}
-        title={`Reveal in Object Explorer: ${displayText(label.text)}`} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
+        title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
         <KindBadge kind={hit.object.kind} />
         <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
         <span className="object-search-path">{displayText(path)}</span>
