@@ -54,7 +54,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - run: npm ci --no-audit --no-fund
       - name: Type check, offline .NET checks, vitest, production build
         id: check
@@ -172,7 +172,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - name: Activity Monitor Details and Kill live checks
         id: activity
         shell: bash

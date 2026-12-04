@@ -43,7 +43,10 @@ export const steps = {
   'Release build (.NET)': `dotnet build backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release --nologo -v q${sharedCompilation()}`,
   'Offline .NET checks': 'dotnet run --no-build --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release',
   'vitest (Release backend)': `npx vitest run ${needsBackend.join(' ')}`,
+  'Release build (SSIS host)': `dotnet build Varia.SsisHost.slnx --configuration Release --nologo -v q${sharedCompilation()}`,
+  'Offline SSIS host checks': 'dotnet run --no-build --project backend/Varia.SsisHost.Tests/Varia.SsisHost.Tests.csproj --configuration Release',
   'Release backend': 'dotnet build backend/Varia.Backend/Varia.Backend.csproj --configuration Release --nologo -v q',
+  'Release SSIS host': 'dotnet build backend/Varia.SsisHost/Varia.SsisHost.csproj --configuration Release --nologo -v q',
   'Prepare Electron': 'npm run electron:prepare -- --install'
 }
 
@@ -51,15 +54,16 @@ export const steps = {
  * The check's layout: a step name, `{ all }` (side by side), `{ chain }` (one after another, each whatever the last one's
  * outcome, so one failure hides nothing) or `{ gate, then }` (`then` only if `gate` passed: nothing runs on a failed build).
  */
-export function plan({ cpus, build = false, skip = [] }) {
-  if (build) return { all: ['Release backend', 'electron-vite build', 'Prepare Electron'] }
+export function plan({ cpus, build = false, skip = [], platform = process.platform }) {
+  if (build) return { all: ['Release backend', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
   const wide = cpus >= 8
   const typecheck = skip.includes('typecheck') ? [] : ['Type check']
   const viteBuild = skip.includes('build') ? [] : ['electron-vite build']
   const dotnet = { gate: 'Release build (.NET)', then: wide ? { all: ['Offline .NET checks', 'vitest (Release backend)'] } : { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }
+  const ssisHost = platform === 'win32' ? [{ gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }] : []
   return wide
-    ? { all: [...typecheck, ...viteBuild, 'vitest', dotnet] }
-    : { all: [{ chain: [...typecheck, 'vitest'] }, { chain: [dotnet, ...viteBuild] }] }
+    ? { all: [...typecheck, ...viteBuild, 'vitest', dotnet, ...ssisHost] }
+    : { all: [{ chain: [...typecheck, 'vitest'] }, { chain: [dotnet, ...ssisHost, ...viteBuild] }] }
 }
 
 /**

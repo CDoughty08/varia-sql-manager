@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
+import { ssisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
 // jobs, set most of a run's wall time (docs/ci.md). These checks keep the cost a pull request push adds outside ci.yml small:
@@ -35,7 +36,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -69,7 +70,12 @@ describe('Release builds', () => {
       expect(step, marker).toBeDefined()
       expect(/\n {8}if: (.*)/.exec(step!)?.[1] ?? '', marker).not.toMatch(/github\.ref|github\.event_name/)
     }
-    expect(pack).toContain('cache: true\n          cache-dependency-path: backend/Varia.Backend/packages.lock.json')
+    expect(pack).toContain('cache: true\n          cache-dependency-path: backend/**/packages.lock.json')
+    for (const name of ['ci.yml', 'bench-desktop.yml', 'ci-regressions.yml', 'sql-matrix.yml', 'agent-service.yml', 'package.yml']) {
+      const yaml = text(name)
+      expect(yaml, name).toContain('cache-dependency-path: backend/**/packages.lock.json')
+      expect(yaml, name).not.toContain('cache-dependency-path: backend/Varia.Backend/packages.lock.json')
+    }
     expect(pack).not.toContain('VARIA_PACKAGED_RID')
     expect(pack).toContain('--config.compression=store')
     expect(pack).toContain('--mac dir --arm64')
@@ -82,12 +88,13 @@ describe('Release builds', () => {
     const prepareScript = readFileSync('scripts/package-prepare.mjs', 'utf8')
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeGreaterThan(-1)
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeLessThan(pack.indexOf('- name: Package application'))
-    expect(pack).toContain("node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater' || '' }}")
+    expect(pack).toContain("node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host' || '' }}")
     expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o artifacts/release-backend')
     expect(prepareScript).toContain('dotnet publish backend/Varia.Updater/Varia.Updater.csproj -c Release -r ${rid} -o artifacts/updater')
+    expect(prepareScript).toContain('node scripts/build-ssis-host.mjs --configuration Release --locked-mode --output artifacts/ssis-host')
     expect(prepareScript).not.toContain('sqltools')
     expect(readFileSync('electron-builder.yml', 'utf8')).not.toContain('sqltools')
-    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe"')
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
     const windows = release.slice(release.indexOf('rid: win-x64'), release.indexOf('- runner: ubuntu'))
     expect(windows).toMatch(/target: --win nsis portable zip --x64\n/)
     expect(windows).toMatch(/asset: \|\n {14}dist\/\*\.exe\n {14}dist\/\*\.zip\n/)
@@ -104,6 +111,17 @@ describe('Release builds', () => {
     expect(updaterProblem('win32', join('artifacts', 'no-such-project'))).toMatch(/dotnet publish backend\/Varia\.Updater/)
     expect(updaterProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
     expect(updaterProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
+    const { ssisHostProblem } = createRequire(import.meta.url)('../build/ssis-host-check.cjs')
+    expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const ssisHost = ssisHostProblem\(context\.electronPlatformName, context\.packager\.projectDir\)\n {2}if \(ssisHost\) throw new Error\(ssisHost\)/)
+    expect(ssisHostProblem('win32', join('artifacts', 'no-such-project'))).toMatch(/build-ssis-host\.mjs/)
+    expect(ssisHostProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
+    expect(ssisHostProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
+    const ssisProject = mkdtempSync(join(tmpdir(), 'varia-ssis-host-check-'))
+    try {
+      mkdirSync(join(ssisProject, 'artifacts', 'ssis-host'), { recursive: true })
+      writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe'), '')
+      expect(ssisHostProblem('win32', ssisProject)).toBeNull()
+    } finally { rmSync(ssisProject, { recursive: true, force: true }) }
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
     const { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
@@ -188,5 +206,10 @@ describe('Release builds', () => {
     for (const [platform, exe] of [['win32', 'Varia.Backend.exe'], ['linux', 'Varia.Backend'], ['darwin', 'Varia.Backend']] as const) {
       expect(backendSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, exe))
     }
+    const ssisTo = /\n {4}- from: artifacts\/ssis-host\n {6}to: (\S+)\n/.exec(builder)?.[1]
+    expect(ssisTo).toBe('ssis-host')
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'win32', smokeTest: false })?.command).toBe(join(resourcesPath, ssisTo!, 'Varia.SsisHost.exe'))
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'linux', smokeTest: false })).toBeUndefined()
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'darwin', smokeTest: false })).toBeUndefined()
   })
 })

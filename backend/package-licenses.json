@@ -195,6 +195,16 @@
     "license": "MIT"
   },
   {
+    "id": "Microsoft.NETFramework.ReferenceAssemblies",
+    "version": "1.0.3",
+    "license": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
+  },
+  {
+    "id": "Microsoft.NETFramework.ReferenceAssemblies.net48",
+    "version": "1.0.3",
+    "license": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
+  },
+  {
     "id": "Microsoft.SqlServer.Server",
     "version": "1.0.0",
     "license": "MIT"

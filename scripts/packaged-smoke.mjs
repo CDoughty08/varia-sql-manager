@@ -40,6 +40,9 @@ if (!appImage) {
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(resolve(resources, 'backend', name)))
   if (interpreted.length) throw new Error(`Packaged backend assemblies are not ReadyToRun: ${interpreted.join(', ')}`)
   if (existsSync(resolve(resources, 'sqltools-service'))) throw new Error('Packaged application must not bundle retired resources/sqltools-service files.')
+  if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe'))) {
+    throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.')
+  }
 }
 
 // With --inspect fused off, Playwright's Electron launcher cannot attach to main; connect to Chromium's debugging port. A

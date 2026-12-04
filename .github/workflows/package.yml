@@ -47,7 +47,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - name: Check release version
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
@@ -63,7 +63,7 @@ jobs:
       # Build application, publish ReadyToRun backend and (on Windows) NativeAOT update helper concurrently.
       # Runs in the runner's default shell (not Git Bash on Windows) so `tar` resolves to Windows's BSD tar rather than MSYS2 GNU tar.
       - name: Prepare application, backend and update helper
-        run: node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater' || '' }}
+        run: node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host' || '' }}
       # Tags, manual runs and the weekly x64 check build full compressed release artifacts (including macOS DMG/ZIP).
       # Non-tag main and PR pushes use store compression on Windows (still building and smoke-testing Setup.exe, Portable.exe,
       # win-x64.zip and the updater) and --mac dir on macOS (still building and smoke-testing the full .app bundle with fuses
@@ -93,7 +93,7 @@ jobs:
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $full = $env:FULL_RELEASE -eq '1'
           $expected = switch ('${{ inputs.rid }}') {
-            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe") }
+            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
             'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage") }
             'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip") } else { @("${{ inputs.executable }}") } }
           }

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
+import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -123,6 +124,7 @@ const isRendererUrl = rendererUrlVerifier(developmentUrl)
 protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appSchemePrivileges }])
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
+let ssisHost: SsisHostSupervisor | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -200,6 +202,8 @@ let closeIntent: CloseIntent | undefined
 /** The app is quitting (before-quit went ahead), so a closed window needs no new backend. */
 let quitting = false
 let backendStopped = false
+let ssisHostStopped = false
+let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
 let windowActive = true
 // The user's last click or key press in the window: the page may run Paste only just after one.
@@ -478,6 +482,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   if (!hotExitAvailable) connectionOpen?.retainTargets([])
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
+  void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
 }
@@ -1059,6 +1064,13 @@ app.whenReady().then(async () => {
       resultsPort?.memory(feature, report)
     },
     ...liveness
+  })
+  // Isolated Windows .NET Framework 4.8 SSIS host: stays in Standby (0 MB) until an SSIS Studio operation needs it.
+  ssisHost = new SsisHostSupervisor(ssisHostSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+    power: powerMonitor
   })
   const memoryLimit = new ResultMemoryLimit({
     request: (params, generation) => backend.request('results.setMemoryLimit', params, { generation }),
@@ -1956,13 +1968,18 @@ app.on('before-quit', event => {
 // certain. Electron exits as soon as will-quit returns, so the exit waits for the bounded stop (stdin end, 2 s, then
 // kill): a backend that cannot act on EOF would otherwise outlive the app, holding its sessions and their locks.
 app.on('will-quit', event => {
-  if (backendStopped || !backend) return
-  event.preventDefault()
-  // Every window is closed: a relaunch during the wait must start a new instance, not be handed to this one and dropped.
-  app.releaseSingleInstanceLock()
-  // The window's last place is written by then too (its close started the write), within a bound of its own; so are the
-  // BigQuery job records, whose last events can arrive while the stop ends idle sessions.
-  void Promise.all([backend.stop().then(() => jobRecords.flush()), windowTracker.flush()]).finally(async () => { backendStopped = true; await installArmedUpdate(); app.exit(0) })
+  if (quitShutdown) { event.preventDefault(); return }
+  // Stop Varia.SsisHost unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  quitShutdown = runWillQuitShutdown({
+    stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
+    stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    preventDefault: () => event.preventDefault(),
+    releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+    flushWindowTracker: () => windowTracker.flush(),
+    markStopped: () => { backendStopped = true; ssisHostStopped = true },
+    installArmedUpdate,
+    exit: code => app.exit(code)
+  })
 })
 
 /** Main's record of a release that could not be staged or swapped in (update-staging.ts), in the profile. */

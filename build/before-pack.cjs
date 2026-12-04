@@ -1,5 +1,6 @@
 const { Arch } = require('builder-util')
 const { updaterProblem } = require('./updater-check.cjs')
+const { ssisHostProblem } = require('./ssis-host-check.cjs')
 const { backendProblem } = require('./backend-check.cjs')
 
 function hostRid(platform, arch) {
@@ -7,10 +8,12 @@ function hostRid(platform, arch) {
   return `${os}-${arch}`
 }
 
-// Build-time only: verify the published backend and update helper, and prepare Electron for the target architecture.
+// Build-time only: verify the published backend, update helper and Windows SSIS host, and prepare Electron for the target architecture.
 module.exports = async function beforePack(context) {
   const problem = updaterProblem(context.electronPlatformName, context.packager.projectDir)
   if (problem) throw new Error(problem)
+  const ssisHost = ssisHostProblem(context.electronPlatformName, context.packager.projectDir)
+  if (ssisHost) throw new Error(ssisHost)
   const rid = hostRid(context.electronPlatformName, Arch[context.arch])
   const backend = backendProblem(rid, context.packager.projectDir)
   if (backend) throw new Error(backend)

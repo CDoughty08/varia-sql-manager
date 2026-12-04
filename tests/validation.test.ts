@@ -10,6 +10,7 @@ import { scriptCancelSchema } from '../src/shared/scripting/schema'
 import { actionCancelSchema, type ActionDescribeRequest } from '../src/shared/actions/schema'
 import { defaultScriptingOptions } from '../src/shared/scripting/options'
 import { limits } from '../src/shared/ipc/wire/protocol'
+import { ssisHostMethods, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 
 describe('IPC validation', () => {
   it('rejects arbitrary or inherited backend method names', () => {
@@ -575,5 +576,19 @@ describe('IPC validation', () => {
       MaxPerMinute: languageHydrateLimits.maxPerMinute,
       MaxConcurrent: languageHydrateLimits.maxConcurrent
     })
+  })
+  it('keeps Varia.SsisHost sidecar methods out of Varia.Backend schemas/policies and mirrors SensitiveMethods in C#', () => {
+    expect(ssisHostMethods.length).toBeGreaterThan(0)
+    for (const method of ssisHostMethods) {
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(Object.hasOwn(methodPolicies, method), `methodPolicies.${method}`).toBe(false)
+      expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+    }
+    const dispatcherSource = readFileSync('backend/Varia.SsisHost/SsisHostDispatcher.cs', 'utf8')
+    const match = /SensitiveMethods\s*=\s*new\([^)]*\)\s*\{([^}]+)\}/.exec(dispatcherSource)
+    expect(match).not.toBeNull()
+    const csharpSensitive = [...match![1].matchAll(/"([^"]+)"/g)].map(item => item[1]).sort()
+    expect([...ssisHostSensitiveMethods].sort()).toEqual(csharpSensitive)
   })
 })

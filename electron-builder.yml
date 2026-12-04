@@ -18,6 +18,10 @@ win:
     - from: artifacts/updater
       to: updater
       filter: ['Varia.Updater.exe']
+    # The isolated Windows .NET Framework 4.8 x64 SSIS sidecar (backend/Varia.SsisHost).
+    - from: artifacts/ssis-host
+      to: ssis-host
+      filter: ['Varia.SsisHost.exe', 'Varia.SsisHost.exe.config']
 nsis:
   oneClick: false
   perMachine: false
