@@ -169,6 +169,7 @@ export function buildExecuteAction(state: SsisExecutePackageState): SsisExecuteP
     .filter(row => row.path.trim().length > 0)
     .map(row => ({ path: row.path.trim(), value: row.value, sensitive: row.sensitive }))
   const dumpEventCode = draft.dumpOnEvent && isValidDumpEventCode(draft.dumpEventCode) ? draft.dumpEventCode.trim() : undefined
+  const customLevel = draft.loggingLevel === 100 ? draft.customizedLoggingLevel.trim() : ''
   return {
     verb: 'executePackage',
     folder: state.folder,
@@ -180,7 +181,7 @@ export function buildExecuteAction(state: SsisExecutePackageState): SsisExecuteP
     useAnyWorker: draft.useAnyWorker,
     retryCount: draft.retryCount,
     loggingLevel: draft.loggingLevel,
-    ...draft.loggingLevel === 100 && draft.customizedLoggingLevel ? { customizedLoggingLevel: draft.customizedLoggingLevel } : {},
+    ...customLevel ? { customizedLoggingLevel: customLevel } : {},
     dumpOnError: draft.dumpOnError,
     dumpOnEvent: draft.dumpOnEvent,
     ...dumpEventCode !== undefined ? { dumpEventCode } : {},

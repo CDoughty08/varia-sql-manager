@@ -415,6 +415,17 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     )
     expect(fixture.ssisExecute.get(prefilledId)?.draft.loggingLevel).toBe(3)
     expect(fixture.ssisExecute.get(prefilledId)?.draft.use32bit).toBe(true)
+
+    // Trims customizedLoggingLevel when building the executePackage action and T-SQL script.
+    await vi.waitFor(() => expect(fixture.ssisExecute.get(prefilledId)?.loading).toBe(false))
+    fixture.ssisExecute.updateDraft(prefilledId, { loggingLevel: 100, customizedLoggingLevel: '  AuditLevel  ' })
+    expect(fixture.ssisExecute.canExecute(prefilledId)).toBe(true)
+    expect(fixture.ssisExecute.scriptText(prefilledId)).toContain("N'AuditLevel'")
+    fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [{ title: 'Start', status: 'done' }], elapsedMs: 5, executionId: 901 } })
+    await fixture.ssisExecute.execute(prefilledId)
+    expect(fixture.api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ verb: 'executePackage', loggingLevel: 100, customizedLoggingLevel: 'AuditLevel' })
+    }))
     fixture.dispose()
   })
 })
@@ -470,16 +481,18 @@ function fakeLiveHandle() {
     setUserPaused: vi.fn((paused: boolean) => { handle.paused = paused }),
     refresh: vi.fn(),
     dispose: vi.fn(() => { handle.disposed = true }),
-    emitTick: (tick: LiveTick) => {
+    emitTick: (tick: LiveTick, subscriptionId?: string) => {
+      const nextSub = subscriptionId ?? snapshot.subscriptionId ?? 'sub1'
       snapshot = {
         ...snapshot,
-        subscriptionId: snapshot.subscriptionId ?? 'sub1',
+        status: 'live',
+        subscriptionId: nextSub,
         probes: {
           ...snapshot.probes,
           ...Object.fromEntries(tick.samples.map(sample => [sample.probe, { state: 'fresh' as const, intervalMs: sample.effectiveIntervalMs, effectiveIntervalMs: sample.effectiveIntervalMs }]))
         }
       }
-      for (const fn of tickListeners) fn({ subscriptionId: snapshot.subscriptionId!, tick })
+      for (const fn of tickListeners) fn({ subscriptionId: nextSub, tick })
     },
     emitStatus: (next: LiveSnapshot) => { snapshot = next; for (const fn of statusListeners) fn() }
   }
@@ -529,11 +542,13 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     const conn = liveConn('srv-exp')
     const opened: ReturnType<typeof fakeLiveHandle>[] = []
     const visListeners = new Set<() => void>()
+    const connListeners = new Set<() => void>()
+    let visible = true
     const service = new SsisExplorerStatusService({
-      connections: { getSnapshot: () => [conn], subscribe: () => () => {} },
+      connections: { getSnapshot: () => [conn], subscribe: fn => { connListeners.add(fn); return () => connListeners.delete(fn) } },
       live: { open: () => { const h = fakeLiveHandle(); opened.push(h); return h as unknown as LiveHandle } },
       settings: { getSnapshot: () => ({ values: { 'liveData.explorerStatus': true } as never }), subscribe: () => () => {} },
-      visibility: { get: () => true, subscribe: fn => { visListeners.add(fn); return () => visListeners.delete(fn) } }
+      visibility: { get: () => visible, subscribe: fn => { visListeners.add(fn); return () => visListeners.delete(fn) } }
     })
     expect(opened).toHaveLength(1)
     const h1 = opened[0]!
@@ -558,18 +573,57 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     expect(service.getSnapshot()).toBe(snapBefore)
     unsub()
 
-    // Paused does not dispose; lost and non-final ended dispose and allow visibility/sync to reopen cleanly.
-    h1.emitStatus({ status: 'paused', subscriptionId: 'sub1', probes: { [ssisExplorerProbe]: { state: 'fresh', intervalMs: 10000, effectiveIntervalMs: 10000 } }, connectionId: conn.id })
+    // Resuming under a new subscriptionId clears stale rows immediately before the new readRows resolves.
+    let resolveResumedRows!: (value: unknown) => void
+    const pendingTable: LiveTable = {
+      ...fakeTable([['Finance', 'Warehouse', 'Other.dtsx', '7', '101', '1', '1', '0']]),
+      handle: { getWindow: vi.fn(() => new Promise(resolve => { resolveResumedRows = resolve })) } as unknown as LiveTable['handle']
+    }
+    h1.emitStatus({ status: 'dormant', probes: {}, connectionId: conn.id })
+    await vi.waitFor(() => expect(service.serverRunningCount(conn.id)).toBeUndefined())
+    h1.setTable(ssisExplorerProbe, 0, pendingTable)
+    h1.emitTick({ type: 'live.tick', seq: 3, sampledAt: 3000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [0, 0, 0], tables: [{ table: 0, revision: 1, descriptor: dummyDesc }] }] }, 'sub2')
+    await Promise.resolve()
+    expect(service.runningExecutionId(conn.id, 'finance', 'warehouse', 'load.dtsx')).toBeUndefined()
+    resolveResumedRows({ first: 0, count: 1, colStart: 0, colEnd: 8, text: ['Finance', 'Warehouse', 'Other.dtsx', '7', '101', '1', '1', '0'], flags: new Uint8Array(8) })
+    await Promise.resolve()
+
+    // Paused does not dispose; lost/ended disposes and retains ended view until hidden->shown or refresh().
+    h1.emitStatus({ status: 'paused', subscriptionId: 'sub2', probes: { [ssisExplorerProbe]: { state: 'fresh', intervalMs: 10000, effectiveIntervalMs: 10000 } }, connectionId: conn.id })
     expect(h1.disposed).toBe(false)
     h1.emitStatus({ status: 'lost', probes: {}, connectionId: conn.id })
     expect(h1.disposed).toBe(true)
+    // Unrelated connection or visibility events while already visible must NOT hammer/reopen the ended view.
+    for (const fn of connListeners) fn()
+    for (const fn of visListeners) fn()
+    expect(opened).toHaveLength(1)
+    // Hiding then showing reopens cleanly.
+    visible = false
+    for (const fn of visListeners) fn()
+    visible = true
     for (const fn of visListeners) fn()
     expect(opened).toHaveLength(2)
+
+    // Non-final ended also reopens on explicit refresh().
     const h2 = opened[1]!
     h2.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'disconnected' } as never })
     expect(h2.disposed).toBe(true)
+    for (const fn of connListeners) fn()
+    expect(opened).toHaveLength(2)
+    service.refresh(conn.id)
+    expect(opened).toHaveLength(3)
+
+    // Terminal LOGIN_FAILED silences the server even across hidden->shown until explicit refresh().
+    const h3 = opened[2]!
+    h3.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'failed', code: 'LOGIN_FAILED' } as never })
+    expect(h3.disposed).toBe(true)
+    visible = false
+    for (const fn of visListeners) fn()
+    visible = true
     for (const fn of visListeners) fn()
     expect(opened).toHaveLength(3)
+    service.refresh(conn.id)
+    expect(opened).toHaveLength(4)
     service.dispose()
   })
 

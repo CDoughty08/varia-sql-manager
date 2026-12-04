@@ -16,7 +16,7 @@ import { isBigQueryConnection } from '../services/connection-availability'
 export const ssisExplorerSource = 'ssis.explorer' as const
 export const ssisExplorerProbe = 'ssis.explorer.status' as const
 
-const finalCodes: ReadonlySet<string> = new Set(['CATALOG_MISSING', 'NOT_SUPPORTED', 'PERMISSION_DENIED', 'UNAVAILABLE'])
+const finalCodes: ReadonlySet<string> = new Set(['CATALOG_MISSING', 'NOT_SUPPORTED', 'PERMISSION_DENIED', 'UNAVAILABLE', 'LOGIN_FAILED', 'AUTH_IDENTITY'])
 const usableProbeStates: ReadonlySet<string> = new Set(['fresh', 'stale'])
 const folderKey = (folder: string) => folder.toLowerCase()
 const pkgKey = (folder: string, project: string, pkg: string) => `${folder.toLowerCase()}\u0000${project.toLowerCase()}\u0000${pkg.toLowerCase()}`
@@ -150,16 +150,18 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
   private readonly views = new Map<string, ExplorerView>()
   private readonly silenced = new Set<string>()
   private readonly stops: (() => void)[] = []
+  private shown: boolean
   private queued = false
   private disposed = false
 
   constructor(private readonly o: SsisExplorerStatusServiceOptions) {
     super({ servers: new Map() })
+    this.shown = o.visibility.get()
     const guard = (fn: () => void) => () => { if (!this.disposed) try { fn() } catch (error) { onUnexpectedError(error) } }
     this.stops.push(
       o.connections.subscribe(guard(() => this.sync())),
       o.settings.subscribe(guard(() => this.sync())),
-      o.visibility.subscribe(guard(() => this.sync()))
+      o.visibility.subscribe(guard(() => this.visibilityChanged()))
     )
     if (o.events) {
       const sub = o.events.subscribe(event => {
@@ -217,6 +219,16 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       .map(c => c.id)
   }
 
+  private visibilityChanged(): void {
+    const nowShown = this.o.visibility.get()
+    const reopened = !this.shown && nowShown
+    this.shown = nowShown
+    if (reopened) {
+      for (const [id, view] of [...this.views]) if (view.ended) this.closeView(id)
+    }
+    this.sync()
+  }
+
   private sync(): void {
     if (this.disposed) return
     const wanted = new Set(this.wantedConnections())
@@ -269,6 +281,11 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       if (this.views.get(connectionId) !== view) return
       if (view.subscriptionId !== subscriptionId) {
         view.subscriptionId = subscriptionId
+        view.running = 0
+        view.stopping = 0
+        view.pending = 0
+        view.rows = []
+        view.readSeq++
         view.rowsDirty = true
       }
       const sample = tick.samples.find(item => item.probe === ssisExplorerProbe)
@@ -316,21 +333,29 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       const snap = handle.getSnapshot()
       const probeState = snap.probes[ssisExplorerProbe]?.state
       if (snap.status === 'ended' || snap.status === 'lost' || probeState === 'unavailable') {
+        if (view.ended) return
         view.ended = true
         const code = snap.ended?.code ?? snap.error?.code
         if (probeState === 'unavailable' || (code && finalCodes.has(code))) {
           view.final = true
           this.silenced.add(connectionId)
+          this.closeView(connectionId)
+        } else {
+          // Dispose the dead handle while keeping the ended view recorded so unrelated store events do not hammer
+          // the server; hidden -> shown visibility transitions or refresh() clear ended views and reopen cleanly.
+          view.stop()
         }
-        this.closeView(connectionId)
         this.schedulePublish()
         return
       }
       this.schedulePublish()
     }
     const stopStatus = handle.subscribe(onStatus)
+    let stopped = false
     const mutable = view as { stop: () => void }
     mutable.stop = () => {
+      if (stopped) return
+      stopped = true
       closed = true
       stopStatus()
       ticks.dispose()
