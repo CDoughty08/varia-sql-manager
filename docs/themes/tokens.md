@@ -79,7 +79,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (296)
+## Color keys (301)
 
 ### Base
 
@@ -245,6 +245,11 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editor.foreground` | VS Code | `$syntaxIdentifier` | `#d9dce3` | `#1c1f26` | Default editor text. |
 | `editor.lineHighlightBackground` | VS Code | `$text/4` | `#1e2025` | `#f6f6f6` | Highlight of the current line. Made opaque over `editor.background`. |
 | `editor.selectionBackground` | VS Code | `$textSelection` | `#2f3b66` | `#c8d2fa` | Selected text in the editor. |
+| `editor.selectionHighlightBackground` | VS Code | `$accent/18` | `#8f9cff2e` | `#4453d02e` | Other occurrences of the selected text in the editor. |
+| `editor.selectionHighlightBorder` | VS Code | `$accent/50` | `#8f9cff80` | `#4453d080` | Outline of other occurrences of the selected text in the editor. |
+| `editorOverviewRuler.selectionHighlightForeground` | VS Code | `$accent/70` | `#8f9cffb3` | `#4453d0b3` | Overview ruler marks for other occurrences of the selected text. |
+| `editor.wordHighlightBackground` | VS Code | `$accent/12` | `#8f9cff1f` | `#4453d01f` | Other occurrences of the symbol at the caret. |
+| `editor.wordHighlightBorder` | VS Code | `$accent/35` | `#8f9cff59` | `#4453d059` | Outline of other occurrences of the symbol at the caret. |
 | `editorLineNumber.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | Line numbers. Made opaque over `editor.background`. |
 | `editorLineNumber.activeForeground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Line number of the current line. |
 | `editorWhitespace.foreground` | VS Code | `$textMuted/50` | `#9298a480` | `#5c637080` | Whitespace glyphs when View White Space is on. |

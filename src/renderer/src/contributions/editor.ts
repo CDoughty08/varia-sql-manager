@@ -7,7 +7,17 @@ import { triggerEditorAction } from '../editor/actions'
 // Monaco actions behind the Edit menu's editor commands. Monaco keeps dispatching their keys; the catalogue only labels
 // them. Quick Find and Quick Replace choose their search text first, so they are editing commands (contributions/editing.ts).
 const editorActions = [
-  ['edit.toggleLineComment', 'editor.action.commentLine'], ['edit.commentLines', 'editor.action.addCommentLine'], ['edit.uncommentLines', 'editor.action.removeCommentLine']
+  ['edit.toggleLineComment', 'editor.action.commentLine'], ['edit.commentLines', 'editor.action.addCommentLine'], ['edit.uncommentLines', 'editor.action.removeCommentLine'],
+  ['edit.moveLinesUp', 'editor.action.moveLinesUpAction'], ['edit.moveLinesDown', 'editor.action.moveLinesDownAction'],
+  ['edit.copyLinesUp', 'editor.action.copyLinesUpAction'], ['edit.copyLinesDown', 'editor.action.copyLinesDownAction'],
+  ['edit.deleteLines', 'editor.action.deleteLines'], ['edit.duplicateSelection', 'editor.action.duplicateSelection'],
+  ['edit.insertLineAbove', 'editor.action.insertLineBefore'], ['edit.insertLineBelow', 'editor.action.insertLineAfter'],
+  ['edit.joinLines', 'editor.action.joinLines'], ['edit.sortLinesAscending', 'editor.action.sortLinesAscending'],
+  ['edit.sortLinesDescending', 'editor.action.sortLinesDescending'], ['edit.removeDuplicateLines', 'editor.action.removeDuplicateLines'],
+  ['edit.trimTrailingWhitespace', 'editor.action.trimTrailingWhitespace'],
+  ['edit.addSelectionToNextMatch', 'editor.action.addSelectionToNextFindMatch'], ['edit.moveSelectionToNextMatch', 'editor.action.moveSelectionToNextFindMatch'],
+  ['edit.changeAllOccurrences', 'editor.action.changeAll'], ['edit.addCursorAbove', 'editor.action.insertCursorAbove'],
+  ['edit.addCursorBelow', 'editor.action.insertCursorBelow'], ['edit.addCursorsToLineEnds', 'editor.action.insertCursorAtEndOfEachLineSelected']
 ] as const
 
 /**

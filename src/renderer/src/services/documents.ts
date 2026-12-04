@@ -130,7 +130,7 @@ export interface DocumentOptions {
   /** Applied to every model when it is created, so Monaco's indentation detection never decides, as in SSMS. */
   readonly modelOptions?: () => ModelOptions
   /** Automatic delimiter highlighting; large values never match brackets, whatever it says. */
-  readonly matchBrackets?: () => boolean
+  readonly matchBrackets?: () => boolean | 'always' | 'near' | 'never'
   /** A new query's line ending (the platform's); without it, Monaco's default (LF). */
   readonly newLineEnding?: LineEnding
   /** A closed query remembers its server's name, never its live connection or SQL session. */
@@ -153,7 +153,10 @@ export function settingsDocumentOptions(values: () => SettingsValues): Required<
       const current = values()
       return { tabSize: current['textEditor.sql.tabSize'], indentSize: current['textEditor.sql.indentSize'], insertSpaces: current['textEditor.sql.tabs'] === 'spaces' }
     },
-    matchBrackets: () => values()['textEditor.delimiterHighlighting']
+    matchBrackets: () => {
+      const current = values()
+      return current['textEditor.delimiterHighlighting'] ? current['textEditor.monaco.matchBracketsMode'] : 'never'
+    }
   }
 }
 
@@ -180,8 +183,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   private textFocus?: (id: string) => boolean
   /** The document a closing active one hands over to: the next in its own editor group (`useCloseSuccessor`). */
   private successor?: (closing: string) => string | undefined
-  /** Whether bracket matching is on in each editor, so it changes only when it must. */
-  private readonly matching = new Map<editor.IStandaloneCodeEditor, boolean>()
+  /** The bracket matching mode applied to each editor, so it changes only when it must. */
+  private readonly matching = new Map<editor.IStandaloneCodeEditor, 'always' | 'near' | 'never'>()
   private disposed = false
   private queryCounter = 1
   private readonly closedQueries: ClosedQuery[] = []
@@ -876,8 +879,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Matching is an editor option: on while the setting is and the document is not a large value. It changes before the
    *  model does, so it never runs over a large value. */
   private matchBrackets(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
-    const matching = !entry?.plain && (this.options.matchBrackets?.() ?? true)
-    if (matching !== (this.matching.get(instance) ?? true)) { this.matching.set(instance, matching); instance.updateOptions({ matchBrackets: matching ? 'always' : 'never' }) }
+    const configured = this.options.matchBrackets?.() ?? true
+    const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
+    if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
   private showModel(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     const entry = this.entries.get(id)
@@ -943,7 +947,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   bindEditor(instance: editor.IStandaloneCodeEditor): Disposable {
     if (this.follower) throw new Error('A query editor is already bound.')
     this.follower = instance
-    this.matching.set(instance, true)
+    this.matching.set(instance, 'always')
     this.showModel(instance, this.getSnapshot().activeId, 'primary')
     return { dispose: () => {
       if (this.follower !== instance) return
@@ -959,7 +963,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     }
     if (this.secondaryFollower) throw new Error('A secondary query editor is already bound.')
     this.secondaryFollower = instance
-    this.matching.set(instance, true)
+    this.matching.set(instance, 'always')
     this.showModel(instance, this.getSnapshot().activeId, 'secondary')
     return { dispose: () => { this.unbindSecondaryEditor(instance) } }
   }
@@ -970,7 +974,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** An editor group's editor shows `id` (a text document; anything else shows nothing), keeping where it was in the last one. */
   showIn(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     if (this.disposed) return
-    if (!this.matching.has(instance)) this.matching.set(instance, true)
+    if (!this.matching.has(instance)) this.matching.set(instance, 'always')
     const entry = this.entries.get(id)
     const targetModel = (pane === 'secondary' ? entry?.secondaryModel : entry?.model) ?? null
     const previous = this.shown.get(instance)

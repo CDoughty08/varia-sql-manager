@@ -890,6 +890,79 @@ export const commandCatalog = {
     title: 'Uncomment Selection', category: 'Edit', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'mod+k mod+u', native: true }], menus: [{ menu: 'edit.advanced', group: '3_comment', order: 2, mnemonic: 'n' }]
   },
+  // Monaco line operations and multi-cursor / occurrence-replacement actions (F1 palette + Edit › Advanced).
+  // Keys colliding with SSMS/Varia (Ctrl+Enter, Ctrl+Shift+L, Ctrl+K Ctrl+X, Ctrl+[, Ctrl+L) stay with Varia; their
+  // Monaco actions remain runnable from F1 and remappable in Options › Shortcuts.
+  'edit.moveLinesUp': {
+    title: 'Move Line Up', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 1 }]
+  },
+  'edit.moveLinesDown': {
+    title: 'Move Line Down', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'down'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 2 }]
+  },
+  'edit.copyLinesUp': {
+    title: 'Copy Line Up', category: 'Edit', keywords: ['line', 'copy', 'duplicate', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ win: 'shift+alt+up', linux: 'ctrl+shift+alt+up', mac: 'shift+alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 3 }]
+  },
+  'edit.copyLinesDown': {
+    title: 'Copy Line Down', category: 'Edit', keywords: ['line', 'copy', 'duplicate', 'down'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ win: 'shift+alt+down', linux: 'ctrl+shift+alt+down', mac: 'shift+alt+down', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 4 }]
+  },
+  'edit.deleteLines': {
+    title: 'Delete Line', category: 'Edit', keywords: ['line', 'delete', 'remove', 'kill'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+shift+k', native: true }]
+  },
+  'edit.duplicateSelection': {
+    title: 'Duplicate Selection', category: 'Edit', keywords: ['duplicate', 'copy', 'clone', 'line', 'selection'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.insertLineAbove': {
+    title: 'Insert Line Above', category: 'Edit', keywords: ['line', 'insert', 'new', 'above', 'before'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+shift+enter', native: true }]
+  },
+  'edit.insertLineBelow': {
+    title: 'Insert Line Below', category: 'Edit', keywords: ['line', 'insert', 'new', 'below', 'after'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.joinLines': {
+    title: 'Join Lines', category: 'Edit', keywords: ['line', 'join', 'merge', 'concat'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ mac: 'ctrl+j', native: true }]
+  },
+  'edit.sortLinesAscending': {
+    title: 'Sort Lines Ascending', category: 'Edit', keywords: ['sort', 'lines', 'ascending', 'order', 'az'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.sortLinesDescending': {
+    title: 'Sort Lines Descending', category: 'Edit', keywords: ['sort', 'lines', 'descending', 'order', 'za'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.removeDuplicateLines': {
+    title: 'Delete Duplicate Lines', category: 'Edit', keywords: ['duplicate', 'unique', 'dedupe', 'remove', 'lines'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.trimTrailingWhitespace': {
+    title: 'Trim Trailing Whitespace', category: 'Edit', keywords: ['trim', 'whitespace', 'trailing', 'spaces', 'clean'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
+  },
+  'edit.addSelectionToNextMatch': {
+    title: 'Add Selection To Next Find Match', category: 'Edit', keywords: ['selection', 'match', 'occurrence', 'multicursor', 'replace', 'next', 'find'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+d', native: true }], menus: [{ menu: 'edit.advanced', group: '7_selection', order: 1 }]
+  },
+  'edit.moveSelectionToNextMatch': {
+    title: 'Move Last Selection To Next Find Match', category: 'Edit', keywords: ['selection', 'match', 'skip', 'multicursor', 'next'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+k mod+d', native: true }]
+  },
+  'edit.changeAllOccurrences': {
+    title: 'Change All Occurrences', category: 'Edit', keywords: ['selection', 'match', 'replace', 'rename', 'all', 'occurrences', 'multicursor'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+f2', native: true }], menus: [{ menu: 'edit.advanced', group: '7_selection', order: 2 }]
+  },
+  'edit.addCursorAbove': {
+    title: 'Add Cursor Above', category: 'Edit', keywords: ['cursor', 'caret', 'multicursor', 'above', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ win: 'ctrl+alt+up', linux: 'shift+alt+up', mac: 'alt+mod+up', native: true }]
+  },
+  'edit.addCursorBelow': {
+    title: 'Add Cursor Below', category: 'Edit', keywords: ['cursor', 'caret', 'multicursor', 'below', 'down'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ win: 'ctrl+alt+down', linux: 'shift+alt+down', mac: 'alt+mod+down', native: true }]
+  },
+  'edit.addCursorsToLineEnds': {
+    title: 'Add Cursors to Line Ends', category: 'Edit', keywords: ['cursor', 'caret', 'multicursor', 'line', 'ends'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'shift+alt+i', native: true }]
+  },
   // SSMS's editing commands: Find and Replace, Go To Line, Edit › Advanced, Bookmarks, and IntelliSense's snippets.
   'edit.findNext': {
     title: 'Find Next', category: 'Edit', precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,

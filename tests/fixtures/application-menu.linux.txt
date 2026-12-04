@@ -51,6 +51,14 @@
     {"accelerator":"Ctrl+[","id":"edit.toggleBrackets","label":"Toggle Brackets","registerAccelerator":false,"type":"normal","click":[["command","edit.toggleBrackets"]]}
     {"id":"edit.commasToFront","label":"Move Commas to Front","registerAccelerator":false,"type":"normal","click":[["command","edit.commasToFront"]]}
     {"id":"edit.commasToEnd","label":"Move Commas to End","registerAccelerator":false,"type":"normal","click":[["command","edit.commasToEnd"]]}
+    {"type":"separator"}
+    {"accelerator":"Alt+Up","id":"edit.moveLinesUp","label":"Move Line Up","registerAccelerator":false,"type":"normal","click":[["command","edit.moveLinesUp"]]}
+    {"accelerator":"Alt+Down","id":"edit.moveLinesDown","label":"Move Line Down","registerAccelerator":false,"type":"normal","click":[["command","edit.moveLinesDown"]]}
+    {"accelerator":"Ctrl+Shift+Alt+Up","id":"edit.copyLinesUp","label":"Copy Line Up","registerAccelerator":false,"type":"normal","click":[["command","edit.copyLinesUp"]]}
+    {"accelerator":"Ctrl+Shift+Alt+Down","id":"edit.copyLinesDown","label":"Copy Line Down","registerAccelerator":false,"type":"normal","click":[["command","edit.copyLinesDown"]]}
+    {"type":"separator"}
+    {"accelerator":"Ctrl+D","id":"edit.addSelectionToNextMatch","label":"Add Selection To Next Find Match","registerAccelerator":false,"type":"normal","click":[["command","edit.addSelectionToNextMatch"]]}
+    {"accelerator":"Ctrl+F2","id":"edit.changeAllOccurrences","label":"Change All Occurrences","registerAccelerator":false,"type":"normal","click":[["command","edit.changeAllOccurrences"]]}
   {"id":"edit.bookmarks","label":"Bookmarks"}
     {"id":"edit.toggleBookmark","label":"Toggle Bookmark","registerAccelerator":false,"type":"normal","click":[["command","edit.toggleBookmark"]]}
     {"type":"separator"}

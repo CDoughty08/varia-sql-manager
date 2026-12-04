@@ -151,7 +151,7 @@ try {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark')
   for (const name of ['Text Editor', 'Transact-SQL', 'Query Execution', 'Query Results', 'SQL Server Object Explorer']) await node(name).click()
   expect(await treeNames()).toEqual([
-    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Connections', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery',
+    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Connections', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery',
     'Query Results', '  SQL Server', '    Results to Grid', '  BigQuery', 'SQL Server Object Explorer', '  Commands', '  Scripting', 'Activity Monitor',
     'SQL Server Integration Services'
   ])
@@ -201,6 +201,22 @@ try {
   await field('Size').fill('16')
   await expect(fontPreview).toHaveCSS('font-size', '16px')
   await field('Size').fill('13')
+  // Text Editor › Monaco Advanced: live preview responds to draft edits, section filter chips narrow rows, and Reset Page restores defaults.
+  await node('Monaco Advanced').click()
+  await expect(heading()).toHaveText('Text Editor › Monaco Advanced')
+  const monacoPreview = dialog().getByLabel('Monaco Advanced live preview', { exact: true })
+  await expect(monacoPreview).toBeVisible()
+  await expect(field('Highlight matching selections')).toBeChecked()
+  const sections = dialog().getByRole('group', { name: 'Monaco Advanced sections', exact: true })
+  await sections.getByRole('button', { name: /^Minimap & Scrolling/ }).click()
+  await expect(field('Show minimap')).toBeVisible()
+  await expect(field('Highlight matching selections')).toHaveCount(0)
+  await field('Show minimap').check()
+  await expect(monacoPreview).toContainText('Minimap')
+  await sections.getByRole('button', { name: /^All / }).click()
+  await expect(field('Highlight matching selections')).toBeVisible()
+  await dialog().getByRole('button', { name: 'Reset Page', exact: true }).click()
+  await expect(field('Show minimap')).not.toBeChecked()
   // Environment › AutoRecover has SSMS's defaults (on, every 5 minutes, kept 7 days); off greys both numbers.
   await node('AutoRecover').click()
   await expect(field('Save AutoRecover information')).toBeChecked()

@@ -7,6 +7,7 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import { loadMonaco, loadMonacoFor, monacoKeyRows, omittedContextKeys, renderMonacoKeys, reviewedImports, type LoadedMonaco } from './fixtures/monaco-runtime'
 import { monacoKeyRules, monacoRuleWhen } from '../src/shared/commands/monaco-keys.generated'
 import { closePeekCardCommand, peekCardContextKey, registerPeekCardEscape } from '../src/renderer/src/languages/EditorPeekService'
+import { registerEditorBridge, shadowedMonacoChords, unbindShadowedMonacoChords } from '../src/renderer/src/editor/keybinding-bridge'
 import { bridgeRules, defaultRules, nativeChordPrefixes, parseKeySpec, platforms, reservedReason, workbenchRules, type Platform } from '../src/shared/commands/keybindings'
 
 /**
@@ -49,7 +50,10 @@ const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'ctrl+shift+alt+pagedown': "Next Result View outside text (!textInputFocus): Monaco's column selection by page (Windows only) keeps the key in editor text and inputs",
   'ctrl+shift+alt+pageup': "Previous Result View outside text (!textInputFocus), likewise",
   'enter': "Open Job in Job Activity Monitor's jobs grid only (activeDocumentIsJobActivity && liveGridFocus): the grid is outside the editor, so Monaco's Enter keeps it in editor text and its widgets",
-  'shift+escape': "Close Activity Monitor (activityMonitorFocus), SSMS's key: the monitor is outside the editor, so Monaco's Shift+Escape (closing a widget, leaving a snippet) keeps it in editor text"
+  'shift+escape': "Close Activity Monitor (activityMonitorFocus), SSMS's key: the monitor is outside the editor, so Monaco's Shift+Escape (closing a widget, leaving a snippet) keeps it in editor text",
+  'mod+shift+l': "Make Lowercase (SSMS, editorTextFocus) and Clear Filters in a results grid (outputGridFocus); Change All Occurrences keeps Ctrl+F2 / ⌘F2",
+  'mod+[': "Toggle Brackets in a SQL editor (editorTextFocus) and Integration Services Go Back on macOS (!textInputFocus); Shift+Tab handles outdenting in editor text",
+  'meta+]': "Integration Services Go Forward on macOS only outside text input (activeDocumentIsSsisOperations && !textInputFocus); Monaco's Indent Line keeps ⌘] in editor text"
 }
 
 const keyNames: Readonly<Record<string, string>> = {
@@ -103,6 +107,15 @@ function monacoChords(files: readonly string[], platform: Platform): Map<string,
       if (!found.has(text)) found.set(text, new Set())
       found.get(text)!.add(relative(monacoRoot, file))
     }
+    // folding.js registers Fold Level 1..7 with a loop (`KeyCode.Digit0 + i`).
+    if (source.includes('21 /* KeyCode.Digit0 */ + i')) {
+      const mod = platform === 'darwin' ? 'meta' : 'ctrl'
+      for (let level = 1; level <= 7; level++) {
+        const text = `${mod}+k ${mod}+${level}`
+        if (!found.has(text)) found.set(text, new Set())
+        found.get(text)!.add(relative(monacoRoot, file))
+      }
+    }
   }
   return found
 }
@@ -153,10 +166,14 @@ describe('Monaco keybinding drift', () => {
     // Bridge rules are Varia's chords, which Monaco dispatches only because Varia registers them (registerEditorBridge).
     for (const rule of defaultRules(platform).filter(rule => rule.native && !rule.bridge && !commandDescriptor(rule.command).role)) expect(monaco.has(rule.chords.join(' ')), `${rule.command} ${rule.chords.join(' ')}`).toBe(true)
   })
-  it.each(platforms)('bridge chords are free in Monaco on %s', platform => {
-    // A Monaco contrib that binds one (linesOperations has Ctrl+K Ctrl+X) would race the bridge for it.
+  it.each(platforms)('bridge chords are free in Monaco or explicitly unbound on %s', platform => {
+    // A Monaco contrib that binds a bridge chord (linesOperations' Ctrl+K Ctrl+X, folding's Ctrl+K Ctrl+L) must be
+    // explicitly unbound in shadowedMonacoChords so Varia's SSMS chord wins without racing the contrib default.
     const monaco = chordsByPlatform.get(platform)!
-    expect(bridgeRules(platform).filter(rule => monaco.has(rule.chords.join(' '))).map(rule => `${rule.command} ${rule.chords.join(' ')} is bound by ${[...monaco.get(rule.chords.join(' '))!].join(', ')}`)).toEqual([])
+    const mod = platform === 'darwin' ? 'meta' : 'ctrl'
+    const unbound = new Set(shadowedMonacoChords.map(entry => entry.chords.map(chord => chord.replaceAll('mod', mod)).join(' ')))
+    expect(bridgeRules(platform).filter(rule => monaco.has(rule.chords.join(' ')) && !unbound.has(rule.chords.join(' '))).map(rule => `${rule.command} ${rule.chords.join(' ')} is bound by ${[...monaco.get(rule.chords.join(' '))!].join(', ')}`)).toEqual([])
+    for (const chord of unbound) expect(monaco.has(chord), `unused shadowedMonacoChords entry: ${chord}`).toBe(true)
   })
   it.each(platforms)('bridge chords start with the native chord prefix on %s', platform => {
     const rules = bridgeRules(platform)
@@ -348,6 +365,21 @@ describe('Monaco runtime keybinding rules', () => {
     expect(keysOf('editor.action.addCommentLine')).toEqual([])
     removed.dispose()
     expect(keysOf('editor.action.addCommentLine')).toEqual(before)
+  })
+
+  it('unbinds colliding Monaco contrib chords so SSMS bridge chords win cleanly', () => {
+    const platform: Platform = loaded.internals.os === 2 ? 'darwin' : loaded.internals.os === 3 ? 'linux' : 'win32'
+    const unbind = unbindShadowedMonacoChords(loaded.monaco, platform)
+    const bridge = registerEditorBridge(loaded.monaco, { execute: async () => true }, platform)
+    try {
+      expect(keysOf('editor.action.trimTrailingWhitespace')).toEqual([])
+      expect(keysOf('editor.toggleFold')).toEqual([])
+      expect(keysOf('varia.edit.insertSnippet')).toHaveLength(1)
+      expect(keysOf('varia.edit.clearBookmarks')).toHaveLength(1)
+    } finally {
+      bridge.dispose()
+      unbind.dispose()
+    }
   })
 })
 

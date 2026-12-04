@@ -538,7 +538,7 @@ describe('Shortcuts page', () => {
     const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
     const page = createElement(ShortcutsPage, { draft: emptyShortcutFile, stored: emptyShortcutFile, onChange: () => {}, platform: 'win32', files: service, linked: { multiCursorModifier: 'ctrlCmd' } })
     await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: page })))
-    const addCursor = () => [...host.querySelectorAll('tr')].find(item => item.textContent?.includes('Add Cursor'))?.textContent
+    const addCursor = () => [...host.querySelectorAll('tr')].find(item => item.cells[0]?.textContent?.trim() === 'Add Cursor')?.textContent
     expect(addCursor()).toContain('Ctrl+Click')
     await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
     expect(addCursor()).toContain('Ctrl+Click')
