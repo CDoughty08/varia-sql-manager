@@ -215,6 +215,23 @@ describe('Execute Package script & parameter helpers', () => {
     })
     expect(missingCustomName.success).toBe(false)
 
+    const scaleOutNoWorker = ssisExecuteSchema.safeParse({
+      connectionId: '11111111-1111-4111-8111-111111111111',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      action: {
+        verb: 'executePackage',
+        folder: 'Finance',
+        project: 'Warehouse',
+        package: 'LoadSales.dtsx',
+        use32bit: false,
+        runInScaleOut: true,
+        useAnyWorker: false,
+        parameters: [],
+        propertyOverrides: []
+      }
+    })
+    expect(scaleOutNoWorker.success).toBe(false)
+
     // DUMP_EVENT_CODE accepts hex, negative HRESULTs, and semicolon-delimited lists, and rejects empty/oversized/malformed strings.
     expect(isValidDumpEventCode('0')).toBe(true)
     expect(isValidDumpEventCode('0xC0010001')).toBe(true)

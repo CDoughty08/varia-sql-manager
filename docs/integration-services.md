@@ -20,8 +20,8 @@ T-SQL **Script** drawer):
   Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, missing-required
   validation, sensitive value masking, and per-row **Reset**.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
-  dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count, use any worker),
-  and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
+  dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
+  available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
 - **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
   `catalog.start_execution`) with sensitive values redacted and SSMS's commented `SYNCHRONIZED` option for copy, save, or
   open-in-new-query. Varia's own **Execute** button always starts the package asynchronously (`SYNCHRONIZED` omitted), tracks it

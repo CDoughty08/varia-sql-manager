@@ -100,6 +100,9 @@ const ssisExecutePackageSchema = z.object({
   parameters: z.array(ssisExecuteParameterSchema).max(ssisLimits.executeParameters),
   propertyOverrides: z.array(ssisPropertyOverrideSchema).max(ssisLimits.executePropertyOverrides)
 }).strict().superRefine((value, ctx) => {
+  if (value.runInScaleOut && value.useAnyWorker === false) {
+    ctx.addIssue({ code: 'custom', path: ['useAnyWorker'], message: 'useAnyWorker must be true when no specific Scale Out workers are assigned.' })
+  }
   if (value.loggingLevel === 100 && !value.customizedLoggingLevel) ctx.addIssue({ code: 'custom', path: ['customizedLoggingLevel'], message: 'Select a customized logging level.' })
   if (value.loggingLevel !== 100 && value.customizedLoggingLevel !== undefined) ctx.addIssue({ code: 'custom', path: ['customizedLoggingLevel'], message: 'Customized logging level applies only when logging level is Custom (100).' })
   const seenParams = new Set<string>()
