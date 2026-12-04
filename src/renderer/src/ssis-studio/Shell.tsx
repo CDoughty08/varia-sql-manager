@@ -180,7 +180,7 @@ export default function SsisStudioShell({
     })
     syncSinglePanelHeaders(api)
     const layout = api.onDidLayoutChange(() => {
-      if (!activeRef.current) return
+      if (!activeRef.current || api.width <= 0 || api.height <= 0) return
       syncSinglePanelHeaders(api)
       onLayoutRef.current?.()
     })

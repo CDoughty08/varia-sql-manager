@@ -236,7 +236,7 @@ try {
   await expect.poll(editorText).toBe('xyz')
   // Tab reaches the menubar too (Shift+Tab from the header control that follows it — the workspace switcher when enabled,
   // or the search box otherwise), which then takes the same keys as after F10; Escape walks back to that control.
-  const switcherTab = page.locator('.workspace-switcher [role="tab"][tabindex="0"]')
+  const switcherTab = page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { selected: true })
   const connectButton = await switcherTab.count() > 0 ? switcherTab : searchBox(page)
   await connectButton.focus()
   await page.keyboard.press('Shift+Tab')

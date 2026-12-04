@@ -120,8 +120,9 @@ export class SsisRecentStore {
 
   /** Recent entries, pinned first then most recently opened, with process-local opaque UUIDs. */
   list(count: number = ssisRecentLimits.entries): SsisRecentItem[] {
+    const limit = Number.isFinite(count) ? Math.max(0, Math.min(Math.trunc(count), ssisRecentLimits.entries)) : ssisRecentLimits.entries
     const ordered = [...this.entries.filter(entry => entry.pinned), ...this.entries.filter(entry => !entry.pinned)]
-    return ordered.slice(0, count).map(entry => ({
+    return ordered.slice(0, limit).map(entry => ({
       id: this.idOf(entry.path),
       name: basename(entry.path).slice(0, ssisRecentLimits.nameChars),
       path: entry.path,
@@ -136,7 +137,9 @@ export class SsisRecentStore {
   /** Resolves an opaque `id` to its path only while that entry remains in the list. */
   pathOf(id: string): string | undefined {
     const path = this.paths.get(id)
-    return path !== undefined && this.entries.some(entry => entry.path === path) ? path : undefined
+    if (path === undefined) return undefined
+    const match = this.entries.find(entry => samePath(entry.path, path, this.platform))
+    return match?.path
   }
 
   /** Records an opened SSIS solution, project, or standalone package at the front of the list. */
@@ -162,20 +165,25 @@ export class SsisRecentStore {
 
   /** Pins or unpins an entry by opaque id. */
   setPinned(id: string, pinned: boolean): Promise<void> {
-    const path = this.pathOf(id)
-    if (path === undefined) return Promise.resolve()
-    return this.update(entries => entries.map(entry => {
-      if (entry.path !== path) return entry
-      if (pinned) return { ...entry, pinned: true }
-      const { pinned: _removed, ...rest } = entry
-      return rest
-    }))
+    return this.update(entries => {
+      const path = this.pathOf(id)
+      if (path === undefined) return undefined
+      return entries.map(entry => {
+        if (!samePath(entry.path, path, this.platform)) return entry
+        if (pinned) return { ...entry, pinned: true }
+        const { pinned: _removed, ...rest } = entry
+        return rest
+      })
+    })
   }
 
   /** Removes an entry by opaque id. */
   remove(id: string): Promise<void> {
-    const path = this.pathOf(id)
-    return path === undefined ? Promise.resolve() : this.update(entries => entries.filter(entry => entry.path !== path))
+    return this.update(entries => {
+      const path = this.pathOf(id)
+      if (path === undefined) return undefined
+      return entries.filter(entry => !samePath(entry.path, path, this.platform))
+    })
   }
 
   /** Clears recent entries (optionally retaining pinned entries). */
@@ -188,10 +196,12 @@ export class SsisRecentStore {
     return () => { this.listeners.delete(listener) }
   }
 
-  private async update(change: (entries: SsisRecentEntry[]) => SsisRecentEntry[]): Promise<void> {
+  private async update(change: (entries: SsisRecentEntry[]) => SsisRecentEntry[] | undefined): Promise<void> {
     await this.load()
     return this.serial(async () => {
-      this.entries = capEntries(change(this.entries), ssisRecentLimits.entries)
+      const next = change(this.entries)
+      if (next === undefined) return
+      this.entries = capEntries(next, ssisRecentLimits.entries)
       this.changed()
       if (this.unreadable) return
       const file: SsisRecentFile = { version: 1, entries: this.entries }

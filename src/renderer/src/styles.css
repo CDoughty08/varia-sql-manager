@@ -5981,6 +5981,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .title-bar-menus button { padding: 0 6px; }
   .workspace-switch-btn { padding: 0 6px; }
 }
+@media (max-width: 1040px) {
+  .title-bar-content { gap: var(--varia-space-1); padding: 0 var(--varia-space-1); }
+  .title-bar-brand { width: 22px; }
+  .title-bar-menus button { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
+  .title-bar-switcher-sep { margin: 0 var(--varia-space-0); }
+  .workspace-switch-btn { padding: 0 5px; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+}
 
 /* Both Dockview roots stay mounted at full size; the inactive one uses visibility: hidden + pointer-events: none + inert, never display: none. */
 .workspace-stack { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; }

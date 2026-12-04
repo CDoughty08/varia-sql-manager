@@ -10,7 +10,7 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, reducedMotionClass, typeScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
-import { isSurfaceWorkspaceHidden, registerPixiSurface } from '../core/pixi-lifecycle'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../core/pixi-lifecycle'
 import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
 import { uiFontFamily } from '../fonts'
 import { pressButton } from '../grid/selection'
@@ -136,7 +136,7 @@ export class FlowCanvas {
   private backingLimit = Infinity
   private readonly size: Disposable
   private readonly visibility: Disposable
-  private readonly workspaceSurface: Disposable
+  private readonly workspaceSurface: PixiSurfaceHandle
   private readonly adoption: Disposable
 
   constructor(private readonly options: FlowCanvasOptions) {
@@ -146,16 +146,17 @@ export class FlowCanvas {
     this.watchPixelRatio()
     this.adoption = windows.onDidAdopt(() => {
       const document = options.root.ownerDocument
-      if (this.ownerDocument === document) return
+      if (this.ownerDocument === document) { this.workspaceSurface.sync(); return }
       this.cancelFrame()
       this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
       this.owner = windowOf(options.root)
       this.ownerDocument = document
       document.addEventListener('visibilitychange', this.visibilityChanged)
       this.watchPixelRatio()
-      this.resize()
+      this.workspaceSurface.sync()
+      if (!this.workspaceHidden) this.resize()
     })
-    this.size = observeResize(options.root, () => this.resize())
+    this.size = observeResize(options.root, () => { if (!this.workspaceHidden) this.resize() })
     this.visibility = observeIntersection(options.root, entries => {
       this.visible = entries.some(entry => entry.isIntersecting)
       if (this.visible && !this.workspaceHidden) this.resize()
@@ -199,7 +200,7 @@ export class FlowCanvas {
     }
   }
   private contextLost = (event: Event) => { event.preventDefault(); this.cancelFrame(); this.options.failed() }
-  private visibilityChanged = () => { if (this.ownerDocument.hidden) this.cancelFrame(); else this.resize() }
+  private visibilityChanged = () => { if (this.ownerDocument.hidden) this.cancelFrame(); else if (!this.workspaceHidden) this.resize() }
   // As the plan canvas: a new display scale (another monitor, a changed OS scale) draws again at it, so text stays sharp.
   private watchPixelRatio(): void {
     this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
@@ -209,7 +210,7 @@ export class FlowCanvas {
   private pixelRatioChanged = () => {
     if (this.disposed) return
     this.watchPixelRatio()
-    this.resize()
+    if (!this.workspaceHidden) this.resize()
   }
   private get gl(): WebGLRenderingContext | undefined { return (this.app.renderer as { gl?: WebGLRenderingContext }).gl }
   // A collapsed root at a low zoom factor rounds to a 0-pixel canvas, which still has a 1-pixel drawing buffer.

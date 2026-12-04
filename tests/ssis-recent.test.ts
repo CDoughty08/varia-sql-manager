@@ -134,4 +134,31 @@ describe('SsisRecentStore', () => {
     expect(items).toHaveLength(ssisRecentLimits.entries)
     expect(items[0]).toMatchObject({ path: '/repos/pinned.sln', pinned: true })
   })
+
+  it('clamps list(count) for zero/negative bounds and serializes unawaited add + setPinned/remove across Windows case changes', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    const store = new SsisRecentStore(file, { platform: 'win32' })
+    await store.add({ path: 'C:\\Repos\\Alpha\\Alpha.sln', kind: 'sln' })
+    await store.add({ path: 'C:\\Repos\\Beta\\Beta.dtproj', kind: 'dtproj' })
+
+    expect(store.list(0)).toEqual([])
+    expect(store.list(-1)).toEqual([])
+    expect(store.list(-50)).toEqual([])
+    expect(store.list(1)).toHaveLength(1)
+
+    const alphaId = store.list().find(item => item.name === 'Alpha.sln')!.id
+    // Queue an unawaited Windows case-changing re-add immediately followed by setPinned using the existing opaque id.
+    const p1 = store.add({ path: 'c:\\repos\\alpha\\Alpha.sln', kind: 'sln' })
+    const p2 = store.setPinned(alphaId, true)
+    await Promise.all([p1, p2])
+    expect(store.list()[0]).toMatchObject({ path: 'c:\\repos\\alpha\\Alpha.sln', pinned: true })
+
+    // Queue an unawaited case-changing re-add immediately followed by remove using the same opaque id.
+    const p3 = store.add({ path: 'C:\\REPOS\\ALPHA\\Alpha.sln', kind: 'sln' })
+    const p4 = store.remove(alphaId)
+    await Promise.all([p3, p4])
+    expect(store.list().map(item => item.name)).toEqual(['Beta.dtproj'])
+    expect(store.pathOf(alphaId)).toBeUndefined()
+  })
 })

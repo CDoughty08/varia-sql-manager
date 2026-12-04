@@ -12,7 +12,7 @@ import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveUpdateResult } from '
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
-import { isSurfaceWorkspaceHidden, registerPixiSurface, resetPixiWorkspaceState, setWorkspaceHidden } from '../src/renderer/src/core/pixi-lifecycle'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, resetPixiWorkspaceState, setWorkspaceHidden, syncPixiSurface } from '../src/renderer/src/core/pixi-lifecycle'
 import { WindowRegistry } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -301,15 +301,26 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     const dockSource = readFileSync('src/renderer/src/DockWorkspace.tsx', 'utf8')
     expect(dockSource).toContain('if (hiddenRef.current) return')
     expect(dockSource).toContain('if (!api || api.width <= 0 || api.height <= 0) return')
+
+    const ssisShellSource = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
+    expect(ssisShellSource).toContain('if (!activeRef.current || api.width <= 0 || api.height <= 0) return')
+
+    for (const canvasPath of ['src/renderer/src/plans/PlanCanvas.ts', 'src/renderer/src/agent/FlowCanvas.ts']) {
+      const source = readFileSync(canvasPath, 'utf8')
+      expect(source).toContain('this.workspaceSurface.sync()')
+      expect(source).toContain('if (!this.workspaceHidden) this.resize()')
+    }
   })
 
-  it('pauses PixiJS surfaces inside a hidden workspace layer and leaves popout surfaces active', () => {
+  it('pauses PixiJS surfaces inside a hidden workspace layer, leaves popouts active, and resyncs on popout adoption and re-docking', () => {
     const sqlLayer = document.createElement('div')
     sqlLayer.setAttribute('data-workspace', 'sql')
     const sqlCanvasRoot = document.createElement('div')
     sqlLayer.append(sqlCanvasRoot)
+    const popoutContainer = document.createElement('div')
     const popoutCanvasRoot = document.createElement('div')
-    document.body.append(sqlLayer, popoutCanvasRoot)
+    popoutContainer.append(popoutCanvasRoot)
+    document.body.append(sqlLayer, popoutContainer)
 
     const sqlHooks = { pause: vi.fn(), resume: vi.fn() }
     const popoutHooks = { pause: vi.fn(), resume: vi.fn() }
@@ -322,15 +333,27 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     expect(sqlHooks.pause).toHaveBeenCalledTimes(1)
     expect(popoutHooks.pause).not.toHaveBeenCalled()
 
-    setWorkspaceHidden('sql', false)
+    // Popout adoption while SQL workspace is hidden: moving the canvas root out of [data-workspace="sql"] and calling sync() resumes it.
+    popoutContainer.append(sqlCanvasRoot)
+    subSql.sync()
     expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(false)
     expect(sqlHooks.resume).toHaveBeenCalledTimes(1)
+
+    // Re-docking back into the still-hidden SQL workspace and syncing pauses it cleanly again.
+    sqlLayer.append(sqlCanvasRoot)
+    syncPixiSurface(sqlCanvasRoot)
+    expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(true)
+    expect(sqlHooks.pause).toHaveBeenCalledTimes(2)
+
+    setWorkspaceHidden('sql', false)
+    expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(false)
+    expect(sqlHooks.resume).toHaveBeenCalledTimes(2)
     expect(popoutHooks.resume).not.toHaveBeenCalled()
 
     subSql.dispose()
     subPopout.dispose()
     sqlLayer.remove()
-    popoutCanvasRoot.remove()
+    popoutContainer.remove()
   })
 
   it('renders the Calm Pro empty StartPage with all four entry buttons, empty Recent state, and Toolchain Readiness cards', () => {

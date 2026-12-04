@@ -5,7 +5,7 @@ import type { PlanStatement } from '../../../shared/plans'
 import { svgIcons, iconStroke } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
-import { isSurfaceWorkspaceHidden, registerPixiSurface } from '../core/pixi-lifecycle'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../core/pixi-lifecycle'
 import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
 import { uiFontFamily } from '../fonts'
 import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
@@ -64,7 +64,7 @@ export class PlanCanvas {
   private hoverExit?: ReturnType<typeof setTimeout>
   private readonly size: Disposable
   private readonly visibility: Disposable
-  private readonly workspaceSurface: Disposable
+  private readonly workspaceSurface: PixiSurfaceHandle
   private readonly adoption: Disposable
   private owner: Window
   private ownerDocument: Document
@@ -88,7 +88,7 @@ export class PlanCanvas {
     this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
     this.adoption = windows.onDidAdopt(() => {
       const document = options.root.ownerDocument
-      if (this.ownerDocument === document) return
+      if (this.ownerDocument === document) { this.workspaceSurface.sync(); return }
       this.cancelFrame()
       this.dismissHover()
       this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
@@ -96,9 +96,10 @@ export class PlanCanvas {
       this.ownerDocument = document
       document.addEventListener('visibilitychange', this.visibilityChanged)
       this.watchPixelRatio()
-      this.resize()
+      this.workspaceSurface.sync()
+      if (!this.workspaceHidden) this.resize()
     })
-    this.size = observeResize(options.root, () => this.resize())
+    this.size = observeResize(options.root, () => { if (!this.workspaceHidden) this.resize() })
     this.visibility = observeIntersection(options.root, entries => {
       this.visible = entries.some(entry => entry.isIntersecting)
       if (this.visible && !this.workspaceHidden) this.resize()
@@ -146,7 +147,7 @@ export class PlanCanvas {
   private contextLost = (event: Event) => { event.preventDefault(); this.dismissHover(); this.cancelFrame(); this.options.failed() }
   private visibilityChanged = () => {
     if (this.ownerDocument.hidden) { this.dismissHover(); this.cancelFrame() }
-    else this.resize()
+    else if (!this.workspaceHidden) this.resize()
   }
   private watchPixelRatio(): void {
     this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
@@ -156,7 +157,7 @@ export class PlanCanvas {
   private pixelRatioChanged = () => {
     if (this.disposed) return
     this.watchPixelRatio()
-    this.resize()
+    if (!this.workspaceHidden) this.resize()
   }
   private resize(): void {
     if (this.disposed || !this.ready) return
