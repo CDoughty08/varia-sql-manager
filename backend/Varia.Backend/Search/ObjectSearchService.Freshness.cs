@@ -377,10 +377,10 @@ internal sealed partial class ObjectSearchService
             }
             state.Index.Keep(listed);
             var ssisDb = SsisDatabase(explorer, names);
-            if (ssisDb is null)
+            if (ssisDb is null && Current())
             {
                 state.Index.ClearSsis();
-                lock (state.Gate) state.Skipped.RemoveFixed(SkipList.Ssis);
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
             }
             var refreshSsis = ssisDb is not null && (targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase)));
             if (targets.Contains(ServerScope))
@@ -400,9 +400,9 @@ internal sealed partial class ObjectSearchService
             }
             if (refreshSsis)
             {
-                lock (state.Gate) state.Skipped.RemoveFixed(SkipList.Ssis);
-                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, source.Token) is { } ssisSkip)
-                    lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
+                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, perDatabase, source.Token) is { } ssisSkip)
+                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Ssis, ssisSkip);
             }
             await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, outcome) =>
             {

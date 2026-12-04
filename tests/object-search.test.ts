@@ -17,7 +17,7 @@ import type { Timers } from '../src/renderer/src/core/timers'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import { explorerSearchId, hitKey, hitServer, mergeAnswers, ObjectSearchService, quickSearchHits, quickSearchId, revealPaths, serverGroups, serverHitKey, shownHits, unknownKindReveal, type ObjectSearchOptions, type RevealHost } from '../src/renderer/src/search/ObjectSearchService'
-import { hitOpenTitle, openHit, searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { hitIcon, hitOpenTitle, openHit, searchHitTarget } from '../src/renderer/src/search/hit-actions'
 import { objectRow } from '../src/renderer/src/contributions/palette'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
@@ -2292,5 +2292,21 @@ describe('Agent and SSISDB search behavior', () => {
     expect(indexSummary(undefined, ssisSkipped)).toContain('SSIS Catalog objects skipped')
     expect(indexSummary(undefined, ssisSkipped)).not.toContain('database skipped')
     expect(indexGap({ connectionId: 'a', done: 1, total: 1, objects: 10, status: ssisSkipped })).toBe('SSIS Catalog objects skipped')
+  })
+
+  it('refreshes SSISDB on Object Explorer Refresh of an SSIS node and resolves step subsystem icons case-insensitively', async () => {
+    const { service, calls, connections, pendingIndex } = harness()
+    connections.set([connection('a')])
+    pendingIndex[0]({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
+    service.refreshNode('a', { type: 'object', object: { kind: 'ssisFolder', name: 'Finance' } })
+    expect(calls.index.at(-1)).toMatchObject({ connectionId: 'a', stale: true, database: 'SSISDB' })
+    pendingIndex.at(-1)!({ ok: true, value: { status: status(), elapsedMs: 1 } })
+    await settle()
+    service.dispose()
+
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 1' }, subtype: 'tsql' })).toBe('step-tsql')
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, subtype: 'powershell' })).toBe('step-powershell')
+    expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 3' }, subtype: 'cmdexec' })).toBe('step-cmdexec')
   })
 })

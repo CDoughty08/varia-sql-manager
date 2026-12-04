@@ -374,10 +374,10 @@ internal sealed partial class ObjectSearchService : IDisposable
                 lock (state.Gate) state.Skipped.Add(SkipList.Agent, agentSkip);
             if (SsisDatabase(explorer, names) is { } ssisDb)
             {
-                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb, definitions, source.Token) is { } ssisSkip)
-                    lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb, definitions, perDatabase, source.Token) is { } ssisSkip)
+                    lock (state.Gate) if (ReferenceEquals(state.Build, source)) state.Skipped.Add(SkipList.Ssis, ssisSkip);
             }
-            else state.Index.ClearSsis();
+            else if (ReferenceEquals(state.Build, source)) state.Index.ClearSsis();
             var resourceSkip = await ReadResourceAsync(args.ConnectionId, profile, state, definitions, source.Token);
             lock (state.Gate)
             {
@@ -1016,7 +1016,7 @@ internal sealed partial class ObjectSearchService : IDisposable
 
     /// <summary>Reads SSIS Catalog objects (<see cref="ObjectSearchSql.SsisBatch"/>) in <paramref name="database"/> (SSISDB) into the
     /// index's SSIS slot. The reason it could not, reported as SSISDB, as a value: only SSIS Catalog kinds are then left out.</summary>
-    private async Task<ObjectIndexSkip?> ReadSsisAsync(string connectionId, State state, string database, bool definitions, CancellationToken token)
+    private async Task<ObjectIndexSkip?> ReadSsisAsync(string connectionId, State state, string database, bool definitions, bool perDatabase, CancellationToken token)
     {
         using var budgetSource = CancellationTokenSource.CreateLinkedTokenSource(token);
         await total.WaitAsync(token);
@@ -1025,13 +1025,11 @@ internal sealed partial class ObjectSearchService : IDisposable
         var reader = new DatabaseReader(database, Limits, pool, held);
         try
         {
-            await using var connection = host.Connection(connectionId, null);
+            await using var connection = host.Connection(connectionId, perDatabase ? database : null);
             await host.OpenAsync(connection, budgetSource.Token);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 0;
-            command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ModuleCall;
-            command.Parameters.Add(new SqlParameter("@db", System.Data.SqlDbType.NVarChar, 128) { Value = database });
-            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = ObjectSearchSql.SsisBatch(definitions) });
+            InDatabase(command, database, perDatabase, ObjectSearchSql.SsisBatch(definitions));
             var index = await ReadBatchAsync(command, rows => reader.ReadSsisAsync(rows, definitions, budgetSource.Token), state.Index.PutSsis, budgetSource.Token);
             return index is null ? SsisSkip("TOO_LARGE", "SSIS Catalog objects do not fit in the index's memory (" + Size + " across every connection).") : null;
         }

@@ -1046,13 +1046,16 @@ internal static class IndexSearch
                     rank = end == start ? 2 : start == 0 && end == label.Length ? 0 : start == 0 ? 1 : 2;
                 }
             }
-            var ownSchema = table.Schema(at);
-            var parentSchema = table.ParentSchema(at);
-            var qualifierSchema = parentSchema is not null && ownSchema is not null ? parentSchema + "." + ownSchema : ownSchema ?? parentSchema;
-            if (from < 0 && fuzzy is not null && fuzzy.Match(name, qualifierSchema, table.ParentName(at), out var tier, out var cost, out var word, out var width))
+            if (from < 0 && fuzzy is not null)
             {
-                (from, span) = (offset + word, width);
-                (rank, score, approximate) = (3 + (int)tier, cost, true);
+                var ownSchema = table.Schema(at);
+                var parentSchema = table.ParentSchema(at);
+                var qualifierSchema = parentSchema is not null && ownSchema is not null ? parentSchema + "." + ownSchema : ownSchema ?? parentSchema;
+                if (fuzzy.Match(name, qualifierSchema, table.ParentName(at), out var tier, out var cost, out var word, out var width))
+                {
+                    (from, span) = (offset + word, width);
+                    (rank, score, approximate) = (3 + (int)tier, cost, true);
+                }
             }
         }
         var definitionAt = -1;

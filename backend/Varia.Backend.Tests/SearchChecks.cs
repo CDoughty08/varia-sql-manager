@@ -784,6 +784,15 @@ internal static class SearchChecks
         var ssisSkipJson = JsonSerializer.Serialize(ObjectSearchService.SsisSkip("NO_DB_ACCESS", "m"), Json);
         check(ssisSkipJson.Contains("\"database\":\"SSISDB\"", StringComparison.Ordinal) && ssisSkipJson.Contains("\"ssis\":true", StringComparison.Ordinal),
             "a failed SSIS read reports SSISDB with ssis: true: " + ssisSkipJson);
+
+        // Azure SQL Database (perDatabase: true) runs SsisBatch directly on an SSISDB connection rather than cross-database sp_executesql.
+        using var cloudCmd = new Microsoft.Data.SqlClient.SqlCommand();
+        ObjectSearchService.InDatabase(cloudCmd, "SSISDB", perDatabase: true, ObjectSearchSql.SsisBatch(true));
+        using var boxCmd = new Microsoft.Data.SqlClient.SqlCommand();
+        ObjectSearchService.InDatabase(boxCmd, "SSISDB", perDatabase: false, ObjectSearchSql.SsisBatch(true));
+        check(!cloudCmd.CommandText.Contains("sp_executesql", StringComparison.Ordinal) && cloudCmd.Parameters.Count == 0
+            && boxCmd.CommandText.Contains("sp_executesql", StringComparison.Ordinal) && boxCmd.Parameters.Contains("@db"),
+            "SSIS batch runs directly on Azure SQL Database (perDatabase: true) and through QUOTENAME sp_executesql on box/MI");
     }
 
     private static async Task Reader(Action<bool, string> check)

@@ -37,7 +37,13 @@ const unknownKindSpec: HitKindDisplay = { title: 'Object', icon: 'file' }
 /** The icon Object Explorer draws the hit's node with. */
 export function hitIcon(hit: Pick<ObjectSearchHit, 'object' | 'subtype'>): IconId {
   const spec = hitKindSpec(hit.object.kind)
-  return (hit.subtype && spec.subtypeIcons?.[hit.subtype]) || spec.icon
+  if (!hit.subtype || !spec.subtypeIcons) return spec.icon
+  if (Object.hasOwn(spec.subtypeIcons, hit.subtype)) return spec.subtypeIcons[hit.subtype]!
+  if (hit.object.kind === 'agentJobStep') {
+    const lower = hit.subtype.toLowerCase()
+    for (const [key, icon] of Object.entries(spec.subtypeIcons)) if (key.toLowerCase() === lower) return icon
+  }
+  return spec.icon
 }
 
 /** Valid catalog subtype for `kind` (never passes a status marker like `'disabled'` as a catalog subtype). */
