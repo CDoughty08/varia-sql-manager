@@ -13,6 +13,7 @@ import { connectionHistory } from '../src/main/connection-history'
 import { BackendError } from '../src/main/backend/errors'
 import { testCipher } from '../src/main/secret-cipher'
 import type { BackendConnectionHandle } from '../src/shared/connection-targets'
+import type { ConnectionBindingsChanged } from '../src/shared/connection-bindings'
 import type { BigQueryConnectionOptions, ConnectionInfo } from '../src/shared/contracts'
 
 const options: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' }
@@ -34,10 +35,12 @@ async function fixture() {
   let principal: string | null = ada
   const open = vi.fn(async (_params: unknown, generation: number, _signal: AbortSignal) => answer(generation, principal))
   const close = vi.fn(async (_handle: BackendConnectionHandle) => ({ disconnected: true }))
-  const service = new ConnectionOpenService({ authentication, savedPasswords, connections, open, close, generation: () => 1, bindingsChanged: () => {} })
+  const setBigQueryDataset = vi.fn(async (_handle: BackendConnectionHandle, dataset: string | undefined) => ({ dataset: dataset ?? '' }))
+  const bindingsChanged = vi.fn((_event: ConnectionBindingsChanged) => {})
+  const service = new ConnectionOpenService({ authentication, savedPasswords, connections, open, close, generation: () => 1, bindingsChanged, setBigQueryDataset })
   services.push(service)
   const request = (extra: Record<string, unknown> = {}) => ({ requestId: randomUUID(), targetId: randomUUID(), credentialPolicy: 'preserve', ...extra })
-  return { service, open, close, authentication, bigQuery, request, signInAs: (value: string | null) => { principal = value } }
+  return { service, open, close, authentication, bigQuery, request, setBigQueryDataset, bindingsChanged, signInAs: (value: string | null) => { principal = value } }
 }
 
 describe('BigQuery connections through the connection owner', () => {
@@ -148,5 +151,41 @@ describe('BigQuery connections through the connection owner', () => {
     await service.disconnect(liveId)
     expect(service.bigQueryHandle(liveId)).toBeUndefined()
     expect([...service.liveBigQueryPrincipals()]).toEqual([])
+  })
+
+  it("changes a live connection's default dataset when a connect names another one, instead of opening a second target", async () => {
+    const { service, close, authentication, bigQuery, request, setBigQueryDataset, bindingsChanged } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    await service.accept(first.requestId)
+    const handle = { id: opened.value.id, generation: 1 }
+    const finance = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, finance)).toMatchObject({ ok: true, value: { id: handle.id, targetId: first.targetId, database: 'finance' } })
+    await service.accept(finance.requestId)
+    // The duplicate handle Google signed in for is closed; the backend set the dataset on the live one.
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(setBigQueryDataset).toHaveBeenCalledWith(handle, 'finance')
+    expect(bindingsChanged).toHaveBeenLastCalledWith({ generation: 1, changes: [expect.objectContaining({ targetId: first.targetId, handle, options: expect.objectContaining({ project: 'varia-alpha', dataset: 'finance' }) })] })
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'finance' })
+    // History records the dataset connected to, as a new connection's would be.
+    expect((await bigQuery.load()).library.profiles.map(profile => profile.options.dataset)).toEqual(expect.arrayContaining(['sales', 'finance']))
+    // The same dataset again changes nothing; none clears it.
+    const again = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, again)).toMatchObject({ ok: true, value: { id: handle.id, database: 'finance' } })
+    await service.accept(again.requestId)
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(1)
+    const { dataset: _dataset, ...none } = options, cleared = request()
+    expect(await service.connect(none, cleared)).toMatchObject({ ok: true, value: { id: handle.id, targetId: first.targetId, database: '' } })
+    await service.accept(cleared.requestId)
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, undefined)
+    expect(authentication.resolve(first.targetId)?.options).not.toHaveProperty('dataset')
+    // A dataset the backend cannot set fails the connect and leaves the connection's own.
+    setBigQueryDataset.mockRejectedValueOnce(new BackendError('NOT_FOUND', 'Not found: Dataset varia-alpha:missing.'))
+    expect(await service.connect({ ...options, dataset: 'missing' }, request())).toMatchObject({ ok: false })
+    expect(authentication.resolve(first.targetId)?.options).not.toHaveProperty('dataset')
+    // Disconnected, the target reconnects only with the dataset it had: another dataset opens its own target.
+    await service.disconnect(handle.id)
+    const other = request()
+    expect(await service.connect(options, other)).toMatchObject({ ok: true, value: { targetId: other.targetId, database: 'sales' } })
   })
 })

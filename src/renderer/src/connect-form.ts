@@ -29,7 +29,7 @@ export interface ConnectRequestTrigger {
   readonly pendingExecute?: string
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options?: ProviderConnectionOptions; readonly pendingExecute?: string; readonly pendingMonitor: boolean }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly pendingExecute?: string; readonly pendingMonitor: boolean }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -55,14 +55,15 @@ export function nextConnectReconnecting(current: string | undefined, request: Pi
  * Decides how App handles a Connect / Reconnect / F5 / Activity Monitor trigger given whether Connect is already open
  * and whether a details-review dialog is active. Plain Connect on an already-open window only raises it so any active
  * reconnect target or pending execute stays intact; other triggers become incoming requests that ConnectDialog accepts
- * only when idle and after confirming unsaved edits (or raise with a busy notice during a details review).
+ * only when idle and after confirming unsaved edits (or raise with a busy notice during a details review). A dialog
+ * opened without server details starts from `blank`, never the last connection's settings: History holds those.
  */
-export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: number, trigger: ConnectRequestTrigger): ConnectRequestPlan {
+export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: number, trigger: ConnectRequestTrigger, blank: ProviderConnectionOptions): ConnectRequestPlan {
   if (!open) {
     return {
       action: 'open',
       reconnecting: trigger.reconnecting,
-      options: trigger.options,
+      options: trigger.options ?? blank,
       pendingExecute: trigger.pendingExecute,
       pendingMonitor: trigger.kind === 'monitor'
     }

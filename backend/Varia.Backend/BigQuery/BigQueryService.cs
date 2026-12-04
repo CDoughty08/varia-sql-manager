@@ -124,11 +124,19 @@ internal sealed class BigQueryConnection(string id, BigQueryConnectOptions optio
     private int leases;
     private bool closed, disposed;
 
+    /// <summary>The options and default location together: bigquery.setDefaultDataset replaces both at once, so a reader of
+    /// one through <see cref="Binding"/> sees the other from the same dataset.</summary>
+    internal sealed record DatasetBinding(BigQueryConnectOptions Options, string? Location);
+    private volatile DatasetBinding binding = new(options, location);
+
     public string Id { get; } = id;
-    public BigQueryConnectOptions Options { get; } = options;
+    public DatasetBinding Binding => binding;
+    public BigQueryConnectOptions Options => binding.Options;
     public BigQueryClient Client { get; } = client;
     public BigQueryPrincipal Principal { get; } = principal;
-    public string? Location { get; } = location;
+    public string? Location => binding.Location;
+    /// <summary>bigquery.setDefaultDataset: the default dataset (none when null) and the location it implies.</summary>
+    public void Rebind(string? dataset, string? location) => binding = new(binding.Options with { Dataset = dataset }, location);
     public Google.Apis.Auth.OAuth2.ICredential? Credential { get; } = credential;
     /// <summary>Datasets' locations read for tabs whose dataset is not the connection's (datasets.get, free); null when
     /// BigQuery named none or the read failed.</summary>
@@ -347,6 +355,28 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             return MapProjectList(page);
         }
         catch (Exception error) { throw BigQueryErrors.Map(error, kind: KindOf(connection.Options.Authentication), token: token); }
+    }
+
+    /// <summary>bigquery.setDefaultDataset (main only): a connect main reused for this handle named another default dataset.
+    /// An Automatic connection's location becomes the dataset's (datasets.get, free; none without a dataset), as at connect;
+    /// a failed read leaves the handle as it was. Tabs that name their own dataset are unaffected.</summary>
+    public async Task<BigQuerySetDefaultDatasetResult> SetDefaultDatasetAsync(BigQuerySetDefaultDatasetArgs args, CancellationToken token)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
+        if (args.Dataset is { } name && (name.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(name)))
+            throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
+        var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        var options = connection.Options;
+        var location = options.Location;
+        if (location is null && args.Dataset is { } dataset)
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(PreConnectLimit);
+            try { location = await MetadataAsync(connection, BqMethod.DatasetsGet, t => DatasetLocationAsync(connection.Client, options.Project, dataset, t), budget.Token); }
+            catch (Exception error) { throw BigQueryErrors.Map(error, options.Project, kind: KindOf(options.Authentication), token: token); }
+        }
+        connection.Rebind(args.Dataset, location);
+        return new(args.Dataset ?? "");
     }
 
     static BigQueryProjectList MapProjectList(ProjectList page)

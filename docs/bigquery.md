@@ -154,6 +154,15 @@ Remember password and credential references, pins the verified principal to the 
 target is `identity-changed`, and an answer without a verifiable principal is refused), records the connect in BigQuery's
 history and registers the handle's provider so methods for the other engine are refused before they reach it.
 
+The default dataset is a setting of the connection, not part of its identity: a connect that matches a live connection in
+everything else (project, location, sign-in and account, key file, impersonation, maximum bytes billed) but names another
+dataset, or none, changes that connection's dataset instead of opening a second Object Explorer root. Main sends
+`bigquery.setDefaultDataset` (main only) to the live handle, which takes the dataset and, when its location is Automatic,
+the dataset's location (`datasets.get`, free); main then moves the target's settings and pin and tells the renderer through
+`varia:connection-bindings-changed`, and History records the connect under the new dataset. New query tabs and the status
+bar follow it; open tabs keep their own dataset and session. A dataset BigQuery cannot find fails the connect and leaves the
+connection's own. A disconnected target reconnects only with the dataset it had.
+
 `connections.disconnect` releases the handle and its client. A windowed result stays open with the blocks it has cached
 (still charged until it is closed); reading a block it lacks answers `NOT_CONNECTED`. A SQL Server method for a BigQuery handle answers
 `UNSUPPORTED_PROVIDER` (docs/ipc.md#providers).

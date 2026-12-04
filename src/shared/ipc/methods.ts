@@ -84,6 +84,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'bigquery.projects': { ...control, deadlineMs: 30_000, sensitive: true, providers: ['bigquery'] },
   // Connected handle project listing (projects.list, free) for Object Explorer's Star a Project… picker.
   'bigquery.connectionProjects': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
+  // A reused BigQuery connect's other default dataset: datasets.get (free) for an Automatic connection's location.
+  'bigquery.setDefaultDataset': { ...metadata, deadlineMs: 30_000, providers: ['bigquery'] },
   // Before every backend stop main makes: idle sessions' ABORT_SESSION jobs in parallel, bounded so a stop never waits long.
   'bigquery.endIdleSessions': { ...control, deadlineMs: 10_000, providers: ['bigquery'] },
   // A saved profile's jobs without a handle: sign in, then cancel, wait for DONE and end each job's session in parallel.
@@ -236,7 +238,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
 }
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
-export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs',
+export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs', 'bigquery.setDefaultDataset',
   'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods

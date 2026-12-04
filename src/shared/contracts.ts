@@ -1022,6 +1022,9 @@ export interface BigQueryMainMethods {
   'bigquery.projects': { params: BigQueryCredentialParams & { pageToken?: string; credential: BigQueryCredentialMaterial }; result: BigQueryProjectList }
   /** Before every backend stop main makes: ends idle BigQuery sessions, keeping kept tabs' open transactions. */
   'bigquery.endIdleSessions': { params: { keepJobKeys?: string[] }; result: { failedAborts: number } }
+  /** A BigQuery connect main reused for this live handle named another default dataset (none when absent): sets it, with the
+   *  location it implies on an Automatic connection. Answers the dataset now set ('' for none). */
+  'bigquery.setDefaultDataset': { params: { connectionId: string; dataset?: string }; result: { dataset: string } }
   /** Cancels a saved profile's jobs without a connection handle, ending their sessions. */
   'bigquery.cancelJobs': { params: BigQueryCredentialParams & { project: string; jobs: { jobId: string; location?: string }[]; credential: BigQueryCredentialMaterial }; result: CancelJobsResult }
 }

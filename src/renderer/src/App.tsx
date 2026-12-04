@@ -195,12 +195,12 @@ export default function App() {
   })
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
   const triggerConnect = useCallback((trigger: ConnectRequestTrigger, failure?: ReconnectFailure) => {
-    const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger)
+    const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger, connectionDefaults(workbench.platform))
     if (plan.action === 'open') {
       showConnectRef.current = 1
       setInitialConnectFailure(failure)
       setReconnecting(plan.reconnecting)
-      if (plan.options) setOptions(plan.options)
+      setOptions(plan.options)
       setPendingExecute(plan.pendingExecute)
       setPendingMonitor(plan.pendingMonitor)
       setIncomingConnect(undefined)
@@ -258,7 +258,6 @@ export default function App() {
         if (result.status === 'cancelled') return
         if (result.status === 'failed') { setExplorerError(result.failure.error); return }
         if (result.status === 'connected') {
-          setOptions(lost.options)
           setExplorerError(result.warning ?? '')
           if (input === windows.inputRevision) {
             selectConnectionRoot(result.connectionId)
@@ -340,7 +339,6 @@ export default function App() {
     if (!opened) { setExplorerError('This connection changed while connecting. Select it again to reconnect.'); return }
     while (documents.getSnapshot().busy) if (!await whenConnectionDocumentsIdle(documents, signal)) { opened.association?.abandon(true); return }
     if (signal.aborted) { opened.association?.abandon(true); return }
-    setOptions(chosen)
     // A choice Advanced Properties named: Execute and the chip follow it now (for the session if it could not be saved).
     workbench.bigQueryCost.connectedWith(chosen, !info.historyWarning)
     setExplorerError(info.historyWarning ?? '')

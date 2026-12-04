@@ -258,6 +258,10 @@ export const localSaveRequestSchema = z.object({
 }).strict()
   .refine(request => request.rows.every(row => row.length === request.columns.length), 'Every row has a cell per column.')
   .refine(request => request.rows.reduce((sum, row) => sum + row.reduce((chars, cell) => chars + (cell?.length ?? 0), 0), 0) <= localTableLimits.textChars, 'The table is too large.')
+/** bigquery.setDefaultDataset, which only main sends (a reused BigQuery connect naming another default dataset), and its
+ *  answer. The backend checks the dataset id again (BigQueryLimits). */
+export const bigQuerySetDefaultDatasetSchema = z.object({ connectionId: z.uuid(), dataset: bigQueryDatasetSchema.optional() }).strict()
+export const bigQuerySetDefaultDatasetResultSchema = z.object({ dataset: z.union([z.literal(''), bigQueryDatasetSchema]) }).strict()
 /** results.setMemoryLimit, which only main sends (Tools › Options' result memory limit): whole GiB, 0 automatic, at most
  *  1024 as the setting allows. The backend clamps it as at launch (ResultStore.GlobalBytesFor) and checks the same bounds. */
 export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().min(0).max(1024) }).strict()

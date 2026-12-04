@@ -89,8 +89,14 @@ String** adds Copy and Parse & Fill Form. Removing a History entry offers inline
 any remembered password was already removed and must be re-entered). The footer keeps Test Connection beside Save,
 Connect and Cancel.
 
+Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
+type used last); History holds earlier connections. Reconnect and Execute open with their server's settings filled in.
+
 Equivalent connections share one root only after main verifies identity: account, credentials, submitted destination,
 initial database, TLS, advanced settings and execution policy. A saved profile or similar server name is not enough.
+While main checks a connect whose settings match a connected root, no second root appears; if main reuses that root,
+Connect closes and selects it. A BigQuery connect that differs from a connected root only in its default dataset changes
+that root's dataset ([BigQuery](bigquery.md#connect-and-disconnect)).
 Name, color, environment and startup reconnect preference are presentation details; favorites belong only to saved
 profiles.
 

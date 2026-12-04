@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ConnectionInfo, ConnectionOptions } from '../src/shared/contracts'
+import type { BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions } from '../src/shared/contracts'
 import { ConnectionService, detailsOf } from '../src/renderer/src/services/connections'
 import { acceptConnectionReceipt } from '../src/renderer/src/services/connection-receipts'
 import { deferred } from './fixtures/documents'
-import type { SqlServerTargetOptions } from '../src/shared/connection-targets'
+import { bigQueryTargetOptions, type BigQueryTargetOptions, type SqlServerTargetOptions } from '../src/shared/connection-targets'
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
 const options: ConnectionOptions = { server: 'sql-prod-01', database: 'Sales', authentication: 'sql', username: 'alex', password: 'sample', trustServerCertificate: false }
@@ -113,6 +113,43 @@ describe('authenticated connection receipt adoption', () => {
     const unchanged = setup.connections.beginConnect(options, 1, id(3))!
     expect(await acceptConnectionReceipt({ ...setup, attempt: unchanged, info: { ...changed, credentialUpdated: undefined, authentication: { ...changed.authentication, credential: null } } })).toBeDefined()
     expect(setup.connections.connectionTargets.get(id(1))?.credential).toEqual(reference)
+  })
+
+  it('keeps a connect that main reuses for a live twin out of Explorer, and shows one main accepts as its own', async () => {
+    const setup = fixture()
+    await acceptConnectionReceipt(setup)
+    const explorer = () => setup.connections.connectionTargets.getSnapshot().filter(target => target.inExplorer).map(target => target.id)
+    const reusing = setup.connections.beginConnect(options, 1, id(2))!
+    expect(explorer()).toEqual([id(1)])
+    expect(await acceptConnectionReceipt({ ...setup, attempt: reusing, info: info(id(1)) })).toMatchObject({ targetId: id(1), reused: true })
+    expect(explorer()).toEqual([id(1)])
+    const distinct = setup.connections.beginConnect(options, 1, id(3))!
+    expect(explorer()).toEqual([id(1)])
+    expect(await acceptConnectionReceipt({ ...setup, attempt: distinct, info: { ...info(id(3), id(51)), authentication: { principal: { provider: 'sqlserver', authentication: 'sql', id: 'blake' } } } })).toMatchObject({ targetId: id(3) })
+    expect(explorer()).toEqual([id(1), id(3)])
+    // Settings no live target has still show their provisional root while connecting.
+    setup.connections.beginConnect({ ...options, database: 'Billing' }, 1, id(4))
+    expect(explorer()).toEqual([id(1), id(3), id(4)])
+  })
+
+  it('moves a live BigQuery target to the default dataset main set, keeping a connect to another dataset out of Explorer', async () => {
+    const bigQuery: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' }
+    const principal = { provider: 'bigquery' as const, project: 'varia-alpha', principal: 'bigquery:user:ada@example.com' }
+    const bigQueryInfo = (targetId: string): ConnectionInfo => ({ id: id(60), targetId, generation: 1, server: 'varia-alpha', database: 'sales', serverVersion: 'BigQuery', providerId: 'bigquery', authentication: { principal } })
+    const setup = fixture(), connections = setup.connections
+    const first = connections.beginConnect(bigQuery, 1, id(5))!
+    await acceptConnectionReceipt({ ...setup, attempt: first, options: bigQuery, details: detailsOf(bigQuery), info: bigQueryInfo(id(5)) })
+    const finance = connections.beginConnect({ ...bigQuery, dataset: 'finance' }, 1, id(6))!
+    expect(connections.connectionTargets.get(id(6))?.inExplorer).toBe(false)
+    const change = (options: BigQueryTargetOptions, revision = 1) => ({ generation: 1, changes: [{ targetId: id(5), handle: { id: id(60), generation: 1 }, revision, options, authentication: { principal } }] })
+    // Another project is not a dataset change.
+    expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, project: 'varia-beta', dataset: 'finance' })))).toBe(false)
+    expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, dataset: 'finance' })))).toBe(true)
+    expect(connections.connectionTargets.get(id(5))?.options).toMatchObject({ dataset: 'finance' })
+    expect(connections.get(id(60))?.database).toBe('finance')
+    expect(await acceptConnectionReceipt({ ...setup, attempt: finance, options: bigQuery, details: detailsOf(bigQuery), info: { ...bigQueryInfo(id(5)), database: 'finance' } })).toMatchObject({ targetId: id(5), reused: true })
+    expect(connections.connectionTargets.get(id(5))?.inExplorer).toBe(true)
+    expect(connections.connectionTargets.get(id(6))?.inExplorer ?? false).toBe(false)
   })
 
   it('uses verified offline affinity to retain the old target while reconciling an explicit vault change', async () => {

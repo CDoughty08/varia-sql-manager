@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BackendState, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
+import type { BackendState, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
 import { connectContextSchema, type ConnectContext } from '../shared/connections'
 import { backendConnectionHandleSchema, connectionAuthenticationSchema, connectionTargetLimits, type BackendConnectionHandle, type ConnectionCredentialReference, type ConnectionFailureReason } from '../shared/connection-targets'
 import { connectionBindingsChangedSchema, type ConnectionBindingsChanged } from '../shared/connection-bindings'
@@ -16,6 +16,8 @@ export interface ConnectionOpenDeps extends ConnectionRequestDeps {
   readonly open: (options: unknown, generation: number, signal: AbortSignal) => Promise<ConnectionInfo>
   readonly close: (handle: BackendConnectionHandle) => Promise<{ disconnected: boolean; failedAborts?: number }>
   readonly bindingsChanged?: (event: ConnectionBindingsChanged) => void
+  /** bigquery.setDefaultDataset on this handle; absent, a BigQuery connect naming another dataset fails instead. */
+  readonly setBigQueryDataset?: (handle: BackendConnectionHandle, dataset: string | undefined) => Promise<{ dataset: string }>
 }
 interface Receipt {
   readonly id: string
@@ -38,6 +40,8 @@ interface Owned {
   cleanup?: Promise<void>
   fenced: boolean
   bindingEventRevision: number
+  /** The BigQuery dataset change in progress: connects naming other datasets take turns. */
+  rebinding?: Promise<unknown>
 }
 interface Mutation { readonly id: string; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
@@ -53,7 +57,7 @@ export async function validateOpenedConnection(value: unknown, generation: numbe
     throw error
   }
 }
-/** Binding changes are SQL Server's alone (applyBinding refuses BigQuery's), so a BigQuery binding is never a mutation's. */
+/** Object-action binding changes are SQL Server's alone (applyBinding refuses BigQuery's; its dataset moves through rebindBigQueryDataset). */
 function sqlServerBinding<T extends { options: Omit<ConnectionOptions, 'password'> | { provider: 'bigquery' } }>(binding: T | undefined): (T & { options: Omit<ConnectionOptions, 'password'> }) | undefined {
   return binding && binding.options.provider !== 'bigquery' ? binding as T & { options: Omit<ConnectionOptions, 'password'> } : undefined
 }
@@ -209,10 +213,16 @@ export class ConnectionOpenService {
       }
       this.track(active, owner.initialization)
       const initialized = await abortable(owner.initialization, active.controller.signal)
-      let info = { ...initialized }
+      let info = { ...initialized }, rebound = false
+      if (!ownsSettlement && options.provider === 'bigquery') {
+        const rebinding = this.rebindBigQueryDataset(owner, (comparisonOptions as BigQueryConnectionOptions).dataset)
+        this.track(active, rebinding.then(() => {}, () => {}))
+        rebound = await abortable(rebinding, active.controller.signal)
+        if (rebound) info = { ...owner.info }
+      }
       if (!ownsSettlement) {
         ownsSettlement = true
-        const settlement = settleReused(request, info, this.deps, result.authenticated === true).finally(() => this.retainReachablePins())
+        const settlement = settleReused(request, info, this.deps, result.authenticated === true, rebound).finally(() => this.retainReachablePins())
         this.track(active, settlement)
         const outcome = await abortable(settlement, active.controller.signal)
         if (!outcome.ok) throw new OpenFailure(outcome)
@@ -413,6 +423,34 @@ export class ConnectionOpenService {
       owner.fenced = false
       throw error
     } finally { owner.closing = undefined }
+  }
+
+  /**
+   * A BigQuery connect that main reused for a live handle naming another default dataset: the backend sets it on the handle
+   * (with the location it implies), then main moves its binding and pin and tells the renderer, as a SQL Server binding
+   * change does. Answers whether the dataset changed; a failure leaves the handle's dataset as it was.
+   */
+  private rebindBigQueryDataset(owner: Owned, requested: string | undefined): Promise<boolean> {
+    const dataset = requested || undefined
+    const turn = (owner.rebinding ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const handle = { id: owner.info.id, generation: owner.info.generation }, binding = this.reuse.binding(handle)
+      if (!binding || binding.options.provider !== 'bigquery' || (binding.options.dataset || undefined) === dataset) return false
+      if (!this.deps.setBigQueryDataset) throw new BackendError('BACKEND_ERROR', 'This connection cannot change its default dataset.')
+      const answer = await this.deps.setBigQueryDataset(handle, dataset)
+      if ((answer.dataset || undefined) !== dataset) throw new BackendError('BACKEND_ERROR', 'The default dataset could not be changed.')
+      const key = handleKey(handle)
+      if (this.deps.generation() !== handle.generation || this.handles.get(key) !== owner || owner.fenced || owner.closing || !this.reuse.rebindDataset(handle, dataset)) throw cancelled()
+      this.deps.authentication.rebindDataset(binding.targetId, dataset)
+      const pin = this.deps.authentication.resolve(binding.targetId), options = this.reuse.binding(handle)?.options
+      if (!pin?.expectedPrincipal || !options) throw cancelled()
+      const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...pin.credential ? { credential: pin.credential } : {} })
+      owner.info = Object.freeze({ ...owner.info, database: dataset ?? '' })
+      owner.initialization = Promise.resolve(owner.info)
+      this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: handle.generation, changes: [{ targetId: binding.targetId, handle, revision: ++owner.bindingEventRevision, options, authentication }] }))
+      return true
+    })
+    owner.rebinding = turn
+    return turn
   }
 
   beginBindingMutation(request: ActionExecuteRequest): string | undefined {
