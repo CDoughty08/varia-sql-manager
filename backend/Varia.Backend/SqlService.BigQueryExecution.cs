@@ -67,7 +67,7 @@ internal sealed partial class SqlService
     internal static TimeSpan DefaultsReadLimit = TimeSpan.FromSeconds(15);
 
     internal const string DefaultDatasetSkippedForScript = "This script sets @@dataset_project_id, so it was sent without the tab's default dataset: BigQuery refuses a default dataset in another project than the session's.";
-    internal const string DefaultsUnread = "Varia could not read this tab's BigQuery session defaults (@@dataset_project_id and @@dataset_id) after the query, so the query bar may not show them.";
+    internal const string DefaultsUnread = "Varia could not read this tab's BigQuery session defaults (@@dataset_project_id and @@dataset_id) after the query, so the query bar may not show them; the next query in this tab reads them before it runs.";
 
     internal static string DefaultDatasetSkipped(string? sessionProject, string dataset) =>
         "This query was sent without the tab's default dataset (" + dataset + "): the tab's BigQuery session resolves names in "
@@ -446,6 +446,18 @@ internal sealed partial class SqlService
                 location = await TabLocationAsync(session, connection, dataset, token);
                 PrepareNames(args.Sql, args.StartLine);
             }
+            // An earlier run named the defaults and stopped before Varia read them: read them now, while this run holds the
+            // queue, so this job goes with a default dataset BigQuery accepts. Free; Stop or the limit leave them stale.
+            if (attach is null && !outside && session.Id is not null && session.DefaultsStale)
+            {
+                var before = (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(DefaultsReadLimit);
+                bool read;
+                try { read = await bigQuery.ReadDefaultsAsync(session, limit.Token); }
+                catch (Exception) when (!token.IsCancellationRequested) { read = false; }
+                if (read) foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
+            }
             var defaultNoted = false;
             for (var attempt = 1; attach is null; attempt++)
             {
@@ -747,8 +759,14 @@ internal sealed partial class SqlService
                 {
                     foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
                 }
-                else messages.Add(DefaultsUnread);
+                else
+                {
+                    session.MarkDefaultsStale(defaultsUse.SetsProject);
+                    messages.Add(DefaultsUnread);
+                }
             }
+            // Stopped or failed before the read (a script stopped after its SET ran): the next job reads them first.
+            else if (queued && defaultsUse.Mentions && sent && sessionJob && session.Id is not null) session.MarkDefaultsStale(defaultsUse.SetsProject);
             // Only now: the run stays registered through the read above, so Stop reaches it.
             Unregister(end: false);
             if (queued)

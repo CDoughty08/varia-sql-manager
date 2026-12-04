@@ -24,7 +24,8 @@ internal static partial class BigQuerySessionChecks
             "setting the dataset, or reading the project, names the defaults without assigning the project");
         check(GoogleSqlScanner.SessionDefaults("SET my_var = @@dataset_project_id") == (true, false)
             && GoogleSqlScanner.SessionDefaults("UPDATE t SET c = @@dataset_project_id WHERE true") == (true, false)
-            && GoogleSqlScanner.SessionDefaults("SET (a, b) = (@@dataset_project_id, 1)") == (true, false),
+            && GoogleSqlScanner.SessionDefaults("SET (a, b) = (@@dataset_project_id, 1)") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("ALTER TABLE t SET OPTIONS (description = @@dataset_project_id)") == (true, false),
             "a SET that only reads @@dataset_project_id (a variable's value, an UPDATE's column) does not assign it");
         check(GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\"; SELECT 1") == (true, true)
             && GoogleSqlScanner.SessionDefaults("execute immediate 'SET @@DATASET_ID = \"d\"'") == (true, false)
@@ -112,13 +113,14 @@ internal static partial class BigQuerySessionChecks
         var stopping = Tab();
         await harness.Execute(stopping, "SELECT 1");
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bq.AlsoHang = request =>
+        Func<BigQueryFake.Request, bool> hangReads = request =>
         {
             if (request.Method != "POST" || !request.Url.EndsWith("/jobs", StringComparison.Ordinal)) return false;
             if (JsonNode.Parse(request.Body)?["configuration"]?["query"]?["query"]?.GetValue<string>() != BigQuerySql.SessionDefaults) return false;
             reading.TrySetResult();
             return true;
         };
+        bq.AlsoHang = hangReads;
         var limit = SqlService.DefaultsReadLimit;
         SqlService.DefaultsReadLimit = TimeSpan.FromMinutes(10);
         try
@@ -131,8 +133,13 @@ internal static partial class BigQuerySessionChecks
             var stopped = ended ? (await stopRun).Result as QueryResult : null;
             check(held && ended && stopped?.Status == "completed" && Says(stopped, "could not read this tab's BigQuery session defaults"),
                 $"Stop during the read-back of the defaults ends it, keeping the query's own outcome: {held} {ended} {stopped?.Status} {Texts(stopped?.Messages ?? [])}");
+            // The stopped read leaves the defaults stale: the next query reads them first (answered now) and runs.
+            bq.AlsoHang = null;
+            var staleReads = bq.DefaultReads.Count();
             var next = await harness.Execute(stopping, "SELECT 1");
-            check(next.Code == "ok" && next.Result?.Status == "completed", $"the tab runs again after a Stop during the read-back: {next.Code} {next.Message}");
+            check(next.Code == "ok" && next.Result?.Status == "completed" && bq.DefaultReads.Count() == staleReads + 1,
+                $"the tab runs again after a Stop during the read-back, reading the defaults first: {next.Code} {next.Message} {bq.DefaultReads.Count() - staleReads}");
+            bq.AlsoHang = hangReads;
 
             // Disconnect during the read: whatever the read throws then, the run ends cleanly and frees the tab.
             var dropping = Tab();
@@ -154,6 +161,28 @@ internal static partial class BigQuerySessionChecks
             bq.AlsoHang = null;
             SqlService.DefaultsReadLimit = limit;
         }
+
+        // A run stopped after its SET of the project reached BigQuery: the next query reads the defaults first, so it is not
+        // sent with a default dataset BigQuery would refuse.
+        var halted = Tab();
+        await harness.Execute(halted, "SELECT 1");
+        bq.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bq.HoldQueries = true;
+        var haltArgs = harness.Query(halted, "SET @@dataset_project_id = 'other-proj'");
+        var haltRun = harness.Call("query.execute", haltArgs);
+        await Task.WhenAny(bq.Polling.Task, haltRun).WaitAsync(TimeSpan.FromSeconds(30));
+        bq.HoldQueries = false;
+        var haltedId = bq.UserInserts.Last()["jobReference"]!["jobId"]!.GetValue<string>();
+        await harness.Call("query.cancel", new JsonObject { ["queryId"] = haltArgs["queryId"]!.GetValue<string>() });
+        var haltResult = (await haltRun.WaitAsync(TimeSpan.FromSeconds(30))).Result as QueryResult;
+        await Poll(() => bq.Cancels.Contains(haltedId));
+        bq.Release(bq.Jobs[haltedId]);
+        var reads = bq.DefaultReads.Count();
+        var afterHalt = await harness.Execute(halted, "SELECT 1");
+        check(haltResult?.Status == "cancelled" && haltResult.BigQuerySession is { DefaultProjectSet: true, DefaultProject: null }
+            && afterHalt.Result?.Status == "completed" && bq.DefaultReads.Count() == reads + 1 && DefaultProjectOf(bq.UserInserts.Last()) is null
+            && Says(afterHalt.Result, "now resolves names in project other-proj") && afterHalt.Result.BigQuerySession is { DefaultProject: "other-proj" },
+            $"after a run stopped past its SET of the project, the next query reads the defaults first and runs: {haltResult?.Status} {afterHalt.Code} {afterHalt.Result?.Status} {Texts(afterHalt.Result?.Messages ?? [])}");
     }
 
     static async Task SessionInfoAsync(Action<bool, string> check, JsonObject key)

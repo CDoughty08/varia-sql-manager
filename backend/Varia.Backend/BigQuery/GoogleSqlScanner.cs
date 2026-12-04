@@ -143,6 +143,8 @@ internal static class GoogleSqlScanner
                     else following ??= token;
                 }
                 if (target is { } depth && token.Depth == depth && IsChar(sql, token, '=')) target = null;
+                // ALTER … SET OPTIONS (name = value) assigns options, never a system variable.
+                if (target is not null && token.Kind == Kind.Word && Is(sql, token, "OPTIONS")) target = null;
                 if (token.Kind == Kind.Word && Is(sql, token, "SET")) target = token.Depth;
                 else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate ??= token.Start + token.Length;
                 else if (token.Kind == Kind.Word && token.Start >= 2 && sql[token.Start - 1] == '@' && sql[token.Start - 2] == '@')

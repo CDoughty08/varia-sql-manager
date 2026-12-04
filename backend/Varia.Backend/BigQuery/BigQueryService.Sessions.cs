@@ -92,6 +92,18 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     /// <summary>Whether the session's <c>@@dataset_project_id</c> is set, even to a value too long or oddly shaped to show.</summary>
     public bool DefaultProjectSet => defaults is { } read && read.Session == Id && read.ProjectSet;
     public void SetDefaults(string? project, string? dataset, bool projectSet) => defaults = Id is { } id ? (id, project, dataset, projectSet) : null;
+    string? staleIn;
+    /// <summary>Whether a job that named the defaults ended without Varia reading them (Stop, a failed read): the next job in
+    /// the session reads them first. Until then a project it may have set counts as set to one Varia cannot name, so no
+    /// default dataset goes out that BigQuery could refuse.</summary>
+    public bool DefaultsStale => staleIn is not null && staleIn == Id;
+    public void MarkDefaultsStale(bool project)
+    {
+        if (Id is not { } id) return;
+        staleIn = id;
+        if (project) SetDefaults(null, DefaultDataset, true);
+    }
+    public void DefaultsRead() => staleIn = null;
 
     /// <summary>The most temp table names a session keeps; more are counted, not named.</summary>
     public const int MaxTempTables = 256;
@@ -426,6 +438,7 @@ internal sealed partial class BigQueryService
                 if (page.RowCount != 1 || !page.Rows[0].TryGetProperty("f", out var cells) || cells.ValueKind != JsonValueKind.Array || cells.GetArrayLength() != 2) return false;
                 var projectSet = cells[0].ValueKind == JsonValueKind.Object && cells[0].TryGetProperty("v", out var raw) && raw.ValueKind == JsonValueKind.String;
                 session.SetDefaults(DefaultValue(cells[0], BigQueryLimits.Project, BigQueryLimits.ProjectId()), DefaultValue(cells[1], BigQueryLimits.Dataset, BigQueryLimits.DatasetId()), projectSet);
+                session.DefaultsRead();
                 return true;
             }
         }

@@ -81,6 +81,7 @@ export interface QueryState {
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string } }
 export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
 const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
+const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
 /** The last reported session only belongs to a tab while it is still on that live connection. */
 export function liveQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): { spid: number; login?: string } | undefined {
@@ -327,8 +328,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       } else {
         // As it was, but with the session as it is now: one that ended while the run waited stays ended.
         const { session, bigQuerySession, resettingBigQuery } = current
-        const now = { session, bigQuerySession, ...resettingBigQuery ? { resettingBigQuery } : {} }
-        const restored = gated.before ? { ...withoutResetMark(gated.before), ...now } : session || bigQuerySession || resettingBigQuery ? now : undefined
+        const now: QueryState = { ...session ? { session } : {}, ...bigQuerySession ? { bigQuerySession } : {}, ...resettingBigQuery ? { resettingBigQuery } : {} }
+        const kept = gated.before ? withoutResetMark(gated.before) : undefined
+        const restored = kept ? { ...withoutSession(kept), ...now } : Object.keys(now).length ? now : undefined
         if (restored) next[tabId] = restored
         else delete next[tabId]
       }
@@ -689,7 +691,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const state = this.getSnapshot()[tabId]
     if (!state?.resettingBigQuery) return
     const { resettingBigQuery: _done, ...rest } = state
-    if (Object.keys(rest).length) this.update(tabId, rest)
+    if (Object.values(rest).some(value => value !== undefined)) this.update(tabId, rest)
     else { const next = { ...this.getSnapshot() }; delete next[tabId]; this.publish(next) }
   }
   /** What Tools › Options and the connection's Advanced properties ask of an execution; `stopOnError` only when on. Rows
