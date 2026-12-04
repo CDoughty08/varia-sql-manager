@@ -1,0 +1,1819 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Varia.Ssis.Core.Crypto;
+
+/// <summary>
+/// Decrypted contents of an SSIS project deployment archive (<c>.ispac</c>).
+/// </summary>
+public sealed record SsisDecryptedIspac(
+    string ManifestXml,
+    string? ProjectParamsXml,
+    IReadOnlyDictionary<string, string> ConnectionManagers,
+    IReadOnlyDictionary<string, string> Packages);
+
+/// <summary>
+/// Pure cross-platform .NET 11 implementation of <see cref="ISsisPasswordCrypto"/> supporting SSIS
+/// <see cref="SsisProtectionLevel.EncryptSensitiveWithPassword"/> and <see cref="SsisProtectionLevel.EncryptAllWithPassword"/>
+/// with both AES-256-CBC and 3DES-CBC across standalone <c>.dtsx</c> packages and project-level
+/// <c>Project.params</c>, <c>.conmgr</c>, <c>@Project.manifest</c>, <c>.dtproj</c>, and <c>.ispac</c> artifacts.
+/// </summary>
+public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
+{
+    private const int MaxIspacEntries = 512;
+    private const long MaxIspacTotalUncompressedBytes = 64L * 1024 * 1024;
+    private const long MaxIspacSingleEntryBytes = 32L * 1024 * 1024;
+    private const string PasswordVerifierPlaintext = "SSIS";
+    private const string IspacContentTypesXml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+        "<Default Extension=\"dtsx\" ContentType=\"text/xml\" />" +
+        "<Default Extension=\"conmgr\" ContentType=\"text/xml\" />" +
+        "<Default Extension=\"params\" ContentType=\"text/xml\" />" +
+        "<Default Extension=\"manifest\" ContentType=\"text/xml\" /></Types>";
+
+    private readonly SsisXmlLimits _xmlLimits;
+
+    public static SsisPasswordCryptoProvider Instance { get; } = new();
+
+    public SsisPasswordCryptoProvider(SsisXmlLimits? xmlLimits = null)
+    {
+        _xmlLimits = xmlLimits ?? SsisXmlLimits.Default;
+    }
+
+    public bool IsImplemented => true;
+
+    public string DecryptPackageXml(string encryptedPackageXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedPackageXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            return DecryptPackageXmlCore(encryptedPackageXml, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    private string DecryptPackageXmlCore(string encryptedPackageXml, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var doc = SsisXml.Parse(encryptedPackageXml, _xmlLimits);
+        var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .dtsx XML document.");
+
+        if (IsEncryptedDataElement(root))
+        {
+            var decryptedRoot = DecryptEncryptedDataElement(root, passwordUtf8);
+            if (decryptedRoot.Name != SsisNamespaces.Dts + "Executable")
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted .dtsx root element must be <DTS:Executable>.");
+            }
+
+            DecryptNestedPackageElements(decryptedRoot, passwordUtf8);
+            NormalizeDecryptedPackageParameters(decryptedRoot);
+            return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(decryptedRoot));
+        }
+
+        if (root.Name != SsisNamespaces.Dts + "Executable")
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .dtsx package must be <DTS:Executable> or <EncryptedData>.");
+        }
+
+        RejectUnsupportedPackageProtection(root);
+        DecryptNestedPackageElements(root, passwordUtf8);
+        NormalizeDecryptedPackageParameters(root);
+        return SsisXml.WriteCanonical(doc);
+    }
+
+    public string EncryptPackageXml(
+        string packageXml,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(packageXml);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(packageXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .dtsx XML document.");
+            if (root.Name != SsisNamespaces.Dts + "Executable")
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of plaintext .dtsx package must be <DTS:Executable>.");
+            }
+
+            if (HasDpapiEncryptedMarker(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "DPAPI UserKey-encrypted packages must be decrypted before password encryption.");
+            }
+
+            if (HasPasswordEncryptedContent(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Package XML is already encrypted; decrypt before re-encrypting.");
+            }
+
+            ExtractInlineConnectionPasswords(root);
+            root.SetAttributeValue(SsisNamespaces.Dts + "ProtectionLevel", ((int)protectionLevel).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            if (protectionLevel == SsisProtectionLevel.EncryptAllWithPassword)
+            {
+                WrapSensitivePackageParametersForEncryptAll(root);
+                var encryptedRoot = EncryptElementAsXmlEnc(root, passwordUtf8, algorithm);
+                return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(encryptedRoot));
+            }
+
+            EncryptSensitiveElementsInPackage(root, passwordUtf8, algorithm);
+            return SsisXml.WriteCanonical(doc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string DecryptSensitiveValue(
+        string encryptedValue,
+        ReadOnlySpan<char> password,
+        string? saltBase64 = null,
+        string? ivBase64 = null)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedValue);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var trimmed = encryptedValue.Trim();
+            if (trimmed.Length == 0)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS value cannot be empty.");
+            }
+
+            if (trimmed[0] == '<')
+            {
+                var doc = SsisXml.Parse(trimmed, _xmlLimits);
+                var root = doc.Root ?? throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS XML snippet is empty.");
+
+                if (IsEncryptedDataElement(root))
+                {
+                    if (!string.IsNullOrWhiteSpace(saltBase64))
+                    {
+                        var providedSalt = SsisCryptoPrimitives.DecodeSalt(saltBase64);
+                        var attrSalt = SsisCryptoPrimitives.DecodeSalt(root.Attribute("Salt")?.Value);
+                        if (!CryptographicOperations.FixedTimeEquals(providedSalt, attrSalt))
+                        {
+                            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidSalt, "Provided Salt does not match <EncryptedData> Salt attribute.");
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(ivBase64))
+                    {
+                        var providedIv = SsisCryptoPrimitives.DecodeIv(ivBase64);
+                        var attrIv = SsisCryptoPrimitives.DecodeIv(root.Attribute("IV")?.Value);
+                        if (!CryptographicOperations.FixedTimeEquals(providedIv, attrIv))
+                        {
+                            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidIv, "Provided IV does not match <EncryptedData> IV attribute.");
+                        }
+                    }
+
+                    var decrypted = DecryptEncryptedDataElement(root, passwordUtf8);
+                    return decrypted.Value;
+                }
+
+                var effectiveSalt = FindLocalAttribute(root, "Salt") ?? saltBase64;
+                var effectiveIv = FindLocalAttribute(root, "IV") ?? ivBase64;
+                var algorithmUri = FindLocalAttribute(root, "Algorithm");
+                if (effectiveSalt is null && effectiveIv is null)
+                {
+                    throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS element is missing Salt and IV attributes.");
+                }
+
+                var decryptedAttrElement = DecryptSsisAttributeElement(root.Value, effectiveSalt, effectiveIv, algorithmUri, passwordUtf8);
+                return decryptedAttrElement.Value;
+            }
+
+            var salt = SsisCryptoPrimitives.DecodeSalt(saltBase64);
+            var iv = SsisCryptoPrimitives.DecodeIv(ivBase64);
+            var algorithm = iv.Length == SsisCryptoPrimitives.AesBlockSize
+                ? SsisCipherAlgorithm.Aes256Cbc
+                : SsisCipherAlgorithm.TripleDesCbc;
+            var ciphertext = SsisCryptoPrimitives.DecodeBase64Ciphertext(trimmed);
+
+            var decryptedElement = DecryptBytesToXmlElement(ciphertext, salt, iv, algorithm, SsisPaddingScheme.Pkcs7, passwordUtf8);
+            return decryptedElement.Value;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public SsisEncryptedValue EncryptSensitiveValue(
+        ReadOnlySpan<char> plaintext,
+        ReadOnlySpan<char> password,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var propertyEl = new XElement(
+                SsisNamespaces.Ssis + "Property",
+                new XAttribute(SsisNamespaces.Ssis + "Name", "Value"),
+                new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
+                new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
+                plaintext.ToString());
+
+            return EncryptElementAsSsisAttributePayload(propertyEl, passwordUtf8, algorithm);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string DecryptProjectParamsXml(string encryptedProjectParamsXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedProjectParamsXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            return DecryptProjectParamsXmlCore(encryptedProjectParamsXml, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    private string DecryptProjectParamsXmlCore(string encryptedProjectParamsXml, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var doc = SsisXml.Parse(encryptedProjectParamsXml, _xmlLimits);
+        var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty Project.params XML document.");
+        if (!root.Name.LocalName.Equals("Parameters", StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of Project.params must be <SSIS:Parameters>.");
+        }
+
+        if (HasDpapiEncryptedMarker(root))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted Project.params is not supported by password crypto.");
+        }
+
+        if (HasSsisEncryptionAttributes(root))
+        {
+            var decryptedRoot = DecryptSsisAttributeElement(
+                root.Value,
+                FindLocalAttribute(root, "Salt"),
+                FindLocalAttribute(root, "IV"),
+                FindLocalAttribute(root, "Algorithm"),
+                passwordUtf8);
+
+            if (!decryptedRoot.Name.LocalName.Equals("Parameters", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted Project.params root element must be <SSIS:Parameters>.");
+            }
+
+            DecryptNestedSsisSensitiveProperties(decryptedRoot, passwordUtf8);
+            return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(decryptedRoot));
+        }
+
+        DecryptNestedSsisSensitiveProperties(root, passwordUtf8);
+        return SsisXml.WriteCanonical(doc);
+    }
+
+    public string EncryptProjectParamsXml(
+        string projectParamsXml,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(projectParamsXml);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(projectParamsXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty Project.params XML document.");
+            if (!root.Name.LocalName.Equals("Parameters", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of Project.params must be <SSIS:Parameters>.");
+            }
+
+            if (HasDpapiEncryptedMarker(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted Project.params must be decrypted before password encryption.");
+            }
+            if (HasPasswordEncryptedContent(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Project.params XML is already encrypted; decrypt before re-encrypting.");
+            }
+
+            if (protectionLevel == SsisProtectionLevel.EncryptAllWithPassword)
+            {
+                var encrypted = EncryptElementAsSsisAttributePayload(root, passwordUtf8, algorithm);
+                var shell = new XElement(
+                    SsisNamespaces.Ssis + "Parameters",
+                    new XAttribute(SsisNamespaces.Ssis + "Salt", encrypted.SaltBase64),
+                    new XAttribute(SsisNamespaces.Ssis + "IV", encrypted.IvBase64));
+                if (algorithm == SsisCipherAlgorithm.Aes256Cbc)
+                {
+                    shell.Add(new XAttribute(SsisNamespaces.Ssis + "Algorithm", SsisCryptoPrimitives.Aes256CbcAlgorithmUri));
+                }
+                shell.Add(new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName));
+                shell.Value = encrypted.CiphertextBase64;
+                return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(shell));
+            }
+
+            EncryptSensitiveSsisParameterProperties(root, passwordUtf8, algorithm);
+            return SsisXml.WriteCanonical(doc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string DecryptConnectionManagerXml(string encryptedConmgrXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedConmgrXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            return DecryptConnectionManagerXmlCore(encryptedConmgrXml, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    private string DecryptConnectionManagerXmlCore(string encryptedConmgrXml, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var doc = SsisXml.Parse(encryptedConmgrXml, _xmlLimits);
+        var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document.");
+        if (!root.Name.LocalName.Equals("ConnectionManager", StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .conmgr must be <DTS:ConnectionManager>.");
+        }
+
+        if (HasDpapiEncryptedMarker(root))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted .conmgr is not supported by password crypto.");
+        }
+
+        if (HasSsisEncryptionAttributes(root))
+        {
+            var decryptedRoot = DecryptSsisAttributeElement(
+                root.Value,
+                FindLocalAttribute(root, "Salt"),
+                FindLocalAttribute(root, "IV"),
+                FindLocalAttribute(root, "Algorithm"),
+                passwordUtf8);
+
+            if (!decryptedRoot.Name.LocalName.Equals("ConnectionManager", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted .conmgr root element must be <DTS:ConnectionManager>.");
+            }
+
+            DecryptNestedPackageElements(decryptedRoot, passwordUtf8);
+            return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(decryptedRoot));
+        }
+
+        DecryptNestedPackageElements(root, passwordUtf8);
+        return SsisXml.WriteCanonical(doc);
+    }
+
+    public string EncryptConnectionManagerXml(
+        string conmgrXml,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(conmgrXml);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(conmgrXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document.");
+            if (!root.Name.LocalName.Equals("ConnectionManager", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .conmgr must be <DTS:ConnectionManager>.");
+            }
+
+            if (HasDpapiEncryptedMarker(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted .conmgr must be decrypted before password encryption.");
+            }
+            if (HasPasswordEncryptedContent(root))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, ".conmgr XML is already encrypted; decrypt before re-encrypting.");
+            }
+
+            ExtractInlineConnectionPasswords(root);
+
+            if (protectionLevel == SsisProtectionLevel.EncryptAllWithPassword)
+            {
+                var encrypted = EncryptElementAsSsisAttributePayload(root, passwordUtf8, algorithm);
+                var shell = new XElement(
+                    SsisNamespaces.Dts + "ConnectionManager",
+                    new XAttribute(XNamespace.Xmlns + "DTS", SsisNamespaces.Dts.NamespaceName));
+
+                foreach (var attrName in new[] { SsisNamespaces.Dts + "ObjectName", SsisNamespaces.Dts + "DTSID", SsisNamespaces.Dts + "CreationName", SsisNamespaces.Dts + "refId" })
+                {
+                    var attr = root.Attribute(attrName);
+                    if (attr is not null)
+                    {
+                        shell.Add(new XAttribute(attrName, attr.Value));
+                    }
+                }
+
+                shell.Add(new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName));
+                shell.Add(new XAttribute(SsisNamespaces.Ssis + "Salt", encrypted.SaltBase64));
+                shell.Add(new XAttribute(SsisNamespaces.Ssis + "IV", encrypted.IvBase64));
+                if (algorithm == SsisCipherAlgorithm.Aes256Cbc)
+                {
+                    shell.Add(new XAttribute(SsisNamespaces.Ssis + "Algorithm", SsisCryptoPrimitives.Aes256CbcAlgorithmUri));
+                }
+                shell.Value = encrypted.CiphertextBase64;
+                return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(shell));
+            }
+
+            // EncryptSensitiveWithPassword in project .conmgr uses SSIS:Salt / SSIS:IV / SSIS:Algorithm on <DTS:Password>.
+            var passwordElements = root.Descendants()
+                .Where(el => (el.Name == SsisNamespaces.Dts + "Password" || IsExplicitlySensitiveLeaf(el))
+                    && !HasSsisEncryptionAttributes(el)
+                    && !IsEncryptedDataElement(el)
+                    && !string.IsNullOrEmpty(el.Value))
+                .ToList();
+
+            foreach (var pwEl in passwordElements)
+            {
+                var standalone = CloneStandaloneElement(pwEl);
+                var encrypted = EncryptElementAsSsisAttributePayload(standalone, passwordUtf8, algorithm);
+                pwEl.RemoveNodes();
+                SetSsisEncryptionAttributes(pwEl, encrypted, algorithm);
+                pwEl.Value = encrypted.CiphertextBase64;
+            }
+
+            return SsisXml.WriteCanonical(doc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string DecryptProjectManifestXml(string encryptedManifestXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedManifestXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            return DecryptProjectManifestXmlCore(encryptedManifestXml, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    private string DecryptProjectManifestXmlCore(string encryptedManifestXml, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var doc = SsisXml.Parse(encryptedManifestXml, _xmlLimits);
+        var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty @Project.manifest XML document.");
+        if (!root.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of @Project.manifest must be <SSIS:Project>.");
+        }
+
+        var decryptedRoot = DecryptSsisProjectElement(root, passwordUtf8);
+        return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(decryptedRoot));
+    }
+
+    public string EncryptProjectManifestXml(
+        string manifestXml,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(manifestXml);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(manifestXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty @Project.manifest XML document.");
+            if (!root.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of @Project.manifest must be <SSIS:Project>.");
+            }
+
+            var encryptedRoot = EncryptSsisProjectElement(root, passwordUtf8, protectionLevel, algorithm);
+            // Real SSIS @Project.manifest omits the XML declaration; ManagedDTS expects <SSIS:Project> as the first node.
+            return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(encryptedRoot), omitXmlDeclaration: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string DecryptDtprojXml(string encryptedDtprojXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedDtprojXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(encryptedDtprojXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .dtproj XML document.");
+            if (!root.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .dtproj must be <Project>.");
+            }
+
+            var ssisProject = FindEmbeddedSsisProject(root);
+            if (ssisProject is not null)
+            {
+                var decrypted = DecryptSsisProjectElement(ssisProject, passwordUtf8);
+                ssisProject.ReplaceWith(decrypted);
+            }
+
+            return SsisXml.WriteCanonical(doc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public string EncryptDtprojXml(
+        string dtprojXml,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(dtprojXml);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(dtprojXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .dtproj XML document.");
+            if (!root.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .dtproj must be <Project>.");
+            }
+
+            // Update Configuration/Options/ProtectionLevel entries to match the encrypted protection level.
+            var configsEl = root.Elements().FirstOrDefault(e => e.Name.LocalName == "Configurations");
+            if (configsEl is not null)
+            {
+                foreach (var cfg in configsEl.Elements().Where(e => e.Name.LocalName == "Configuration"))
+                {
+                    var options = cfg.Elements().FirstOrDefault(e => e.Name.LocalName == "Options");
+                    var protEl = options?.Elements().FirstOrDefault(e => e.Name.LocalName == "ProtectionLevel");
+                    if (protEl is not null)
+                    {
+                        protEl.Value = protectionLevel.ToString();
+                    }
+                }
+            }
+
+            var ssisProject = FindEmbeddedSsisProject(root);
+            if (ssisProject is not null)
+            {
+                var encrypted = EncryptSsisProjectElement(ssisProject, passwordUtf8, protectionLevel, algorithm);
+                ssisProject.ReplaceWith(encrypted);
+            }
+
+            return SsisXml.WriteCanonical(doc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public bool TryVerifyProjectPassword(string manifestOrDtprojXml, ReadOnlySpan<char> password)
+    {
+        try
+        {
+            VerifyProjectPassword(manifestOrDtprojXml, password);
+            return true;
+        }
+        catch (SsisCoreException error) when (error.Code == SsisCryptoErrorCodes.InvalidPassword)
+        {
+            return false;
+        }
+    }
+
+    public void VerifyProjectPassword(string manifestOrDtprojXml, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(manifestOrDtprojXml);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var doc = SsisXml.Parse(manifestOrDtprojXml, _xmlLimits);
+            var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty SSIS project manifest XML.");
+            var ssisProject = root.Name == SsisNamespaces.Ssis + "Project"
+                ? root
+                : FindEmbeddedSsisProject(root)
+                  ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "XML document does not contain an <SSIS:Project> manifest.");
+
+            if (!HasSsisEncryptionAttributes(ssisProject)
+                && !ssisProject.Descendants().Any(e =>
+                    e.Name.LocalName == "Property"
+                    && FindLocalAttribute(e, "Name") == "PasswordVerifier"
+                    && HasSsisEncryptionAttributes(e)))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "SSIS project manifest does not contain an encrypted payload or PasswordVerifier.");
+            }
+
+            _ = DecryptSsisProjectElement(ssisProject, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public SsisDecryptedIspac DecryptIspac(Stream ispacStream, ReadOnlySpan<char> password)
+    {
+        ArgumentNullException.ThrowIfNull(ispacStream);
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            using var archive = new ZipArchive(ispacStream, ZipArchiveMode.Read, leaveOpen: true);
+            ValidateArchiveBounds(archive);
+
+            string? manifestXml = null;
+            string? projectParamsXml = null;
+            var conmgrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            long totalReadAcrossArchive = 0;
+
+            foreach (var entry in archive.Entries)
+            {
+                var name = entry.FullName.Replace('\\', '/');
+                if (name.EndsWith('/'))
+                {
+                    continue;
+                }
+
+                ValidateZipEntryName(entry.FullName);
+                if (name.Equals("[Content_Types].xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var content = ReadBoundedEntryText(entry, ref totalReadAcrossArchive);
+                if (name.Equals("@Project.manifest", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (manifestXml is not null)
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate @Project.manifest entries.");
+                    }
+                    manifestXml = DecryptProjectManifestXmlCore(content, passwordUtf8);
+                }
+                else if (name.Equals("Project.params", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (projectParamsXml is not null)
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate Project.params entries.");
+                    }
+                    projectParamsXml = DecryptProjectParamsXmlCore(content, passwordUtf8);
+                }
+                else if (name.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!conmgrs.TryAdd(name, DecryptConnectionManagerXmlCore(content, passwordUtf8)))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate connection manager entries.");
+                    }
+                }
+                else if (name.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!packages.TryAdd(name, DecryptPackageXmlCore(content, passwordUtf8)))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate package entries.");
+                    }
+                }
+            }
+
+            if (manifestXml is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is missing @Project.manifest.");
+            }
+
+            return new SsisDecryptedIspac(manifestXml, projectParamsXml, conmgrs, packages);
+        }
+        catch (InvalidDataException)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is not a valid ZIP package.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public void CreateEncryptedIspac(
+        SsisDecryptedIspac content,
+        Stream outputStream,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentNullException.ThrowIfNull(outputStream);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            using var outArchive = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true);
+
+            WriteArchiveEntry(outArchive, "[Content_Types].xml", IspacContentTypesXml);
+            WriteArchiveEntry(outArchive, "@Project.manifest", EncryptProjectManifestXml(content.ManifestXml, password, protectionLevel, algorithm));
+
+            if (content.ProjectParamsXml is not null)
+            {
+                WriteArchiveEntry(outArchive, "Project.params", EncryptProjectParamsXml(content.ProjectParamsXml, password, protectionLevel, algorithm));
+            }
+
+            foreach (var (name, conmgrXml) in content.ConnectionManagers.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                ValidateZipEntryName(name);
+                WriteArchiveEntry(outArchive, name, EncryptConnectionManagerXml(conmgrXml, password, protectionLevel, algorithm));
+            }
+
+            foreach (var (name, pkgXml) in content.Packages.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                ValidateZipEntryName(name);
+                WriteArchiveEntry(outArchive, name, EncryptPackageXml(pkgXml, password, protectionLevel, algorithm));
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    public void EncryptIspac(
+        Stream sourceIspacStream,
+        Stream outputStream,
+        ReadOnlySpan<char> password,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc)
+    {
+        ArgumentNullException.ThrowIfNull(sourceIspacStream);
+        ArgumentNullException.ThrowIfNull(outputStream);
+        ValidatePasswordProtectionLevel(protectionLevel);
+        _ = SsisCryptoPrimitives.GetAlgorithmUri(algorithm);
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            using var sourceArchive = new ZipArchive(sourceIspacStream, ZipArchiveMode.Read, leaveOpen: true);
+            ValidateArchiveBounds(sourceArchive);
+
+            using var outArchive = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true);
+            long totalReadAcrossArchive = 0;
+            var seenEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in sourceArchive.Entries)
+            {
+                var name = entry.FullName.Replace('\\', '/');
+                if (name.EndsWith('/'))
+                {
+                    continue;
+                }
+
+                ValidateZipEntryName(entry.FullName);
+                if (!seenEntries.Add(name))
+                {
+                    throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate entries.");
+                }
+
+                var content = ReadBoundedEntryText(entry, ref totalReadAcrossArchive);
+
+                string outText;
+                if (name.Equals("@Project.manifest", StringComparison.OrdinalIgnoreCase))
+                {
+                    outText = EncryptProjectManifestXml(content, password, protectionLevel, algorithm);
+                }
+                else if (name.Equals("Project.params", StringComparison.OrdinalIgnoreCase))
+                {
+                    outText = EncryptProjectParamsXml(content, password, protectionLevel, algorithm);
+                }
+                else if (name.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase))
+                {
+                    outText = EncryptConnectionManagerXml(content, password, protectionLevel, algorithm);
+                }
+                else if (name.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+                {
+                    outText = EncryptPackageXml(content, password, protectionLevel, algorithm);
+                }
+                else
+                {
+                    outText = content;
+                }
+
+                WriteArchiveEntry(outArchive, entry.FullName, outText);
+            }
+        }
+        catch (InvalidDataException)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is not a valid ZIP package.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
+    private XElement DecryptSsisProjectElement(XElement ssisProject, ReadOnlySpan<byte> passwordUtf8)
+    {
+        if (HasDpapiEncryptedMarker(ssisProject))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted SSIS project manifest is not supported by password crypto.");
+        }
+
+        var protAttr = FindLocalAttribute(ssisProject, "ProtectionLevel");
+        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsedProt)
+            && parsedProt is SsisProtectionLevel.EncryptSensitiveWithUserKey
+                or SsisProtectionLevel.EncryptAllWithUserKey
+                or SsisProtectionLevel.ServerStorage)
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Project protection level is not password-based.");
+        }
+
+        if (HasSsisEncryptionAttributes(ssisProject))
+        {
+            var decrypted = DecryptSsisAttributeElement(
+                ssisProject.Value,
+                FindLocalAttribute(ssisProject, "Salt"),
+                FindLocalAttribute(ssisProject, "IV"),
+                FindLocalAttribute(ssisProject, "Algorithm"),
+                passwordUtf8);
+
+            if (!decrypted.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted project manifest root must be <SSIS:Project>.");
+            }
+
+            if (protAttr is not null && decrypted.Attribute(SsisNamespaces.Ssis + "ProtectionLevel") is null)
+            {
+                decrypted.SetAttributeValue(SsisNamespaces.Ssis + "ProtectionLevel", protAttr);
+            }
+
+            DecryptNestedSsisSensitiveProperties(decrypted, passwordUtf8);
+            return decrypted;
+        }
+
+        var cloned = new XElement(ssisProject);
+        var verifierProp = cloned.Descendants()
+            .FirstOrDefault(e => e.Name.LocalName == "Property"
+                && FindLocalAttribute(e, "Name") == "PasswordVerifier"
+                && HasSsisEncryptionAttributes(e));
+
+        if (verifierProp is not null)
+        {
+            var decryptedVerifier = DecryptSsisAttributeElement(
+                verifierProp.Value,
+                FindLocalAttribute(verifierProp, "Salt"),
+                FindLocalAttribute(verifierProp, "IV"),
+                FindLocalAttribute(verifierProp, "Algorithm"),
+                passwordUtf8);
+
+            if (!string.Equals(decryptedVerifier.Value, PasswordVerifierPlaintext, StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to verify SSIS project password.");
+            }
+
+            verifierProp.ReplaceWith(decryptedVerifier);
+        }
+
+        DecryptNestedSsisSensitiveProperties(cloned, passwordUtf8);
+        return cloned;
+    }
+
+    private XElement EncryptSsisProjectElement(
+        XElement ssisProject,
+        ReadOnlySpan<byte> passwordUtf8,
+        SsisProtectionLevel protectionLevel,
+        SsisCipherAlgorithm algorithm)
+    {
+        if (HasDpapiEncryptedMarker(ssisProject))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "UserKey-encrypted SSIS project manifest must be decrypted before password encryption.");
+        }
+
+        if (HasPasswordEncryptedContent(ssisProject))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "SSIS project manifest is already encrypted; decrypt before re-encrypting.");
+        }
+
+        var cloned = new XElement(ssisProject);
+
+        if (protectionLevel == SsisProtectionLevel.EncryptAllWithPassword)
+        {
+            // Real SSIS puts SSIS:ProtectionLevel="EncryptAllWithPassword" on the outer shell only.
+            cloned.Attribute(SsisNamespaces.Ssis + "ProtectionLevel")?.Remove();
+            var encrypted = EncryptElementAsSsisAttributePayload(cloned, passwordUtf8, algorithm);
+            var shell = new XElement(
+                SsisNamespaces.Ssis + "Project",
+                new XAttribute(SsisNamespaces.Ssis + "Salt", encrypted.SaltBase64),
+                new XAttribute(SsisNamespaces.Ssis + "IV", encrypted.IvBase64));
+            if (algorithm == SsisCipherAlgorithm.Aes256Cbc)
+            {
+                shell.Add(new XAttribute(SsisNamespaces.Ssis + "Algorithm", SsisCryptoPrimitives.Aes256CbcAlgorithmUri));
+            }
+            shell.Add(new XAttribute(SsisNamespaces.Ssis + "ProtectionLevel", protectionLevel.ToString()));
+            shell.Add(new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName));
+            shell.Value = encrypted.CiphertextBase64;
+            return shell;
+        }
+
+        cloned.SetAttributeValue(SsisNamespaces.Ssis + "ProtectionLevel", protectionLevel.ToString());
+
+        var propsEl = cloned.Elements().FirstOrDefault(e => e.Name.LocalName == "Properties");
+        if (propsEl is not null)
+        {
+            var verifierProp = propsEl.Elements()
+                .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "PasswordVerifier");
+
+            if (verifierProp is null)
+            {
+                verifierProp = new XElement(
+                    SsisNamespaces.Ssis + "Property",
+                    new XAttribute(SsisNamespaces.Ssis + "Name", "PasswordVerifier"),
+                    new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
+                    PasswordVerifierPlaintext);
+                propsEl.Add(verifierProp);
+            }
+            else
+            {
+                RemoveSsisEncryptionAttributes(verifierProp);
+                verifierProp.SetAttributeValue(SsisNamespaces.Ssis + "Sensitive", "1");
+                verifierProp.Value = PasswordVerifierPlaintext;
+            }
+
+            var verifierStandalone = new XElement(
+                SsisNamespaces.Ssis + "Property",
+                new XAttribute(SsisNamespaces.Ssis + "Name", "PasswordVerifier"),
+                new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
+                new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
+                PasswordVerifierPlaintext);
+
+            var encVerifier = EncryptElementAsSsisAttributePayload(verifierStandalone, passwordUtf8, algorithm);
+            verifierProp.RemoveNodes();
+            SetSsisEncryptionAttributes(verifierProp, encVerifier, algorithm);
+            verifierProp.Value = encVerifier.CiphertextBase64;
+        }
+
+        EncryptSensitiveSsisParameterProperties(cloned, passwordUtf8, algorithm);
+        return cloned;
+    }
+
+    private void DecryptNestedPackageElements(XElement root, ReadOnlySpan<byte> passwordUtf8)
+    {
+        // Snapshot encrypted elements to avoid mutating while enumerating.
+        var xmlEncNodes = root.Descendants()
+            .Where(IsEncryptedDataElement)
+            .ToList();
+
+        foreach (var encNode in xmlEncNodes)
+        {
+            if (encNode.Parent is null)
+            {
+                continue;
+            }
+
+            var decrypted = DecryptEncryptedDataElement(encNode, passwordUtf8);
+            var parent = encNode.Parent;
+
+            // Real SSIS wraps sensitive PackageParameter values as:
+            //   <DTS:Property DTS:Name="ParameterValue"><EncryptedData .../></DTS:Property>
+            // whose decrypted payload is <DTS:Property DTS:Name="ParameterValue" DTS:DataType="...">val</DTS:Property>.
+            // Unwrap into the parent so DtsxSerializer.Parse reads ParameterValue directly.
+            if (parent.Elements().Count() == 1
+                && parent.Name == decrypted.Name
+                && parent.Name == SsisNamespaces.Dts + "Property"
+                && string.Equals(parent.Attribute(SsisNamespaces.Dts + "Name")?.Value, decrypted.Attribute(SsisNamespaces.Dts + "Name")?.Value, StringComparison.Ordinal))
+            {
+                StripRedundantNamespaceDeclarations(decrypted, parent.Parent);
+                parent.ReplaceWith(decrypted);
+            }
+            else
+            {
+                StripRedundantNamespaceDeclarations(decrypted, parent);
+                encNode.ReplaceWith(decrypted);
+            }
+        }
+
+        var attrEncNodes = root.Descendants()
+            .Where(el => HasSsisEncryptionAttributes(el) && !IsEncryptedDataElement(el))
+            .ToList();
+
+        foreach (var attrNode in attrEncNodes)
+        {
+            if (attrNode.Parent is null)
+            {
+                continue;
+            }
+
+            var decrypted = DecryptSsisAttributeElement(
+                attrNode.Value,
+                FindLocalAttribute(attrNode, "Salt"),
+                FindLocalAttribute(attrNode, "IV"),
+                FindLocalAttribute(attrNode, "Algorithm"),
+                passwordUtf8);
+            StripRedundantNamespaceDeclarations(decrypted, attrNode.Parent);
+            attrNode.ReplaceWith(decrypted);
+        }
+    }
+
+    private void DecryptNestedSsisSensitiveProperties(XElement root, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var encProps = root.Descendants()
+            .Where(HasSsisEncryptionAttributes)
+            .ToList();
+
+        foreach (var prop in encProps)
+        {
+            if (prop.Parent is null)
+            {
+                continue;
+            }
+
+            var decrypted = DecryptSsisAttributeElement(
+                prop.Value,
+                FindLocalAttribute(prop, "Salt"),
+                FindLocalAttribute(prop, "IV"),
+                FindLocalAttribute(prop, "Algorithm"),
+                passwordUtf8);
+            StripRedundantNamespaceDeclarations(decrypted, prop.Parent);
+            prop.ReplaceWith(decrypted);
+        }
+    }
+
+    private static void NormalizeDecryptedPackageParameters(XElement root)
+    {
+        // EncryptAllWithPassword wraps sensitive PackageParameter values as
+        // <DTS:Property DTS:Name="ParameterValue"><DTS:Property DTS:DataType="8" DTS:Name="ParameterValue">val</DTS:Property></DTS:Property>.
+        // Unwrap that duplicate wrapper so DtsxSerializer.Parse exposes param.Value cleanly.
+        var nestedParamProps = root.Descendants(SsisNamespaces.Dts + "PackageParameter")
+            .SelectMany(p => p.Elements(SsisNamespaces.Dts + "Property"))
+            .Where(prop => prop.Attribute(SsisNamespaces.Dts + "Name")?.Value == "ParameterValue")
+            .ToList();
+
+        foreach (var prop in nestedParamProps)
+        {
+            var inner = prop.Elements(SsisNamespaces.Dts + "Property").FirstOrDefault();
+            if (inner is not null
+                && prop.Elements().Count() == 1
+                && inner.Attribute(SsisNamespaces.Dts + "Name")?.Value == "ParameterValue")
+            {
+                StripRedundantNamespaceDeclarations(inner, prop.Parent);
+                prop.ReplaceWith(inner);
+            }
+        }
+    }
+
+    private static void WrapSensitivePackageParametersForEncryptAll(XElement root)
+    {
+        foreach (var param in root.Descendants(SsisNamespaces.Dts + "PackageParameter"))
+        {
+            if (!IsSensitiveTrue(param.Attribute(SsisNamespaces.Dts + "Sensitive")?.Value))
+            {
+                continue;
+            }
+
+            var valueProp = param.Elements(SsisNamespaces.Dts + "Property")
+                .FirstOrDefault(e => e.Attribute(SsisNamespaces.Dts + "Name")?.Value == "ParameterValue");
+            if (valueProp is null || valueProp.HasElements || string.IsNullOrEmpty(valueProp.Value))
+            {
+                continue;
+            }
+
+            var dataType = valueProp.Attribute(SsisNamespaces.Dts + "DataType")?.Value
+                ?? param.Attribute(SsisNamespaces.Dts + "DataType")?.Value
+                ?? "8";
+
+            var inner = new XElement(
+                SsisNamespaces.Dts + "Property",
+                new XAttribute(SsisNamespaces.Dts + "DataType", dataType),
+                new XAttribute(SsisNamespaces.Dts + "Name", "ParameterValue"),
+                valueProp.Value);
+
+            var outer = new XElement(
+                SsisNamespaces.Dts + "Property",
+                new XAttribute(SsisNamespaces.Dts + "Name", "ParameterValue"),
+                inner);
+
+            valueProp.ReplaceWith(outer);
+        }
+    }
+
+    private void EncryptSensitiveElementsInPackage(XElement root, ReadOnlySpan<byte> passwordUtf8, SsisCipherAlgorithm algorithm)
+    {
+        // 1. Sensitive <DTS:PackageParameter> values.
+        foreach (var param in root.Descendants(SsisNamespaces.Dts + "PackageParameter").ToList())
+        {
+            if (!IsSensitiveTrue(param.Attribute(SsisNamespaces.Dts + "Sensitive")?.Value))
+            {
+                continue;
+            }
+
+            var valueProp = param.Elements(SsisNamespaces.Dts + "Property")
+                .FirstOrDefault(e => e.Attribute(SsisNamespaces.Dts + "Name")?.Value == "ParameterValue");
+            if (valueProp is null || valueProp.Elements().Any(IsEncryptedDataElement))
+            {
+                continue;
+            }
+
+            // Handle both flat and double-wrapped ParameterValue elements.
+            var innerProp = valueProp.Elements(SsisNamespaces.Dts + "Property").FirstOrDefault();
+            var valueText = innerProp is not null ? innerProp.Value : valueProp.Value;
+            if (string.IsNullOrEmpty(valueText))
+            {
+                continue;
+            }
+
+            var dataType = innerProp?.Attribute(SsisNamespaces.Dts + "DataType")?.Value
+                ?? valueProp.Attribute(SsisNamespaces.Dts + "DataType")?.Value
+                ?? param.Attribute(SsisNamespaces.Dts + "DataType")?.Value
+                ?? "8";
+
+            var toEncrypt = new XElement(
+                SsisNamespaces.Dts + "Property",
+                new XAttribute(XNamespace.Xmlns + "DTS", SsisNamespaces.Dts.NamespaceName),
+                new XAttribute(SsisNamespaces.Dts + "Name", "ParameterValue"),
+                new XAttribute(SsisNamespaces.Dts + "DataType", dataType),
+                valueText);
+
+            var encrypted = EncryptElementAsXmlEnc(toEncrypt, passwordUtf8, algorithm);
+            var wrapper = new XElement(
+                SsisNamespaces.Dts + "Property",
+                new XAttribute(SsisNamespaces.Dts + "Name", "ParameterValue"),
+                encrypted);
+            valueProp.ReplaceWith(wrapper);
+        }
+
+        // 2. <DTS:Password>, <DTS:ServerPassword>, <DTS:ProxyPassword>, and other explicitly sensitive leaf elements.
+        var sensitiveLeaves = root.Descendants()
+            .Where(el => el.Parent is not null
+                && !IsEncryptedDataElement(el)
+                && !el.Ancestors().Any(IsEncryptedDataElement)
+                && IsSensitivePackageLeafToEncrypt(el))
+            .ToList();
+
+        foreach (var leaf in sensitiveLeaves)
+        {
+            if (leaf.Parent is null)
+            {
+                continue;
+            }
+
+            var standalone = CloneStandaloneElement(leaf);
+            var encrypted = EncryptElementAsXmlEnc(standalone, passwordUtf8, algorithm);
+            leaf.ReplaceWith(encrypted);
+        }
+    }
+
+    private void EncryptSensitiveSsisParameterProperties(XElement root, ReadOnlySpan<byte> passwordUtf8, SsisCipherAlgorithm algorithm)
+    {
+        foreach (var paramEl in root.Descendants().Where(e => e.Name.LocalName == "Parameter").ToList())
+        {
+            var propsEl = paramEl.Elements().FirstOrDefault(e => e.Name.LocalName == "Properties");
+            if (propsEl is null)
+            {
+                continue;
+            }
+
+            var sensFlag = propsEl.Elements()
+                .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "Sensitive");
+            var valueProp = propsEl.Elements()
+                .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "Value");
+
+            if (valueProp is null || HasSsisEncryptionAttributes(valueProp))
+            {
+                continue;
+            }
+
+            var isSensitive = IsSensitiveTrue(sensFlag?.Value)
+                || IsSensitiveTrue(FindLocalAttribute(valueProp, "Sensitive"));
+            if (!isSensitive || string.IsNullOrEmpty(valueProp.Value))
+            {
+                continue;
+            }
+
+            var standalone = new XElement(
+                SsisNamespaces.Ssis + "Property",
+                new XAttribute(SsisNamespaces.Ssis + "Name", "Value"),
+                new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"),
+                new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
+                valueProp.Value);
+
+            var encrypted = EncryptElementAsSsisAttributePayload(standalone, passwordUtf8, algorithm);
+            valueProp.RemoveNodes();
+            valueProp.SetAttributeValue(SsisNamespaces.Ssis + "Sensitive", "1");
+            SetSsisEncryptionAttributes(valueProp, encrypted, algorithm);
+            valueProp.Value = encrypted.CiphertextBase64;
+        }
+    }
+
+    private XElement DecryptEncryptedDataElement(XElement encryptedData, ReadOnlySpan<byte> passwordUtf8)
+    {
+        var methodEl = encryptedData.Elements().FirstOrDefault(e => e.Name.LocalName == "EncryptionMethod");
+        var algorithmUri = methodEl?.Attribute("Algorithm")?.Value;
+        var algorithm = SsisCryptoPrimitives.ParseAlgorithmUri(algorithmUri, allowOmittedAsTripleDes: false);
+
+        var blockSize = SsisCryptoPrimitives.GetBlockSize(algorithm);
+        var salt = SsisCryptoPrimitives.DecodeSalt(encryptedData.Attribute("Salt")?.Value);
+        var attrIv = SsisCryptoPrimitives.DecodeIv(encryptedData.Attribute("IV")?.Value, expectedLength: blockSize);
+
+        var cipherDataEl = encryptedData.Elements().FirstOrDefault(e => e.Name.LocalName == "CipherData");
+        var cipherValueEl = cipherDataEl?.Elements().FirstOrDefault(e => e.Name.LocalName == "CipherValue");
+        var cipherValueBytes = SsisCryptoPrimitives.DecodeBase64Ciphertext(cipherValueEl?.Value);
+
+        // W3C XML Encryption <EncryptedData> prepends the block-sized IV to CipherValue.
+        if (cipherValueBytes.Length < blockSize * 2)
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "EncryptedData CipherValue is too short to contain IV and ciphertext.");
+        }
+
+        var embeddedIv = cipherValueBytes.AsSpan(0, blockSize);
+        if (!CryptographicOperations.FixedTimeEquals(attrIv, embeddedIv))
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidIv, "EncryptedData IV attribute does not match the IV prefix in CipherValue.");
+        }
+
+        var ciphertext = cipherValueBytes.AsSpan(blockSize);
+        return DecryptBytesToXmlElement(ciphertext, salt, attrIv, algorithm, SsisPaddingScheme.Iso10126, passwordUtf8);
+    }
+
+    private XElement DecryptSsisAttributeElement(
+        string? ciphertextBase64,
+        string? saltBase64,
+        string? ivBase64,
+        string? algorithmUri,
+        ReadOnlySpan<byte> passwordUtf8)
+    {
+        var algorithm = SsisCryptoPrimitives.ParseAlgorithmUri(algorithmUri, allowOmittedAsTripleDes: true);
+        var blockSize = SsisCryptoPrimitives.GetBlockSize(algorithm);
+        var salt = SsisCryptoPrimitives.DecodeSalt(saltBase64);
+        var iv = SsisCryptoPrimitives.DecodeIv(ivBase64, expectedLength: blockSize);
+        var ciphertext = SsisCryptoPrimitives.DecodeBase64Ciphertext(ciphertextBase64);
+
+        return DecryptBytesToXmlElement(ciphertext, salt, iv, algorithm, SsisPaddingScheme.Pkcs7, passwordUtf8);
+    }
+
+    private XElement DecryptBytesToXmlElement(
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> salt,
+        ReadOnlySpan<byte> iv,
+        SsisCipherAlgorithm algorithm,
+        SsisPaddingScheme padding,
+        ReadOnlySpan<byte> passwordUtf8)
+    {
+        var keyLength = SsisCryptoPrimitives.GetKeyLength(algorithm);
+        Span<byte> key = stackalloc byte[32];
+        var keySlice = key[..keyLength];
+
+        byte[]? plaintextBytes = null;
+        try
+        {
+            SsisCryptoPrimitives.DeriveKey(passwordUtf8, salt, algorithm, keySlice);
+            plaintextBytes = SsisCryptoPrimitives.DecryptCbc(ciphertext, keySlice, iv, algorithm, padding);
+
+            var payloadSpan = plaintextBytes.AsSpan();
+            // Strip optional UTF-8 BOM (EF BB BF) emitted by SSIS project/parameter encryption.
+            if (payloadSpan.Length >= 3 && payloadSpan[0] == 0xEF && payloadSpan[1] == 0xBB && payloadSpan[2] == 0xBF)
+            {
+                payloadSpan = payloadSpan[3..];
+            }
+
+            if (payloadSpan.IsEmpty)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; decrypted content is empty.");
+            }
+
+            string decodedXml;
+            try
+            {
+                decodedXml = SsisCryptoPrimitives.StrictUtf8NoBom.GetString(payloadSpan);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; the password may be incorrect or the ciphertext is corrupted.");
+            }
+
+            XDocument innerDoc;
+            try
+            {
+                // Apply strict XML hardening (BoundedXmlTextReader, DtdProcessing.Prohibit, XmlResolver=null, depth & char caps)
+                // to every decrypted inner XML payload so encrypted ciphertext cannot smuggle XXE or XML bombs.
+                innerDoc = SsisXml.Parse(decodedXml, _xmlLimits);
+            }
+            catch (SsisCoreException error) when (error.Code is SsisErrorCodes.XmlSecurityViolation or SsisErrorCodes.XmlDepthExceeded or SsisErrorCodes.XmlTooLarge)
+            {
+                throw;
+            }
+            catch (SsisCoreException)
+            {
+                // Never include XmlException text or decrypted content in the exception message.
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; the password may be incorrect or the decrypted XML is invalid.");
+            }
+
+            return innerDoc.Root ?? throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; decrypted XML has no root element.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (plaintextBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintextBytes);
+            }
+        }
+    }
+
+    private XElement EncryptElementAsXmlEnc(XElement element, ReadOnlySpan<byte> passwordUtf8, SsisCipherAlgorithm algorithm)
+    {
+        var keyLength = SsisCryptoPrimitives.GetKeyLength(algorithm);
+        var blockSize = SsisCryptoPrimitives.GetBlockSize(algorithm);
+        var saltLength = SsisCryptoPrimitives.GetSaltLength(algorithm);
+
+        Span<byte> key = stackalloc byte[32];
+        var keySlice = key[..keyLength];
+        var salt = new byte[saltLength];
+        var iv = new byte[blockSize];
+        byte[]? plaintextBytes = null;
+
+        try
+        {
+            RandomNumberGenerator.Fill(salt);
+            RandomNumberGenerator.Fill(iv);
+            SsisCryptoPrimitives.DeriveKey(passwordUtf8, salt, algorithm, keySlice);
+
+            plaintextBytes = SerializeElementUtf8(element, includeBom: false);
+            var ciphertext = SsisCryptoPrimitives.EncryptCbc(plaintextBytes, keySlice, iv, algorithm, SsisPaddingScheme.Iso10126);
+
+            // W3C XML Encryption prepends IV to CipherValue.
+            var cipherValueBytes = new byte[iv.Length + ciphertext.Length];
+            iv.CopyTo(cipherValueBytes, 0);
+            ciphertext.CopyTo(cipherValueBytes, iv.Length);
+
+            var encNs = SsisNamespaces.XmlEnc;
+            return new XElement(
+                encNs + "EncryptedData",
+                new XAttribute("Type", SsisCryptoPrimitives.XmlEncElementTypeUri),
+                new XAttribute("Salt", Convert.ToBase64String(salt)),
+                new XAttribute("IV", Convert.ToBase64String(iv)),
+                new XElement(
+                    encNs + "EncryptionMethod",
+                    new XAttribute("Algorithm", SsisCryptoPrimitives.GetAlgorithmUri(algorithm))),
+                new XElement(
+                    encNs + "CipherData",
+                    new XElement(encNs + "CipherValue", Convert.ToBase64String(cipherValueBytes))));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (plaintextBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintextBytes);
+            }
+        }
+    }
+
+    private SsisEncryptedValue EncryptElementAsSsisAttributePayload(XElement element, ReadOnlySpan<byte> passwordUtf8, SsisCipherAlgorithm algorithm)
+    {
+        var keyLength = SsisCryptoPrimitives.GetKeyLength(algorithm);
+        var blockSize = SsisCryptoPrimitives.GetBlockSize(algorithm);
+        var saltLength = SsisCryptoPrimitives.GetSaltLength(algorithm);
+
+        Span<byte> key = stackalloc byte[32];
+        var keySlice = key[..keyLength];
+        var salt = new byte[saltLength];
+        var iv = new byte[blockSize];
+        byte[]? plaintextBytes = null;
+
+        try
+        {
+            RandomNumberGenerator.Fill(salt);
+            RandomNumberGenerator.Fill(iv);
+            SsisCryptoPrimitives.DeriveKey(passwordUtf8, salt, algorithm, keySlice);
+
+            plaintextBytes = SerializeElementUtf8(element, includeBom: true);
+            var ciphertext = SsisCryptoPrimitives.EncryptCbc(plaintextBytes, keySlice, iv, algorithm, SsisPaddingScheme.Pkcs7);
+
+            return new SsisEncryptedValue(
+                Convert.ToBase64String(ciphertext),
+                Convert.ToBase64String(salt),
+                Convert.ToBase64String(iv),
+                algorithm);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            if (plaintextBytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintextBytes);
+            }
+        }
+    }
+
+    private static byte[] SerializeElementUtf8(XElement element, bool includeBom)
+    {
+        using var ms = new MemoryStream(256);
+        try
+        {
+            var settings = new XmlWriterSettings
+            {
+                Encoding = includeBom ? SsisCryptoPrimitives.Utf8WithBom : SsisCryptoPrimitives.StrictUtf8NoBom,
+                OmitXmlDeclaration = true,
+                Indent = false,
+                NewLineHandling = NewLineHandling.Entitize,
+                CheckCharacters = true,
+                CloseOutput = false,
+            };
+
+            using (var writer = XmlWriter.Create(ms, settings))
+            {
+                element.WriteTo(writer);
+            }
+
+            return ms.ToArray();
+        }
+        finally
+        {
+            if (ms.TryGetBuffer(out var segment) && segment.Array is not null)
+            {
+                CryptographicOperations.ZeroMemory(segment.Array.AsSpan(segment.Offset, segment.Count));
+            }
+        }
+    }
+
+    private static void ExtractInlineConnectionPasswords(XElement root)
+    {
+        // Inner <DTS:ConnectionManager DTS:ConnectionString="..."> elements inside <DTS:ObjectData>
+        foreach (var cmEl in root.Descendants(SsisNamespaces.Dts + "ConnectionManager"))
+        {
+            var connStrAttr = cmEl.Attribute(SsisNamespaces.Dts + "ConnectionString");
+            if (connStrAttr is null || string.IsNullOrWhiteSpace(connStrAttr.Value))
+            {
+                continue;
+            }
+
+            if (cmEl.Elements().Any(e => e.Name == SsisNamespaces.Dts + "Password" || IsEncryptedDataElement(e)))
+            {
+                continue;
+            }
+
+            if (TryExtractConnectionStringPassword(connStrAttr.Value, out var extractedPassword))
+            {
+                connStrAttr.Value = ConnectionStringSanitizer.StripSensitiveKeys(connStrAttr.Value);
+                cmEl.Add(new XElement(
+                    SsisNamespaces.Dts + "Password",
+                    new XAttribute(SsisNamespaces.Dts + "Name", "Password"),
+                    new XAttribute("Sensitive", "1"),
+                    extractedPassword));
+            }
+        }
+    }
+
+    private static bool TryExtractConnectionStringPassword(string connectionString, out string password)
+    {
+        password = string.Empty;
+        var i = 0;
+        while (i < connectionString.Length)
+        {
+            var start = i;
+            char? quote = null;
+            while (i < connectionString.Length)
+            {
+                var ch = connectionString[i];
+                if (quote is not null)
+                {
+                    if (ch == quote.Value)
+                    {
+                        if (i + 1 < connectionString.Length && connectionString[i + 1] == quote.Value)
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        quote = null;
+                    }
+                }
+                else if (ch is '"' or '\'')
+                {
+                    quote = ch;
+                }
+                else if (ch == ';')
+                {
+                    break;
+                }
+                i++;
+            }
+
+            var segment = connectionString[start..i].Trim();
+            if (i < connectionString.Length && connectionString[i] == ';')
+            {
+                i++;
+            }
+
+            var eq = segment.IndexOf('=');
+            if (eq <= 0)
+            {
+                continue;
+            }
+
+            var key = segment[..eq].Trim();
+            if (key.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("Pwd", StringComparison.OrdinalIgnoreCase))
+            {
+                var rawVal = segment[(eq + 1)..].Trim();
+                if (rawVal.Length >= 2 && ((rawVal[0] == '"' && rawVal[^1] == '"') || (rawVal[0] == '\'' && rawVal[^1] == '\'')))
+                {
+                    var q = rawVal[0];
+                    rawVal = rawVal[1..^1].Replace(new string(q, 2), q.ToString(), StringComparison.Ordinal);
+                }
+
+                if (rawVal.Length > 0)
+                {
+                    password = rawVal;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static XElement CloneStandaloneElement(XElement element)
+    {
+        var clone = new XElement(element);
+        var usedNamespaces = new HashSet<XNamespace>();
+        foreach (var el in clone.DescendantsAndSelf())
+        {
+            if (el.Name.Namespace != XNamespace.None)
+            {
+                usedNamespaces.Add(el.Name.Namespace);
+            }
+            foreach (var attr in el.Attributes())
+            {
+                if (!attr.IsNamespaceDeclaration && attr.Name.Namespace != XNamespace.None && attr.Name.Namespace != XNamespace.Xml)
+                {
+                    usedNamespaces.Add(attr.Name.Namespace);
+                }
+            }
+        }
+
+        foreach (var ns in usedNamespaces)
+        {
+            var prefix = element.GetPrefixOfNamespace(ns);
+            if (!string.IsNullOrEmpty(prefix))
+            {
+                var declName = XNamespace.Xmlns + prefix;
+                if (clone.Attribute(declName) is null)
+                {
+                    clone.Add(new XAttribute(declName, ns.NamespaceName));
+                }
+            }
+        }
+
+        return clone;
+    }
+
+    private static void StripRedundantNamespaceDeclarations(XElement element, XElement? targetParent)
+    {
+        if (targetParent is null)
+        {
+            return;
+        }
+
+        var redundant = element.Attributes()
+            .Where(a => a.IsNamespaceDeclaration
+                && a.Name.Namespace == XNamespace.Xmlns
+                && string.Equals(targetParent.GetNamespaceOfPrefix(a.Name.LocalName)?.NamespaceName, a.Value, StringComparison.Ordinal))
+            .ToList();
+
+        foreach (var attr in redundant)
+        {
+            attr.Remove();
+        }
+    }
+
+    private static void SetSsisEncryptionAttributes(XElement element, SsisEncryptedValue encrypted, SsisCipherAlgorithm algorithm)
+    {
+        RemoveSsisEncryptionAttributes(element);
+        if (element.GetPrefixOfNamespace(SsisNamespaces.Ssis) is null && element.Attribute(XNamespace.Xmlns + "SSIS") is null)
+        {
+            element.Add(new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName));
+        }
+
+        element.SetAttributeValue(SsisNamespaces.Ssis + "Salt", encrypted.SaltBase64);
+        element.SetAttributeValue(SsisNamespaces.Ssis + "IV", encrypted.IvBase64);
+        if (algorithm == SsisCipherAlgorithm.Aes256Cbc)
+        {
+            element.SetAttributeValue(SsisNamespaces.Ssis + "Algorithm", SsisCryptoPrimitives.Aes256CbcAlgorithmUri);
+        }
+    }
+
+    private static void RemoveSsisEncryptionAttributes(XElement element)
+    {
+        foreach (var attr in element.Attributes()
+            .Where(a => a.Name.LocalName is "Salt" or "IV" or "Algorithm")
+            .ToList())
+        {
+            attr.Remove();
+        }
+    }
+
+    private static void ValidatePasswordProtectionLevel(SsisProtectionLevel protectionLevel)
+    {
+        if (protectionLevel is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "Password encryption requires EncryptSensitiveWithPassword or EncryptAllWithPassword.");
+        }
+    }
+
+    private static void RejectUnsupportedPackageProtection(XElement root)
+    {
+        if (HasDpapiEncryptedMarker(root))
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "Package uses DPAPI UserKey encryption, which is not supported by password crypto.");
+        }
+
+        var protAttr = root.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+        if (protAttr is not null && SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsed)
+            && parsed is SsisProtectionLevel.EncryptSensitiveWithUserKey
+                or SsisProtectionLevel.EncryptAllWithUserKey
+                or SsisProtectionLevel.ServerStorage)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "Package protection level is not password-based.");
+        }
+    }
+
+    private static bool HasDpapiEncryptedMarker(XElement root) =>
+        root.DescendantsAndSelf().Any(el =>
+            el.Attributes().Any(a => a.Name.LocalName.Equals("Encrypted", StringComparison.OrdinalIgnoreCase) && a.Value == "1")
+            && !IsEncryptedDataElement(el)
+            && !HasSsisEncryptionAttributes(el));
+
+    private static bool HasPasswordEncryptedContent(XElement root) =>
+        root.DescendantsAndSelf().Any(el => IsEncryptedDataElement(el) || HasSsisEncryptionAttributes(el));
+
+    private static bool IsEncryptedDataElement(XElement element) =>
+        element.Name == SsisNamespaces.XmlEnc + "EncryptedData";
+
+    private static bool HasSsisEncryptionAttributes(XElement element) =>
+        FindLocalAttribute(element, "Salt") is not null || FindLocalAttribute(element, "IV") is not null;
+
+    private static bool IsSensitivePackageLeafToEncrypt(XElement element)
+    {
+        if (element.Name == SsisNamespaces.Dts + "PackageParameter")
+        {
+            return false;
+        }
+
+        if (element.Parent?.Name == SsisNamespaces.Dts + "PackageParameter"
+            && element.Name == SsisNamespaces.Dts + "Property"
+            && element.Attribute(SsisNamespaces.Dts + "Name")?.Value == "ParameterValue")
+        {
+            return false;
+        }
+
+        if (element.Name == SsisNamespaces.Dts + "Password"
+            || element.Name == SsisNamespaces.Dts + "ServerPassword"
+            || element.Name == SsisNamespaces.Dts + "ProxyPassword")
+        {
+            return !string.IsNullOrEmpty(element.Value);
+        }
+
+        return IsExplicitlySensitiveLeaf(element) && !string.IsNullOrEmpty(element.Value);
+    }
+
+    private static bool IsExplicitlySensitiveLeaf(XElement element)
+    {
+        if (element.HasElements)
+        {
+            return false;
+        }
+
+        return element.Attributes().Any(a =>
+            a.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase) && IsSensitiveTrue(a.Value));
+    }
+
+    private static bool IsSensitiveTrue(string? value) =>
+        value is not null && (value == "1" || value.Equals("True", StringComparison.OrdinalIgnoreCase));
+
+    private static string? FindLocalAttribute(XElement element, string localName) =>
+        element.Attributes().FirstOrDefault(a => a.Name.LocalName == localName)?.Value;
+
+    private static XElement? FindEmbeddedSsisProject(XElement dtprojRoot)
+    {
+        var modelSpecific = dtprojRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "DeploymentModelSpecificContent");
+        var manifest = modelSpecific?.Elements().FirstOrDefault(e => e.Name.LocalName == "Manifest");
+        return manifest?.Elements().FirstOrDefault(e => e.Name.LocalName == "Project");
+    }
+
+    private static void ValidateArchiveBounds(ZipArchive archive)
+    {
+        if (archive.Entries.Count > MaxIspacEntries)
+        {
+            throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, "SSIS .ispac archive exceeds the maximum entry count.");
+        }
+
+        long totalDeclared = 0;
+        foreach (var entry in archive.Entries)
+        {
+            if (entry.Length > MaxIspacSingleEntryBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, "SSIS .ispac entry exceeds the maximum allowed size.");
+            }
+            totalDeclared += entry.Length;
+            if (totalDeclared > MaxIspacTotalUncompressedBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, "SSIS .ispac archive exceeds the maximum total uncompressed size.");
+            }
+        }
+    }
+
+    private static void ValidateZipEntryName(string entryName)
+    {
+        if (string.IsNullOrWhiteSpace(entryName)
+            || entryName.StartsWith('/')
+            || entryName.StartsWith('\\')
+            || entryName.Contains(':', StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains an unsafe entry path.");
+        }
+
+        var segments = entryName.Replace('\\', '/').Split('/');
+        foreach (var seg in segments)
+        {
+            if (seg == "..")
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains a path traversal entry.");
+            }
+        }
+    }
+
+    private static void WriteArchiveEntry(ZipArchive archive, string entryName, string content)
+    {
+        var outEntry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+        using var stream = outEntry.Open();
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.Write(content);
+    }
+
+    private static string ReadBoundedEntryText(ZipArchiveEntry entry, ref long totalReadAcrossArchive)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        long entryRead = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            entryRead += read;
+            totalReadAcrossArchive += read;
+            if (entryRead > MaxIspacSingleEntryBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, "SSIS .ispac entry exceeds the maximum allowed uncompressed size.");
+            }
+            if (totalReadAcrossArchive > MaxIspacTotalUncompressedBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, "SSIS .ispac archive exceeds the maximum total uncompressed size.");
+            }
+            ms.Write(buffer, 0, read);
+        }
+
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+}
