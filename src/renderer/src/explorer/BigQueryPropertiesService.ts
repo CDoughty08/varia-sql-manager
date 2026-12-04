@@ -110,6 +110,10 @@ const disconnectedMessage = 'The connection is no longer open.'
 const previewUnavailableMessage = 'Preview Rows is not available for this object.'
 const ddlUnavailableMessage = 'Loading table DDL is not available on this connection.'
 
+/** Anonymous query result temporary tables are `bqTable` objects in hidden `_`-prefixed datasets (non-table objects in user-created `_` datasets keep their own title and free definitions). */
+export const isAnonymousTempTable = (kind: BigQueryPropertyKind, dataset: string): boolean =>
+  kind === 'bqTable' && dataset.startsWith('_')
+
 /** Extracts the BigQuery properties identity from an ObjectRef, normalizing dataset refs (`dataset === name`). */
 export function bigQueryObjectIdentity(object: ObjectRef): { readonly kind: BigQueryPropertyKind; readonly project: string; readonly dataset: string; readonly name: string } | undefined {
   if (!isBigQueryPropertyKind(object.kind) || !object.project || !object.name) return undefined
@@ -168,37 +172,57 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     if (this.disposed || !this.canOpen(node) || node.ref.type !== 'object') return undefined
     const identity = bigQueryObjectIdentity(node.ref.object)
     if (!identity) return undefined
+    return this.openObject(node.connectionId, identity, tab, node.subtype)
+  }
+
+  /**
+   * Opens BigQuery Properties directly for an object identity (for example, a finished query job's temporary or named
+   * destination table from Messages) without requiring an Object Explorer tree node.
+   */
+  openObject(
+    connectionId: string,
+    identity: { readonly kind: BigQueryPropertyKind; readonly project: string; readonly dataset: string; readonly name: string },
+    tab?: BigQueryPropertiesTabId,
+    subtype?: NodeSubtype
+  ): string | undefined {
+    if (this.disposed || !connectionId || !isBigQueryPropertyKind(identity.kind) || !identity.project || !identity.dataset || !identity.name) return undefined
     const existing = Object.entries(this.getSnapshot().views).find(([, view]) =>
-      view.connectionId === node.connectionId && view.kind === identity.kind
+      view.connectionId === connectionId && view.kind === identity.kind
       && view.project === identity.project && view.dataset === identity.dataset && view.name === identity.name
     )
     if (existing) {
       const [existingId, existingView] = existing
       this.o.documents.activate?.(existingId)
       if (tab !== undefined) {
+        const existingAllowsDefinition = !isAnonymousTempTable(existingView.kind, existingView.dataset) && hasDefinitionTab(existingView.kind)
         const alwaysValid = tab === 'overview'
-          || (tab === 'definition' && hasDefinitionTab(existingView.kind))
+          || (tab === 'definition' && existingAllowsDefinition)
           || (tab === 'preview' && supportsPreviewTab(existingView.kind))
         const nextTab = existingView.value
-          ? (isBigQueryTabAvailable(tab, existingView.kind, existingView.value) ? tab : existingView.activeTab)
+          ? (tab === 'definition' && !existingAllowsDefinition ? existingView.activeTab : isBigQueryTabAvailable(tab, existingView.kind, existingView.value) ? tab : existingView.activeTab)
           : existingView.loading
-            ? ((tab === 'definition' && !hasDefinitionTab(existingView.kind)) || (tab === 'preview' && !supportsPreviewTab(existingView.kind)) ? existingView.activeTab : tab)
+            ? ((tab === 'definition' && !existingAllowsDefinition) || (tab === 'preview' && !supportsPreviewTab(existingView.kind)) ? existingView.activeTab : tab)
             : (alwaysValid ? tab : existingView.activeTab)
         this.selectTab(existingId, nextTab)
       }
       this.o.focus?.(existingId)
       return existingId
     }
+    const anonymousTemp = isAnonymousTempTable(identity.kind, identity.dataset)
+    const allowsDefinition = !anonymousTemp && hasDefinitionTab(identity.kind)
     const initialTab: BigQueryPropertiesTabId = tab !== undefined
-      && (tab !== 'definition' || hasDefinitionTab(identity.kind))
+      && (tab !== 'definition' || allowsDefinition)
       && (tab !== 'preview' || supportsPreviewTab(identity.kind))
       ? tab
       : 'overview'
-    const document = this.o.documents.openCustom('bigQueryProperties', identity.name, node.connectionId, identity.dataset)
+    const namePoints = [...identity.name]
+    const shortName = namePoints.length > 28 ? `${namePoints.slice(0, 27).join('')}…` : identity.name
+    const tabTitle = anonymousTemp ? `Temporary table · ${shortName}` : identity.name
+    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset.startsWith('_') ? '' : identity.dataset)
     this.set(document.id, {
-      connectionId: node.connectionId,
+      connectionId,
       kind: identity.kind,
-      ...(node.subtype === undefined ? {} : { subtype: node.subtype }),
+      ...(subtype === undefined ? {} : { subtype }),
       project: identity.project,
       dataset: identity.dataset,
       name: identity.name,
@@ -217,10 +241,10 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     return this.o.connections.getSnapshot().some(connection => connection.id === connectionId && isLiveConnection(connection))
   }
 
-  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. */
+  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. Anonymous `_`-prefixed temporary tables have no INFORMATION_SCHEMA.TABLES DDL. */
   canLoadDdl(id: string): boolean {
     const view = this.view(id)
-    return !this.disposed && !!view && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
+    return !this.disposed && !!view && !isAnonymousTempTable(view.kind, view.dataset) && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
       && !!this.o.api.scriptObjects && !!this.o.billedGate && this.isLive(view.connectionId)
   }
 
@@ -231,7 +255,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   selectTab(id: string, tab: BigQueryPropertiesTabId): void {
     const view = this.view(id)
     if (!view || this.disposed) return
-    if (tab === 'definition' && !hasDefinitionTab(view.kind)) return
+    if (tab === 'definition' && (isAnonymousTempTable(view.kind, view.dataset) || !hasDefinitionTab(view.kind))) return
     if (tab === 'preview' && !supportsPreviewTab(view.kind)) return
     if (view.value && !isBigQueryTabAvailable(tab, view.kind, view.value)) return
     if (view.activeTab !== tab) this.set(id, { ...view, activeTab: tab })
@@ -288,7 +312,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const view = this.view(id)
     const scriptObjects = this.o.api.scriptObjects
     const gate = this.o.billedGate
-    if (this.disposed || !view || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
+    if (this.disposed || !view || isAnonymousTempTable(view.kind, view.dataset) || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
     if (!scriptObjects || !gate) {
       this.set(id, { ...view, ddl: { status: 'error', message: ddlUnavailableMessage } })
       return

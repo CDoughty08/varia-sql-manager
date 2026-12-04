@@ -1,6 +1,7 @@
 // The results port (docs/ipc.md): one MessagePort per renderer load between main and the results worker. The worker's
 // requests are validated with portRequestSchema; backend payloads main forwards are validated with the schemas below.
 import { z } from 'zod'
+import { isBigQueryName } from '../bigquery/names'
 import { clientStatisticsSchema } from '../client-statistics'
 import type { BackendStatus, IndexMemoryDetail, IndexStoreStatus, MemoryOrder, QueryEvent, ResultMemoryDetail, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsReadResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsViewCloseResult, ResultsViewResult } from '../contracts'
 import { multiQueryModes, multiQueryTargetPhases, multiQueryTargetStatuses, queryMultiStatuses } from '../contracts'
@@ -275,9 +276,30 @@ export const sessionCloseResultSchema = z.object({
     message: z.string().max(2001).optional(), jobId: z.string().min(1).max(1024).optional()
   }).strict().optional()
 }).strict()
+const noControlOrFormat = (value: string) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+const bigQueryDestinationTableSchema = z.object({
+  project: z.string().min(1).max(128).refine(value => isBigQueryName('project', value), 'Invalid BigQuery project.'),
+  dataset: z.string().min(1).max(1024).refine(value => isBigQueryName('dataset', value), 'Invalid BigQuery dataset.'),
+  table: z.string().min(1).max(1024).refine(value => isBigQueryName('table', value), 'Invalid BigQuery table.'),
+  temporary: z.boolean()
+}).strict()
+const bigQueryChildTableSchema = z.object({
+  resultIndex: z.number().int().min(1).max(limits.maxResultSets.max),
+  name: z.string().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Invalid result name.').optional(),
+  jobId: z.string().min(1).max(1024).regex(/^[\w-]+$/),
+  location: z.string().min(1).max(64).regex(/^[A-Za-z\d-]+$/).optional(),
+  rows: count.optional(),
+  bytesProcessed: count.optional(),
+  destination: bigQueryDestinationTableSchema
+}).strict()
 const bigQueryJobSummarySchema = z.object({
   project: z.string().min(1).max(1024), jobId: z.string().min(1).max(1024), location: z.string().min(1).max(64).optional(), statementType: z.string().min(1).max(64).optional(),
-  bytesProcessed: count.optional(), bytesBilled: count.optional(), cacheHit: z.boolean().optional(), slotMs: count.optional()
+  bytesProcessed: count.optional(), bytesBilled: count.optional(), cacheHit: z.boolean().optional(), slotMs: count.optional(),
+  user: z.string().min(1).max(320).refine(noControlOrFormat, 'Invalid user.').optional(), createdAt: count.optional(), startedAt: count.optional(), endedAt: count.optional(),
+  priority: z.string().min(1).max(32).regex(/^[A-Z_]+$/).optional(), useLegacySql: z.boolean().optional(), maximumBytesBilled: count.optional(), session: z.boolean().optional(),
+  labels: z.array(z.object({ key: z.string().min(1).max(63).refine(noControlOrFormat, 'Invalid label key.'), value: z.string().max(63).refine(noControlOrFormat, 'Invalid label value.') }).strict()).max(64).optional(),
+  destination: bigQueryDestinationTableSchema.optional(),
+  childTables: z.array(bigQueryChildTableSchema).max(limits.maxResultSets.max).optional()
 }).strict()
 
 /** The query.execute summary: the stored messages, the errors kept past their cap, and up to 8 notes about truncation. */
