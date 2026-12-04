@@ -179,6 +179,8 @@ export interface ContextInputs {
   readonly activity?: ActivityContextState
   /** The Integration Services Operations documents' keys; without them, those keys are false. */
   readonly ssis?: SsisOperationsContextState
+  /** Whether the selected SSIS Catalog package in Object Explorer currently has an active execution. */
+  readonly ssisPackageRunning?: boolean
   /** The Job History documents' keys; without them, those keys are false. */
   readonly jobHistory?: JobHistoryContextState
   /** The editor groups; without them, the documents are one group. */
@@ -236,7 +238,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentIsAgentProxy: active?.kind === 'agentProxy', activeDocumentIsCredential: active?.kind === 'credential',
     activeDocumentIsLogViewer: active?.kind === 'agentLogViewer', activeDocumentIsAgentSchedules: active?.kind === 'agentSchedules',
     activeDocumentIsAgentOverview: active?.kind === 'agentOverview',
-    activeDocumentIsSsisOperations: active?.kind === 'ssisOperations', ssisPlace: active?.kind === 'ssisOperations' ? operations?.place ?? 'list' : '', ssisCanGoBack: !!operations?.canGoBack, ssisCanGoForward: !!operations?.canGoForward, ssisOperationStoppable: !!operations?.stoppable, ssisOperationsPaused: !!operations?.paused, ssisOperationsRefreshable: !!operations?.refreshable, ssisOperationsPausable: !!operations?.pausable,
+    activeDocumentIsSsisOperations: active?.kind === 'ssisOperations', activeDocumentIsSsisExecute: active?.kind === 'ssisExecutePackage', ssisPackageRunning: !!inputs.ssisPackageRunning, ssisPlace: active?.kind === 'ssisOperations' ? operations?.place ?? 'list' : '', ssisCanGoBack: !!operations?.canGoBack, ssisCanGoForward: !!operations?.canGoForward, ssisOperationStoppable: !!operations?.stoppable, ssisOperationsPaused: !!operations?.paused, ssisOperationsRefreshable: !!operations?.refreshable, ssisOperationsPausable: !!operations?.pausable,
     activeDocumentIsJobHistory: active?.kind === 'bigQueryJobs', jobHistoryPaused: !!history?.paused, jobHistoryRefreshable: !!history?.refreshable, jobHistoryPausable: !!history?.pausable,
     jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanOpenSql: !!history?.openSql,
     jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
@@ -308,6 +310,10 @@ export interface ContextKeyOptions {
   readonly activity?: ExternalStore<ActivityContextState>
   /** The Integration Services Operations documents' keys. */
   readonly ssis?: ExternalStore<SsisOperationsContextState>
+  /** Live SSIS explorer status store, driving `ssisPackageRunning`. */
+  readonly ssisExplorer?: ExternalStore<unknown>
+  /** Whether the currently selected Object Explorer package has a running execution. */
+  readonly ssisPackageRunning?: () => boolean
   /** The Job History documents' keys. */
   readonly jobHistory?: ExternalStore<JobHistoryContextState>
   /** The editor groups (`multipleEditorGroups`). */
@@ -326,7 +332,7 @@ export class ContextKeyService implements Disposable {
   private cache?: { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
-    this.unsubscribe = [options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.panes, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.jobHistory, options.editorGroups, options.settings, options.comparisonToggles].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
+    this.unsubscribe = [options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.panes, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.ssisExplorer, options.jobHistory, options.editorGroups, options.settings, options.comparisonToggles].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
   }
   private inputs(focus?: FocusFacts): ContextInputs {
     const { options } = this, editor = options.editorOptions.getSnapshot()
@@ -336,13 +342,13 @@ export class ContextKeyService implements Disposable {
       panes: options.panes?.getSnapshot(), panelTabs: options.shell?.getSnapshot().panelTabs, explorer: options.explorer?.getSnapshot(), results: options.results?.getSnapshot(), resultSets: options.resultSets?.getSnapshot(), resultsSteppable: options.resultsSteppable?.getSnapshot(), resultsTurned: options.resultsTurned?.getSnapshot(), resultsComparing: options.resultsComparing?.getSnapshot(), comparisonToggles: options.comparisonToggles?.getSnapshot(), scriptingRunning: options.scripting?.getSnapshot(),
       overtype: options.inputMode?.getSnapshot().mode === 'overtype', recentFiles: !!options.recentFiles?.getSnapshot().length,
       recoveryFiles: !!options.recovery?.getSnapshot().entries.length, designer: options.designer?.getSnapshot(), properties: options.properties?.getSnapshot(), tableProperties: options.tableProperties?.getSnapshot(), newDatabase: options.newDatabase?.getSnapshot(), restore: options.restore?.getSnapshot(),
-      notifications: !!options.notifications && options.notifications.getSnapshot().visible.length > 0, update: options.updates?.getSnapshot(), activity: options.activity?.getSnapshot(), ssis: options.ssis?.getSnapshot(), jobHistory: options.jobHistory?.getSnapshot(), editorGroups: options.editorGroups?.getSnapshot()
+      notifications: !!options.notifications && options.notifications.getSnapshot().visible.length > 0, update: options.updates?.getSnapshot(), activity: options.activity?.getSnapshot(), ssis: options.ssis?.getSnapshot(), ssisPackageRunning: options.ssisPackageRunning?.() ?? false, jobHistory: options.jobHistory?.getSnapshot(), editorGroups: options.editorGroups?.getSnapshot()
     }
   }
   /** Static and state keys, for enablement: focus keys are false or ''. Cached until a snapshot changes. */
   getState(): ContextKeys {
     const { options } = this
-    const inputs = [options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.jobHistory?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot()]
+    const inputs = [options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.jobHistory?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot()]
     if (this.cache?.inputs.every((value, index) => value === inputs[index])) return this.cache.keys
     const keys = computeContextKeys(this.inputs())
     this.cache = { inputs, keys }

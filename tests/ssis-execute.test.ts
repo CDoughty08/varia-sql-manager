@@ -1,0 +1,544 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  buildExecutePackageScript, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter
+} from '../src/shared/ssis/execute-script'
+import type { SsisExecutePackage, SsisPackageExecuteModel, SsisParameter } from '../src/shared/ssis/schema'
+import { ssisExecuteSchema } from '../src/shared/ssis/schema'
+import { ssisCatalogChips, ssisContainerChips, ssisPackageChips, serverChips } from '../src/shared/explorer/status'
+import { rowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
+import { dataFlowsTable, timeline } from '../src/renderer/src/ssis/run-page'
+import { SsisExplorerStatusService, ssisExplorerProbe } from '../src/renderer/src/ssis/SsisExplorerStatusService'
+import { executionLiveProbe } from '../src/renderer/src/ssis/SsisOperationsService'
+import { SsisWatchedService, ssisWatchedProbe, watchedSsisText } from '../src/renderer/src/ssis/SsisWatchedService'
+import type { LiveHandle, LiveSnapshot, LiveTable } from '../src/renderer/src/live/LiveService'
+import type { LiveTick } from '../src/shared/live/schema'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+const param = (overrides: Partial<SsisParameter> & { readonly name: string }): SsisParameter => ({
+  dataType: 'String',
+  required: false,
+  sensitive: false,
+  valueSet: false,
+  valueType: 'V',
+  ...overrides
+})
+
+const sampleModel = (): SsisPackageExecuteModel => ({
+  view: 'packageExecute',
+  id: 1,
+  folder: 'Finance',
+  project: 'Warehouse',
+  name: 'LoadSales.dtsx',
+  entryPoint: true,
+  auth: 'integrated',
+  cloud: false,
+  projectParameters: [
+    param({ name: 'TargetEnv', valueSet: true, valueType: 'R', variable: 'EnvName', required: true }),
+    param({ name: 'CM.WarehouseDB.ServerName', valueSet: true, valueType: 'V', value: 'sql-prod-01' }),
+    param({ name: 'CM.WarehouseDB.Password', sensitive: true, valueSet: true, valueType: 'V' })
+  ],
+  packageParameters: [
+    param({ name: 'BatchSize', dataType: 'Int32', designDefault: '5000' }),
+    param({ name: 'ApiKey', sensitive: true, required: true }),
+    param({ name: 'CM.StagingFlatFile.ConnectionString', designDefault: 'C:\\Drop\\sales.csv' })
+  ],
+  references: [
+    { id: 10, type: 'R', environment: 'Prod', validationStatus: 'N' },
+    { id: 11, type: 'A', folder: 'Shared', environment: 'QA', validationStatus: 'N' }
+  ],
+  environmentVariables: [
+    { environmentFolder: 'Finance', environment: 'Prod', name: 'EnvName', type: 'String', sensitive: false, value: 'Production' },
+    { environmentFolder: 'Shared', environment: 'QA', name: 'EnvName', type: 'String', sensitive: false, value: 'Staging' }
+  ],
+  customizedLoggingLevels: [{ name: 'AuditOnly', description: 'Errors and counts only' }],
+  defaultLoggingLevel: 1,
+  scaleOutSupported: true,
+  scaleOutWorkers: 2,
+  truncated: false
+})
+
+describe('Execute Package script & parameter helpers', () => {
+  it('partitions CM.* connection manager parameters away from regular parameters', () => {
+    const model = sampleModel()
+    const { parameters, connectionManagers } = partitionExecuteParameters(model.projectParameters, model.packageParameters)
+    expect(parameters.map(entry => `${entry.scope}:${entry.parameter.name}`)).toEqual(['project:TargetEnv', 'package:BatchSize', 'package:ApiKey'])
+    expect(connectionManagers).toHaveLength(2)
+    expect(connectionManagers[0]).toMatchObject({ name: 'WarehouseDB', objectType: 20, scope: 'project' })
+    expect(connectionManagers[0].properties.map(p => p.propertyName)).toEqual(['ServerName', 'Password'])
+    expect(connectionManagers[1]).toMatchObject({ name: 'StagingFlatFile', objectType: 30, scope: 'package' })
+    expect(connectionManagers[1].properties.map(p => p.propertyName)).toEqual(['ConnectionString'])
+  })
+
+  it('resolves overrides > environment > catalog > default > none and detects missing required parameters', () => {
+    const model = sampleModel()
+    // Without environment or overrides, both TargetEnv (env-bound required) and ApiKey (required) are missing.
+    expect(missingRequiredParameters(model, undefined, {})).toEqual(['TargetEnv', 'ApiKey'])
+    // Selecting Prod environment resolves TargetEnv from Finance\Prod.
+    expect(missingRequiredParameters(model, 10, {})).toEqual(['ApiKey'])
+    const envResolved = resolveExecuteParameter(model.projectParameters[0], undefined, model.references[0], model.folder, model.environmentVariables)
+    expect(envResolved).toEqual({ source: 'environment', displayValue: 'Production', sourceLabel: 'Env: EnvName', missingRequired: false })
+    // Providing a runtime override for ApiKey satisfies all required parameters and masks displayValue.
+    const overrides = { [parameterOverrideKey(30, 'ApiKey')]: 'secret-123' }
+    expect(missingRequiredParameters(model, 10, overrides)).toEqual([])
+    const secretResolved = resolveExecuteParameter(model.packageParameters[1], 'secret-123', model.references[0], model.folder, model.environmentVariables)
+    expect(secretResolved).toEqual({ source: 'override', displayValue: '********', sourceLabel: 'Set for this run', missingRequired: false })
+
+    // Case-insensitive environment matching & missing variable detection.
+    const ciResolved = resolveExecuteParameter(
+      param({ name: 'TargetEnv', valueSet: true, valueType: 'R', variable: 'envname', required: true }),
+      undefined,
+      { environment: 'prod' },
+      'FINANCE',
+      model.environmentVariables
+    )
+    expect(ciResolved).toEqual({ source: 'environment', displayValue: 'Production', sourceLabel: 'Env: envname', missingRequired: false })
+    const missingEnvVar = resolveExecuteParameter(
+      param({ name: 'Ghost', valueSet: true, valueType: 'R', variable: 'DoesNotExist', required: true }),
+      undefined,
+      model.references[0],
+      model.folder,
+      model.environmentVariables
+    )
+    expect(missingEnvVar).toEqual({ source: 'none', displayValue: '', sourceLabel: 'Missing "DoesNotExist" in Prod', missingRequired: true })
+  })
+
+  it('generates valid SSMS-style T-SQL with DECLARE variables, commented SYNCHRONIZED and redacted sensitive values', () => {
+    const action: SsisExecutePackage = {
+      verb: 'executePackage',
+      folder: "Fin'ance",
+      project: 'Warehouse',
+      package: 'LoadSales.dtsx',
+      referenceId: 10,
+      use32bit: true,
+      runInScaleOut: true,
+      useAnyWorker: false,
+      retryCount: 2,
+      loggingLevel: 100,
+      customizedLoggingLevel: 'AuditOnly',
+      dumpOnError: true,
+      dumpOnEvent: true,
+      dumpEventCode: '1073741824',
+      parameters: [
+        { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '2500' },
+        { objectType: 30, name: 'Rate', dataType: 'Decimal', value: '123.456789012345' },
+        { objectType: 30, name: 'BigUnsigned', dataType: 'UInt64', value: '18446744073709551615' },
+        { objectType: 30, name: 'ApiKey', dataType: 'String', value: 'super-secret-value', sensitive: true }
+      ],
+      propertyOverrides: [
+        { path: '\\Package\\DFT.Properties[DefaultBufferMaxRows]', value: '50000', sensitive: false },
+        { path: '\\Package.Variables[Token]', value: 'top-secret-prop', sensitive: true }
+      ]
+    }
+    const script = buildExecutePackageScript(action)
+    expect(script).toContain('EXEC [SSISDB].[catalog].[create_execution]')
+    expect(script).toContain("@folder_name = N'Fin''ance'")
+    expect(script).toContain('@use32bitruntime = 1')
+    expect(script).toContain('@runinscaleout = 1')
+    expect(script).toContain('@useanyworker = 0')
+    expect(script).toContain('@reference_id = 10')
+    // Valid T-SQL: typed sql_variant parameters are passed via DECLARE @var, NEVER inline CONVERT(...) in EXEC.
+    expect(script).not.toMatch(/EXEC\b[^;\n]*\bCONVERT\s*\(/i)
+    expect(script).toContain('DECLARE @var0 int = 2500;')
+    expect(script).toContain("N'BatchSize', @parameter_value = @var0;")
+    expect(script).toContain('DECLARE @var1 decimal(38, 12) = 123.456789012345;')
+    expect(script).toContain('DECLARE @var2 decimal(20, 0) = 18446744073709551615;')
+    expect(script).toContain('DECLARE @logging_level smallint = 100; -- Custom')
+    expect(script).toContain("N'LOGGING_LEVEL', @parameter_value = @logging_level;")
+    expect(script).toContain("N'CUSTOMIZED_LOGGING_LEVEL', @parameter_value = N'AuditOnly';")
+    expect(script).toContain('DECLARE @dump_on_error bit = 1;')
+    expect(script).toContain("N'DUMP_ON_ERROR', @parameter_value = @dump_on_error;")
+    expect(script).toContain('DECLARE @dump_on_event bit = 1;')
+    expect(script).toContain("N'DUMP_ON_EVENT', @parameter_value = @dump_on_event;")
+    expect(script).toContain("N'DUMP_EVENT_CODE', @parameter_value = N'1073741824';")
+    expect(script).toContain('catalog].[set_execution_property_override_value]')
+    expect(script).toContain('catalog].[start_execution]')
+    expect(script).toContain('@retry_count = 2')
+    // Sensitive values are NEVER emitted into the T-SQL script.
+    expect(script).not.toContain('super-secret-value')
+    expect(script).not.toContain('top-secret-prop')
+    // Commented SYNCHRONIZED snippet is offered (like SSMS) using DECLARE + EXEC without running synchronously by default.
+    expect(script).toContain('-- DECLARE @synchronized smallint = 1;')
+    expect(script).toMatch(/-- EXEC \[SSISDB\]\.\[catalog\]\.\[set_execution_parameter_value\].*SYNCHRONIZED.*@synchronized/)
+    // Malformed numeric override is safely quoted instead of raw-interpolated.
+    const hostile = buildExecutePackageScript({ ...action, parameters: [{ objectType: 30, name: 'BatchSize', dataType: 'Int32', value: "0); DROP TABLE x; --" }] })
+    expect(hostile).toContain("DECLARE @var0 int = N'0); DROP TABLE x; --';")
+  })
+
+  it('validates executePackage requests through ssisExecuteSchema', () => {
+    const valid = ssisExecuteSchema.safeParse({
+      connectionId: '11111111-1111-4111-8111-111111111111',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      action: {
+        verb: 'executePackage',
+        folder: 'Finance',
+        project: 'Warehouse',
+        package: 'LoadSales.dtsx',
+        use32bit: false,
+        loggingLevel: 1,
+        parameters: [{ objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '500' }],
+        propertyOverrides: [{ path: '\\Package.Properties[Name]', value: 'Load', sensitive: false }]
+      }
+    })
+    expect(valid.success).toBe(true)
+
+    const duplicateParams = ssisExecuteSchema.safeParse({
+      connectionId: '11111111-1111-4111-8111-111111111111',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      action: {
+        verb: 'executePackage',
+        folder: 'Finance',
+        project: 'Warehouse',
+        package: 'LoadSales.dtsx',
+        use32bit: false,
+        parameters: [
+          { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '1' },
+          { objectType: 30, name: 'batchsize', dataType: 'Int32', value: '2' }
+        ],
+        propertyOverrides: []
+      }
+    })
+    expect(duplicateParams.success).toBe(false)
+
+    const missingCustomName = ssisExecuteSchema.safeParse({
+      connectionId: '11111111-1111-4111-8111-111111111111',
+      requestId: '22222222-2222-4222-8222-222222222222',
+      action: {
+        verb: 'executePackage',
+        folder: 'Finance',
+        project: 'Warehouse',
+        package: 'LoadSales.dtsx',
+        use32bit: false,
+        loggingLevel: 100,
+        parameters: [],
+        propertyOverrides: []
+      }
+    })
+    expect(missingCustomName.success).toBe(false)
+  })
+})
+
+describe('Object Explorer SSIS chips & run page helpers', () => {
+  it('builds consistent SSIS chips across server, catalog, container and package nodes', () => {
+    expect(serverChips(undefined, undefined, 2).map(c => c.label)).toEqual(['2 SSIS running'])
+    expect(ssisCatalogChips(2, 1, 0).map(c => c.label)).toEqual(['2 running', '1 stopping'])
+    expect(ssisCatalogChips(0, 0, 0)).toEqual([])
+    expect(ssisContainerChips(1, 0, 'Finance').map(c => c.label)).toEqual(['1 running'])
+    expect(ssisContainerChips(0, 1, 'Finance').map(c => c.label)).toEqual(['Stopping'])
+    expect(ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status: 2, executionId: 42, tasksDone: 1, tasksTotal: 4, lastFailed: false })[0])
+      .toMatchObject({ tone: 'running', label: 'Running · task 2/4' })
+    expect(ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status: 5, executionId: 43, tasksDone: 0, tasksTotal: 0, lastFailed: false })[0])
+      .toMatchObject({ tone: 'running', label: 'Pending' })
+    expect(ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status: 8, executionId: 44, tasksDone: 0, tasksTotal: 0, lastFailed: false })[0])
+      .toMatchObject({ tone: 'warning', label: 'Stopping' })
+    expect(ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status: 0, executionId: 41, tasksDone: 0, tasksTotal: 0, lastFailed: true })[0])
+      .toMatchObject({ tone: 'critical', label: 'Failed' })
+    expect(ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status: 0, executionId: 0, tasksDone: 0, tasksTotal: 0, lastFailed: false })).toEqual([])
+  })
+
+  it('formats live running tasks with percentComplete and builds Data Flows table', () => {
+    const rows = timeline({
+      overview: {
+        id: 77, folder: 'F', project: 'P', package: 'Load.dtsx', status: 2,
+        started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:30Z',
+        executedAs: 'DOMAIN\\user', caller: 'DOMAIN\\user', use32bit: false
+      },
+      tasks: [
+        { path: '\\Package\\Stage', name: 'Stage', started: '2026-05-01T10:00:00Z', ended: '2026-05-01T10:00:10Z', durationMs: 10_000, runs: 1, failed: false },
+        { path: '\\Package\\Load', name: 'Load', started: '2026-05-01T10:00:10Z', runs: 0, failed: false, running: true, percentComplete: 64 }
+      ]
+    })
+    expect(rows[1]).toMatchObject({ name: 'Load', running: true, percentComplete: 64, delta: '64 %', duration: '00:00:20' })
+
+    const flows = dataFlowsTable([
+      { task: 'DFT Load', path: 'Src -> Dest', sourceComponent: 'OLE DB Source', destinationComponent: 'OLE DB Destination', rowsSent: 125000, buffers: 14 }
+    ])
+    expect(flows.columns.map(c => c.name)).toEqual(['Task', 'Data flow path', 'Source', 'Destination', 'Rows written', 'Buffers'])
+    expect(flows.rows).toEqual([['DFT Load', 'Src -> Dest', 'OLE DB Source', 'OLE DB Destination', '125000', '14']])
+
+    expect(watchedSsisText({
+      key: 'k', connectionId: 'c', server: 'srv', label: 'srv', executionId: 77, folder: 'F', project: 'P', package: 'Load.dtsx',
+      phase: 'running', status: 2, elapsedSec: 75, errors: 0, warnings: 0, tasksDone: 2, tasksTotal: 5
+    })).toBe('SSIS: Load · Running (2/5) · 00:01:15')
+  })
+})
+
+describe('SsisExecutePackageService & SsisWatchedService', () => {
+  it('loads packageExecute, blocks Execute while required parameters are missing, executes, and notifies watcher + Operations', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-ssis')
+    fixture.connect(conn)
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: sampleModel(), elapsedMs: 12 } })
+    fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ title: 'Start the execution', status: 'done' }], executionId: 901, elapsedMs: 40 } })
+    fixture.api.executionSsis.mockResolvedValue({
+      ok: true,
+      value: {
+        model: {
+          overview: { id: 901, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx', status: 2, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:01Z', executedAs: 'sa', caller: 'sa', use32bit: false },
+          counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+        },
+        elapsedMs: 5
+      }
+    })
+
+    const docId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' })
+    await vi.waitFor(() => expect(fixture.ssisExecute.get(docId)?.model?.view).toBe('packageExecute'))
+    // Still blocked by missing TargetEnv + ApiKey.
+    expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
+
+    // Enable Prod environment + provide ApiKey override.
+    fixture.ssisExecute.updateDraft(docId, { useEnvironment: true, referenceId: 10 })
+    fixture.ssisExecute.setOverride(docId, parameterOverrideKey(30, 'ApiKey'), 'secret-key')
+    expect(fixture.ssisExecute.canExecute(docId)).toBe(true)
+
+    await fixture.ssisExecute.execute(docId)
+    expect(fixture.api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: conn.id,
+      action: expect.objectContaining({ verb: 'executePackage', folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx', referenceId: 10 })
+    }))
+    expect(fixture.ssisExecute.get(docId)?.lastExecutionId).toBe(901)
+    // Registered in status bar watcher and opened in Operations.
+    expect(fixture.ssisWatched.getSnapshot().runs[0]).toMatchObject({ executionId: 901, package: 'LoadSales.dtsx', phase: 'running' })
+    expect(fixture.documents.active?.kind).toBe('ssisOperations')
+    fixture.dispose()
+  })
+
+  it('surfaces WINDOWS_AUTH_REQUIRED cleanly without registering a watched run', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-sql-auth')
+    fixture.connect(conn)
+    const simpleModel: SsisPackageExecuteModel = { ...sampleModel(), projectParameters: [], packageParameters: [] }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: simpleModel, elapsedMs: 5 } })
+    fixture.api.executeSsis.mockResolvedValue({
+      ok: true,
+      value: { steps: [], elapsedMs: 2, error: { code: 'WINDOWS_AUTH_REQUIRED', message: 'SSISDB requires Windows authentication.', retryable: false } }
+    })
+
+    const docId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' })
+    await vi.waitFor(() => expect(fixture.ssisExecute.canExecute(docId)).toBe(true))
+    await fixture.ssisExecute.execute(docId)
+    expect(fixture.ssisExecute.get(docId)?.executeError?.code).toBe('WINDOWS_AUTH_REQUIRED')
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    fixture.dispose()
+  })
+
+  it('unblocks executing state if the connection drops while executeSsis is in flight and cleans stale references', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-drop')
+    fixture.connect(conn)
+    const simpleModel: SsisPackageExecuteModel = { ...sampleModel(), projectParameters: [], packageParameters: [] }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: simpleModel, elapsedMs: 5 } })
+    let resolveExec!: (value: { ok: true; value: { steps: []; elapsedMs: number; executionId: number } }) => void
+    fixture.api.executeSsis.mockImplementation(() => new Promise(resolve => { resolveExec = resolve }))
+
+    const docId = fixture.ssisExecute.open(
+      { connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' },
+      { environment: 'Prod', environmentFolder: 'Finance' }
+    )
+    await vi.waitFor(() => expect(fixture.ssisExecute.get(docId)?.draft.referenceId).toBe(10))
+    expect(fixture.ssisExecute.get(docId)?.draft.useEnvironment).toBe(true)
+
+    const execPromise = fixture.ssisExecute.execute(docId)
+    expect(fixture.ssisExecute.get(docId)?.executing).toBe(true)
+    // Disconnect while executeSsis is pending: must immediately clear executing and report CONNECTION_LOST.
+    fixture.connections.disconnected(conn.id)
+    expect(fixture.ssisExecute.get(docId)?.executing).toBe(false)
+    expect(fixture.ssisExecute.get(docId)?.executeError?.code).toBe('CONNECTION_LOST')
+    resolveExec({ ok: true, value: { steps: [], elapsedMs: 10, executionId: 500 } })
+    await execPromise
+    // Late reply after disconnect must be ignored.
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    fixture.dispose()
+  })
+})
+
+function fakeTable(rows: (string | null)[][]): LiveTable {
+  const cols = rows[0]?.length ?? 0
+  return {
+    probe: executionLiveProbe,
+    index: 0,
+    mode: 'snapshot',
+    descriptor: {
+      columns: Array.from({ length: cols }, (_, i) => ({ name: `c${i}`, type: 'nvarchar', nullable: true })),
+      rowsAvailable: rows.length,
+      rowsRead: rows.length,
+      truncated: false
+    } as unknown as LiveTable['descriptor'],
+    handle: {
+      getWindow: async (first: number, count: number) => {
+        const slice = rows.slice(first, first + count)
+        const text: string[] = []
+        const flags = new Uint8Array(slice.length * cols)
+        slice.forEach((row, r) => row.forEach((cell, c) => {
+          const at = r * cols + c
+          if (cell === null) { flags[at] = 1; text.push('') } else text.push(cell)
+        }))
+        return { first, count: slice.length, colStart: 0, colEnd: cols, text, flags }
+      }
+    } as unknown as LiveTable['handle']
+  }
+}
+
+function fakeLiveHandle() {
+  const tickListeners = new Set<(event: { subscriptionId: string; tick: LiveTick }) => void>()
+  const statusListeners = new Set<() => void>()
+  const tables = new Map<string, LiveTable>()
+  let snapshot: LiveSnapshot = { status: 'live', probes: {}, connectionId: 'c1' }
+  const handle = {
+    id: 'h1',
+    source: executionLiveProbe,
+    ownerKey: 'k1',
+    disposed: false,
+    paused: false,
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => { statusListeners.add(listener); return () => statusListeners.delete(listener) },
+    onTick: (listener: (event: { subscriptionId: string; tick: LiveTick }) => void) => {
+      tickListeners.add(listener)
+      return { dispose: () => tickListeners.delete(listener) }
+    },
+    table: (probe: string, index = 0) => tables.get(`${probe}:${index}`),
+    setTable: (probe: string, index: number, table: LiveTable) => tables.set(`${probe}:${index}`, table),
+    setArgs: vi.fn(),
+    setProbe: vi.fn(),
+    setUserPaused: vi.fn((paused: boolean) => { handle.paused = paused }),
+    refresh: vi.fn(),
+    dispose: vi.fn(() => { handle.disposed = true }),
+    emitTick: (tick: LiveTick) => { for (const fn of tickListeners) fn({ subscriptionId: 'sub1', tick }) },
+    emitStatus: (next: LiveSnapshot) => { snapshot = next; for (const fn of statusListeners) fn() }
+  }
+  return handle
+}
+
+const liveConn = (server: string) => ({ ...connectionInfo(server), options: { server, database: 'master', authentication: 'windows' as const, encrypt: 'mandatory' as const, trustServerCertificate: true } })
+const dummyDesc = {} as LiveTable['descriptor']
+
+describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService, SsisOperationsService)', () => {
+  it('decodes ssis.watched.runs slots in catalog order and marks status <= 0 as unknown', async () => {
+    const conn = liveConn('srv-watch')
+    let handle!: ReturnType<typeof fakeLiveHandle>
+    const listeners = new Set<() => void>()
+    const connections = {
+      getSnapshot: () => [conn],
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) }
+    }
+    const service = new SsisWatchedService({
+      api: { executeSsis: vi.fn() },
+      live: { open: () => { handle = fakeLiveHandle(); return handle as unknown as LiveHandle } },
+      connections
+    })
+    service.watch({ connectionId: conn.id, server: conn.server, label: 'srv', executionId: 501, folder: 'F', project: 'P', package: 'Pkg.dtsx' })
+    // Catalog order: [status, elapsedSec, tasksDone, tasksTotal, errors, warnings]
+    handle.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: ssisWatchedProbe, costMs: 1, effectiveIntervalMs: 1000, metrics: [2, 45, 3, 7, 1, 2] }] })
+    expect(service.getSnapshot().runs[0]).toMatchObject({ phase: 'running', status: 2, elapsedSec: 45, tasksDone: 3, tasksTotal: 7, errors: 1, warnings: 2 })
+    // Not found (-1) must become phase: 'unknown', not 'ended'.
+    handle.emitTick({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: ssisWatchedProbe, costMs: 1, effectiveIntervalMs: 1000, metrics: [-1, 0, 0, 0, 0, 0] }] })
+    expect(service.getSnapshot().runs[0]?.phase).toBe('unknown')
+    service.dispose()
+  })
+
+  it('includes pending in serverRunningCount, matches names case-insensitively, keeps stable references, and recovers on non-final ended', async () => {
+    const conn = liveConn('srv-exp')
+    const opened: ReturnType<typeof fakeLiveHandle>[] = []
+    const visListeners = new Set<() => void>()
+    const service = new SsisExplorerStatusService({
+      connections: { getSnapshot: () => [conn], subscribe: () => () => {} },
+      live: { open: () => { const h = fakeLiveHandle(); opened.push(h); return h as unknown as LiveHandle } },
+      settings: { getSnapshot: () => ({ values: { 'liveData.explorerStatus': true } as never }), subscribe: () => () => {} },
+      visibility: { get: () => true, subscribe: fn => { visListeners.add(fn); return () => visListeners.delete(fn) } }
+    })
+    expect(opened).toHaveLength(1)
+    const h1 = opened[0]!
+    h1.setTable(ssisExplorerProbe, 0, fakeTable([['Finance', 'Warehouse', 'Load.dtsx', '5', '100', '0', '3', '0']]))
+    h1.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [0, 0, 1], tables: [{ table: 0, revision: 1, descriptor: dummyDesc, diff: { added: 1, removed: 0, changed: 0 } }] }] })
+    await vi.waitFor(() => expect(service.serverRunningCount(conn.id)).toBe(1))
+    expect(service.folder(conn.id, 'finance')?.chips[0]?.label).toBe('1 running')
+    expect(service.project(conn.id, 'FINANCE', 'WAREHOUSE')?.chips[0]?.label).toBe('1 running')
+    expect(service.runningExecutionId(conn.id, 'finance', 'warehouse', 'load.dtsx')).toBe(100)
+
+    // rowStatus preserves object identity for identical inputs (React.memo stability).
+    const node = { parent: 0, kind: 'server' as const, connectionId: conn.id, ref: { type: 'object' as const, object: { kind: 'server' as const } } }
+    expect(rowStatus(undefined, node, undefined, service)).toBe(rowStatus(undefined, node, undefined, service))
+
+    // Idle tick with no changes must not publish a new snapshot.
+    const snapBefore = service.getSnapshot()
+    let publishes = 0
+    const unsub = service.subscribe(() => { publishes++ })
+    h1.emitTick({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [0, 0, 1], tables: [{ table: 0, revision: 2, descriptor: dummyDesc, diff: { added: 0, removed: 0, changed: 0 } }] }] })
+    await Promise.resolve()
+    expect(publishes).toBe(0)
+    expect(service.getSnapshot()).toBe(snapBefore)
+    unsub()
+
+    // Non-final ended removes view so visibility/sync can reopen it; lost does not dispose it.
+    h1.emitStatus({ status: 'lost', probes: {}, connectionId: conn.id })
+    expect(h1.disposed).toBe(false)
+    h1.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'disconnected' } as never })
+    expect(h1.disposed).toBe(true)
+    for (const fn of visListeners) fn()
+    expect(opened).toHaveLength(2)
+    service.dispose()
+  })
+
+  it('decodes ssis.execution.live Data Flows (7 columns with key at index 0), errors/warnings status, and settles cleanly', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-live-run')
+    fixture.connect(conn)
+    const runModel = (status: number) => ({
+      overview: { id: 88, folder: 'Finance', project: 'Warehouse', package: 'Load.dtsx', status, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:05Z', executedAs: 'sa', caller: 'sa', use32bit: false },
+      counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+    })
+    let currentStatus = 2
+    fixture.api.executionSsis.mockImplementation(async () => ({ ok: true, value: { model: runModel(currentStatus), elapsedMs: 5 } }))
+    const liveHandles: ReturnType<typeof fakeLiveHandle>[] = []
+    vi.spyOn(fixture.live, 'open').mockImplementation(spec => {
+      const h = fakeLiveHandle()
+      if (spec.source === 'ssis.execution') liveHandles.push(h)
+      return h as unknown as LiveHandle
+    })
+
+    const docId = fixture.operations.openExecution(conn.id, 88)
+    await vi.waitFor(() => expect(liveHandles).toHaveLength(1))
+    const h = liveHandles[0]!
+    // Table 2 has 7 columns: [key, task, path, source, destination, rowsSent, buffers].
+    h.setTable(executionLiveProbe, 2, fakeTable([['k1', 'DFT Load', 'Src->Dst', 'OLE Src', 'OLE Dst', '42000', '5']]))
+    h.emitTick({
+      type: 'live.tick',
+      seq: 1,
+      sampledAt: 1000,
+      samples: [{
+        probe: executionLiveProbe,
+        costMs: 1,
+        effectiveIntervalMs: 2000,
+        status: [{ id: 'status', value: 2 }, { id: 'errors', value: 3 }, { id: 'warnings', value: 4 }, { id: 'totalRows', value: 42000 }, { id: 'settled', value: 0 }],
+        tables: [{ table: 2, revision: 1, descriptor: dummyDesc, diff: { added: 1, removed: 0, changed: 0 } }]
+      }]
+    })
+    await vi.waitFor(() => expect(fixture.operations.get(docId)?.liveExecution?.dataFlows?.[0]).toEqual({
+      task: 'DFT Load', path: 'Src->Dst', sourceComponent: 'OLE Src', destinationComponent: 'OLE Dst', rowsSent: 42000, buffers: 5
+    }))
+    expect(fixture.operations.get(docId)?.liveExecution).toMatchObject({ errorCount: 3, warningCount: 4, totalRows: 42000 })
+
+    // Settled tick pauses polling, triggers static refresh, and closes cleanly once final status arrives (no zombie resubscribe!).
+    currentStatus = 7
+    h.emitTick({
+      type: 'live.tick',
+      seq: 2,
+      sampledAt: 2000,
+      samples: [{
+        probe: executionLiveProbe,
+        costMs: 1,
+        effectiveIntervalMs: 2000,
+        status: [{ id: 'status', value: 7 }, { id: 'settled', value: 1 }]
+      }]
+    })
+    expect(h.paused).toBe(true)
+    await vi.waitFor(() => expect(fixture.operations.executionHandle(docId)).toBeUndefined())
+    expect(h.disposed).toBe(true)
+    expect(fixture.operations.get(docId)?.liveExecution).toBeUndefined()
+    expect(liveHandles).toHaveLength(1)
+    fixture.dispose()
+  })
+})

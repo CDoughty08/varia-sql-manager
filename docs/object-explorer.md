@@ -446,6 +446,7 @@ never a query). Its datasets have no runtime state, so they show no chips ([docs
 | database | READ-ONLY / STANDBY | warning | is_read_only, or is_in_standby (a log-shipping standby) |
 | database | SINGLE USER / RESTRICTED USER | warning | user_access 1 or 2 |
 | server | n Agent jobs running | running | SQL Server Agent jobs of its current session that started and have not stopped (none while none runs) |
+| server | n SSIS running | running | active SSIS Catalog executions (running, pending or stopping; none while none runs) |
 | server | <group> healthy / partially healthy / not healthy | success, warning, critical | the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica's role |
 | agent | STOPPED | warning | the Agent service's state 1: SQL Server Agent is stopped: jobs, alerts and schedules do not run. |
 | agent | STARTING | running | the Agent service's state 2: SQL Server Agent is starting. |
@@ -458,6 +459,10 @@ never a query). Its datasets have no runtime state, so they show no chips ([docs
 | agentJob | Between retries / Suspended | warning | that is the job's execution status |
 | BigQuery server | n jobs running | running | the connection principal's own pending and running jobs in the billing project (jobs.list, a free API call; other principals' jobs are not counted, and "n+" once the count reaches its cap); none while none runs |
 | agentJob | Failed | critical | the job is not running and its last run failed. While SQL Server Agent cannot run jobs (stopped, Agent XPs off, or neither readable) only this chip shows. A job the read finds disabled, or enabled, is dimmed with the disabled badge, or not, unless the row was listed after that read (a Disable or Enable lists it again at once), until the next read |
+| ssisCatalog | n running / n stopping | running / warning | active SSIS Catalog executions (ssis.explorer.status); quiet when none are active |
+| ssisFolder | n running / Stopping | running / warning | roll-up of active packages inside the folder; quiet when idle |
+| ssisProject | n running / Stopping | running / warning | roll-up of active packages inside the project; quiet when idle |
+| ssisPackage | Running · task n/m / Pending / Stopping / Failed | running / warning / critical | live execution state of the package, or Failed when idle and its newest execution failed; quiet when idle and succeeded |
 
 ## Peek
 

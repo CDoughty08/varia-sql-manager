@@ -101,16 +101,20 @@ const healthWords = ['not healthy', 'partially healthy', 'healthy'] as const
 const roleWords = ['resolving', 'primary', 'secondary'] as const
 const healthTones: readonly StatusTone[] = ['critical', 'warning', 'success']
 
-/** The server's chips: running Agent jobs (none while no job runs), then availability group health (none without groups),
+/** The server's chips: running Agent jobs, running SSIS executions, then availability group health (none without groups),
  *  summed up by the least healthy group. Group names are the server's own text; the renderer shows them through
  *  displayText. */
-export function serverChips(runningJobs: number | null | undefined, groups: readonly GroupRow[] | undefined): StatusChip[] {
+export function serverChips(runningJobs: number | null | undefined, groups: readonly GroupRow[] | undefined, runningSsis?: number | null): StatusChip[] {
   const chips: StatusChip[] = []
   if (runningJobs !== null && runningJobs !== undefined && runningJobs > 0) {
     const count = Math.trunc(runningJobs), number = count.toLocaleString('en-US'), text = `${number} ${count === 1 ? 'job' : 'jobs'} running`
     // The label names the Agent, so it does not read as SSIS executions; the words already say "SQL Server Agent".
     // A still glyph: replication and change data capture agents run as jobs that never end, and a spinner would never stop.
     chips.push({ id: 'jobs', tone: 'running', label: `${number} Agent ${count === 1 ? 'job' : 'jobs'} running`, value: number, words: `SQL Server Agent: ${text}`, title: `SQL Server Agent: ${text}.`, icon: 'agent-job' })
+  }
+  if (runningSsis !== null && runningSsis !== undefined && runningSsis > 0) {
+    const count = Math.trunc(runningSsis), number = count.toLocaleString('en-US'), text = `${number} SSIS ${count === 1 ? 'execution' : 'executions'} running`
+    chips.push({ id: 'ssis', tone: 'running', label: `${number} SSIS running`, value: number, words: `Integration Services: ${text}`, title: `Integration Services: ${text}.`, icon: 'package' })
   }
   if (groups && groups.length > 0) {
     const worst = Math.max(0, Math.min(2, Math.min(...groups.map(group => group.health))))
@@ -200,18 +204,88 @@ export function bigQueryChips(runningJobs: number | null | undefined, more = fal
   return [{ id: 'jobs', tone: 'running', label: text, value: number, words: `BigQuery: ${text}`, title: `BigQuery: ${text} in the billing project, started by this account.`, icon: 'agent-job' }]
 }
 
-export const statusChipDocs: readonly { readonly kind: 'server' | 'database' | 'agent' | 'agentJob' | 'BigQuery server'; readonly chip: string; readonly tone: string; readonly when: string }[] = [
+/** Live execution state for one SSIS package from `ssis.explorer.status`. */
+export interface SsisPackageStatusRow {
+  readonly folder: string
+  readonly project: string
+  readonly package: string
+  /** Open status (2 Running, 5 Pending, 8 Stopping), or 0 when idle. */
+  readonly status: number
+  /** Active execution id when open, or newest failed execution id when lastFailed. */
+  readonly executionId: number
+  readonly tasksDone: number
+  readonly tasksTotal: number
+  readonly lastFailed: boolean
+}
+
+/** SSISDB catalog node chips: running/pending and stopping execution counts (quiet when none active). */
+export function ssisCatalogChips(running: number, stopping: number, pending = 0): StatusChip[] {
+  const chips: StatusChip[] = []
+  const active = Math.trunc(running) + Math.trunc(pending)
+  if (active > 0) {
+    const number = active.toLocaleString('en-US')
+    const text = `${number} running`
+    chips.push({ id: 'ssisRunning', tone: 'running', label: text, value: number, words: `SSISDB: ${number} ${active === 1 ? 'execution' : 'executions'} running`, title: `SSISDB: ${number} ${active === 1 ? 'execution' : 'executions'} active.`, icon: 'package' })
+  }
+  if (stopping > 0) {
+    const count = Math.trunc(stopping), number = count.toLocaleString('en-US')
+    chips.push({ id: 'ssisStopping', tone: 'warning', label: `${number} stopping`, value: number, words: `SSISDB: ${number} stopping`, title: `SSISDB: ${number} ${count === 1 ? 'execution' : 'executions'} stopping.` })
+  }
+  return chips
+}
+
+/** SSIS folder or project roll-up chips when any descendant package is running or stopping (quiet when idle). */
+export function ssisContainerChips(running: number, stopping: number, scopeName: string): StatusChip[] {
+  const chips: StatusChip[] = []
+  if (running > 0) {
+    const count = Math.trunc(running), number = count.toLocaleString('en-US')
+    chips.push({ id: 'ssisRunning', tone: 'running', label: `${number} running`, value: number, words: `${number} running`, title: `${number} ${count === 1 ? 'package' : 'packages'} running in ${scopeName}.`, icon: 'package' })
+  } else if (stopping > 0) {
+    const count = Math.trunc(stopping), number = count.toLocaleString('en-US')
+    chips.push({ id: 'ssisStopping', tone: 'warning', label: count === 1 ? 'Stopping' : `${number} stopping`, value: count === 1 ? undefined : number, words: `${number} stopping`, title: `${number} ${count === 1 ? 'package' : 'packages'} stopping in ${scopeName}.` })
+  }
+  return chips
+}
+
+/** One SSIS package row's live chips, mirroring agentJobChips: Running · task n/m, Pending, Stopping, or Failed when idle and last run failed. */
+export function ssisPackageChips(row: SsisPackageStatusRow): StatusChip[] {
+  if (row.status === 2) {
+    const hasTasks = row.tasksTotal > 0
+    const current = Math.min(row.tasksTotal, Math.max(1, row.tasksDone + (row.tasksDone < row.tasksTotal ? 1 : 0)))
+    const label = hasTasks ? `Running · task ${current}/${row.tasksTotal}` : 'Running'
+    const words = hasTasks ? `Running, task ${current} of ${row.tasksTotal}` : 'Running'
+    const title = `Execution ${row.executionId} is running${hasTasks ? ` (${row.tasksDone} of ${row.tasksTotal} tasks completed)` : ''}.`
+    return [{ id: 'state', tone: 'running', label, words, title, icon: 'package' }]
+  }
+  if (row.status === 5) {
+    return [{ id: 'state', tone: 'running', label: 'Pending', words: 'Pending', title: `Execution ${row.executionId} is pending.`, icon: 'package' }]
+  }
+  if (row.status === 8) {
+    return [{ id: 'state', tone: 'warning', label: 'Stopping', words: 'Stopping', title: `Execution ${row.executionId} is stopping.` }]
+  }
+  if (row.lastFailed) {
+    return [{ id: 'state', tone: 'critical', label: 'Failed', words: 'Last execution failed', title: `The package's last execution (${row.executionId}) failed.` }]
+  }
+  return []
+}
+
+export const statusChipDocs: readonly { readonly kind: 'server' | 'database' | 'agent' | 'agentJob' | 'ssisCatalog' | 'ssisFolder' | 'ssisProject' | 'ssisPackage' | 'BigQuery server'; readonly chip: string; readonly tone: string; readonly when: string }[] = [
   ...Object.entries(states).filter(([state]) => state !== '10').map(([state, value]) => ({ kind: 'database' as const, chip: value.label + (value.tone === 'running' && state !== '7' ? ' n %' : ''), tone: value.tone, when: `state ${state}${state === '6' ? ' or 10' : ''}: ${value.title}` })),
   { kind: 'database', chip: 'READ-ONLY / STANDBY', tone: 'warning', when: 'is_read_only, or is_in_standby (a log-shipping standby)' },
   { kind: 'database', chip: 'SINGLE USER / RESTRICTED USER', tone: 'warning', when: 'user_access 1 or 2' },
   { kind: 'server', chip: 'n Agent jobs running', tone: 'running', when: 'SQL Server Agent jobs of its current session that started and have not stopped (none while none runs)' },
+  { kind: 'server', chip: 'n SSIS running', tone: 'running', when: 'active SSIS Catalog executions (running, pending or stopping; none while none runs)' },
   { kind: 'server', chip: '<group> healthy / partially healthy / not healthy', tone: 'success, warning, critical', when: 'the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica\'s role' },
   ...Object.entries(agentStates).map(([state, value]) => ({ kind: 'agent' as const, chip: value.label, tone: value.tone, when: `the Agent service's state ${state}: ${value.title}` })),
   { kind: 'agent', chip: 'n jobs running', tone: 'running', when: 'as the server\'s chip; the node\'s sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip' },
   { kind: 'agentJob', chip: 'Running · step n/m', tone: 'running', when: 'the job is executing, waiting for a worker thread or performing completion actions (Job Activity Monitor\'s agent.jobs read, while its Jobs folder is open); the step count where msdb gives it' },
   { kind: 'agentJob', chip: 'Between retries / Suspended', tone: 'warning', when: 'that is the job\'s execution status' },
   { kind: 'BigQuery server', chip: 'n jobs running', tone: 'running', when: 'the connection principal\'s own pending and running jobs in the billing project (jobs.list, a free API call; other principals\' jobs are not counted, and "n+" once the count reaches its cap); none while none runs' },
-  { kind: 'agentJob', chip: 'Failed', tone: 'critical', when: 'the job is not running and its last run failed. While SQL Server Agent cannot run jobs (stopped, Agent XPs off, or neither readable) only this chip shows. A job the read finds disabled, or enabled, is dimmed with the disabled badge, or not, unless the row was listed after that read (a Disable or Enable lists it again at once), until the next read' }
+  { kind: 'agentJob', chip: 'Failed', tone: 'critical', when: 'the job is not running and its last run failed. While SQL Server Agent cannot run jobs (stopped, Agent XPs off, or neither readable) only this chip shows. A job the read finds disabled, or enabled, is dimmed with the disabled badge, or not, unless the row was listed after that read (a Disable or Enable lists it again at once), until the next read' },
+  { kind: 'ssisCatalog', chip: 'n running / n stopping', tone: 'running / warning', when: 'active SSIS Catalog executions (ssis.explorer.status); quiet when none are active' },
+  { kind: 'ssisFolder', chip: 'n running / Stopping', tone: 'running / warning', when: 'roll-up of active packages inside the folder; quiet when idle' },
+  { kind: 'ssisProject', chip: 'n running / Stopping', tone: 'running / warning', when: 'roll-up of active packages inside the project; quiet when idle' },
+  { kind: 'ssisPackage', chip: 'Running · task n/m / Pending / Stopping / Failed', tone: 'running / warning / critical', when: 'live execution state of the package, or Failed when idle and its newest execution failed; quiet when idle and succeeded' }
 ]
 
 /** A job row's status as its live read shows it (AG-12): disabled when the read found it disabled, not when it found it

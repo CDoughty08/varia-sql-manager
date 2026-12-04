@@ -64,7 +64,13 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   executionTasks: 'Executables one execution read holds for the task timeline; more set `tasksTruncated`',
   executionParameters: 'Parameter values one execution read holds',
   executionRuns: 'Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from',
-  packageRuns: 'Runs the package step lists (`ssis.packageRuns`); more set `truncated`'
+  packageRuns: 'Runs the package step lists (`ssis.packageRuns`); more set `truncated`',
+  executeParameters: 'Maximum parameter overrides in one Execute Package request',
+  executePropertyOverrides: 'Maximum property overrides in one Execute Package request',
+  propertyPath: 'Maximum UTF-16 code units in an Execute Package property override path',
+  executionDataFlows: 'Maximum data flow component rows read from `catalog.execution_data_statistics` for one run',
+  watchedExecutions: 'Maximum active SSIS executions watched by the status bar at once per connection',
+  explorerPackages: 'Maximum package status rows returned by the Object Explorer live status probe'
 }
 
 const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {
@@ -72,6 +78,7 @@ const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {
   folder: 'Id, name, description, creator, created time, and its project and environment counts',
   project: 'Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references',
   package: 'Its row (format, version, entry point, validation) and its parameters (object type 30)',
+  packageExecute: 'Everything Execute Package configures: package and project parameters (including `CM.*` connection managers), environment references and variable previews, customized logging levels, catalog default logging level and Scale Out worker count',
   environment: 'Its row and its variables; a sensitive variable\'s value is never read'
 }
 

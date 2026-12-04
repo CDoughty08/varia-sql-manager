@@ -41,7 +41,7 @@ describe('fuzzy matching', () => {
     expect(palette('new database').filter(label => label === 'Object Explorer: New Database…')).toHaveLength(1)
     expect(palette('object explorer', explorerCommands)).toEqual(['View: Show Object Explorer', ...palette('object explorer').filter(label => label !== 'View: Show Object Explorer')])
     expect(palette('object explorer', explorerCommands).slice(1).sort()).toEqual(explorerCommands.filter(label => palette('object explorer').includes(label)).sort())
-    expect(palette('exe').slice(0, 3)).toEqual(['Query: Execute', 'View: Show Execution Plan', 'Query: Cancel Executing Query'])
+    expect(palette('exe').slice(0, 3)).toEqual(['Query: Execute', 'Integration Services: Execute Package', 'Integration Services: Execute Package…'])
     // "cancel" finds Cancel Executing Query whether or not a query runs; a document's own Cancel comes first only where it is available.
     const paletteLabels = commandIds.filter(id => commandDescriptor(id).palette !== false).map(paletteLabel)
     expect(palette('cancel')[0]).toBe('Query: Cancel Executing Query')
@@ -61,7 +61,7 @@ describe('fuzzy matching', () => {
       expect(palette(query), query).not.toContain(label)
     }
     // Words that start with it match, not "Reload Themes" scattered.
-    expect(palette('refresh')).toEqual(['Object Explorer: Refresh', 'Edit: Refresh Local Cache', 'Restore Database: Refresh', 'Table Properties: Refresh', 'Database Properties: Refresh', 'Activity Monitor: Refresh Now', 'BigQuery: Refresh Job History', 'Object Explorer: Refresh Peek', 'SQL Server Agent: Refresh Jobs', 'Object Explorer: Refresh Selected', 'SQL Server Agent: Refresh History', 'SQL Server Agent: Refresh Schedules', 'Integration Services: Refresh Operations', 'Integration Services: Refresh Properties', 'SQL Server Agent: Refresh Agent Overview', 'Activity Monitor: Set Refresh Interval…', 'Query: Update Pivot', 'SQL Server Agent: Reload Job', 'SQL Server Agent: Reload Alert', 'SQL Server Agent: Reload Proxy', 'SQL Server Agent: Reload Operator', 'Object Explorer: Reload Credential', 'Object Explorer: Rebuild Search Index', 'SQL Server Agent: Reload Notifications'])
+    expect(palette('refresh')).toEqual(['Object Explorer: Refresh', 'Edit: Refresh Local Cache', 'Restore Database: Refresh', 'Table Properties: Refresh', 'Database Properties: Refresh', 'Activity Monitor: Refresh Now', 'BigQuery: Refresh Job History', 'Object Explorer: Refresh Peek', 'SQL Server Agent: Refresh Jobs', 'Object Explorer: Refresh Selected', 'SQL Server Agent: Refresh History', 'SQL Server Agent: Refresh Schedules', 'Integration Services: Refresh Operations', 'Integration Services: Refresh Properties', 'SQL Server Agent: Refresh Agent Overview', 'Integration Services: Refresh Execute Package', 'Activity Monitor: Set Refresh Interval…', 'Query: Update Pivot', 'SQL Server Agent: Reload Job', 'SQL Server Agent: Reload Alert', 'SQL Server Agent: Reload Proxy', 'SQL Server Agent: Reload Operator', 'Object Explorer: Reload Credential', 'Object Explorer: Rebuild Search Index', 'SQL Server Agent: Reload Notifications'])
     expect(palette('go to')[0]).toBe('Go to Query…')
     // The last capital of an acronym starts the next word.
     expect(highlight('q1', 'SQLQuery1.sql')).toEqual(['Q', '1'])

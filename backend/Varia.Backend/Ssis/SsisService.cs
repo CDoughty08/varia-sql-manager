@@ -229,7 +229,7 @@ internal sealed class SsisService : IDisposable
     {
         object? basis = model switch
         {
-            SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } => null,
+            SsisCatalogModel { Truncated: true } or SsisProjectModel { Truncated: true } or SsisPackageModel { Truncated: true } or SsisEnvironmentModel { Truncated: true } or SsisPackageExecuteModel => null,
             SsisCatalogModel catalog => new object?[] { catalog.View, catalog.Name, catalog.Properties?.Select(item => new[] { item.Name, item.Value }).ToList() },
             SsisFolderModel folder => new object?[] { folder.View, folder.Id, folder.Name, folder.Description },
             SsisProjectModel project => new object?[] { project.View, project.Id, project.Folder, project.Name, project.Description, project.VersionLsn, project.Deployed, Parameters(project.Parameters),
@@ -400,9 +400,49 @@ internal sealed class SsisService : IDisposable
             firstError = new(reader.IsDBNull(0) ? null : reader.GetInt64(0), Iso(reader.GetDateTimeOffset(1)), reader.GetInt16(2), reader.IsDBNull(3) ? null : reader.GetInt16(3),
                 Text(reader, 4), Text(reader, 5), Text(reader, 6), path, reader.IsDBNull(8) ? null : reader.GetInt32(8), message);
         }
-        var tasks = read.Select(task => new SsisExecutionTaskDto(task.Path, task.Name, task.Started, task.Ended, task.Duration, task.Runs, task.Failed,
-            history.TryGetValue(task.Path, out var durations) ? Median(durations) : null)).ToList();
-        return (new SsisExecutionModel(overview, counts, types, args.Source, messages, truncated, tasks, tasksTruncated, parameters, runs, newer, firstError), null);
+        await reader.NextResultAsync(token);
+        var dataFlows = new List<SsisExecutionDataFlowDto>();
+        var flowRows = catalog.Limit("executionDataFlows");
+        while (await reader.ReadAsync(token))
+        {
+            if (dataFlows.Count == flowRows) continue;
+            var task = reader.IsDBNull(0) ? "" : Clip(reader.GetString(0), chars);
+            var path = reader.IsDBNull(1) ? "" : Clip(reader.GetString(1), chars);
+            var src = reader.IsDBNull(2) ? "" : Clip(reader.GetString(2), chars);
+            var dst = reader.IsDBNull(3) ? "" : Clip(reader.GetString(3), chars);
+            dataFlows.Add(new(task, path, src, dst, reader.IsDBNull(4) ? 0 : reader.GetInt64(4), reader.IsDBNull(5) ? 0 : reader.GetInt64(5)));
+        }
+        await reader.NextResultAsync(token);
+        var liveTasks = new Dictionary<string, (string Name, string? Started, string? Ended, long PreCount, long PostCount, bool Failed)>(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(token))
+        {
+            if (reader.IsDBNull(0)) continue;
+            var path = Clip(reader.GetString(0), chars);
+            var name = reader.IsDBNull(1) ? path : Clip(reader.GetString(1), chars);
+            liveTasks[path] = (name, Time(reader, 2), Time(reader, 3), reader.GetInt64(4), reader.GetInt64(5), !reader.IsDBNull(6) && reader.GetInt32(6) == 1);
+        }
+        var openRun = catalog.OpenStatuses.Contains(overview.Status);
+        var tasks = new List<SsisExecutionTaskDto>(read.Count);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var task in read)
+        {
+            seenPaths.Add(task.Path);
+            liveTasks.TryGetValue(task.Path, out var ev);
+            var isRunning = openRun && ev.PreCount > ev.PostCount && !ev.Failed && !task.Failed;
+            var started = task.Started ?? ev.Started;
+            var ended = isRunning ? null : (task.Ended ?? ev.Ended);
+            tasks.Add(new(task.Path, task.Name, started, ended, task.Duration, task.Runs, task.Failed || ev.Failed,
+                history.TryGetValue(task.Path, out var durations) ? Median(durations) : null, isRunning ? true : null));
+        }
+        // Include tasks that logged PreExecute before executable_statistics recorded them.
+        foreach (var (path, ev) in liveTasks)
+        {
+            if (seenPaths.Contains(path) || tasks.Count >= taskRows) continue;
+            var isRunning = openRun && ev.PreCount > ev.PostCount && !ev.Failed;
+            tasks.Add(new(path, ev.Name, ev.Started, isRunning ? null : ev.Ended, null, ev.PostCount, ev.Failed,
+                history.TryGetValue(path, out var durations) ? Median(durations) : null, isRunning ? true : null));
+        }
+        return (new SsisExecutionModel(overview, counts, types, args.Source, messages, truncated, tasks, tasksTruncated, parameters, runs, newer, firstError, dataFlows), null);
     }
 
     /// <summary>The middle duration (the lower of the two middle ones for an even count), so one slow or fast run does not move it.</summary>
@@ -560,8 +600,17 @@ internal sealed class SsisService : IDisposable
     }
 
     /// <summary>The parameters every view's batch may name, from the target's own fields.</summary>
-    internal SqlParameter[] Bind(string view, ObjectRefDto target, SsisProfile profile) =>
-    [
+    internal SqlParameter[] Bind(string view, ObjectRefDto target, SsisProfile profile) => view == "packageExecute"
+    ? [
+        Parameter("@folder", SqlDbType.NVarChar, catalog.Limit("name"), target.SsisFolder),
+        Parameter("@project", SqlDbType.NVarChar, catalog.Limit("name"), target.SsisProject),
+        Parameter("@name", SqlDbType.NVarChar, catalog.Limit("packageName"), target.Name),
+        Parameter("@take", SqlDbType.Int, 0, catalog.Limit("rows") + 1),
+        Parameter("@chars", SqlDbType.Int, 0, catalog.Limit("value")),
+        Parameter("@admin", SqlDbType.Bit, 0, profile.Roles.Admin),
+        Parameter("@server_logging_level", SqlDbType.NVarChar, 128, "SERVER_LOGGING_LEVEL")
+    ]
+    : [
         Parameter("@folder", SqlDbType.NVarChar, catalog.Limit("name"), view switch { "folder" => target.Name, _ => target.SsisFolder }),
         Parameter("@project", SqlDbType.NVarChar, catalog.Limit("name"), view switch { "project" => target.Name, _ => target.SsisProject }),
         Parameter("@name", SqlDbType.NVarChar, catalog.Limit("packageName"), view is "package" or "environment" ? target.Name : null),
@@ -631,6 +680,52 @@ internal sealed class SsisService : IDisposable
                 await reader.NextResultAsync(token);
                 var parameters = await ParametersAsync(reader, budget, rows, token);
                 model = new SsisPackageModel("package", id, target.SsisFolder!, target.SsisProject!, name, description, format, version, comments, entry, status, validated, parameters, budget.Truncated);
+                break;
+            }
+            case "packageExecute":
+            {
+                if (!await reader.ReadAsync(token)) return (null, NotFound(target));
+                var (id, name, description, entry) = (reader.GetInt64(0), reader.GetString(1), Text(reader, 2), reader.GetBoolean(3));
+                await reader.NextResultAsync(token);
+                var projectParams = await ParametersAsync(reader, budget, rows, token);
+                await reader.NextResultAsync(token);
+                var packageParams = await ParametersAsync(reader, budget, rows, token);
+                await reader.NextResultAsync(token);
+                var references = new List<SsisReferenceDto>();
+                while (await reader.ReadAsync(token) && budget.Take(references.Count, rows, Length(reader, 2) + reader.GetString(3).Length))
+                    references.Add(new(reader.GetInt64(0), Code(reader, 1), Text(reader, 2), reader.GetString(3), Code(reader, 4)));
+                await reader.NextResultAsync(token);
+                var envVars = new List<SsisEnvironmentVariablePreviewDto>();
+                while (await reader.ReadAsync(token))
+                {
+                    var sensitive = reader.GetBoolean(4);
+                    var val = sensitive ? null : Variant(reader.GetValue(5));
+                    if (!budget.Take(envVars.Count, rows, reader.GetString(0).Length + reader.GetString(1).Length + reader.GetString(2).Length + (val?.Length ?? 0))) break;
+                    envVars.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), sensitive, val));
+                }
+                await reader.NextResultAsync(token);
+                var customLevels = new List<SsisCustomizedLoggingLevelDto>();
+                while (await reader.ReadAsync(token))
+                {
+                    if (reader.IsDBNull(0)) continue;
+                    var levelName = reader.GetString(0);
+                    if (!budget.Take(customLevels.Count, rows, levelName.Length + Length(reader, 1))) break;
+                    customLevels.Add(new(levelName, Text(reader, 1)));
+                }
+                int? defaultLogging = null;
+                if (await reader.NextResultAsync(token) && await reader.ReadAsync(token) && !reader.IsDBNull(1)
+                    && int.TryParse(reader.GetString(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLevel))
+                {
+                    defaultLogging = parsedLevel;
+                }
+                long? workers = null;
+                if (await reader.NextResultAsync(token) && await reader.ReadAsync(token) && !reader.IsDBNull(0))
+                {
+                    var count = reader.GetInt64(0);
+                    workers = count < 0 ? null : count;
+                }
+                model = new SsisPackageExecuteModel("packageExecute", id, target.SsisFolder!, target.SsisProject!, name, description, entry, profile.Auth, profile.Cloud,
+                    profile.Features.ScaleOut, workers, defaultLogging, projectParams, packageParams, references, envVars, customLevels, budget.Truncated);
                 break;
             }
             case "environment":

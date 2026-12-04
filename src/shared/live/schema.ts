@@ -9,7 +9,7 @@ import type { BackendResultDescriptor, ResultDescriptor } from '../contracts'
 import { backendDescriptorSchema } from '../ipc/descriptors'
 import { errorCodes, limits, type ErrorCode } from '../ipc/wire/protocol'
 import { activityLiveArgsSchema } from '../activity/schema'
-import { ssisOperationsArgsSchema } from '../ssis/schema'
+import { ssisExecutionLiveArgsSchema, ssisOperationsArgsSchema, ssisWatchedLiveArgsSchema } from '../ssis/schema'
 import { agentJobsArgsSchema } from '../agent/jobs'
 import { agentHistoryArgsSchema } from '../agent/history'
 import { agentErrorLogArgsSchema } from '../agent/error-log'
@@ -56,6 +56,12 @@ export const liveArgsSchemas = {
   // The Operations document's filters. Each args replaces the last whole (an absent member is no filter), and new args read
   // the window again.
   'ssis.operations': ssisOperationsArgsSchema,
+  // Live execution monitor: follows one execution's status, tasks, data flows and messages.
+  'ssis.execution': ssisExecutionLiveArgsSchema,
+  // Object Explorer live SSIS status chips take no args.
+  'ssis.explorer': z.never(),
+  // Status bar watched SSIS executions started from this window.
+  'ssis.watched': ssisWatchedLiveArgsSchema,
   // SQL Server Agent's jobs (AG-3): the job whose last run Job Activity Monitor shows, the jobs the status bar watches, and the
   // list's column value filters. Each args replaces the last whole.
   'agent.jobs': agentJobsArgsSchema,

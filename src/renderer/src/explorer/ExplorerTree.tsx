@@ -32,11 +32,12 @@ interface FollowedQuery {
  * arrows, Home and End, Page Up and Down, Enter, `*`, Numpad plus and minus, and type-ahead.
  */
 export default function ExplorerTree({ activeConnectionId, activeQueryId }: { readonly activeConnectionId?: string; readonly activeQueryId?: string }) {
-  const { explorer, commands, connections, actions: objectActions, explorerStatus, agentTree, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
+  const { explorer, commands, connections, actions: objectActions, explorerStatus, agentTree, ssisExplorer, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
   const snapshot = useServiceSnapshot(explorer)
   const { servers: statuses } = useServiceSnapshot(explorerStatus)
-  // Job rows' chips (AG-12): subscribing renders the rows again when they change; rowStatus reads them from the service.
+  // Job rows' and SSIS rows' chips: subscribing renders the rows again when they change; rowStatus reads them from the services.
   useServiceSnapshot(agentTree)
+  useServiceSnapshot(ssisExplorer)
   const { explorerLoading } = useServiceSnapshot(explorer.context)
   const servers = useServiceSnapshot(connections)
   const { 'objectExplorer.pinnedServerHeadersTop': topLimit, 'objectExplorer.pinnedServerHeadersBottom': bottomLimit,
@@ -435,7 +436,12 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   // Rows are menu targets: right-click has selected the row; its menu returns focus to the tree, including from inner actions.
   const rowTarget = useMenuTarget<HTMLDivElement>(row => {
     const node = explorer.menuNode(Number(row.getAttribute('data-row-id')))
-    return node ? { kind: 'explorer', node } : null
+    if (!node) return null
+    if (node.kind === 'ssisPackage' && node.ref.type === 'object' && node.ref.object.ssisFolder && node.ref.object.ssisProject && node.ref.object.name) {
+      const packageRunning = ssisExplorer.runningExecutionId(node.connectionId, node.ref.object.ssisFolder, node.ref.object.ssisProject, node.ref.object.name) !== undefined
+      return { kind: 'explorer', node: packageRunning ? { ...node, packageRunning } : node }
+    }
+    return { kind: 'explorer', node }
   }, () => element.current ?? undefined)
 
   /** Acts on `current`, the rows the action was worked out from. */
@@ -514,7 +520,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       const incompatible = inMultiSelect && !!lockedProvider && !!provider && !node.lost && provider !== lockedProvider
       return <PinnedServerRow key={node.id} node={node} edge={edge} current={edge === 'top' && bands.current === index} menu={menu} top={top}
         active={node.connectionId === activeConnectionId} color={accents.get(node.connectionId)} environment={environments.get(node.connectionId)}
-        status={rowStatus(statuses.get(node.connectionId), node)}
+        status={rowStatus(statuses.get(node.connectionId), node, undefined, ssisExplorer)}
         multiSelected={!node.lost && multiSelectedSet.has(node.id)} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
         onServerMouseDown={event => handleServerMouseDown(node.id, event, !menu, false)}
         jump={() => {
@@ -552,7 +558,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
             draggable={kind === RowKind.Node && (explorer.canInsert(rowId) || (explorer.serverPlace(rowId)?.count ?? 0) > 1 || (node?.kind === 'server' && explorer.queryTarget(rowId) !== undefined))}
             active={!!node && node.parent === 0 && node.connectionId === activeConnectionId} color={node?.parent === 0 ? accents.get(node.connectionId) : undefined} environment={node?.parent === 0 ? environments.get(node.connectionId) : undefined}
             actions={actions} menuTarget={rowTarget} renaming={renaming !== undefined && rowId === renaming}
-            status={kind === RowKind.Node && node ? rowStatus(statuses.get(node.connectionId), node, agentTree) : undefined}
+            status={kind === RowKind.Node && node ? rowStatus(statuses.get(node.connectionId), node, agentTree, ssisExplorer) : undefined}
             recovery={label && recovery ? { label, run: () => act(recovery, rows) } : undefined} drop={dropAt?.end ? (index === rows.count - 1 ? 'after' : undefined) : dropAt?.rowId === rowId ? dropAt.edge : undefined} />
         })}
       </div>

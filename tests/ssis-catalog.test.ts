@@ -45,12 +45,12 @@ describe('SSIS catalogue', () => {
     expect(json).not.toMatch(/32bit|32-bit/i)
   })
   it('describes each view\'s own SSIS kind, and probes each feature through a catalog object', () => {
-    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'environment'])
+    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'packageExecute', 'environment'])
     for (const view of describeViews) {
       expect(nodeKinds, view).toContain(describeTargets[view])
       expect(kindScope(describeTargets[view]).startsWith('ssis'), view).toBe(true)
     }
-    expect(unique(Object.values(describeTargets))).toBe(true)
+    expect(describeTargets).toEqual({ catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', packageExecute: 'ssisPackage', environment: 'ssisEnvironment' })
     expect(Object.keys(ssisFeatureSources)).toEqual([...ssisFeatures])
     for (const source of Object.values(ssisFeatureSources)) expect(source).toMatch(/^catalog\.[a-z_]+(\.[a-z_]+)?$/)
     expect(catalogDatabase).toBe('SSISDB')
@@ -89,8 +89,14 @@ describe('SSIS catalogue', () => {
     expect(ssisErrorRetryable).toMatchObject({ CATALOG_EXISTS: false, CLR_REQUIRED: false })
   })
   it('declares each ssis.execute verb with its steps, procedures and gates, Stop Operation first', () => {
-    expect(ssisActionVerbs).toEqual(['stopOperation', 'createCatalog'])
+    expect(ssisActionVerbs).toEqual(['stopOperation', 'createCatalog', 'executePackage'])
     expect(ssisActions.stopOperation).toEqual({ title: 'Stop Operation', steps: ['Stop the operation'], procedures: ['stop_operation'], revision: false, windowsAuthOnBox: true, scope: 'catalog' })
+    expect(ssisActions.executePackage).toEqual({
+      title: 'Execute Package',
+      steps: ['Create the execution', 'Set parameter values', 'Set property overrides', 'Start the execution'],
+      procedures: ['create_execution', 'set_execution_parameter_value', 'set_execution_property_override_value', 'start_execution'],
+      revision: false, windowsAuthOnBox: true, scope: 'catalog'
+    })
     // Create Catalog runs in master and calls none of the catalog's procedures (they do not exist yet); a sysadmin SQL Server
     // login may run it, as in SSMS.
     expect(ssisActions.createCatalog).toEqual({

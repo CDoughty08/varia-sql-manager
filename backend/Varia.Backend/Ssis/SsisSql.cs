@@ -35,11 +35,29 @@ internal static partial class SsisSql
     public static readonly string OperationPreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
         + "SELECT o.operation_type, o.status FROM [catalog].[operations] AS o WHERE o.operation_id = @operation_id;";
 
+    /// <summary>Execute Package preflight: verifies the package exists in the folder/project and, when @reference_id is given,
+    /// that the environment reference belongs to the project.</summary>
+    public static readonly string PackageExecutePreflight = "SET LOCK_TIMEOUT " + SsisCatalog.Current.Limit("preflightLockTimeoutMs") + ";\n"
+        + "SELECT p.project_id, pk.package_id, CASE WHEN @reference_id IS NULL THEN CONVERT(bit, 1) "
+        + "WHEN EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r WHERE r.project_id = p.project_id AND r.reference_id = @reference_id) THEN CONVERT(bit, 1) ELSE CONVERT(bit, 0) END "
+        + "FROM [catalog].[folders] AS f JOIN [catalog].[projects] AS p ON p.folder_id = f.folder_id "
+        + "JOIN [catalog].[packages] AS pk ON pk.project_id = p.project_id "
+        + "WHERE f.name = @folder_name AND p.name = @project_name AND pk.name = @package_name;";
+
     /// <summary>The write templates by verb, one statement per step: values are parameters, and each calls only its verb's
     /// catalog procedures (<see cref="LintWrite"/>).</summary>
     public static IReadOnlyList<string> WriteTemplates(string verb) => verb switch
     {
         "stopOperation" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[stop_operation] @operation_id = @operation_id;"],
+        "executePackage" =>
+        [
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_execution] @folder_name = @folder_name, @project_name = @project_name, @package_name = @package_name, @reference_id = @reference_id, @use32bitruntime = @use32bitruntime, @execution_id = @execution_id OUTPUT;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_execution] @folder_name = @folder_name, @project_name = @project_name, @package_name = @package_name, @reference_id = @reference_id, @use32bitruntime = @use32bitruntime, @runinscaleout = @runinscaleout, @useanyworker = @useanyworker, @execution_id = @execution_id OUTPUT;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_execution_parameter_value] @execution_id = @execution_id, @object_type = @object_type, @parameter_name = @parameter_name, @parameter_value = @parameter_value;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_execution_property_override_value] @execution_id = @execution_id, @property_path = @property_path, @property_value = @property_value, @sensitive = @sensitive;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id, @retry_count = @retry_count;"
+        ],
         _ => throw new InvalidOperationException("Unknown SSIS verb " + verb + ".")
     };
 
@@ -94,6 +112,29 @@ internal static partial class SsisSql
             ("SELECT pk.package_id, pk.name, pk.description, pk.package_format_version, pk.version_major, pk.version_minor, pk.version_build, pk.version_comments, pk.entry_point, "
                 + "pk.validation_status, pk.last_validation_time FROM [catalog].[packages] AS pk WHERE pk.project_id = @project_id AND pk.name = @name;", false),
             (Parameters("30", "@name"), true)
+        ],
+        "packageExecute" =>
+        [
+            (ProjectLookup, false),
+            ("SELECT pk.package_id, pk.name, pk.description, pk.entry_point FROM [catalog].[packages] AS pk WHERE pk.project_id = @project_id AND pk.name = @name;", false),
+            (Parameters("20", "@project"), true),
+            (Parameters("30", "@name"), true),
+            ("SELECT TOP (@take) r.reference_id, r.reference_type, r.environment_folder_name, r.environment_name, r.validation_status FROM [catalog].[environment_references] AS r "
+                + "WHERE r.project_id = @project_id ORDER BY r.reference_id;", true),
+            ("SELECT TOP (@take) ef.name, e.name, v.name, v.type, v.sensitive, CASE WHEN v.sensitive = 1 THEN NULL ELSE v.value END "
+                + "FROM [catalog].[environment_references] AS r "
+                + "JOIN [catalog].[folders] AS ef ON ef.name = ISNULL(r.environment_folder_name, @folder) "
+                + "JOIN [catalog].[environments] AS e ON e.folder_id = ef.folder_id AND e.name = r.environment_name "
+                + "JOIN [catalog].[environment_variables] AS v ON v.environment_id = e.environment_id "
+                + "WHERE r.project_id = @project_id ORDER BY ef.name, e.name, v.name;", true),
+            render.Features.CustomizedLoggingLevels
+                ? ("SELECT TOP (@take) cl.name, cl.description FROM [catalog].[customized_logging_levels] AS cl ORDER BY cl.name;", true)
+                : ("SELECT TOP (@take) CONVERT(nvarchar(128), NULL), CONVERT(nvarchar(1024), NULL) WHERE 1 = 0 ORDER BY 1;", true),
+            ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp WHERE cp.property_name = @server_logging_level ORDER BY cp.property_name "
+                + "ELSE SELECT TOP (@take) CONVERT(nvarchar(128), NULL), CONVERT(nvarchar(4000), NULL) WHERE 1 = 0 ORDER BY 1;", true),
+            render.Features.ScaleOut
+                ? ("IF @admin = 1 SELECT COUNT_BIG(*) FROM [catalog].[worker_agents] AS w WHERE w.is_enabled = 1 ELSE SELECT CONVERT(bigint, -1);", false)
+                : ("SELECT CONVERT(bigint, 0);", false)
         ],
         "environment" =>
         [
@@ -152,7 +193,21 @@ internal static partial class SsisSql
                 + "AND e.execution_id < @execution_id ORDER BY e.execution_id DESC) GROUP BY s.execution_id, x.executable_id, LEFT(x.package_path, @chars + 1) ORDER BY s.execution_id DESC, x.executable_id;", true),
             ("SELECT TOP (1) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name, "
                 + "LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1) FROM [catalog].[event_messages] AS m "
-                + "WHERE m.operation_id = @execution_id AND m.message_type IN (" + string.Join(", ", catalog.ErrorMessageTypes) + ") ORDER BY m.message_time ASC, m.event_message_id ASC;", false)
+                + "WHERE m.operation_id = @execution_id AND m.message_type IN (" + string.Join(", ", catalog.ErrorMessageTypes) + ") ORDER BY m.message_time ASC, m.event_message_id ASC;", false),
+            ("SELECT TOP (@take) LEFT(ds.task_name, @chars + 1), LEFT(ds.dataflow_path_name, @chars + 1), LEFT(ds.source_component_name, @chars + 1), "
+                + "LEFT(ds.destination_component_name, @chars + 1), SUM(CAST(ds.rows_sent AS bigint)), COUNT_BIG(*) "
+                + "FROM [catalog].[execution_data_statistics] AS ds WHERE ds.execution_id = @execution_id "
+                + "GROUP BY LEFT(ds.task_name, @chars + 1), LEFT(ds.dataflow_path_name, @chars + 1), LEFT(ds.source_component_name, @chars + 1), LEFT(ds.destination_component_name, @chars + 1) "
+                + "ORDER BY SUM(CAST(ds.rows_sent AS bigint)) DESC, LEFT(ds.task_name, @chars + 1);", true),
+            ("SELECT TOP (@take) LEFT(m.package_path, @chars + 1), MAX(LEFT(m.message_source_name, @chars + 1)), "
+                + "MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), "
+                + "MAX(CASE WHEN m.message_type = 40 THEN m.message_time END), "
+                + "COUNT_BIG(CASE WHEN m.message_type = 30 THEN 1 END), "
+                + "COUNT_BIG(CASE WHEN m.message_type = 40 THEN 1 END), "
+                + "MAX(CASE WHEN m.message_type = 130 THEN 1 ELSE 0 END) "
+                + "FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id AND m.message_type IN (30, 40, 130) AND m.package_path IS NOT NULL "
+                + "GROUP BY LEFT(m.package_path, @chars + 1) "
+                + "ORDER BY MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);", true)
         ];
     }
 
@@ -251,6 +306,7 @@ internal static partial class SsisSql
         yield return ("profile", ProfilePrologue + Profile, false);
         yield return ("catalogState", CatalogState, false);
         yield return ("operationPreflight", OperationPreflight, false);
+        yield return ("packageExecutePreflight", PackageExecutePreflight, false);
         foreach (var prologue in new[] { ReadPrologue(false), ReadPrologue(true) }) yield return ("readPrologue", prologue, false);
         foreach (var view in views)
             for (var band = 13; band <= ExplorerCatalog.MaxBand; band++)

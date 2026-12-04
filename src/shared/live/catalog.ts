@@ -7,7 +7,7 @@ import {
   activityBands, activityEditions, activityLiveProbes, activityStatuses, liveColumnId, liveColumnTypes, pendingProbes, probeSeries, probeSpecs, seriesSpecs, tableSpecs, waitCategories
 } from '../activity/catalog.ts'
 import { limits } from '../ipc/wire/protocol.ts'
-import { catalogFingerprintStatus } from '../ssis/catalog.ts'
+import { catalogFingerprintStatus, ssisLimits } from '../ssis/catalog.ts'
 import type { ProviderId } from '../providers.ts'
 import { agentLimits } from '../agent/catalog.ts'
 import { agentTreeStatus } from '../agent/tree.ts'
@@ -153,11 +153,17 @@ const agentWatchedSeries: readonly LiveSeriesSpec[] = [
   { id: 'serverNow', unit: 'count', label: 'Server time (yyyymmddhhmmss)', counter: 'gauge' }
 ]
 
-export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
+/** What each watched SSIS execution slot carries, in order (ssis.watched.runs): exec0Status … exec2Warnings. */
+export const ssisWatchedFields = ['Status', 'Duration', 'TasksDone', 'TasksTotal', 'Errors', 'Warnings'] as const
+const ssisWatchedSeries: readonly LiveSeriesSpec[] = Array.from({ length: ssisLimits.watchedExecutions }, (_, slot) =>
+  ssisWatchedFields.map((field): LiveSeriesSpec => ({ id: `exec${slot}${field}`, unit: 'count', label: `Watched execution ${slot + 1}: ${field}`, counter: 'gauge' }))
+).flat()
+
+export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
 export type LiveSourceId = typeof liveSourceIds[number]
 export const liveProbeIds = [
   'debug.synthetic.metrics', 'debug.synthetic.table', 'debug.synthetic.status', 'debug.synthetic.grid', 'debug.synthetic.log', 'debug.synthetic.wide', ...activityLiveProbes,
-  'explorer.databases', 'explorer.progress', 'explorer.agent', 'explorer.availability', 'ssis.catalogProbe', 'ssis.operations.list', 'query.plan.operators',
+  'explorer.databases', 'explorer.progress', 'explorer.agent', 'explorer.availability', 'ssis.catalogProbe', 'ssis.operations.list', 'ssis.execution.live', 'ssis.explorer.status', 'ssis.watched.runs', 'query.plan.operators',
   'explorer.agentService', 'agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched', 'agent.history.list', 'agent.errorLog.read', 'bigquery.jobs.list', 'agent.treeProbe', 'agent.overview.read',
   'explorer.bigquery'
 ] as const
@@ -187,6 +193,18 @@ export const liveSources: { readonly [S in LiveSourceId]: LiveSourceSpec } = {
   'ssis.operations': {
     id: 'ssis.operations', label: 'SSIS Operations', scope: 'ssisdb', testOnly: false, probes: ['ssis.operations.list'],
     description: 'The SSIS Catalog\'s operations (executions, validations, deployments and the rest) in a window of the last hours, read on the connection\'s " - Integration Services" pool in the catalog\'s database, SSISDB (READ UNCOMMITTED, or READ COMMITTED when the catalog has READ_COMMITTED_SNAPSHOT on; LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW). Its args are the Operations document\'s filters (kinds, statuses, folder, project, package, caller, the window and its row limit); new args read the window again at once, and its first rows under them keep no departed row. A catalog that no longer exists ends it (CATALOG_MISSING).'
+  },
+  'ssis.execution': {
+    id: 'ssis.execution', label: 'SSIS Live Execution', scope: 'ssisdb', testOnly: false, probes: ['ssis.execution.live'], hidden: 'pause',
+    description: 'One active SSIS Catalog execution\'s live status, task progress, data flow row counts and streaming messages, read on the connection\'s " - Integration Services" pool in SSISDB. Args: executionId, optional message types and task source filter. Tails catalog.event_messages with a settle window for out-of-order commits and delayed event rows, and marks settled once the execution reaches a final status.'
+  },
+  'ssis.explorer': {
+    id: 'ssis.explorer', label: 'SSIS Object Explorer status', scope: 'ssisdb', testOnly: false, probes: ['ssis.explorer.status'], hidden: 'pause',
+    description: 'Live SSIS Catalog execution counts and active or failed package states for Object Explorer chips (server, SSISDB, folders, projects and packages), read on the connection\'s " - Integration Services" pool in SSISDB. Ends quietly with CATALOG_MISSING on servers without SSISDB.'
+  },
+  'ssis.watched': {
+    id: 'ssis.watched', label: 'SSIS Watched Executions', scope: 'ssisdb', testOnly: false, probes: ['ssis.watched.runs'], hidden: 'statusOnly',
+    description: 'Status bar watcher for SSIS executions started from this window (at most 3 per connection), read on the connection\'s " - Integration Services" pool in SSISDB. Keeps sampling while hidden (whileHidden statusOnly) so completions are still seen when working in other tabs.'
   },
   'agent.jobs': {
     id: 'agent.jobs', label: 'SQL Server Agent jobs', scope: 'server', testOnly: false, probes: ['agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched'], hidden: 'statusOnly',
@@ -518,6 +536,70 @@ export const liveProbes: { readonly [P in LiveProbeId]: LiveProbeSpec } = {
         { id: 'server', name: 'Server', dataType: 'nvarchar' }, { id: 'machine', name: 'Machine', dataType: 'nvarchar' }, toneColumn
       ]
     }]
+  },
+  'ssis.execution.live': {
+    id: 'ssis.execution.live', source: 'ssis.execution', label: 'Live execution', intervalMs: { default: 1000, min: 1000, max: 60_000 }, budgetMs: { min: 500, max: 10_000 },
+    description: 'Live progress and messages for one SSIS execution: status and metadata, incremental message tail (newest first, up to 5,000 rows, settled across 2 ticks / 5 s so late commits and delayed event rows are never missed), live task timeline (executables, statistics and in-flight PreExecute/Progress events), data flow row counts (catalog.execution_data_statistics) and message counts by type.',
+    status: ['status', 'started', 'ended', 'stoppedBy', 'now', 'totalRows', 'truncated', 'tasksTruncated', 'settled', 'errors', 'warnings', 'totalMessages'],
+    tables: [
+      {
+        id: 'messages', mode: 'snapshot', key: ['messageId'], rowCap: ssisLimits.executionMessages, settle: operationsSettle,
+        columns: [
+          { id: 'time', name: 'Time', dataType: 'nvarchar' }, { id: 'event', name: 'Event', dataType: 'nvarchar' }, { id: 'source', name: 'Source', dataType: 'nvarchar' },
+          { id: 'message', name: 'Message', dataType: 'nvarchar' }, { id: 'path', name: 'Execution path', dataType: 'nvarchar' }, { id: 'sourceType', name: 'Source type', dataType: 'nvarchar' },
+          { id: 'package', name: 'Package', dataType: 'nvarchar' }, { id: 'messageId', name: 'ID', dataType: 'bigint', role: 'hidden' },
+          { id: 'messageType', name: 'Type', dataType: 'smallint', role: 'hidden' }, { id: 'code', name: 'Code', dataType: 'int', role: 'hidden' }, toneColumn
+        ]
+      },
+      {
+        id: 'tasks', mode: 'snapshot', key: ['taskPath'], rowCap: ssisLimits.executionTasks,
+        columns: [
+          { id: 'taskPath', name: 'Path', dataType: 'nvarchar' }, { id: 'taskName', name: 'Task', dataType: 'nvarchar' },
+          { id: 'taskStarted', name: 'Started', dataType: 'nvarchar' }, { id: 'taskEnded', name: 'Ended', dataType: 'nvarchar' },
+          { id: 'taskDurationMs', name: 'Duration ms', dataType: 'bigint' }, { id: 'taskRuns', name: 'Runs', dataType: 'bigint' },
+          { id: 'taskFailed', name: 'Failed', dataType: 'bit' }, { id: 'taskRunning', name: 'Running', dataType: 'bit' },
+          { id: 'taskPercent', name: 'Percent', dataType: 'int' }
+        ]
+      },
+      {
+        id: 'dataFlows', mode: 'snapshot', key: ['flowKey'], rowCap: ssisLimits.executionDataFlows,
+        columns: [
+          { id: 'flowKey', name: 'Key', dataType: 'nvarchar' }, { id: 'flowTask', name: 'Task', dataType: 'nvarchar' },
+          { id: 'flowPath', name: 'Path', dataType: 'nvarchar' }, { id: 'flowSource', name: 'Source', dataType: 'nvarchar' },
+          { id: 'flowDest', name: 'Destination', dataType: 'nvarchar' }, { id: 'flowRows', name: 'Rows Sent', dataType: 'bigint' },
+          { id: 'flowBuffers', name: 'Buffers', dataType: 'bigint' }
+        ]
+      },
+      {
+        id: 'counts', mode: 'snapshot', key: ['countType'], rowCap: 64,
+        columns: [
+          { id: 'countType', name: 'Type', dataType: 'int' }, { id: 'countRows', name: 'Count', dataType: 'bigint' }
+        ]
+      }
+    ]
+  },
+  'ssis.explorer.status': {
+    id: 'ssis.explorer.status', source: 'ssis.explorer', label: 'SSIS Explorer status', intervalMs: { default: 5000, min: 2000, max: 300_000 }, budgetMs: { min: 500, max: 10_000 },
+    description: 'Running, pending and stopping SSIS executions plus packages that are active or whose newest execution failed, feeding Object Explorer live chips across the server, SSISDB, folder, project and package nodes.',
+    series: [
+      { id: 'running', unit: 'count', label: 'Running SSIS executions', counter: 'gauge' },
+      { id: 'stopping', unit: 'count', label: 'Stopping SSIS executions', counter: 'gauge' },
+      { id: 'pending', unit: 'count', label: 'Pending SSIS executions', counter: 'gauge' }
+    ],
+    tables: [{
+      id: 'packages', mode: 'snapshot', key: ['folder', 'project', 'package'], rowCap: ssisLimits.explorerPackages,
+      columns: [
+        { id: 'folder', name: 'Folder', dataType: 'nvarchar' }, { id: 'project', name: 'Project', dataType: 'nvarchar' },
+        { id: 'package', name: 'Package', dataType: 'nvarchar' }, { id: 'status', name: 'Status', dataType: 'int' },
+        { id: 'executionId', name: 'Execution ID', dataType: 'bigint' }, { id: 'tasksDone', name: 'Tasks Done', dataType: 'int' },
+        { id: 'tasksTotal', name: 'Tasks Total', dataType: 'int' }, { id: 'lastFailed', name: 'Last Failed', dataType: 'bit' }
+      ]
+    }]
+  },
+  'ssis.watched.runs': {
+    id: 'ssis.watched.runs', source: 'ssis.watched', label: 'Watched SSIS executions', intervalMs: { default: 2000, min: 1000, max: 300_000 }, budgetMs: { min: 500, max: 10_000 },
+    description: `The SSIS executions this window started (args.watch, at most ${ssisLimits.watchedExecutions}), read into fixed slot series (status, elapsed seconds, completed tasks, total tasks, errors and warnings) for the status bar. Has no table, so whileHidden statusOnly keeps sampling while hidden.`,
+    series: ssisWatchedSeries
   }
 }
 

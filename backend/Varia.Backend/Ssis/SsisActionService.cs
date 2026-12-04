@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
@@ -66,7 +67,7 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
-                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null) throw Invalid("Stop Operation takes only an operationId.");
+                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteFields(action)) throw Invalid("Stop Operation takes only an operationId.");
                 break;
             case "createCatalog":
                 // The password's length and characters only: SQL Server's own policy decides the rest, and nothing echoes it. A lone
@@ -74,7 +75,10 @@ internal sealed class SsisActionService : IDisposable
                 if (action.Password is not { Length: > 0 } password || password.Length > catalog.Limit("catalogPassword") || password.Contains('\0') || !SsisCreate.WellFormed(password))
                     throw Invalid("password.");
                 if (action.EnableClr is null || action.StartupProcedure is null) throw Invalid("Create Catalog needs enableClr and startupProcedure.");
-                if (action.OperationId is not null) throw Invalid("Create Catalog takes no operationId.");
+                if (action.OperationId is not null || HasExecuteFields(action)) throw Invalid("Create Catalog takes no other verb's fields.");
+                break;
+            case "executePackage":
+                ValidateExecutePackage(action);
                 break;
             default:
                 throw Invalid("verb.");
@@ -99,6 +103,8 @@ internal sealed class SsisActionService : IDisposable
         {
             if (served.Band < 13) return Failed(Error("NOT_SUPPORTED", "The SSIS Catalog needs SQL Server 2016 or later."));
             if (served.Linux && !Options.IgnoreLinuxHost) return Failed(Error("NOT_SUPPORTED", "The SSIS Catalog isn't supported on SQL Server on Linux."));
+            if (args.Action.Verb == "executePackage" && args.Action.RunInScaleOut == true && served.Band < 14)
+                return Failed(Error("NOT_SUPPORTED", "Scale Out execution requires SQL Server 2017 or later."));
         }
         // A box server's SSISDB refuses a SQL Server login (27123) before it changes anything (S0); Azure SQL Database (5) and
         // Managed Instance (8) host the catalog of an Azure-SSIS integration runtime instead.
@@ -224,6 +230,7 @@ internal sealed class SsisActionService : IDisposable
                         {
                             "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
+                            "executePackage" => await ExecutePackageAsync(connection, args.Action, spec, token),
                             _ => throw new InvalidOperationException("Unknown SSIS verb.")
                         };
                     }
@@ -250,8 +257,211 @@ internal sealed class SsisActionService : IDisposable
     {
         "stopOperation" => "stop " + Subject(action.OperationId!.Value).ToLowerInvariant(),
         "createCatalog" => "create the SSIS Catalog",
+        "executePackage" => "execute the package",
         _ => action.Verb
     };
+
+    private static readonly HashSet<string> ValidDataTypes = new(StringComparer.Ordinal)
+    {
+        "Boolean", "Byte", "SByte", "Int16", "Int32", "Int64", "UInt32", "UInt64", "Single", "Double", "Decimal", "DateTime", "String"
+    };
+
+    private static bool HasExecuteFields(SsisActionDto action) =>
+        action.Folder is not null || action.Project is not null || action.Package is not null || action.ReferenceId is not null || action.Use32bit is not null
+        || action.RunInScaleOut is not null || action.UseAnyWorker is not null || action.RetryCount is not null || action.LoggingLevel is not null
+        || action.CustomizedLoggingLevel is not null || action.DumpOnError is not null || action.DumpOnEvent is not null || action.DumpEventCode is not null
+        || action.Parameters is not null || action.PropertyOverrides is not null;
+
+    private void ValidateExecutePackage(SsisActionDto action)
+    {
+        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null)
+            throw Invalid("Execute Package takes no other verb's fields.");
+        if (string.IsNullOrEmpty(action.Folder) || action.Folder.Length > catalog.Limit("name")) throw Invalid("folder.");
+        if (string.IsNullOrEmpty(action.Project) || action.Project.Length > catalog.Limit("name")) throw Invalid("project.");
+        if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName")) throw Invalid("package.");
+        if (action.Use32bit is null) throw Invalid("use32bit.");
+        if (action.ReferenceId is { } refId && (refId < 1 || refId > MaxSafeInteger)) throw Invalid("referenceId.");
+        if (action.RetryCount is { } retry && (retry < 0 || retry > 100)) throw Invalid("retryCount.");
+        if (action.LoggingLevel is { } level)
+        {
+            if (!catalog.LoggingLevels.ContainsKey(level)) throw Invalid("loggingLevel.");
+            if (level == 100 && (string.IsNullOrEmpty(action.CustomizedLoggingLevel) || action.CustomizedLoggingLevel.Length > catalog.Limit("name")))
+                throw Invalid("customizedLoggingLevel.");
+            if (level != 100 && action.CustomizedLoggingLevel is not null) throw Invalid("customizedLoggingLevel.");
+        }
+        else if (action.CustomizedLoggingLevel is not null) throw Invalid("customizedLoggingLevel.");
+        if (action.DumpEventCode is { } code && (code.Length == 0 || code.Length > 256 || code.Contains('\0') || !SsisCreate.WellFormed(code)))
+            throw Invalid("dumpEventCode.");
+        if (action.Parameters is null || action.Parameters.Count > catalog.Limit("executeParameters")) throw Invalid("parameters.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var param in action.Parameters)
+        {
+            if (param is null || param.ObjectType is not (20 or 30)) throw Invalid("parameter objectType.");
+            if (string.IsNullOrEmpty(param.Name) || param.Name.Length > catalog.Limit("name") || !SsisCreate.WellFormed(param.Name)) throw Invalid("parameter name.");
+            if (string.IsNullOrEmpty(param.DataType) || !ValidDataTypes.Contains(param.DataType)) throw Invalid("parameter dataType.");
+            if (param.Value is null || param.Value.Length > catalog.Limit("value") || !SsisCreate.WellFormed(param.Value)) throw Invalid("parameter value.");
+            if (!seen.Add(param.ObjectType.ToString(CultureInfo.InvariantCulture) + ":" + param.Name)) throw Invalid("duplicate parameter.");
+            ConvertVariant(param.DataType, param.Value, param.Name);
+        }
+        if (action.PropertyOverrides is null || action.PropertyOverrides.Count > catalog.Limit("executePropertyOverrides")) throw Invalid("propertyOverrides.");
+        foreach (var ov in action.PropertyOverrides)
+        {
+            if (ov is null || string.IsNullOrEmpty(ov.Path) || ov.Path.Length > catalog.Limit("propertyPath") || !SsisCreate.WellFormed(ov.Path)) throw Invalid("propertyOverride path.");
+            if (ov.Value is null || ov.Value.Length > catalog.Limit("value") || !SsisCreate.WellFormed(ov.Value)) throw Invalid("propertyOverride value.");
+        }
+    }
+
+    private static RequestException BadVariant(string dataType, string? name) =>
+        Invalid(string.IsNullOrEmpty(name) ? $"Invalid {dataType} parameter value." : $"Invalid {dataType} value for parameter \"{name}\".");
+
+    internal static object ConvertVariant(string dataType, string value, string? name = null)
+    {
+        return dataType switch
+        {
+            "Boolean" => bool.TryParse(value.Trim(), out var b) ? b : value.Trim() == "1" ? true : value.Trim() == "0" ? false : throw BadVariant("Boolean", name),
+            "Byte" => byte.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u8) ? u8 : throw BadVariant("Byte", name),
+            "SByte" => sbyte.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8) ? (short)i8 : throw BadVariant("SByte", name),
+            "Int16" => short.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i16) ? i16 : throw BadVariant("Int16", name),
+            "Int32" => int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i32) ? i32 : throw BadVariant("Int32", name),
+            "Int64" => long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i64) ? i64 : throw BadVariant("Int64", name),
+            "UInt32" => uint.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u32) ? (long)u32 : throw BadVariant("UInt32", name),
+            "UInt64" => ulong.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u64)
+                ? (u64 <= long.MaxValue ? (object)(long)u64 : (decimal)u64)
+                : throw BadVariant("UInt64", name),
+            "Single" => float.TryParse(value.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var f32) && float.IsFinite(f32) ? f32 : throw BadVariant("Single", name),
+            "Double" => double.TryParse(value.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var f64) && double.IsFinite(f64) ? f64 : throw BadVariant("Double", name),
+            "Decimal" => decimal.TryParse(value.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var dec) ? dec : throw BadVariant("Decimal", name),
+            "DateTime" => DateTime.TryParse(value.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
+                && dt >= SqlDateTime.MinValue.Value && dt <= SqlDateTime.MaxValue.Value
+                ? dt
+                : throw BadVariant("DateTime", name),
+            _ => value
+        };
+    }
+
+    private async Task<SsisExecuteResult> ExecutePackageAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        // Convert all user parameters up front before creating an execution so malformed types never leave a dangling Created row.
+        var convertedParams = new List<(short ObjectType, string Name, object Value)>(action.Parameters!.Count + 5);
+        foreach (var p in action.Parameters) convertedParams.Add(((short)p.ObjectType, p.Name, ConvertVariant(p.DataType, p.Value, p.Name)));
+        if (action.LoggingLevel is { } level)
+        {
+            convertedParams.Add((50, "LOGGING_LEVEL", (short)level));
+            if (level == 100 && action.CustomizedLoggingLevel is { } customLevel)
+                convertedParams.Add((50, "CUSTOMIZED_LOGGING_LEVEL", customLevel));
+        }
+        if (action.DumpOnError == true) convertedParams.Add((50, "DUMP_ON_ERROR", true));
+        if (action.DumpOnEvent == true)
+        {
+            convertedParams.Add((50, "DUMP_ON_EVENT", true));
+            if (!string.IsNullOrEmpty(action.DumpEventCode)) convertedParams.Add((50, "DUMP_EVENT_CODE", action.DumpEventCode));
+        }
+
+        using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            preflight.CancelAfter(Options.PreflightBudget);
+            try
+            {
+                await using var check = connection.CreateCommand();
+                check.CommandText = SsisSql.PackageExecutePreflight;
+                check.CommandTimeout = 0;
+                check.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+                check.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Project });
+                check.Parameters.Add(new SqlParameter("@package_name", SqlDbType.NVarChar, catalog.Limit("packageName")) { Value = action.Package });
+                check.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = (object?)action.ReferenceId ?? DBNull.Value });
+                await using var reader = await check.ExecuteReaderAsync(preflight.Token);
+                if (!await reader.ReadAsync(preflight.Token))
+                    return new([], 0, Error("NOT_FOUND", "The package no longer exists or this login may not read it. Refresh Object Explorer."));
+                if (!reader.GetBoolean(2))
+                    return new([], 0, Error("NOT_FOUND", "The selected environment reference no longer exists on this project."));
+            }
+            catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return new([], 0, Error("TIMEOUT", "Checking the package took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
+            }
+        }
+        if (Options.BeforeWrite is { } hook) await hook(token);
+
+        var templates = SsisSql.WriteTemplates(spec.Verb);
+        long executionId = 0;
+        var plan = new List<(string Title, Func<Task> Run)>
+        {
+            (spec.Steps[0], async () =>
+            {
+                await using var cmd = connection.CreateCommand();
+                var scaleOut = action.RunInScaleOut == true;
+                cmd.CommandText = scaleOut ? templates[1] : templates[0];
+                cmd.CommandTimeout = 0;
+                cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+                cmd.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Project });
+                cmd.Parameters.Add(new SqlParameter("@package_name", SqlDbType.NVarChar, catalog.Limit("packageName")) { Value = action.Package });
+                cmd.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = (object?)action.ReferenceId ?? DBNull.Value });
+                cmd.Parameters.Add(new SqlParameter("@use32bitruntime", SqlDbType.Bit) { Value = action.Use32bit!.Value });
+                if (scaleOut)
+                {
+                    cmd.Parameters.Add(new SqlParameter("@runinscaleout", SqlDbType.Bit) { Value = true });
+                    cmd.Parameters.Add(new SqlParameter("@useanyworker", SqlDbType.Bit) { Value = action.UseAnyWorker ?? true });
+                }
+                var outId = new SqlParameter("@execution_id", SqlDbType.BigInt) { Direction = ParameterDirection.Output };
+                cmd.Parameters.Add(outId);
+                await cmd.ExecuteNonQueryAsync(token);
+                executionId = Convert.ToInt64(outId.Value, CultureInfo.InvariantCulture);
+            })
+        };
+
+        if (convertedParams.Count > 0)
+        {
+            plan.Add((spec.Steps[1], async () =>
+            {
+                foreach (var (objType, name, val) in convertedParams)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await using var cmd = connection.CreateCommand();
+                    cmd.CommandText = templates[2];
+                    cmd.CommandTimeout = 0;
+                    cmd.Parameters.Add(new SqlParameter("@execution_id", SqlDbType.BigInt) { Value = executionId });
+                    cmd.Parameters.Add(new SqlParameter("@object_type", SqlDbType.SmallInt) { Value = objType });
+                    cmd.Parameters.Add(new SqlParameter("@parameter_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = name });
+                    cmd.Parameters.Add(new SqlParameter("@parameter_value", SqlDbType.Variant) { Value = val });
+                    await cmd.ExecuteNonQueryAsync(token);
+                }
+            }));
+        }
+
+        if (action.PropertyOverrides!.Count > 0)
+        {
+            plan.Add((spec.Steps[2], async () =>
+            {
+                foreach (var ov in action.PropertyOverrides)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await using var cmd = connection.CreateCommand();
+                    cmd.CommandText = templates[3];
+                    cmd.CommandTimeout = 0;
+                    cmd.Parameters.Add(new SqlParameter("@execution_id", SqlDbType.BigInt) { Value = executionId });
+                    cmd.Parameters.Add(new SqlParameter("@property_path", SqlDbType.NVarChar, catalog.Limit("propertyPath")) { Value = ov.Path });
+                    cmd.Parameters.Add(new SqlParameter("@property_value", SqlDbType.NVarChar, -1) { Value = ov.Value });
+                    cmd.Parameters.Add(new SqlParameter("@sensitive", SqlDbType.Bit) { Value = ov.Sensitive });
+                    await cmd.ExecuteNonQueryAsync(token);
+                }
+            }));
+        }
+
+        plan.Add((spec.Steps[3], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            var hasRetry = action.RunInScaleOut == true && action.RetryCount is > 0;
+            cmd.CommandText = hasRetry ? templates[5] : templates[4];
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@execution_id", SqlDbType.BigInt) { Value = executionId });
+            if (hasRetry) cmd.Parameters.Add(new SqlParameter("@retry_count", SqlDbType.Int) { Value = action.RetryCount!.Value });
+            await cmd.ExecuteNonQueryAsync(token);
+        }));
+
+        var result = await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package",
+            " If Create the execution already ran, its Created execution remains in the catalog.", token);
+        return executionId > 0 ? result with { ExecutionId = executionId } : result;
+    }
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services actions are running on this server. Retry after they finish.");
     private SsisError Error(string code, string message) => SsisErrors.Create(catalog, code, message);
@@ -363,6 +573,13 @@ internal sealed class SsisActionService : IDisposable
             {
                 steps.Add(new("cancelled", title));
                 failure = Error("CANCELLED", "The action was stopped at \"" + title + "\"; SQL Server cancelled that statement." + stopped + Completed(steps, "Stop"));
+            }
+            catch (SqlTypeException sqlType)
+            {
+                var value = Error("SQL_ERROR", sqlType.Message);
+                steps.Add(new("failed", title, value.Message));
+                var done = Completed(steps, "the failure");
+                failure = done.Length == 0 ? value : Error(value.Code, value.Message + done);
             }
             catch (SqlException sql)
             {

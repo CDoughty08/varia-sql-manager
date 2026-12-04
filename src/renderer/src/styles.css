@@ -4440,6 +4440,48 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-task-delta { color: var(--varia-descriptionForeground); }
 .ssis-task-delta[data-tone="error"] { color: var(--varia-errorForeground); }
 .ssis-task-delta[data-tone="warning"] { color: var(--varia-warningForeground); }
+.ssis-task-delta[data-tone="running"] { color: var(--varia-list-highlightForeground); font-weight: 600; }
+.ssis-timeline-row[data-running] .ssis-task { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-list-highlightForeground); }
+.ssis-run-state-pills { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
+.ssis-interval-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
+.ssis-run-dataflows { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+
+/* Execute Package document tab */
+.ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
+.ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
+.ssis-exec-env { min-width: 200px; max-width: 340px; }
+.ssis-exec-tabs { align-self: flex-start; }
+.ssis-exec-tab-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.ssis-exec-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.ssis-exec-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.ssis-exec-search { width: 240px; }
+.ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; overflow: auto; }
+.ssis-exec-table { width: 100%; }
+.ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
+.ssis-exec-param-name { font-weight: 500; margin-right: var(--varia-space-1); }
+.ssis-exec-badge { display: inline-flex; align-items: center; gap: var(--varia-space-0); margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-exec-badge[data-tone="critical"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
+.ssis-exec-input { width: 100%; min-width: 140px; }
+.ssis-exec-cm { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: var(--varia-space-3); }
+.ssis-exec-cm-list { display: flex; flex-direction: column; gap: var(--varia-space-0); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-1); overflow: auto; }
+.ssis-exec-cm-item { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; padding: var(--varia-space-1) var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-sm); text-align: left; cursor: pointer; }
+.ssis-exec-cm-item:hover { background: var(--varia-list-hoverBackground); }
+.ssis-exec-cm-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.ssis-exec-cm-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-exec-cm-meta { flex: none; font-size: var(--varia-size-xs); opacity: 0.8; }
+.ssis-exec-cm-detail { min-width: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); overflow: auto; }
+.ssis-exec-advanced { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
+.ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+
+/* Status bar watched SSIS execution pill */
+.ssis-watched-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }
+.ssis-watched-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
+.ssis-watched-status .codicon, .ssis-watched-status .icon { font-size: var(--varia-glyph-sm); }
+.ssis-watched-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
+.ssis-watched-status button:focus-visible { outline-offset: -2px; transition: none; }
+.ssis-watched-text { min-width: 0; max-width: 48ch; overflow: hidden; text-overflow: ellipsis; }
+.ssis-watched-more { color: inherit; opacity: 0.8; flex-shrink: 0; }
 @media (forced-colors: active) {
   .ssis-spark-bar, .ssis-track > i { background: Highlight; forced-color-adjust: none; }
   .ssis-spark-bar[data-failed], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }

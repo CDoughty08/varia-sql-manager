@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (473)
+## Commands (477)
 
 ### File
 
@@ -427,8 +427,12 @@ keys it uses are listed below.
 | Open Execution | `ssis.openExecution` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
 | Go Back | `ssis.goBack` | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘[ (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoBack` | — |
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
+| Execute Package… | `ssis.executePackage` | — | — | — | `backendReady && (ssisVerbPackageProperties == 'enabled' \|\| activeDocumentIsSsis \|\| activeDocumentIsSsisOperations)` | Object Explorer context menu › Execute… |
+| Execute Package | `ssis.runExecutePackage` | — | — | — | `backendReady && activeDocumentIsSsisExecute` | — |
+| Refresh Execute Package | `ssis.refreshExecutePackage` | — | — | — | `backendReady && activeDocumentIsSsisExecute` | — |
 | Package Executions | `ssis.packageExecutions` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Executions |
 | Package Last Execution | `ssis.lastRun` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Last Execution |
+| Current Live Execution | `ssis.currentExecution` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled' && ssisPackageRunning` | Object Explorer context menu › Current Live Execution |
 | Folder Properties | `ssis.folderProperties` | — | — | — | `backendReady && ssisVerbFolderProperties == 'enabled'` | Object Explorer context menu › Properties |
 | Project Properties | `ssis.projectProperties` | — | — | — | `backendReady && ssisVerbProjectProperties == 'enabled'` | Object Explorer context menu › Properties |
 | Package Properties | `ssis.packageProperties` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Properties |
@@ -848,11 +852,13 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_monitor` | Agent Overvie**w** | `agent.overview` | `explorerNode == 'agent' && !explorerServerLost` |
 | `1_monitor` | Rec**y**cle | `agent.recycleErrorLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_operations` | A**c**tive Operations | `ssis.activeOperations` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
-| `1_operations` | E**x**ecutions | `ssis.packageExecutions` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
+| `1_operations` | **E**xecute… | `ssis.executePackage` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
 | `1_operations` | All E**x**ecutions | `ssis.allExecutions` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
-| `1_operations` | Last Exec**u**tion | `ssis.lastRun` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
+| `1_operations` | E**x**ecutions | `ssis.packageExecutions` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
 | `1_operations` | All Vali**d**ations | `ssis.allValidations` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
+| `1_operations` | Last Exec**u**tion | `ssis.lastRun` | `explorerNode == 'ssisPackage' && !explorerServerLost && !explorerPackageRunning` |
 | `1_operations` | All O**p**erations | `ssis.allOperations` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
+| `1_operations` | C**u**rrent Live Execution | `ssis.currentExecution` | `explorerNode == 'ssisPackage' && !explorerServerLost && explorerPackageRunning` |
 | `1_query` | **N**ew Database… | `explorer.newDatabaseOnDatabase` | `explorerNode == 'database' && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_query` | Previe**w** Rows | `explorer.previewRows` | `explorerNode == 'bqTable' && !explorerServerLost` |
 | `1_query` | New **Q**uery | `explorer.newQuery` | `(explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected) \|\| explorerNode == 'database'` |
@@ -1365,7 +1371,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (215)
+## Context keys (218)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1410,6 +1416,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentIsText` | boolean | state | The active document has text in the editor: a query or a value opened from the results, not a table designer, Database Properties, SSIS properties or an Activity Monitor. |
 | `activeDocumentIsDesigner` | boolean | state | The active document is a table designer. |
 | `activeDocumentIsSsis` | boolean | state | The active document is the properties of an SSIS Catalog folder, project, package or environment. |
+| `activeDocumentIsSsisExecute` | boolean | state | The active document is Execute Package for an SSIS Catalog package. |
+| `ssisPackageRunning` | boolean | state | The selected SSIS Catalog package in Object Explorer currently has a running or pending execution. |
 | `activeDocumentIsSsisOperations` | boolean | state | The active document is Integration Services: the catalog's operations, a package's runs or a run's page. |
 | `ssisPlace` | `'list'`, `'package'`, `'execution'`, `''` | state | What the active Integration Services document shows: list, package or execution (empty outside it). |
 | `ssisCanGoBack` | boolean | state | The active Integration Services document has a place to go Back to. |
@@ -1564,6 +1572,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerFolderInsertable` | boolean | target | The menu is for a Columns folder whose columns have all loaded, so Copy Name copies their list. |
 | `explorerNodeNameless` | boolean | target | The menu is for an Object Explorer node other than a server or folder whose kind has no name to copy (its `insert` style is `none`, such as an Agent error log), so Copy Name is hidden. |
 | `explorerNodeStatus` | `''`, `'disabled'`, `'unavailable'`, `'readOnly'`, `'noAccess'` | target | The status badge of the Object Explorer node the menu is for ('disabled', 'unavailable', 'readOnly' or 'noAccess'), or '' for none. |
+| `explorerPackageRunning` | boolean | target | The SSIS Catalog package the menu is for currently has a running or pending execution. |
 | `explorerServerEngine` | `''`, `'box'`, `'managedInstance'`, `'cloud'` | target | The kind of server the Object Explorer node the menu is for is on: 'box', 'managedInstance' or 'cloud', or '' for the empty area. |
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |

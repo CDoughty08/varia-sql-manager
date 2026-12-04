@@ -16,6 +16,7 @@ import { isBigQueryConnection } from '../services/connection-availability'
 import type { PaneService } from '../services/panes'
 import type { TreeNode } from './tree-model'
 import type { AgentTreeLive } from '../agent/AgentTreeLive'
+import type { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 
 /** A row's live status: its chips, and whether they stand for the row's state (a database's sublabel then gives way). */
 export interface RowStatus {
@@ -282,13 +283,55 @@ class ServerView {
   }
 }
 
-/** A row's live status: a server's chips, or a database's (online when a complete list does not name it). The objects are
- *  the service's own and stay the same while the chips do, so memoised rows render again only when theirs change. */
-export function rowStatus(server: ServerStatus | undefined, node: Pick<TreeNode, 'parent' | 'kind' | 'ref'> & Partial<Pick<TreeNode, 'connectionId' | 'jobId'>>, agentTree?: Pick<AgentTreeLive, 'job'>): RowStatus | undefined {
+const mergedServerWithBase = new WeakMap<RowStatus, Map<number, RowStatus>>()
+const mergedServerSsisOnly = new Map<number, RowStatus>()
+
+function cachedServerWithSsis(base: RowStatus | undefined, runningSsis: number): RowStatus | undefined {
+  if (base) {
+    let byCount = mergedServerWithBase.get(base)
+    let cached = byCount?.get(runningSsis)
+    if (cached) return cached
+    const ssisChips = serverChips(undefined, undefined, runningSsis)
+    if (!ssisChips.length) return base
+    const chips = [...base.chips, ...ssisChips]
+    cached = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
+    if (!byCount) { byCount = new Map(); mergedServerWithBase.set(base, byCount) }
+    byCount.set(runningSsis, cached)
+    return cached
+  }
+  let cached = mergedServerSsisOnly.get(runningSsis)
+  if (cached) return cached
+  const ssisChips = serverChips(undefined, undefined, runningSsis)
+  if (!ssisChips.length) return undefined
+  cached = { chips: ssisChips, live: true, words: ssisChips.map(chip => chip.words).join(', ') }
+  mergedServerSsisOnly.set(runningSsis, cached)
+  return cached
+}
+
+/** A row's live status: a server's chips (merged with SSIS running counts), SSIS catalog/folder/project/package chips,
+ *  Agent chips, or a database's (online when a complete list does not name it). */
+export function rowStatus(
+  server: ServerStatus | undefined,
+  node: Pick<TreeNode, 'parent' | 'kind' | 'ref'> & Partial<Pick<TreeNode, 'connectionId' | 'jobId'>>,
+  agentTree?: Pick<AgentTreeLive, 'job'>,
+  ssisExplorer?: Pick<SsisExplorerStatusService, 'serverRunningCount' | 'catalog' | 'folder' | 'project' | 'package'>
+): RowStatus | undefined {
   // A job row's chips come from its Jobs folder's own agent.jobs view (AG-12), not the server's status view.
   if (node.kind === 'agentJob') return node.connectionId === undefined ? undefined : agentTree?.job(node.connectionId, node.jobId)
+  if (ssisExplorer && node.connectionId !== undefined) {
+    if (node.kind === 'ssisCatalog') return ssisExplorer.catalog(node.connectionId)
+    if (node.kind === 'ssisFolder' && node.ref.type === 'object' && node.ref.object.name) return ssisExplorer.folder(node.connectionId, node.ref.object.name)
+    if (node.kind === 'ssisProject' && node.ref.type === 'object' && node.ref.object.ssisFolder && node.ref.object.name) return ssisExplorer.project(node.connectionId, node.ref.object.ssisFolder, node.ref.object.name)
+    if (node.kind === 'ssisPackage' && node.ref.type === 'object' && node.ref.object.ssisFolder && node.ref.object.ssisProject && node.ref.object.name) {
+      return ssisExplorer.package(node.connectionId, node.ref.object.ssisFolder, node.ref.object.ssisProject, node.ref.object.name)
+    }
+  }
+  if (node.parent === 0) {
+    const runningSsis = node.connectionId !== undefined ? ssisExplorer?.serverRunningCount(node.connectionId) : undefined
+    if (!runningSsis) return server?.server
+    return cachedServerWithSsis(server?.server, runningSsis)
+  }
   if (!server) return undefined
-  if (node.parent === 0) return server.server
   if (node.kind === 'agent') return server.agent
   if (node.kind !== 'database' || node.ref.type !== 'object' || !server.databases) return undefined
   return server.databases.get(node.ref.object.name ?? '') ?? (server.complete ? onlineStatus : undefined)

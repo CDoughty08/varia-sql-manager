@@ -1,10 +1,34 @@
 # Integration Services (SSIS Catalog)
 
-Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
-on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in two ways so far: Create Catalog (Integration Services
-Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does, and Stop Operation (`ssis.execute`), which the
-backend runs and the Operations view (S3) offers.
+Object Explorer shows the SSIS Catalog (`SSISDB`) with live status chips across servers, `SSISDB`, folders, projects and
+packages (mirroring SQL Server Agent: running/stopping counts, package task progress, and last-failed badges, powered by the
+`ssis.explorer` live source). Properties on any folder, project, package or environment (and Enter or a double-click on a
+package or environment, as in SSMS) opens its properties as a read-only document tab, which `ssis.describe` reads. Varia
+writes to the catalog in three ways: **Create Catalog** (Integration Services Catalogs › Create Catalog…, S9a), **Execute
+Package** (package › Execute…, or Execute… on a package's runs page), and **Stop Operation** (`ssis.execute`), offered both
+in Operations' list and directly on a running execution's run page.
+
+## Execute Package
+
+Right-click a package in Object Explorer and choose **Execute…** (or click **Execute…** on the package's runs page, or
+**Re-run…** on any past run page) to open an **Execute Package** document tab (`ssisExecutePackage`, non-modal, with a docked
+T-SQL **Script** drawer):
+
+- **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
+  toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
+- **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
+  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, missing-required
+  validation, sensitive value masking, and per-row **Reset**.
+- **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
+  dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count, use any worker),
+  and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
+- **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
+  `catalog.start_execution`) with sensitive values redacted and SSMS's commented `SYNCHRONIZED` option for copy, save, or
+  open-in-new-query. Varia's own **Execute** button always starts the package asynchronously (`SYNCHRONIZED` omitted), tracks it
+  in the status bar watcher (`ssis.watched`, up to 3 runs per connection, `whileHidden: 'statusOnly'`), and opens the live run
+  page inside **Operations - `<server>`**.
+- On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
+  27123); Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## The Integration Services document
 
@@ -20,18 +44,25 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **A package's runs** (the package node's Executions, the package crumb): a run strip of the last runs (bar height is the
   duration, failed runs in the error colour, the usual time dashed) and every run in a core grid filling the page, newest first (ID, Status,
   Started, Duration, Errors, Warnings, Caller); Last execution, a strip bar, or opening a row goes to that run. `ssis.packageRuns` reads it.
-- **A run** (Open on an operation, the package node's Last Execution, a SQL Server Agent job's SSIS execution link): one screen,
-  SSMS's Overview, All Messages and Execution Performance reports in one place. The header shows the status, started, duration
-  (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run. Below it: a
+- **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
+  running — a SQL Server Agent job's SSIS execution link, or clicking the status bar watcher pill): one screen, combining
+  SSMS's Overview, All Messages, Execution Performance and live progress in one place. While an execution is open (Created,
+  Running, Pending or Stopping), the run page subscribes to `ssis.execution` (`ssis.execution.live`, configurable `1 s / 2 s /
+  5 s` interval, Pause/Resume, and **Stop Operation** right in the header), streaming live messages newest-first through
+  `LiveGridPane`, updating live task bars and `%` progress from `PreExecute` / `OnProgress` / `PostExecute` events, and live
+  **Data Flows** row counts from `catalog.execution_data_statistics`. Two ticks after reaching a final status, it settles cleanly
+  into a finalized static view with **Re-run…**, Older run and Newer run. Below the header: a
   callout with where a failed run failed, which tasks never ran and its first error (Show errors keeps only the errors); this run
   against the package's recent runs beside the task timeline (each task's bar against the run, its usual end dashed, its time
-  and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the failed ones and the chosen
-  one show, and Show all lists the rest), where choosing a task shows only its messages. Then Messages or Details:
+  and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, running ones, failed ones and the
+  chosen one show, and Show all lists the rest), where choosing a task shows only its messages. Then Messages, Data Flows or Details:
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
+  - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at
+    Basic, Performance and Verbose logging levels).
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
@@ -335,6 +366,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | `folder` | `ssisFolder` | Id, name, description, creator, created time, and its project and environment counts |
 | `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references |
 | `package` | `ssisPackage` | Its row (format, version, entry point, validation) and its parameters (object type 30) |
+| `packageExecute` | `ssisPackage` | Everything Execute Package configures: package and project parameters (including `CM.*` connection managers), environment references and variable previews, customized logging levels, catalog default logging level and Scale Out worker count |
 | `environment` | `ssisEnvironment` | Its row and its variables; a sensitive variable's value is never read |
 
 | Feature | Found when the catalog has |
@@ -416,6 +448,7 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | --- | --- | --- | --- | --- | --- | --- |
 | `stopOperation` | Stop Operation | The catalog's database | Stop the operation | `catalog.stop_operation` | No | Windows authentication only |
 | `createCatalog` | Create Catalog | `master` | Enable CLR integration; Restore the catalog database; Create the master key; Register the Integration Services assembly and startup procedure; Create the maintenance job | — | No | Any authentication |
+| `executePackage` | Execute Package | The catalog's database | Create the execution; Set parameter values; Set property overrides; Start the execution | `catalog.create_execution`, `catalog.set_execution_parameter_value`, `catalog.set_execution_property_override_value`, `catalog.start_execution` | No | Windows authentication only |
 
 Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
 answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
@@ -745,3 +778,9 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `executionParameters` | 1,000 | Parameter values one execution read holds |
 | `executionRuns` | 16 | Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from |
 | `packageRuns` | 1,000 | Runs the package step lists (`ssis.packageRuns`); more set `truncated` |
+| `executeParameters` | 256 | Maximum parameter overrides in one Execute Package request |
+| `executePropertyOverrides` | 128 | Maximum property overrides in one Execute Package request |
+| `propertyPath` | 1,024 | Maximum UTF-16 code units in an Execute Package property override path |
+| `executionDataFlows` | 1,000 | Maximum data flow component rows read from `catalog.execution_data_statistics` for one run |
+| `watchedExecutions` | 3 | Maximum active SSIS executions watched by the status bar at once per connection |
+| `explorerPackages` | 2,000 | Maximum package status rows returned by the Object Explorer live status probe |

@@ -26,6 +26,7 @@ internal static class SsisActionChecks
         Refusals(check);
         await RefusedFirstAsync(check);
         await GatesAsync(check);
+        ExecutePackageOffline(check);
     }
 
     private static SsisExecuteArgs Stop(long? operationId = 42, string? connectionId = null, string? revision = null) =>
@@ -35,9 +36,12 @@ internal static class SsisActionChecks
     {
         var catalog = SsisCatalog.Current;
         var stop = catalog.Action("stopOperation");
-        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "createCatalog"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
-            && stop.Steps.SequenceEqual(["Stop the operation"]) && stop.Procedures.SequenceEqual(["stop_operation"]) && catalog.Action("startExecution") is null,
-            "the embedded catalogue's ssis.execute verbs: Stop Operation, one step calling catalog.stop_operation, no revision, Windows authentication on a box server; then Create Catalog (SsisCreateChecks)");
+        var exec = catalog.Action("executePackage");
+        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "createCatalog", "executePackage"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
+            && stop.Steps.SequenceEqual(["Stop the operation"]) && stop.Procedures.SequenceEqual(["stop_operation"]) && catalog.Action("startExecution") is null
+            && exec is { Title: "Execute Package", Revision: false, WindowsAuthOnBox: true, Server: false }
+            && exec.Procedures.SequenceEqual(["create_execution", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution"]),
+            "the embedded catalogue's ssis.execute verbs: Stop Operation, Create Catalog, and Execute Package");
         check(catalog.StoppableOperationTypes.Order().SequenceEqual([200, 300, 301]) && catalog.FinalStatuses.Order().SequenceEqual([3, 4, 6, 7, 9]) && catalog.OpenStatuses.Order().SequenceEqual([1, 2, 5, 8])
             && !catalog.Retryable("WINDOWS_AUTH_REQUIRED") && !catalog.Retryable("ALREADY_FINAL") && !catalog.Retryable("NOT_STARTED") && catalog.Retryable("NOT_RUNNING") && catalog.Retryable("CANCELLED"),
             "Stop Operation applies to executions and validations; the catalogue's open and final statuses and the write error codes come from the catalogue");
@@ -51,8 +55,9 @@ internal static class SsisActionChecks
     {
         var problems = SsisCatalog.Current.Actions.Where(spec => !spec.Server).SelectMany(spec => SsisSql.WriteTemplates(spec.Verb).SelectMany(text => SsisSql.LintWrite(text, spec.Procedures).Select(problem => spec.Verb + ": " + problem))).ToList();
         var templates = SsisCatalog.Current.Actions.Where(spec => !spec.Server).ToDictionary(spec => spec.Verb, spec => SsisSql.WriteTemplates(spec.Verb).Count);
-        check(problems.Count == 0 && templates.All(pair => pair.Value == SsisCatalog.Current.Action(pair.Key)!.Steps.Count),
-            "every verb's write templates pass the write lint, one per step: " + string.Join("; ", problems));
+        check(problems.Count == 0 && templates["stopOperation"] == 1 && templates["executePackage"] == 6
+            && templates.All(pair => pair.Value >= SsisCatalog.Current.Action(pair.Key)!.Steps.Count),
+            "every verb's write templates pass the write lint: " + string.Join("; ", problems));
         check(SsisSql.All(SsisCatalog.Current.Views).Any(item => item.Id == "operationPreflight" && item.Text == SsisSql.OperationPreflight && SsisSql.Lint(item.Text, item.List).Count == 0)
             && SsisSql.OperationPreflight.StartsWith("SET LOCK_TIMEOUT 10000;\n", StringComparison.Ordinal) && SsisSql.WriteTemplates("stopOperation")[0].StartsWith("SET LOCK_TIMEOUT -1;\n", StringComparison.Ordinal)
             && SsisSql.ActionPrologue.Contains("READ COMMITTED;", StringComparison.Ordinal) && SsisSql.ActionPrologue.Contains("LOCK_TIMEOUT -1", StringComparison.Ordinal)
@@ -233,5 +238,131 @@ internal static class SsisActionChecks
         catch (RequestException error) { check(error.Code == "CANCELLED" && service.RunningCount == 0, "a disconnect cancels the connection's writes"); }
         await Until(() => service.ActiveJobs == 0);
         check(service.ActiveJobs == 0 && service.SessionOf(Guid.NewGuid().ToString()) is null, "every write's job ends, and no session is left registered");
+    }
+
+    private static void ExecutePackageOffline(Action<bool, string> check)
+    {
+        var catalog = SsisCatalog.Current;
+        // All 3 new SSIS live SQL builders pass LiveSql.Lint.
+        var liveProblems = new List<string>();
+        foreach (var prologue in new[] { Varia.Backend.Live.LiveSql.UncommittedPrologue, Varia.Backend.Live.LiveSql.CommittedPrologue })
+        {
+            liveProblems.AddRange(Varia.Backend.Live.LiveSql.Lint(prologue + Varia.Backend.Live.LiveSql.ExecutionLive(catalog)).Select(p => "execLive: " + p));
+            liveProblems.AddRange(Varia.Backend.Live.LiveSql.Lint(prologue + Varia.Backend.Live.LiveSql.SsisExplorerStatus()).Select(p => "ssisExplorer: " + p));
+            liveProblems.AddRange(Varia.Backend.Live.LiveSql.Lint(prologue + Varia.Backend.Live.LiveSql.SsisWatchedRuns(catalog)).Select(p => "ssisWatched: " + p));
+        }
+        check(liveProblems.Count == 0, "ExecutionLive, SsisExplorerStatus and SsisWatchedRuns pass LiveSql.Lint: " + string.Join("; ", liveProblems.Take(5)));
+
+        // ConvertVariant handles all 13 SSIS parameter data types and rejects malformed inputs cleanly.
+        check(SsisActionService.ConvertVariant("Boolean", "true") is true
+            && SsisActionService.ConvertVariant("Boolean", "0") is false
+            && SsisActionService.ConvertVariant("Byte", "255") is (byte)255
+            && SsisActionService.ConvertVariant("SByte", "-12") is (short)-12
+            && SsisActionService.ConvertVariant("Int16", "-32000") is (short)-32000
+            && SsisActionService.ConvertVariant("Int32", "42") is 42
+            && SsisActionService.ConvertVariant("Int64", "9000000000") is 9000000000L
+            && SsisActionService.ConvertVariant("UInt32", "100") is 100L
+            && SsisActionService.ConvertVariant("UInt64", "1000") is 1000L
+            && SsisActionService.ConvertVariant("UInt64", "18446744073709551615") is 18446744073709551615m
+            && SsisActionService.ConvertVariant("Single", "1.5") is 1.5f
+            && SsisActionService.ConvertVariant("Double", "3.14") is 3.14d
+            && SsisActionService.ConvertVariant("Decimal", "12.34") is 12.34m
+            && SsisActionService.ConvertVariant("DateTime", "2026-05-01T12:00:00") is DateTime
+            && SsisActionService.ConvertVariant("String", "hello") is "hello",
+            "ConvertVariant converts all 13 SSIS parameter data types cleanly (including UInt64 > Int64.MaxValue)");
+        var badInt = false;
+        try { SsisActionService.ConvertVariant("Int32", "not-a-number"); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badInt = true; }
+        var badDate = false;
+        try { SsisActionService.ConvertVariant("DateTime", "0001-01-01T00:00:00", "StartDate"); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("StartDate", StringComparison.Ordinal)) { badDate = true; }
+        check(badInt && badDate, "ConvertVariant refuses invalid numeric and out-of-range SqlDateTime values with INVALID_PARAMS");
+
+        // Validate rejects invalid parameter values BEFORE connecting; Scale Out on SQL 2016 (band 13) returns NOT_SUPPORTED before connecting.
+        var host13 = new SsisChecks.FakeHost(13);
+        using (var reads = new SsisService(host13))
+        using (var actions = new SsisActionService(host13, reads))
+        {
+            var badParamRejected = false;
+            try
+            {
+                actions.Validate(new SsisExecuteArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
+                    new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false,
+                        Parameters: [new(30, "Count", "Int32", "nope")], PropertyOverrides: [])));
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("Count", StringComparison.Ordinal)) { badParamRejected = true; }
+            check(badParamRejected, "SsisActionService.Validate rejects invalid executePackage parameter values before connecting");
+
+            var scaleOut2016 = actions.ExecuteAsync(new SsisExecuteArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, RunInScaleOut: true,
+                    Parameters: [], PropertyOverrides: [])), CancellationToken.None).GetAwaiter().GetResult();
+            check(scaleOut2016.Error?.Code == "NOT_SUPPORTED", "Scale Out execution is refused with NOT_SUPPORTED on SQL Server 2016 before connecting");
+        }
+
+        // DataFlowKey is deterministic, bounded <= 512 chars, and disambiguates identical tuples within one tick.
+        var flowSeen1 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var flowSeen2 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var k1 = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen1);
+        var k1Again = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen2);
+        var k1Dup = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen1);
+        var longKey = Varia.Backend.Live.SsisExecutionReader.DataFlowKey(new string('A', 200), new string('B', 200), "Src", "Dst", flowSeen1);
+        check(k1 == k1Again && k1 != k1Dup && longKey.Length <= 512,
+            "SsisExecutionReader.DataFlowKey is deterministic across ticks, disambiguates duplicates, and stays within keyCharacters");
+
+        // ParsePercent extracts 0-100 progress values from SSIS OnProgress messages.
+        check(Varia.Backend.Live.SsisExecutionReader.ParsePercent("Progress: 64 percent complete") == 64
+            && Varia.Backend.Live.SsisExecutionReader.ParsePercent("Loading rows: 100%") == 100
+            && Varia.Backend.Live.SsisExecutionReader.ParsePercent("Completed 0% of work") == 0
+            && Varia.Backend.Live.SsisExecutionReader.ParsePercent("No percentage here") is null,
+            "SsisExecutionReader.ParsePercent extracts valid percentages and ignores unrelated text");
+
+        // SsisExecutionMessageWindow keeps newest-first ordering, does NOT abandon incomplete rows when a higher ID settles before 2 * settle.Ms, and advances settled watermark.
+        var win = new Varia.Backend.Live.SsisExecutionMessageWindow(catalog, new Varia.Backend.Live.LiveSettleJson(2, 5000), 100);
+        var ts = new DateTimeOffset(2026, 5, 1, 0, 0, 1, TimeSpan.Zero);
+        win.Merge([
+            new(10, ts, 70, 60, null, "Pkg.dtsx", null, "\\Package", null, "msg10"),
+            new(12, ts.AddSeconds(1), 120, 60, "src", "Pkg.dtsx", "OnError", "\\Package", null, "msg12")
+        ], 1000, more: false);
+        var table1 = win.ToTable();
+        check(win.Count == 2 && table1.Rows[0].Cells[7].Value is 12L && table1.Rows[1].Cells[7].Value is 10L && win.IncompleteIds().SequenceEqual([10L]),
+            "SsisExecutionMessageWindow orders newest-first and tracks incomplete event_name IS NULL rows for re-read");
+        // After 1 settle window (5000ms), id 12 settles to 12, but incomplete id 10 MUST remain tracked until 2 * settle.Ms (10000ms)!
+        win.Merge([], 3500, more: false);
+        win.Merge([], 6500, more: false);
+        check(win.SettledId >= 12 && win.IncompleteIds().SequenceEqual([10L]),
+            "SsisExecutionMessageWindow keeps incomplete row 10 in IncompleteIds even after higher id 12 settles");
+        // Out-of-order commit of id 11 arrives + id 10 completes its event_name.
+        win.Merge([
+            new(10, ts, 70, 60, "src", "Pkg.dtsx", "OnInformation", "\\Package", null, "msg10"),
+            new(11, ts, 110, 60, "src", "Pkg.dtsx", "OnWarning", "\\Package", null, "msg11")
+        ], 7000, more: false);
+        win.Merge([], 8000, more: false);
+        var table2 = win.ToTable();
+        check(win.Count == 3 && table2.Rows.Select(r => (long)r.Cells[7].Value!).SequenceEqual([12L, 11L, 10L]) && win.IncompleteIds().Length == 0 && win.SettledId >= 12,
+            "SsisExecutionMessageWindow merges out-of-order commits, fills completed event names and advances settled watermark after settle window");
+
+        // Sample Execute Package T-SQL script (using DECLARE variables) parses cleanly under TSql180Parser.
+        var tsqlParser = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(initialQuotedIdentifiers: true);
+        using var scriptReader = new StringReader(
+            "DECLARE @execution_id bigint;\n"
+            + "EXEC [SSISDB].[catalog].[create_execution] @folder_name = N'F', @project_name = N'P', @package_name = N'Pkg.dtsx', @reference_id = NULL, @use32bitruntime = 0, @execution_id = @execution_id OUTPUT;\n"
+            + "SELECT @execution_id AS [execution_id];\n"
+            + "DECLARE @var0 int = 2500;\n"
+            + "EXEC [SSISDB].[catalog].[set_execution_parameter_value] @execution_id, @object_type = 30, @parameter_name = N'BatchSize', @parameter_value = @var0;\n"
+            + "DECLARE @logging_level smallint = 1;\n"
+            + "EXEC [SSISDB].[catalog].[set_execution_parameter_value] @execution_id, @object_type = 50, @parameter_name = N'LOGGING_LEVEL', @parameter_value = @logging_level;\n"
+            + "EXEC [SSISDB].[catalog].[start_execution] @execution_id;");
+        tsqlParser.Parse(scriptReader, out var parseErrors);
+        check(parseErrors.Count == 0, "Execute Package T-SQL pattern parses cleanly with TSql180Parser: " + string.Join("; ", parseErrors.Select(e => e.Message)));
+
+        // Sensitive fields are redacted in PrintMembers (never leaked in ToString/logs).
+        var secretParam = new SsisExecuteParameterDto(30, "ApiKey", "String", "super-secret-token", true);
+        var secretProp = new SsisPropertyOverrideDto("\\Package.Variables[Secret]", "top-secret", true);
+        var execAction = new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Parameters: [secretParam], PropertyOverrides: [secretProp]);
+        check(!secretParam.ToString().Contains("super-secret-token", StringComparison.Ordinal)
+            && !secretProp.ToString().Contains("top-secret", StringComparison.Ordinal)
+            && !execAction.ToString().Contains("super-secret-token", StringComparison.Ordinal)
+            && !execAction.ToString().Contains("top-secret", StringComparison.Ordinal),
+            "sensitive executePackage parameter and property override values are redacted in ToString");
     }
 }

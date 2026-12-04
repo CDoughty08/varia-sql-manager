@@ -19,7 +19,7 @@ import { turnableKinds } from '../results/ResultsService'
  * whose connection was lost with its backend generation, whether it is a folder with a filter, and whether it is a folder
  * with names to copy (a fully loaded Columns folder).
  */
-export interface ExplorerMenuNode extends ObjectMenuNode { readonly id: number; readonly filtered?: boolean; readonly insertable?: boolean; readonly multiSelected?: boolean; readonly sameEngineMultiple?: boolean }
+export interface ExplorerMenuNode extends ObjectMenuNode { readonly id: number; readonly filtered?: boolean; readonly insertable?: boolean; readonly multiSelected?: boolean; readonly sameEngineMultiple?: boolean; readonly packageRunning?: boolean }
 /** An object a menu is for, with or without a tree row: whether its server's connection was lost with its backend generation. */
 export interface ObjectMenuNode extends ExplorerTarget { readonly lost: boolean }
 /**
@@ -206,6 +206,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerNodePeekable: target?.kind === 'explorer' && !!target.node && target.node.kind !== 'folder' && (isPeekKind(target.node.kind) || isBigQueryPropertyKind(target.node.kind)),
     explorerNodeDependencies: target?.kind === 'explorer' && !!target.node && target.node.kind !== 'folder' && isDependencyKind(target.node.kind),
     explorerNodeStatus: target?.kind === 'explorer' && target.node?.status && (nodeStatuses as readonly string[]).includes(target.node.status) ? target.node.status : '',
+    explorerPackageRunning: target?.kind === 'explorer' && !!target.node?.packageRunning,
     explorerServerEngine: target?.kind === 'explorer' ? target.node?.engine ?? '' : '',
     explorerServerLinux: target?.kind === 'explorer' && !!target.node?.linux,
     explorerProvider: target?.kind === 'explorer' ? explorerNodeProvider(target.node) : '',
@@ -241,7 +242,9 @@ export function argsFor(target: MenuTarget): CommandArgs {
   // A Job History row pressed outside the active row: its job is read when an action runs, so every row action is offered
   // (as for a selected row whose cells are still being read) and each says why when it does not apply.
   if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: pressedJobKeys }
-  const state = target.kind === 'searchHit' ? target.state : target.kind === 'output' && target.view === 'grid'
+  const state = target.kind === 'searchHit' ? target.state
+    : target.kind === 'explorer' && target.node?.kind === 'ssisPackage' ? { ssisPackageRunning: !!target.node.packageRunning }
+    : target.kind === 'output' && target.view === 'grid'
     ? { resultsGridTransposed: !!target.transposed, resultsGridComparison: target.resultKind === 'diff', comparisonInputsOpen: target.resultKind === 'diff' && !!target.inputsOpen,
       // The menu's row: a clicked cell's or row number's, or the active cell's a keyboard menu opens below; else (a header's
       // menu, or a grid that names no row) the focused grid's active row.
