@@ -37,8 +37,8 @@ public interface ISsisPasswordCrypto
 
 public static class SsisPasswordCrypto
 {
-    private static readonly ISsisPasswordCrypto Stub = new NotImplementedSsisPasswordCrypto();
-    private static ISsisPasswordCrypto _default = Stub;
+    private static readonly ISsisPasswordCrypto BuiltIn = SsisPasswordCryptoProvider.Instance;
+    private static ISsisPasswordCrypto _default = BuiltIn;
 
     public static ISsisPasswordCrypto Default
     {
@@ -50,36 +50,5 @@ public static class SsisPasswordCrypto
         }
     }
 
-    public static void ResetDefault() => Volatile.Write(ref _default, Stub);
-
-    private sealed class NotImplementedSsisPasswordCrypto : ISsisPasswordCrypto
-    {
-        public bool IsImplemented => false;
-
-        public string DecryptPackageXml(string encryptedPackageXml, ReadOnlySpan<char> password) =>
-            throw CreateNotImplemented();
-
-        public string EncryptPackageXml(
-            string packageXml,
-            ReadOnlySpan<char> password,
-            SsisProtectionLevel protectionLevel,
-            SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc) =>
-            throw CreateNotImplemented();
-
-        public string DecryptSensitiveValue(
-            string encryptedValue,
-            ReadOnlySpan<char> password,
-            string? saltBase64 = null,
-            string? ivBase64 = null) =>
-            throw CreateNotImplemented();
-
-        public SsisEncryptedValue EncryptSensitiveValue(
-            ReadOnlySpan<char> plaintext,
-            ReadOnlySpan<char> password,
-            SsisCipherAlgorithm algorithm = SsisCipherAlgorithm.Aes256Cbc) =>
-            throw CreateNotImplemented();
-
-        private static SsisCoreException CreateNotImplemented() =>
-            new(SsisErrorCodes.NotImplemented, "SSIS password protection cryptography is not implemented.");
-    }
+    public static void ResetDefault() => Volatile.Write(ref _default, BuiltIn);
 }

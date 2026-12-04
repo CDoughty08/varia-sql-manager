@@ -224,6 +224,12 @@ if (args is [SsisCoreChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS core checks.");
     return;
 }
+if (args is [SsisCryptoChecks.Argument])
+{
+    SsisCryptoChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS crypto checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -785,6 +791,7 @@ if (liveGroup is null)
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
+        ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
