@@ -159,11 +159,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (!host) return
     // Only a change of width redraws the panel, not every resize callback (a window or dock sash drag sends one a frame).
     const measure = () => {
-      const next = host.clientWidth ? { results: host.clientWidth, beside: host.querySelector<HTMLElement>(':scope > .pivot-panel')?.offsetWidth ?? 0 } : undefined
+      const pivot = host.querySelector<HTMLElement>(':scope > .pivot-panel')
+      const next = host.clientWidth ? { results: host.clientWidth, beside: pivot?.offsetWidth ?? 0 } : undefined
       setRoom(last => last && next && last.results === next.results && last.beside === next.beside ? last : next)
     }
     measure()
-    const watch = observeResize(host, measure)
+    const pivot = host.querySelector(':scope > .pivot-panel')
+    const watch = observeResize(pivot ? [host, pivot] : host, measure)
     return () => watch.dispose()
   }, [pivotOpen])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined

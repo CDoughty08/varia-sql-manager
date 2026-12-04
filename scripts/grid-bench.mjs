@@ -8,7 +8,7 @@ import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-
 import { stopIfLowMemory } from './fixtures/memory-load.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
-import { backendReady, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName } from './fixtures/ui.mjs'
+import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 
 // End-to-end results grid benchmarks (npm run bench:grid): the built app in test mode at 1600 × 1000 (or the screen, if
@@ -541,6 +541,8 @@ try {
   await segment('a 2 MB value')
   await run('-- varia-fake: sets=L1*3')
   await cell(2, 1).click()
+  await expect(cellPreview(page)).toBeVisible()
+  await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   await expect(documentTabs(page).getByRole('tab').filter({ hasText: 'doc1.xml' })).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
   // The value fills in a chunk a frame, formatted as one line per item plus its root's two (as results-smoke checks).
   const items = shapes.L1.row(2)[1].split('<item ').length - 1
@@ -548,6 +550,8 @@ try {
   await expect.poll(async () => { await textbox().focus(); await page.keyboard.press('Control+End'); return lastLine() }, { timeout: 30000 }).toBe(2 + 4 * items)
   await page.keyboard.press('Control+W')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(1)
+  await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(cellPreview(page)).toHaveCount(0)
 
   // Each long task, by the segment it started in. results-smoke holds every segment to 50 ms (with one retry); here the
   // count is reported and only the longest has a floor, which a freeze would break.

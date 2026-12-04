@@ -419,7 +419,7 @@ internal sealed record CopyPartArgs(long[][] Rows, int[][] Columns);
 /// ViewId copies through a view of the result (results.view): rows are view positions.
 /// Transposed copies the parts as a transposed grid draws them: a line per column and a field per row, for the rows at the
 /// view's first 4,095 positions; HeaderColumn (with Transposed only) names the fields by that column's values.
-internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null);
+internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null);
 /// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv or json; NullText is
 /// "empty" or "NULL"; TemporaryId (32 hex digits) names the temporary file, .varia-{id}.tmp beside the target, which main
 /// removes if the backend dies while writing it.</summary>

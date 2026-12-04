@@ -20,13 +20,14 @@ const menuNames: Readonly<Record<MenuId, string>> = {
   'explorer.tasks': 'Object Explorer context menu › Tasks', 'explorer.tasks.restore': 'Object Explorer context menu › Tasks › Restore',
   'explorer.jobCategory': 'Object Explorer context menu › Filter by category',
   ...Object.fromEntries(scriptSubmenuIds.map(id => [id, 'Object Explorer context menu › Script … as' + (id === scriptAsSubmenuId ? '' : ` › ${submenus[id].title}`)])) as Record<typeof scriptSubmenuIds[number], string>,
-  'tableDesigner.context': 'Table designer context menu', 'documentTab.context': 'Query tab context menu', 'output.context': 'Query Output context menu', 'output.highlight': 'Query Output context menu › Highlight', 'output.filter': 'Query Output context menu › Filter', 'output.transposeMenu': 'Query Output context menu › Transpose', 'dockTab.context': 'Panel tab context menu', 'input.context': 'Text field context menu',
+  'tableDesigner.context': 'Table designer context menu', 'documentTab.context': 'Query tab context menu', 'output.context': 'Query Output context menu', 'output.copySpecial': 'Query Output context menu › Copy Special', 'output.highlight': 'Query Output context menu › Highlight', 'output.filter': 'Query Output context menu › Filter', 'output.transposeMenu': 'Query Output context menu › Transpose', 'dockTab.context': 'Panel tab context menu', 'input.context': 'Text field context menu',
   'ssis.operation.context': 'Integration Services Operations context menu', 'bigquery.jobs.context': 'BigQuery Job History context menu', 'search.hit.context': 'Search Objects result context menu', 'search.copy': 'Search Objects result context menu › Copy',
   'output.tools': 'Results toolbar › More results tools', 'explorer.tools': 'Object Explorer header › More actions', 'peek.properties.context': 'Peek Properties context menu',
   'plan.outline.context': 'Execution plan outline context menu', 'plan.properties.context': 'Execution plan Properties context menu',
   'agent.jobs.context': 'Job Activity Monitor context menu', 'agent.steps.context': 'Job step context menu (Steps › Flow)',
   'agent.steps.success': 'Job step context menu › On success', 'agent.steps.failure': 'Job step context menu › On failure', 'agent.steps.add': 'Job step context menu › Add step after',
-  'output.profile.context': 'Column profile context menu'
+  'output.profile.context': 'Column profile context menu',
+  'output.preview.context': 'Cell preview context menu'
 }
 /** How each context menu opens, and what its items act on. */
 const contextMenuUses: Readonly<Record<ContextMenuId, string>> = {
@@ -48,6 +49,7 @@ const contextMenuUses: Readonly<Record<ContextMenuId, string>> = {
   'agent.jobs.context': 'Right-click a job in Job Activity Monitor\'s list (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor\'s bar runs them, View History on the selected jobs, and Refresh.',
   'agent.steps.context': 'Right-click a step in a job document\'s Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On success, On failure and Add step after list their choices from the draft (on macOS, On success…, On failure… and Add step after… pick from the same lists).',
   'output.profile.context': 'Right-click the column profile panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.columnProfilePosition); Selected Columns Only and Close Column Profile do what the panel\'s head buttons do.',
+  'output.preview.context': 'Right-click the cell preview panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.cellPreviewPosition); Close Cell Preview closes it.'
 }
 // The theme items need no real theme list: only their fixed labels and commands are documented.
 const themeItems = themeMenuModel({ preference: defaultThemePreference, themes: [] })
