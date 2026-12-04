@@ -27,8 +27,10 @@ internal static partial class BigQuerySessionChecks
             && GoogleSqlScanner.SessionDefaults("SET (a, b) = (@@dataset_project_id, 1)") == (true, false),
             "a SET that only reads @@dataset_project_id (a variable's value, an UPDATE's column) does not assign it");
         check(GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\"; SELECT 1") == (true, true)
-            && GoogleSqlScanner.SessionDefaults("execute immediate 'SET @@DATASET_ID = \"d\"'") == (true, false),
-            "EXECUTE IMMEDIATE naming the defaults in its string makes the run read them back, and naming the project leaves out the default dataset");
+            && GoogleSqlScanner.SessionDefaults("execute immediate 'SET @@DATASET_ID = \"d\"'") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE 'SELECT 1'; SELECT * FROM t WHERE p = @@dataset_project_id") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE 'SELECT 1'; SELECT '@@dataset_project_id'") == (false, false),
+            "EXECUTE IMMEDIATE naming the defaults in its own string makes the run read them back, and naming the project leaves out the default dataset; other statements' strings and reads do not");
         check(GoogleSqlScanner.SessionDefaults("SELECT 1 -- SET @@dataset_project_id = 'x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT 'SET @@dataset_project_id = x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT dataset_project_id FROM t") == (false, false)
@@ -126,6 +128,23 @@ internal static partial class BigQuerySessionChecks
             var stopped = ended ? (await stopRun).Result as QueryResult : null;
             check(held && ended && stopped?.Status == "completed" && Says(stopped, "could not read this tab's BigQuery session defaults"),
                 $"Stop during the read-back of the defaults ends it, keeping the query's own outcome: {held} {ended} {stopped?.Status} {Texts(stopped?.Messages ?? [])}");
+            var next = await harness.Execute(stopping, "SELECT 1");
+            check(next.Code == "ok" && next.Result?.Status == "completed", $"the tab runs again after a Stop during the read-back: {next.Code} {next.Message}");
+
+            // Disconnect during the read: whatever the read throws then, the run ends cleanly and frees the tab.
+            var dropping = Tab();
+            await harness.Execute(dropping, "SELECT 1");
+            reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var dropRun = harness.Call("query.execute", harness.Query(dropping, "SET @@dataset_id = 'events'"));
+            var dropHeld = await Task.WhenAny(reading.Task, dropRun).WaitAsync(TimeSpan.FromSeconds(30)) == reading.Task;
+            await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
+            var dropEnded = await Task.WhenAny(dropRun, Task.Delay(TimeSpan.FromSeconds(30))) == dropRun;
+            var dropped = dropEnded ? await dropRun : default;
+            bq.AlsoHang = null;
+            await harness.ConnectAsync(key);
+            var rerun = await harness.Execute(dropping, "SELECT 1");
+            check(dropHeld && dropEnded && dropped.Code == "ok" && rerun.Code == "ok" && rerun.Result?.Status == "completed",
+                $"a Disconnect during the read-back ends the run and the tab runs again on the next connection: {dropHeld} {dropEnded} {dropped.Code} {dropped.Message} / {rerun.Code} {rerun.Message}");
         }
         finally
         {
@@ -176,6 +195,17 @@ internal static partial class BigQuerySessionChecks
         var nothing = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = tab });
         check(nothing.Code == "ok" && bq.Inserts.Skip(before).Select(body => body["configuration"]!["query"]!["query"]!.GetValue<string>()).SequenceEqual([BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset, BigQuerySql.SessionDefaults]),
             "Reset with nothing read as set still sends both (a procedure may have set them unseen), then reads them back");
+
+        // Reset failing at its second SET still records the project it did set back, so the Dataset box goes out again.
+        await harness.Execute(tab, "SET @@dataset_project_id = 'other-proj'");
+        bq.Failures[BigQuerySql.ResetDefaultDataset] = Failure("backendError", "BigQuery could not run the statement.");
+        bq.FailAtInsert.Add(BigQuerySql.ResetDefaultDataset);
+        var halfReset = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = tab });
+        bq.Failures.Remove(BigQuerySql.ResetDefaultDataset);
+        bq.FailAtInsert.Remove(BigQuerySql.ResetDefaultDataset);
+        var afterHalf = await harness.Execute(tab, "SELECT 1");
+        check(halfReset.Code != "ok" && afterHalf.Result?.Status == "completed" && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha",
+            $"a Reset that fails after setting the project back sends the tab's dataset again: {halfReset.Code} {afterHalf.Result?.Status} {Texts(afterHalf.Result?.Messages ?? [])}");
 
         // Reset after a stopped run: the stopped job's tail holds nothing, so Reset settles it and goes on.
         bq.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);

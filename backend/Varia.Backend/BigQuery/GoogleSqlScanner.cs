@@ -124,18 +124,20 @@ internal static class GoogleSqlScanner
         if (sql.IndexOf("@@", StringComparison.Ordinal) < 0) return (false, false);
         var mentions = false;
         var setsProject = false;
-        var immediate = false;
-        foreach (var statement in SplitStatements(Tokens(sql)))
+        var statements = SplitStatements(Tokens(sql));
+        for (var index = 0; index < statements.Count; index++)
         {
+            var statement = statements[index];
             // A SET's targets run from SET to its `=` at the same depth: `SET @@dataset_project_id = …` and the tuple form
             // assign it; `SET x = @@dataset_project_id` and `UPDATE t SET c = @@dataset_project_id` only read it.
             int? target = null;
             Token? previous = null;
+            int? immediate = null;
             foreach (var token in statement)
             {
                 if (target is { } depth && token.Depth == depth && IsChar(sql, token, '=')) target = null;
                 if (token.Kind == Kind.Word && Is(sql, token, "SET")) target = token.Depth;
-                else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate = true;
+                else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate ??= token.Start + token.Length;
                 else if (token.Kind == Kind.Word && token.Start >= 2 && sql[token.Start - 1] == '@' && sql[token.Start - 2] == '@')
                 {
                     var project = Is(sql, token, "dataset_project_id");
@@ -147,11 +149,15 @@ internal static class GoogleSqlScanner
                 }
                 previous = token;
             }
+            // EXECUTE IMMEDIATE may set them from its string, which the tokens skip: the text after IMMEDIATE up to the next
+            // statement is searched, and naming the project there counts as assigning it (no default dataset is always accepted).
+            if (immediate is { } from)
+            {
+                var span = sql.AsSpan(from, (index + 1 < statements.Count ? statements[index + 1][0].Start : sql.Length) - from);
+                if (span.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase)) { mentions = true; setsProject = true; }
+                else if (span.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase)) mentions = true;
+            }
         }
-        // EXECUTE IMMEDIATE may set them from a string, which the tokens skip: the run reads them back too, and a string naming
-        // the project counts as assigning it (sending no default dataset is always accepted).
-        if (immediate && sql.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase)) { mentions = true; setsProject = true; }
-        else if (!mentions && immediate && sql.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase)) mentions = true;
         return (mentions, setsProject);
     }
 

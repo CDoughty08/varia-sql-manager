@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ApiResult, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
+import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
@@ -1010,5 +1010,21 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     reset.mockResolvedValueOnce({ ok: false, error: 'This query has no open BigQuery session.', code: 'SESSION_CLOSED' })
     expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBe('This query has no open BigQuery session.')
     expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+  })
+  it('sends one Reset at a time: a second while the first is in flight waits for it instead of failing as busy', async () => {
+    const f = bigQuery()
+    const pending = deferred<ApiResult<BigQuerySessionInfo>>()
+    const reset = vi.fn<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>(() => pending.promise)
+    Object.assign(f.queryApi, { bigQueryResetSessionDefaults: reset })
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+    await f.queries.execute(f.tab.id)
+    const first = f.queries.resetBigQueryDefaults(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.resettingBigQuery).toBe(true)
+    expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    pending.resolve({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } })
+    expect(await first).toBeUndefined()
+    expect(reset).toHaveBeenCalledOnce()
+    expect(f.queries.getSnapshot()[f.tab.id]).not.toHaveProperty('resettingBigQuery')
+    expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession?.info.tempTableCount).toBe(0)
   })
 })

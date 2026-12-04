@@ -369,7 +369,6 @@ internal sealed partial class BigQueryService
                 catch (Exception error) when (!token.IsCancellationRequested && error is not RequestException) { throw BigQueryErrors.Map(error, connection.Options.Project); }
             }
             if (session.Id is null) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
-            var projectReset = false;
             foreach (var sql in new[] { BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset })
             {
                 var jobId = NewJobId();
@@ -378,17 +377,12 @@ internal sealed partial class BigQueryService
                     var inserted = await InsertJobAsync(connection, SessionJob(session, sql, jobId), null, token);
                     var done = inserted.Status?.State == "DONE" ? inserted : await WaitDoneAsync(connection, connection.Options.Project, jobId, inserted.JobReference?.Location ?? session.Location, token);
                     if (BigQueryJobException.Of(done) is { } failed) throw failed;
-                    projectReset = true;
+                    // Kept as each SET lands, so a Reset cut short or failing later still sends the Dataset box where it may.
+                    session.SetDefaults(null, sql == BigQuerySql.ResetDefaultProject ? session.DefaultDataset : null, false);
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && error is not RequestException)
                 {
                     throw error is BigQueryJobException failed ? BigQueryErrors.Job(failed.Result, failed.Errors, connection.Options.Project, null) : BigQueryErrors.Map(error, connection.Options.Project);
-                }
-                catch (OperationCanceledException) when (projectReset)
-                {
-                    // The project went back to unset before the deadline: the tab's Dataset box is accepted again.
-                    session.SetDefaults(null, session.DefaultDataset, false);
-                    throw;
                 }
             }
             if (!await ReadDefaultsAsync(session, token)) session.SetDefaults(null, null, false);

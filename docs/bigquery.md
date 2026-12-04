@@ -302,7 +302,8 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   tab's session first, asking as a location switch does about a running query, a held job or an open transaction
   (Don't Switch keeps both); a run waiting at the cost prompt takes the mode as it is when it is sent. Closing a Fresh tab
   whose job runs leaves the job running or cancels it, as answered. New tabs take `queryExecution.bigQuery.queryMode` (In a session by default) at their first run
-  and keep it; a tab reopened after a restart takes the setting again, as it starts a new session anyway.
+  and keep it; a tab reopened after a restart takes the setting again, as it starts a new session anyway, unless it re-attaches to a
+  job in its session, which pins it to Session mode.
 - **Transactions.** The backend tracks the session's transaction from the statement types of its jobs, top-level and
   child: `BEGIN TRANSACTION` opens it, a successful `COMMIT` or `ROLLBACK` closes it, and a statement failing inside it
   makes it unknown (BigQuery names no reason, so message text is never read for this), as does a script whose children

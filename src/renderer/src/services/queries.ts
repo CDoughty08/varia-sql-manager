@@ -76,6 +76,8 @@ export interface QueryState {
   /** A BigQuery tab's session as its last run (or Reset) reported it, on the connection it ran on: the query bar's Session
    *  chip and Dataset override show it (docs/bigquery.md, Session defaults). */
   readonly bigQuerySession?: { readonly connectionId: string; readonly info: BigQuerySessionInfo }
+  /** A Reset of the BigQuery session's defaults in flight: Reset waits for it rather than sending another. */
+  readonly resettingBigQuery?: true
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string } }
 export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
@@ -662,8 +664,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const reset = this.api.bigQueryResetSessionDefaults
     if (!document || !connectionId || !reset) return 'The query is not connected.'
     if (this.getSnapshot()[tabId]?.running) return 'Wait for the query to finish, then reset.'
+    // A double click, or the palette while one is in flight: the first Reset answers for both.
+    if (this.getSnapshot()[tabId]?.resettingBigQuery) return undefined
+    this.update(tabId, { ...this.getSnapshot()[tabId], resettingBigQuery: true })
     let response: Awaited<ReturnType<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>>
-    try { response = await reset({ connectionId, sessionId: tabId }) } catch (failure) { return errorText(failure) }
+    try { response = await reset({ connectionId, sessionId: tabId }) } catch (failure) { return errorText(failure) } finally { this.resetDone(tabId) }
     if (this.disposed || this.documents.get(tabId)?.connectionId !== connectionId) return undefined
     if (!response.ok) {
       if (response.code === 'SESSION_CLOSED' || response.code === 'SESSION_LOST') this.sessionEnded(tabId)
@@ -672,6 +677,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const state = this.getSnapshot()[tabId]
     if (state) this.update(tabId, { ...state, bigQuerySession: { connectionId, info: response.value } })
     return undefined
+  }
+  private resetDone(tabId: string): void {
+    const state = this.getSnapshot()[tabId]
+    if (!state?.resettingBigQuery) return
+    const { resettingBigQuery: _done, ...rest } = state
+    if (Object.keys(rest).length) this.update(tabId, rest)
+    else { const next = { ...this.getSnapshot() }; delete next[tabId]; this.publish(next) }
   }
   /** What Tools › Options and the connection's Advanced properties ask of an execution; `stopOnError` only when on. Rows
    *  are bounded by the backend's memory budget, and by Options' limit on rows kept when one is set (0 is none); with

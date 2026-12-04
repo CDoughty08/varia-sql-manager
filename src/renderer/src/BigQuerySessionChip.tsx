@@ -66,8 +66,9 @@ function useTabSession(tabId: string | undefined) {
   const info = bigQuery && !fresh ? liveBigQuerySession(tabId ? states[tabId] : undefined, connection) : undefined
   const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
   const running = !!tabId && !!states[tabId]?.running
+  const resetting = !!tabId && !!states[tabId]?.resettingBigQuery
   const args = tabId ? sessionCommandArgs(tabId, isLiveConnection(connection), running) : undefined
-  return { tab, bigQuery, connection, info, billing, fresh, running, args }
+  return { tab, bigQuery, connection, info, billing, fresh, running, resetting, args }
 }
 
 /** The tab's Dataset box override, while its session sets a default project or dataset. */
@@ -80,7 +81,7 @@ export function useDatasetOverride(tabId: string | undefined): DatasetOverride |
  *  default project and dataset back to NULL so the box applies again. */
 export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
   const { commands } = useWorkbench()
-  const { tab, bigQuery, info, billing, running, args } = useTabSession(tabId)
+  const { tab, bigQuery, info, billing, running, resetting, args } = useTabSession(tabId)
   const override = bigQuery && tab ? datasetOverride(info, billing, tab.database) : undefined
   if (!override) return null
   return <>
@@ -89,13 +90,13 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
       {(override.project || override.unread) && <><bdi className="query-session-override-project">{override.project ?? 'session project'}</bdi><span aria-hidden="true">.</span></>}
       <bdi className="query-session-override-dataset">{override.dataset ?? '<no default dataset>'}</bdi>
     </span>
-    <button type="button" className="ui-button query-session-reset" aria-label={`Reset session default project and dataset (${override.text})`} disabled={running}
+    <button type="button" className="ui-button query-session-reset" aria-label={`Reset session default project and dataset (${override.text})`} disabled={running} aria-busy={resetting || undefined}
       title={running ? 'Wait for the query to finish, then reset.' : `Reset to ${billing ?? 'the connection\'s project'}: runs SET @@dataset_project_id = NULL and SET @@dataset_id = NULL in this tab's session.`}
       onPointerDown={keepFocus} onClick={event => {
         // A Reset that works unmounts this button: the keyboard goes on from the Dataset box that comes back.
         const bar = event.currentTarget.closest<HTMLElement>('[role="toolbar"]'), keyboard = event.detail === 0
         void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar').then(() => {
-          if (keyboard && bar && !bar.contains(bar.ownerDocument.activeElement)) bar.querySelector<HTMLSelectElement>('select')?.focus({ preventScroll: true })
+          if (keyboard && bar && !bar.contains(bar.ownerDocument.activeElement)) bar.querySelector<HTMLSelectElement>('select[aria-label="Query dataset"]')?.focus({ preventScroll: true })
         })
       }}>
       <Icon name="discard" />

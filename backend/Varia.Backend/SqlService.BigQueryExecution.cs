@@ -739,9 +739,10 @@ internal sealed partial class SqlService
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
                 limit.CancelAfter(DefaultsReadLimit);
                 bool read;
-                // Ended by Stop or the limit: the query's outcome stands, and Messages says the defaults went unread.
+                // Ended by Stop, the limit or a Disconnect (whatever it throws then): the query's outcome stands, the cleanup below
+                // still runs, and Messages says the defaults went unread.
                 try { read = await bigQuery.ReadDefaultsAsync(session, limit.Token); }
-                catch (OperationCanceledException) { read = false; }
+                catch (Exception) { read = false; }
                 if (read)
                 {
                     foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
