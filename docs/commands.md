@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (498)
+## Commands (499)
 
 ### File
 
@@ -161,6 +161,7 @@ keys it uses are listed below.
 | Display Estimated Plan in Query Session | `query.estimateSessionPlan` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Display Estimated Plan in Query Session; Editor context menu › Display Estimated Plan in Query Session |
 | Include Client Statistics | `query.includeClientStatistics` | Shift+Alt+S (`editorFocus \|\| queryBarFocus`) | Shift+Alt+S (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeClientStatistics` | Query › Include Client Statistics |
 | Reset Client Statistics | `query.resetClientStatistics` | — | — | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Reset Client Statistics |
+| Ask Before Costly Queries in This Tab | `query.askBeforeCostlyQueries` | — | — | — | `activeTabCostPrompt == 'asks' \|\| activeTabCostPrompt == 'skipped'`; checked when `activeTabCostPrompt == 'asks'` | Query › Ask Before Costly Queries in This Tab |
 | Change Connection… | `query.changeConnection` | — | — | — | `hasActiveDocument && activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Connection › Change Connection… |
 | Disconnect | `query.disconnect` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Connection › Disconnect |
 | Disconnect All Queries | `query.disconnectAll` | — | — | — | `anyDocumentConnected && !documentBusy` | Query › Connection › Disconnect All Queries |
@@ -757,6 +758,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_execute` | Display Estimated **P**lan in Query Session | `query.estimateSessionPlan` | Always |
 | `1_execute` | Include Client **S**tatistics | `query.includeClientStatistics` | Always |
 | `1_execute` | **R**eset Client Statistics | `query.resetClientStatistics` | Always |
+| `2_cost` | **A**sk Before Costly Queries in This Tab | `query.askBeforeCostlyQueries` | Always |
 
 #### Query › Connection
 
@@ -1441,7 +1443,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (219)
+## Context keys (220)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1548,6 +1550,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `hasLostConnection` | boolean | state | A remembered server is disconnected or was lost and has not been reconnected or removed. |
 | `activeConnectionLost` | boolean | state | The active query's remembered server is disconnected or was lost. |
 | `queryRunning` | boolean | state | The active query is running. |
+| `activeTabCostPrompt` | `''`, `'off'`, `'asks'`, `'skipped'` | state | How the active BigQuery query tab's cost-threshold prompt stands: 'asks', 'skipped' (Don't ask again in this tab), 'off' (turned off in Tools › Options or for every connection the tab runs on), or '' (not a connected BigQuery tab). |
 | `includeActualPlan` | boolean | state | The active query will capture actual execution plans. |
 | `includeLivePlan` | boolean | state | The active query will show live execution plans. |
 | `includeClientStatistics` | boolean | state | The active query will collect client statistics. |

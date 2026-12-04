@@ -2804,6 +2804,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .load-sample-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-dialog-descriptionForeground); }
 .load-sample-dialog .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
 .bigquery-cost-sentence { margin: 0; }
+.bigquery-cost-opt-out { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
+.bigquery-cost-opt-out > .checkbox-label { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); }
+.bigquery-cost-opt-out > select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.bigquery-cost-opt-out > select:disabled { color: var(--varia-disabledForeground); }
+@media (forced-colors: active) { .bigquery-cost-opt-out > select:disabled { color: GrayText; } }
+/* Under the box's text: past its 16 px box and the label's gap. */
+.bigquery-cost-opt-out-note { margin: 0 0 0 calc(16px + var(--varia-space-2)); }
 .bigquery-cost-prompt .link-button { padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 @media (forced-colors: active) { .bigquery-cost-prompt .link-button { color: LinkText; } }
 .sub-dialog-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }

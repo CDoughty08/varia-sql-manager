@@ -341,7 +341,7 @@ export function MultiExecuteDialogModal({
         ? (gibibytes(ownThresholdGiB ?? globalThresholdGiB) ?? 0)
         : (target.ownCostThreshold ? target.costThresholdBytes : (gibibytes(globalThresholdGiB) ?? target.costThresholdBytes))
       const asks = connection && workbench?.costOptOut
-        ? (globalCostPrompt && workbench.costOptOut.asks(connection))
+        ? (globalCostPrompt && workbench.costOptOut.asks(connection) && !workbench.bigQueryCost?.skipsInTab?.(request.tabId, connection.id))
         : (target.costPrompt === false ? false : globalCostPrompt)
       return {
         ...target,
@@ -351,7 +351,7 @@ export function MultiExecuteDialogModal({
         ...cap !== undefined ? { maximumBytesBilled: cap } : { maximumBytesBilled: undefined }
       }
     })
-  }, [isBigQuery, request.targets, settingsSnap, connectionsSnap, costSnap, workbench?.connections, workbench?.costOptOut])
+  }, [isBigQuery, request.targets, settingsSnap, connectionsSnap, costSnap, workbench?.connections, workbench?.costOptOut, workbench?.bigQueryCost, request.tabId])
 
   const costSummary = useMemo(() => {
     if (!isBigQuery) return undefined
