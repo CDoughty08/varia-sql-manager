@@ -236,7 +236,7 @@ function validate(draft: readonly ResolvedRule[], candidate: ShortcutDraft, plat
   if (!isCommandId(command)) return refuse('unknownCommand', 'This version of Varia has no such command.')
   const scope = candidate.scope ?? 'global'
   if (!isScopeId(scope)) return refuse('scope', 'This version of Varia has no such scope.')
-  const lock = shortcutLock(command)
+  const lock = shortcutLock(command, platform)
   if (lock) return refuse('locked', lock.reason)
   let chords: string[]
   try { chords = parseKeySpec(key, platform) } catch (error) {
@@ -288,7 +288,7 @@ function validate(draft: readonly ResolvedRule[], candidate: ShortcutDraft, plat
     }
     // The workbench sees a key before Monaco and Chromium, so a one-part shortcut may take a locked native key where it
     // applies (as Close does with Delete on a tab); a two-part key Monaco itself dispatches cannot be shared.
-    if (ruleLock(other)) {
+    if (ruleLock(other, platform)) {
       if (chords.length > 1) return refuse('taken', `${label} belongs to ${title(other.command)}, which cannot be changed.`)
       warnings.push(`Where this shortcut applies, it takes ${label} from ${title(other.command)}.`)
       continue

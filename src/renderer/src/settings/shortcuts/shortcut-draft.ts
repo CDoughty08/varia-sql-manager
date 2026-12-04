@@ -75,11 +75,11 @@ export function commandRows(file: ShortcutFile, platform: Platform, effective: E
   }
   for (const rule of effective.rules) {
     if (users.has(rule)) push(rule, 'user', additionIndex(file, rule, platform))
-    else push(rule, shortcutLock(rule.command)?.source ?? 'default')
+    else push(rule, shortcutLock(rule.command, platform)?.source ?? 'default')
   }
   for (const rule of effective.removed) push(rule, 'removed', removalIndex(file, rule, platform))
   return commandIds.map(id => {
-    const descriptor = commandDescriptor(id), bindings = byCommand.get(id) ?? [], lock = shortcutLock(id)
+    const descriptor = commandDescriptor(id), bindings = byCommand.get(id) ?? [], lock = shortcutLock(id, platform)
     return {
       id, title: descriptor.title, category: descriptor.category ?? 'Other', bindings, ...lock ? { lock } : {},
       changed: bindings.some(row => row.source === 'user' || row.source === 'removed'), problem: problemCommands.has(id)
@@ -119,7 +119,7 @@ export const isUserRule = (effective: EffectiveShortcuts, rule: ResolvedRule): b
   effective.userRules.some(user => user === rule || (user.command === rule.command && sameChords(user.chords, rule.chords) && ruleScope(user) === ruleScope(rule)))
 /** The draft without `rule`: a user addition is dropped, a default gets a removal entry. Locked rules stay. */
 export function removeRule(file: ShortcutFile, rule: ResolvedRule, platform: Platform): ShortcutFile {
-  if (shortcutLock(rule.command)) return file
+  if (shortcutLock(rule.command, platform)) return file
   const added = additionIndex(file, rule, platform)
   if (added >= 0 && isUserRule(effectiveRules(platform, file), rule)) return without(file, [added])
   if (removalIndex(file, rule, platform) >= 0) return file
@@ -312,7 +312,7 @@ export function importSummary(draft: ShortcutFile, incoming: ShortcutFile, platf
     if (!chords) continue
     if (binding.remove) {
       const known = [...effective.rules, ...effective.removed].some(rule => rule.command === binding.command && sameChords(rule.chords, chords))
-      if (shortcutLock(binding.command) || !known) ignored++
+      if (shortcutLock(binding.command, platform) || !known) ignored++
       continue
     }
     // The draft's rules are memoised, and the preview names no narrower scope, so each entry is one scan.
@@ -350,7 +350,7 @@ export function mergeImport(draft: ShortcutFile, incoming: ShortcutFile, platfor
     const verdict = chords && validateShortcut(effective.rules, { command: binding.command, key: chords.join(' '), scope: binding.scope ?? 'global' }, platform, { narrowerScopes: false })
     if (verdict?.verdict !== 'conflict') continue
     for (const rule of verdict.conflicts) {
-      if (taken.has(rule) || shortcutLock(rule.command)) continue
+      if (taken.has(rule) || shortcutLock(rule.command, platform)) continue
       taken.add(rule)
       // As removeRule: the user's own addition is dropped, a default gets one removal entry.
       const own = isUserRule(effective, rule) ? additionIndex(draft, rule, platform) : -1

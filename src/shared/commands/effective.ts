@@ -72,7 +72,7 @@ export function effectiveRules(platform: Platform, file: ShortcutFile = emptySho
         if (!matchesElsewhere(binding)) problems.push({ source, index, code: 'unmatched', message: 'This removal matches no default shortcut.' })
         return
       }
-      const lock = ruleLock(taken[0])
+      const lock = ruleLock(taken[0], platform)
       if (lock) { problems.push({ source, index, code: 'locked', message: lock.reason }); return }
       base = base.filter(rule => !matches(rule))
       for (let at = additions.length - 1; at >= 0; at--) if (additions[at].source === 'scheme' && matches(additions[at].rule)) additions.splice(at, 1)

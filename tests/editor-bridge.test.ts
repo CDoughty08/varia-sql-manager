@@ -9,7 +9,7 @@ import { emptyShortcutFile } from '../src/shared/commands/shortcut-schema'
 import { bridgeCommandId, followEditorBridge, registerEditorBridge, toMonacoKeybinding, type BridgeMonaco } from '../src/renderer/src/editor/keybinding-bridge'
 
 function fakeMonaco() {
-  const commands = new Map<string, (...args: unknown[]) => void>(), rules: { keybinding: number; command: string; when: string }[] = []
+  const commands = new Map<string, (...args: unknown[]) => void>(), rules: { keybinding: number; command: string; when?: string }[] = []
   const monaco: BridgeMonaco = { editor: {
     registerCommand: (id, handler) => { commands.set(id, handler); return { dispose: () => commands.delete(id) } },
     addKeybindingRules: added => { rules.push(...added); return { dispose: () => { for (const rule of added) rules.splice(rules.indexOf(rule), 1) } } }
