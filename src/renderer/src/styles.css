@@ -684,10 +684,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-preview .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); }
 .monaco-preview .sql-num { color: var(--sql-num, var(--varia-charts-purple)); }
 @media (forced-colors: active) {
-  .options-monaco-preview-toggle[aria-expanded="true"],
-  .options-monaco-preview-toggle[aria-expanded="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: CanvasText; }
-  .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-mm-bar, .monaco-preview-mm-bar.is-kw { forced-color-adjust: none; background: CanvasText; opacity: 1; }
+  .chip.options-monaco-preview-toggle[aria-expanded="true"],
+  .chip.options-monaco-preview-toggle[aria-expanded="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .chip.options-monaco-preview-toggle[aria-expanded="true"]:focus-visible { outline-color: CanvasText; }
+  .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-caret.is-block, .monaco-preview-mm-bar, .monaco-preview-mm-bar.is-kw { forced-color-adjust: none; background: CanvasText; opacity: 1; }
   .monaco-preview-caret.is-block-outline { background: transparent; box-shadow: none; outline: 1px solid CanvasText; outline-offset: -1px; }
   .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .monaco-preview-sel .sql-kw, .monaco-preview-sel .monaco-preview-ws { color: inherit; opacity: 1; }
@@ -697,7 +697,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .monaco-preview-line.has-gutter-hl .monaco-preview-fold { outline: 1px solid CanvasText; outline-offset: -1px; }
   .monaco-preview-code.has-bguide { box-shadow: none; border-left: 1px solid CanvasText; padding-left: 5px; }
   .monaco-preview-bguide-nested { box-shadow: none; border-bottom: 1px solid CanvasText; }
-  .monaco-preview-slider { border: 1px solid CanvasText; background: transparent; opacity: 1; }
+  .monaco-preview-slider, .monaco-preview-slider.is-always { border: 1px solid CanvasText; background: transparent; opacity: 1; }
   .monaco-preview-mm-bar.is-hl, .monaco-preview-tick, .monaco-preview-tick.is-mid, .monaco-preview-tick.is-bot { background: Highlight; opacity: 1; }
 }
 /* Dense PropertyGrid (Scripting, Commands, Editor Tab & Status Bar, Table Designer). */

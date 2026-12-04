@@ -116,11 +116,11 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     if (!entry || entry.model.isDisposed()) {
       const documentId = crypto.randomUUID()
       const model = workbench.monaco.editor.createModel(value, stepLanguage(subsystem), workbench.monaco.Uri.parse(`varia-sql://step/${documentId}`))
-      if (workbench.settings) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
       entry = { model, documentId }
       models.current.set(stepKey, entry)
     }
     const { model, documentId } = entry
+    if (workbench.settings && !model.isDisposed?.()) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
     if (model.getLanguageId() !== stepLanguage(subsystem)) workbench.monaco.editor.setModelLanguage(model, stepLanguage(subsystem))
     if (connectionId) registerSqlModel(model, { documentId, connectionId, ...database ? { database } : {}, editable: true })
     if (view.instance.getModel() !== model) view.instance.setModel(model)
