@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.10.1",
-  "releasedOn": "2026-12-03",
+  "releasedOn": "2026-12-04",
   "summary": "Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes.",
   "changes": [
     { "category": "added", "area": "Integration Services", "title": "Execute packages and watch them run", "text": "Execute… on an SSIS Catalog package in Object Explorer or its runs page, or Re-run… on a past run, opens an Execute Package tab: pick an environment reference with a preview of its variables, set parameters and connection managers (required values are checked), the 32-bit runtime, logging level (customized levels included), memory dumps, Scale Out and property overrides, with a Script drawer showing the T-SQL and hiding sensitive values. A started package is followed in the status bar with its progress, Stop and Dismiss, and its run page streams messages, task timeline bars with progress and Data Flow row counts, with Pause and Stop Operation. Object Explorer shows live status chips on servers, SSISDB, folders, projects and packages, and a running package's menu offers its current execution." },
