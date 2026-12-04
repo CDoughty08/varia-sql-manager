@@ -123,14 +123,19 @@ export interface CustomDocumentProvider {
 }
 /** A kept custom document as hot exit or AutoRecover give it back: its tab name, state, target and database. */
 export interface KeptCustomDocument { readonly name: string; readonly state: string; readonly targetId?: string; readonly database?: string }
-/** A model's indentation, from Tools › Options › Text Editor › Transact-SQL › Tabs. */
-export interface ModelOptions { readonly tabSize: number; readonly indentSize: number; readonly insertSpaces: boolean }
+/** A model's indentation and bracket pair colorization, from Tools › Options. */
+export interface ModelOptions {
+  readonly tabSize: number
+  readonly indentSize: number
+  readonly insertSpaces: boolean
+  readonly bracketColorizationOptions?: { readonly enabled: boolean; readonly independentColorPoolPerBracketType: boolean }
+}
 /** Options from settings; `refreshOptions` applies them again after they change. */
 export interface DocumentOptions {
   /** Applied to every model when it is created, so Monaco's indentation detection never decides, as in SSMS. */
   readonly modelOptions?: () => ModelOptions
   /** Automatic delimiter highlighting; large values never match brackets, whatever it says. */
-  readonly matchBrackets?: () => boolean
+  readonly matchBrackets?: () => boolean | 'always' | 'near' | 'never'
   /** A new query's line ending (the platform's); without it, Monaco's default (LF). */
   readonly newLineEnding?: LineEnding
   /** A closed query remembers its server's name, never its live connection or SQL session. */
@@ -151,9 +156,17 @@ export function settingsDocumentOptions(values: () => SettingsValues): Required<
   return {
     modelOptions: () => {
       const current = values()
-      return { tabSize: current['textEditor.sql.tabSize'], indentSize: current['textEditor.sql.indentSize'], insertSpaces: current['textEditor.sql.tabs'] === 'spaces' }
+      return {
+        tabSize: current['textEditor.sql.tabSize'],
+        indentSize: current['textEditor.sql.indentSize'],
+        insertSpaces: current['textEditor.sql.tabs'] === 'spaces',
+        bracketColorizationOptions: { enabled: current['textEditor.monaco.bracketPairColorization'], independentColorPoolPerBracketType: false }
+      }
     },
-    matchBrackets: () => values()['textEditor.delimiterHighlighting']
+    matchBrackets: () => {
+      const current = values()
+      return current['textEditor.delimiterHighlighting'] ? current['textEditor.monaco.matchBracketsMode'] : 'never'
+    }
   }
 }
 
@@ -180,8 +193,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   private textFocus?: (id: string) => boolean
   /** The document a closing active one hands over to: the next in its own editor group (`useCloseSuccessor`). */
   private successor?: (closing: string) => string | undefined
-  /** Whether bracket matching is on in each editor, so it changes only when it must. */
-  private readonly matching = new Map<editor.IStandaloneCodeEditor, boolean>()
+  /** The bracket matching mode applied to each editor, so it changes only when it must. */
+  private readonly matching = new Map<editor.IStandaloneCodeEditor, 'always' | 'near' | 'never'>()
   private disposed = false
   private queryCounter = 1
   private readonly closedQueries: ClosedQuery[] = []
@@ -837,8 +850,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const provider = kind ? undefined : (connectionId ? this.options.provider?.(connectionId) : undefined) ?? given
     extra = provider && provider !== 'sqlserver' ? { ...rest, provider } : rest
     const model = this.createModel(text, documentUri(id), documentInfo({ kind, provider: extra.provider }).language)
-    if (this.options.modelOptions) model.updateOptions(this.options.modelOptions())
-    if (plain) model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
+    const modelOptions = this.options.modelOptions?.()
+    if (plain) model.updateOptions({ ...modelOptions, bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
+    else if (modelOptions) model.updateOptions(modelOptions)
     // Before the saved version is read: setting the line ending is a change, though not one Undo reverts.
     if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
     const targetId = !kind && connectionId ? this.options.target?.(connectionId) : undefined
@@ -893,8 +907,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Matching is an editor option: on while the setting is and the document is not a large value. It changes before the
    *  model does, so it never runs over a large value. */
   private matchBrackets(instance: editor.IStandaloneCodeEditor, entry: DocumentEntry | undefined): void {
-    const matching = !entry?.plain && (this.options.matchBrackets?.() ?? true)
-    if (matching !== (this.matching.get(instance) ?? true)) { this.matching.set(instance, matching); instance.updateOptions({ matchBrackets: matching ? 'always' : 'never' }) }
+    const configured = this.options.matchBrackets?.() ?? true
+    const mode: 'always' | 'near' | 'never' = entry?.plain ? 'never' : configured === true ? 'always' : configured === false ? 'never' : configured
+    if (mode !== (this.matching.get(instance) ?? 'always')) { this.matching.set(instance, mode); instance.updateOptions({ matchBrackets: mode }) }
   }
   private showModel(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     const entry = this.entries.get(id)
@@ -945,12 +960,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.changed({ ...current, documents })
     return true
   }
-  /** Applies changed settings: indentation to every open model, and bracket matching to the editor. */
+  /** Applies changed settings: indentation and bracket pair colorization to every open model (keeping large values uncolored), and bracket matching to the editor. */
   refreshOptions(): void {
     const options = this.options.modelOptions?.()
     if (options) {
+      const plainOptions: ModelOptions = { ...options, bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } }
       for (const entry of this.entries.values()) {
-        entry.model.updateOptions(options)
+        entry.model.updateOptions(entry.plain ? plainOptions : options)
         entry.secondaryModel?.updateOptions(options)
       }
     }
@@ -960,7 +976,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   bindEditor(instance: editor.IStandaloneCodeEditor): Disposable {
     if (this.follower) throw new Error('A query editor is already bound.')
     this.follower = instance
-    this.matching.set(instance, true)
+    this.matching.set(instance, 'always')
     this.showModel(instance, this.getSnapshot().activeId, 'primary')
     return { dispose: () => {
       if (this.follower !== instance) return
@@ -976,7 +992,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     }
     if (this.secondaryFollower) throw new Error('A secondary query editor is already bound.')
     this.secondaryFollower = instance
-    this.matching.set(instance, true)
+    this.matching.set(instance, 'always')
     this.showModel(instance, this.getSnapshot().activeId, 'secondary')
     return { dispose: () => { this.unbindSecondaryEditor(instance) } }
   }
@@ -987,7 +1003,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** An editor group's editor shows `id` (a text document; anything else shows nothing), keeping where it was in the last one. */
   showIn(instance: editor.IStandaloneCodeEditor, id: string, pane: 'primary' | 'secondary' = 'primary'): void {
     if (this.disposed) return
-    if (!this.matching.has(instance)) this.matching.set(instance, true)
+    if (!this.matching.has(instance)) this.matching.set(instance, 'always')
     const entry = this.entries.get(id)
     const targetModel = (pane === 'secondary' ? entry?.secondaryModel : entry?.model) ?? null
     const previous = this.shown.get(instance)

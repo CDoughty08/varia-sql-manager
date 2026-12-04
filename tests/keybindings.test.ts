@@ -232,7 +232,8 @@ describe('default keybindings', () => {
   it('resolve once per platform, in catalogue order', () => {
     expect(defaultRules('win32')).toBe(defaultRules('win32'))
     expect(Object.isFrozen(defaultRules('darwin'))).toBe(true)
-    const native = ['edit.find', 'edit.replace', 'edit.toggleLineComment', 'edit.commentLines', 'edit.uncommentLines']
+    const native = ['edit.find', 'edit.replace', 'edit.toggleLineComment', 'edit.commentLines', 'edit.uncommentLines', 'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', 'edit.deleteLines', 'edit.insertLineAbove', 'edit.addSelectionToNextMatch', 'edit.moveSelectionToNextMatch', 'edit.changeAllOccurrences', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds']
+    const macNative = ['edit.find', 'edit.replace', 'edit.toggleLineComment', 'edit.commentLines', 'edit.uncommentLines', 'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', 'edit.deleteLines', 'edit.insertLineAbove', 'edit.joinLines', 'edit.addSelectionToNextMatch', 'edit.moveSelectionToNextMatch', 'edit.changeAllOccurrences', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds']
     const bookmarksAndSnippets = ['edit.toggleBookmark', 'edit.previousBookmark', 'edit.nextBookmark', 'edit.clearBookmarks', 'edit.insertSnippet', 'edit.surroundWith', 'edit.refreshIntelliSense', 'edit.goToDefinition', 'edit.peekDefinition', 'edit.toggleBrackets', 'edit.nextSqlIssue', 'edit.previousSqlIssue']
     const editing = ['edit.findNext', 'edit.findPrevious', 'edit.goToLine', 'edit.makeUppercase', 'edit.makeLowercase', ...bookmarksAndSnippets]
     // macOS has ⌘G and F3 for Find Next, as Monaco does.
@@ -262,7 +263,7 @@ describe('default keybindings', () => {
     }
     expect(defaultRules('darwin').map(rule => rule.command)).toEqual(['file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', 'file.close', 'file.close', 'file.close', 'file.reopenClosed', 'edit.undo', 'edit.redo', ...clipboard, 'window.explorer', 'view.toggleResultsPane', 'window.switchPane', 'window.switchPane',
       'query.execute', 'query.execute', 'query.estimatePlan', 'workbench.showCommands', 'workbench.showCommands', 'workbench.showContextMenu', 'workbench.quickOpen', 'explorer.refresh', 'explorer.focusSearch', 'explorer.focusSearch', 'explorer.moveServerUp', 'explorer.moveServerDown', 'explorer.rename', 'explorer.delete', 'explorer.delete', 'explorer.properties', 'tableDesigner.properties', 'ssis.refreshOperations', 'ssis.goBack', 'ssis.goForward', 'agent.refreshJobs', 'agent.openJob', 'agentJob.moveStepUp', 'agentJob.moveStepDown', 'agentJob.editStep', 'agentJob.deleteStep', 'agentJob.deleteStep', 'bigquery.jobDetails', 'bigquery.refreshJobs', 'ssis.refreshProperties', 'explorer.peek', 'explorer.peek', 'explorer.toggleMultiSelect', 'explorer.openPeekTab', 'explorer.openPeekTab', 'peek.refresh', 'query.changeDatabase',
-      'document.next', 'document.previous', ...queryJumps, ...inspectorJumps, 'document.moveLeft', 'document.moveRight', 'document.rename', ...groups, ...native, ...macEditing, 'activity.open', ...monitor,
+      'document.next', 'document.previous', ...queryJumps, ...inspectorJumps, 'document.moveLeft', 'document.moveRight', 'document.rename', ...groups, ...macNative, ...macEditing, 'activity.open', ...monitor,
       'preferences.options', 'options.focusSearch', ...display, ...macOutput, ...search])
     expect(defaultRules('win32').find(rule => rule.command === 'window.close')?.chords).toEqual(['alt+f4'])
     expect(defaultRules('linux').find(rule => rule.command === 'window.close')?.chords).toEqual(['ctrl+q'])

@@ -124,7 +124,7 @@ describe('validateShortcut', () => {
   it('never throws, and never refuses a catalogue default against the catalogue on its own platform', () => {
     for (const draft of [{ command: '__proto__', key: 'f9' }, { command: 'file.new', key: 'x'.repeat(1000) }, { command: 'file.new', key: 'f9', scope: 'constructor' }]) expect(() => check(draft)).not.toThrow()
     for (const platform of platforms) for (const rule of defaultRules(platform)) {
-      if (shortcutLock(rule.command)) continue
+      if (shortcutLock(rule.command, platform)) continue
       // Against the catalogue without the rule itself, its own key comes back as it was: allowed, never refused.
       const others = defaultRules(platform).filter(other => other !== rule)
       const scope = rule.bridge ? 'queryEditor' : scopeOfWhen(rule.whenSource).id

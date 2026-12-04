@@ -1,6 +1,6 @@
 import { commandDescriptor, type CommandId, type RoleName } from './catalog'
 import { compileWhen } from './when'
-import { parseKeySpec, splitChord, type Platform, type ResolvedRule } from './keybindings'
+import { parseKeySpec, specForPlatform, splitChord, type Platform, type ResolvedRule } from './keybindings'
 import { scopeWhen, shortcutScope, type ScopeId } from './scopes'
 
 /**
@@ -19,18 +19,19 @@ const systemCommands: Partial<Record<CommandId, string>> = { 'window.close': 'Cl
 const dialogCommands: Partial<Record<CommandId, string>> = { 'options.focusSearch': 'Search Options works only in the Options dialog, so its key stays with the dialog.' }
 const editorReason = 'The editor or the browser handles this key, so it cannot be changed yet.'
 
-/** Why no shortcut of `command` can be added or removed, or undefined when they can. */
-export function shortcutLock(command: CommandId): ShortcutLock | undefined {
+/** Why no shortcut of `command` can be added or removed on `platform` (or on any platform when omitted), or undefined when they can. */
+export function shortcutLock(command: CommandId, platform?: Platform): ShortcutLock | undefined {
   const descriptor = commandDescriptor(command)
   const system = (descriptor.role && systemRoles[descriptor.role]) ?? systemCommands[command]
   if (system) return { source: 'system', reason: system }
   const dialog = dialogCommands[command]
   if (dialog) return { source: 'dialog', reason: dialog }
-  if (!descriptor.role && (descriptor.keybindings ?? []).some(spec => spec.native && !spec.bridge)) return { source: 'editor', reason: editorReason }
+  const lockedNative = (descriptor.keybindings ?? []).some(spec => spec.native && !spec.bridge && (platform === undefined || specForPlatform(spec, platform) !== undefined))
+  if (!descriptor.role && lockedNative) return { source: 'editor', reason: editorReason }
   return undefined
 }
-/** Why `rule` cannot be removed or reassigned, or undefined when it can. */
-export const ruleLock = (rule: ResolvedRule): ShortcutLock | undefined => shortcutLock(rule.command)
+/** Why `rule` cannot be removed or reassigned on `platform`, or undefined when it can. */
+export const ruleLock = (rule: ResolvedRule, platform?: Platform): ShortcutLock | undefined => shortcutLock(rule.command, platform)
 
 // Keys that type or move the caret when pressed without Ctrl, Alt, or ⌘ (Shift still types).
 const typingKeys = new Set(['space', 'enter', 'backspace', 'delete', 'home', 'end', 'pageup', 'pagedown', 'up', 'down', 'left', 'right'])

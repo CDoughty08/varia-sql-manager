@@ -20,6 +20,7 @@ import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { registerSqlModel } from '../explorer/peek-editor'
+import { settingsDocumentOptions } from '../services/documents'
 import Icon from '../Icon'
 import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
@@ -97,7 +98,14 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     const element = host.current
     if (!element) return
     instance.current = createQueryEditor(workbench, element, { compact: true, ariaLabel: label, contextKey: stepEditorContextKey, inEditorPane: false })
-    return () => { instance.current?.dispose(); instance.current = undefined }
+    const syncModelOptions = () => {
+      if (!workbench.settings) return
+      const opts = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
+      for (const entry of models.current.values()) if (!entry.model.isDisposed?.()) entry.model.updateOptions(opts)
+    }
+    syncModelOptions()
+    const unsubscribe = workbench.settings?.subscribe?.(syncModelOptions)
+    return () => { unsubscribe?.(); instance.current?.dispose(); instance.current = undefined }
   // The editor lives as long as the section; each step gets its own model below, which outlives it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -113,6 +121,7 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
       models.current.set(stepKey, entry)
     }
     const { model, documentId } = entry
+    if (workbench.settings && !model.isDisposed?.()) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
     if (model.getLanguageId() !== stepLanguage(subsystem)) workbench.monaco.editor.setModelLanguage(model, stepLanguage(subsystem))
     if (connectionId) registerSqlModel(model, { documentId, connectionId, ...database ? { database } : {}, editable: true })
     if (view.instance.getModel() !== model) view.instance.setModel(model)

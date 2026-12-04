@@ -17,6 +17,7 @@ import { queryExecutionSettings } from './query-execution'
 import { queryResultsSettings } from './query-results'
 import { statusBarSettings } from './status-bar'
 import { textEditorSettings } from './text-editor'
+import { monacoAdvancedSettings } from './monaco-advanced'
 import { updateSettings } from './updates'
 import type { SettingDef, SettingPage } from './types'
 
@@ -28,6 +29,7 @@ const settingAreas = [
   connectionSettings,
   documentSettings,
   textEditorSettings,
+  monacoAdvancedSettings,
   statusBarSettings,
   queryExecutionSettings,
   queryResultsSettings,

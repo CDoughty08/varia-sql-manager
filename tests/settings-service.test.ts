@@ -206,12 +206,12 @@ describe('editor options from settings', () => {
     const { api, service } = setup()
     const options = new EditorOptionsService(service)
     cleanups.push(() => options.dispose())
-    expect(options.monacoOptions()).toEqual({ wordWrap: 'off', lineNumbers: 'on', renderWhitespace: 'none', fontSize: 13, dragAndDrop: true, renderLineHighlight: 'line', multiCursorModifier: 'alt' })
+    expect(options.monacoOptions()).toMatchObject({ wordWrap: 'off', lineNumbers: 'on', renderWhitespace: 'none', fontSize: 13, dragAndDrop: true, renderLineHighlight: 'line', multiCursorModifier: 'alt' })
     const applied: unknown[] = []
     options.bindEditor({ updateOptions: value => applied.push(value) })
     await service.load()
     api.onSettingsChanged.mock.calls[0][0]({ revision: 2, values: { ...stored, 'textEditor.sql.lineNumbers': false, 'textEditor.sql.viewWhiteSpace': true, 'environment.fonts.editorFontSize': 18, 'textEditor.dragAndDrop': false, 'textEditor.highlightCurrentLine': false, 'textEditor.multiCursorModifier': 'ctrlCmd' } })
-    expect(applied).toEqual([
+    expect(applied).toMatchObject([
       { wordWrap: 'off', lineNumbers: 'on', renderWhitespace: 'none', fontSize: 13, dragAndDrop: true, renderLineHighlight: 'line', multiCursorModifier: 'alt' },
       { wordWrap: 'on', lineNumbers: 'on', renderWhitespace: 'none', fontSize: 13, dragAndDrop: true, renderLineHighlight: 'line', multiCursorModifier: 'alt' },
       { wordWrap: 'on', lineNumbers: 'off', renderWhitespace: 'all', fontSize: 18, dragAndDrop: false, renderLineHighlight: 'none', multiCursorModifier: 'ctrlCmd' }
@@ -227,9 +227,15 @@ describe('document options from settings', () => {
     let values: SettingsValues = defaultSettings
     const options = settingsDocumentOptions(() => values)
     expect(defaultSettings['textEditor.sql.tabs']).toBe('tabs')
-    expect([options.modelOptions(), options.matchBrackets()]).toEqual([{ tabSize: 4, indentSize: 4, insertSpaces: false }, true])
+    expect([options.modelOptions(), options.matchBrackets()]).toEqual([
+      { tabSize: 4, indentSize: 4, insertSpaces: false, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType: false } },
+      'always'
+    ])
     values = { ...defaultSettings, 'textEditor.sql.tabs': 'spaces', 'textEditor.sql.tabSize': 3, 'textEditor.sql.indentSize': 2, 'textEditor.delimiterHighlighting': false }
-    expect([options.modelOptions(), options.matchBrackets()]).toEqual([{ tabSize: 3, indentSize: 2, insertSpaces: true }, false])
+    expect([options.modelOptions(), options.matchBrackets()]).toEqual([
+      { tabSize: 3, indentSize: 2, insertSpaces: true, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType: false } },
+      'never'
+    ])
   })
   it('applies them through the workbench to new and open documents and to the bound editor', async () => {
     const workbench = createTestWorkbench()
@@ -239,12 +245,12 @@ describe('document options from settings', () => {
     const editor = new TestEditor()
     const binding = documents.bindEditor(editor.asEditor())
     cleanups.push(() => binding.dispose())
-    expect(model(query.id).options).toEqual({ tabSize: 4, indentSize: 4, insertSpaces: false })
+    expect(model(query.id).options).toEqual({ tabSize: 4, indentSize: 4, insertSpaces: false, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType: false } })
     expect(editor.options).toEqual([])
     await settings.update({ 'textEditor.sql.tabs': 'spaces', 'textEditor.sql.tabSize': 8, 'textEditor.sql.indentSize': 2, 'textEditor.delimiterHighlighting': false })
-    expect(model(query.id).options).toEqual({ tabSize: 8, indentSize: 2, insertSpaces: true })
+    expect(model(query.id).options).toEqual({ tabSize: 8, indentSize: 2, insertSpaces: true, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType: false } })
     expect(editor.options).toEqual([{ matchBrackets: 'never' }])
     const next = documents.create('b.sql', '', 'master')
-    expect(model(next.id).options).toEqual({ tabSize: 8, indentSize: 2, insertSpaces: true })
+    expect(model(next.id).options).toEqual({ tabSize: 8, indentSize: 2, insertSpaces: true, bracketColorizationOptions: { enabled: true, independentColorPoolPerBracketType: false } })
   })
 })

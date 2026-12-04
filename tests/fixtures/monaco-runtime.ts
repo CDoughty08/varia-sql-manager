@@ -23,6 +23,11 @@ export const reviewedImports = [
   'monaco-editor/editor/contrib/snippet/browser/snippetController2.js',
   'monaco-editor/editor/contrib/bracketMatching/browser/bracketMatching.js',
   'monaco-editor/editor/contrib/wordOperations/browser/wordOperations.js',
+  'monaco-editor/editor/contrib/multicursor/browser/multicursor.js',
+  'monaco-editor/editor/contrib/wordHighlighter/browser/wordHighlighter.js',
+  'monaco-editor/editor/contrib/linesOperations/browser/linesOperations.js',
+  'monaco-editor/editor/contrib/folding/browser/folding.js',
+  'monaco-editor/editor/contrib/stickyScroll/browser/stickyScrollContribution.js',
   'monaco-editor/editor/contrib/hover/browser/hoverContribution.js',
   'monaco-editor/editor/contrib/gotoError/browser/gotoError.js',
   'monaco-editor/editor/contrib/suggest/browser/suggestController.js',
@@ -176,7 +181,8 @@ export const omittedContextKeys: Readonly<Record<string, string>> = {
   messageVisible: "Escape closing the editor's inline message",
   markersNavigationVisible: 'Escape closing the problems peek: the SQL language reports no markers',
   inSnippetMode: 'Tab, Shift+Tab and Escape while a snippet is active',
-  editorColumnSelection: 'Shift+arrows while column selection mode is on'
+  editorColumnSelection: 'Shift+arrows while column selection mode is on',
+  stickyScrollFocused: 'Up, Down, Enter and Escape while focus is inside the sticky scroll header'
 }
 function omitted(when: string | undefined): boolean {
   if (!when) return false
