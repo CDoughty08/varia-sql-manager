@@ -56,6 +56,7 @@ SSMS display formats, and benchmarks. The code is the reference implementation; 
 - [Error codes and fixed sentences](#error-codes-and-fixed-sentences)
 - [Display formats](#display-formats)
 - [Security](#security)
+- [Windows SSIS host sidecar](#windows-ssis-host-sidecar)
 - [Testing](#testing)
 - [Benchmarks](#benchmarks)
 
@@ -2830,6 +2831,26 @@ and reports that block skipped.
   `VARIA_TEST_FOLLOW_SYSTEM_MOTION=1` (`--varia-follow-system-motion`: the renderer reduces motion whenever the emulated
   media asks, without the setting).
   `VARIA_IPC_TRACE=1` (unpackaged only) logs each frame's kind, id and length to stderr, never a body.
+
+## Windows SSIS host sidecar
+
+`Varia.SsisHost` (`backend/Varia.SsisHost/`, `.NET Framework 4.8` x64 in `Varia.SsisHost.slnx`) is an isolated, Windows-only Protocol v2 sidecar supervised by `SsisHostSupervisor` (`src/main/ssis-host/`). It stays completely separate from `Varia.Backend`:
+
+- **Dedicated method table (`src/shared/ssis-host/methods.ts`).** `Varia.SsisHost` methods never appear in `Varia.Backend`'s `src/shared/ipc/methods.ts`, `requestSchemas`, or `portRequestSchema` (`tests/validation.test.ts` enforces this).
+- **Standby lifecycle & non-Windows degradation.** `SsisHostSupervisor` starts in `standby` (0 MB, no process spawned) until a Windows SSIS Studio operation requests it. On Linux and macOS, `probe()` returns `{ supported: false, reason: 'windows-only' }` without spawning and other sidecar RPCs fail with `UNSUPPORTED_PLATFORM`. Crashes are isolated to `Varia.SsisHost` (never disturbing `Varia.Backend` or live SQL connections), requests are generation-fenced and never re-sent, and `will-quit` stops `SsisHostSupervisor` unconditionally (even when `backendStopped || !backend`) before `Varia.Updater` swaps files.
+- **Non-STA protocol I/O isolation.** `Varia.SsisHost` runs its Protocol v2 reader, writer and `PING`/`PONG` heartbeat on dedicated MTA background threads, strictly isolated from its `[STAThread]` WinForms `StaDispatcher` pump so modal COM/WinForms dialogs never trip the heartbeat watchdog.
+- **Zero compile-time `Microsoft.SqlServer.*` references.** `Varia.SsisHost` probes and loads installed SQL Server 2019/2022/2025 `ManagedDTS` (`15.0`/`16.0`/`17.0`) assemblies at runtime via `Assembly.Load` and emits interface proxies dynamically via `System.Reflection.Emit.TypeBuilder`.
+- **Methods and `SensitiveMethods` zeroing.** `ssisHostSensitiveMethods` (`ssisHost.stage.chunk`, `ssisHost.dpapi.protect`, `ssisHost.dpapi.unprotect`) equals `SsisHostDispatcher.SensitiveMethods`: main zeroes encoded request frames after writing, `Varia.SsisHost` zeroes raw request buffers after decoding (and zeroes `ssisHost.dpapi.unprotect` response frames after writing).
+
+| Method | Deadline | Sensitive | Notes |
+| --- | --- | --- | --- |
+| `ssisHost.probe` | 10 s | no | Reports `supported`, `arch`, `runtime`, `dpapiAvailable`, `staReady`, and `15.0`/`16.0`/`17.0` `ManagedDTS` installation status |
+| `ssisHost.stage.begin` | 10 s | no | Reserves an in-memory snapshot slot (`package` or `project`, 256 MiB global cap across all active/committed stages, max 8 concurrent stages, max 512 chunks) |
+| `ssisHost.stage.chunk` | 30 s | yes | Uploads one base64 chunk (≤ 2 MiB decoded); transient buffers zeroed |
+| `ssisHost.stage.commit` | 15 s | no | Assembles chunks in memory, verifies optional SHA-256 digest in fixed time, zeroes chunk buffers; committed buffer zeroed on abort or dispose |
+| `ssisHost.stage.abort` | 10 s | no | Releases a staged snapshot and immediately zeroes all allocated buffers |
+| `ssisHost.dpapi.protect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) protect (≤ 1 MiB plaintext, ≤ 1 KiB optional entropy); transient buffers zeroed |
+| `ssisHost.dpapi.unprotect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) unprotect (≤ 2 MiB ciphertext, ≤ 1 KiB optional entropy); request and response frames zeroed |
 
 ## Testing
 

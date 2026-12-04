@@ -20,13 +20,16 @@ on:
       - backend/Directory.Packages.props
       - backend/Varia.Backend/Varia.Backend.csproj
       - backend/Varia.Updater/**
+      - backend/Varia.SsisHost/**
       - src/main/app-protocol.ts
       - src/main/backend/spawn-spec.ts
+      - src/main/ssis-host/spawn-spec.ts
       - src/main/update-install.ts
       - src/main/update-staging.ts
       - scripts/packaged-smoke.mjs
       - scripts/packaged-contents.mjs
       - scripts/package-prepare.mjs
+      - scripts/build-ssis-host.mjs
       - scripts/prepare-electron.mjs
       - scripts/portable-smoke.mjs
       - scripts/appimage-check.mjs

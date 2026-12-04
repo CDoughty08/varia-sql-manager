@@ -55,7 +55,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - name: Install SQL Server 2022 Developer (instance VARIA)
         timeout-minutes: 25
         shell: pwsh

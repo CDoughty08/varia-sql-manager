@@ -3,20 +3,25 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error The script is plain JavaScript without declarations.
-import { lockedPackages } from '../scripts/package-licenses.mjs'
+import { backendLockFiles, lockedPackages } from '../scripts/package-licenses.mjs'
 
 interface Entry { id: string; version: string; license: string }
 const inventory = JSON.parse(readFileSync('backend/package-licenses.json', 'utf8')) as Entry[]
-const lock = JSON.parse(readFileSync('backend/Varia.Backend/packages.lock.json', 'utf8')) as unknown
+const lockFiles = backendLockFiles() as string[]
+const locks = lockFiles.map(file => JSON.parse(readFileSync(file, 'utf8')) as unknown)
 
 /** Licenses any backend package may carry; anything else needs a named, reviewed exception below. */
 const allowed = new Set(['MIT', 'Apache-2.0', 'BSD-3-Clause'])
 /** Reviewed exceptions: SqlClient's native SNI ships under Microsoft's own license file; SourceGear's SQLite package (the
  * native e_sqlite3 the saved index uses) ships a license file saying SQLite is public domain; K4os's LZ4 and xxHash (which
- * Apache.Arrow.Compression brings) are MIT but name it only by URL. */
+ * Apache.Arrow.Compression brings) are MIT but name it only by URL; Microsoft's build-only .NET Framework reference
+ * assemblies (used by Varia.SsisHost) are MIT and name the Microsoft/dotnet LICENSE URL. */
 const lz4 = 'https://github.com/MiloszKrajewski/K4os.Compression.LZ4/blob/master/LICENSE?raw=true'
+const msDotnetMit = 'https://github.com/Microsoft/dotnet/blob/master/LICENSE'
 const exceptions = new Map([
   ['Microsoft.Data.SqlClient.SNI.runtime', 'file:LICENSE.txt'],
+  ['Microsoft.NETFramework.ReferenceAssemblies', msDotnetMit],
+  ['Microsoft.NETFramework.ReferenceAssemblies.net48', msDotnetMit],
   ['SQLite', 'file:LICENSE.txt'],
   ['K4os.Compression.LZ4', lz4],
   ['K4os.Compression.LZ4.Streams', lz4],
@@ -24,8 +29,13 @@ const exceptions = new Map([
 ])
 
 describe('backend package licenses', () => {
-  it('lists every package the backend resolves at its locked version (node scripts/package-licenses.mjs regenerates it)', () => {
-    expect(inventory.map(({ id, version }) => ({ id, version }))).toEqual(lockedPackages(lock))
+  it('aggregates all shipped backend lock files including Varia.Backend and Varia.SsisHost', () => {
+    expect(lockFiles).toContain('backend/Varia.Backend/packages.lock.json')
+    expect(lockFiles).toContain('backend/Varia.SsisHost/packages.lock.json')
+    expect(lockFiles.some(file => file.includes('.Tests/'))).toBe(false)
+  })
+  it('lists every package resolved across all backend lock files at its locked version (node scripts/package-licenses.mjs regenerates it)', () => {
+    expect(inventory.map(({ id, version }) => ({ id, version }))).toEqual(lockedPackages(locks))
   })
   it('allows only permissive licenses, and names each exception', () => {
     expect(inventory.filter(entry => !allowed.has(entry.license) && exceptions.get(entry.id) !== entry.license)).toEqual([])

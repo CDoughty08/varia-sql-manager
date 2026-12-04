@@ -10,6 +10,8 @@ import { scriptCancelSchema } from '../src/shared/scripting/schema'
 import { actionCancelSchema, type ActionDescribeRequest } from '../src/shared/actions/schema'
 import { defaultScriptingOptions } from '../src/shared/scripting/options'
 import { limits } from '../src/shared/ipc/wire/protocol'
+import { ssisHostMethods, ssisHostSensitiveMethods, ssisHostSensitiveResponseMethods } from '../src/shared/ssis-host/methods'
+import { readdirSync } from 'node:fs'
 
 describe('IPC validation', () => {
   it('rejects arbitrary or inherited backend method names', () => {
@@ -575,5 +577,31 @@ describe('IPC validation', () => {
       MaxPerMinute: languageHydrateLimits.maxPerMinute,
       MaxConcurrent: languageHydrateLimits.maxConcurrent
     })
+  })
+  it('keeps Varia.SsisHost sidecar methods out of Varia.Backend schemas/policies and mirrors SensitiveMethods in C#', () => {
+    expect(ssisHostMethods.length).toBeGreaterThan(0)
+    for (const method of ssisHostMethods) {
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(Object.hasOwn(methodPolicies, method), `methodPolicies.${method}`).toBe(false)
+      expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+    }
+    const dispatcherSource = readFileSync('backend/Varia.SsisHost/SsisHostDispatcher.cs', 'utf8')
+    const match = /SensitiveMethods\s*=\s*new\([^)]*\)\s*\{([^}]+)\}/.exec(dispatcherSource)
+    expect(match).not.toBeNull()
+    const csharpSensitive = [...match![1].matchAll(/"([^"]+)"/g)].map(item => item[1]).sort()
+    expect([...ssisHostSensitiveMethods].sort()).toEqual(csharpSensitive)
+    const handlerDir = 'backend/Varia.SsisHost/Handlers'
+    const csharpSensitiveResponses = readdirSync(handlerDir)
+      .filter(name => name.endsWith('.cs'))
+      .flatMap(name => {
+        const src = readFileSync(`${handlerDir}/${name}`, 'utf8')
+        return [...src.matchAll(/class\s+\w+\s*:\s*ISsisHostHandler[\s\S]*?MethodName\s*=\s*"([^"]+)"[\s\S]*?IsSensitiveResponse\s*=>\s*(true|false)/g)]
+          .filter(entry => entry[2] === 'true')
+          .map(entry => entry[1])
+      })
+      .sort()
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
+    expect(ssisHostSensitiveResponseMethods).toEqual(['ssisHost.dpapi.unprotect'])
   })
 })

@@ -16,7 +16,8 @@ const needsIsolationPattern = new RegExp([
   /\bprocess\.env(?:\s*\[|\.\w+\s*=)/.source,
   /\bdelete\s+process\.env\b/.source,
   /\b(?:globalThis|global|window)\.\w+\s*=/.source,
-  /from\s+['"](?:node:)?child_process['"]/.source
+  /from\s+['"](?:node:)?child_process['"]/.source,
+  /from\s+['"][^'"]*src\/main\/ssis-host(?:\/|['"])/.source
 ].join('|'))
 
 const osSensitivePattern = new RegExp([

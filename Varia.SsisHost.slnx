@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="backend/Varia.SsisHost/Varia.SsisHost.csproj" />
+  <Project Path="backend/Varia.SsisHost.Tests/Varia.SsisHost.Tests.csproj" />
+</Solution>

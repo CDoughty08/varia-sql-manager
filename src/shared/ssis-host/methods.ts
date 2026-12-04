@@ -1,0 +1,137 @@
+// Dedicated Protocol v2 method, policy, and SensitiveMethods table for the isolated Windows Varia.SsisHost sidecar.
+// Varia.SsisHost methods NEVER appear in Varia.Backend's src/shared/ipc/methods.ts, requestSchemas, or portRequestSchema.
+
+const KiB = 1024
+const MiB = 1024 * KiB
+
+export type SsisHostTargetBand = '15.0' | '16.0' | '17.0'
+
+export const ssisHostTargetBands = ['15.0', '16.0', '17.0'] as const satisfies readonly SsisHostTargetBand[]
+
+export const ssisHostStageLimits = {
+  maxChunkBytes: 2 * MiB,
+  maxTotalBytes: 256 * MiB,
+  maxChunks: 512,
+  maxConcurrentStages: 8
+} as const
+
+export const ssisHostDpapiLimits = {
+  maxPlaintextBytes: MiB,
+  maxCiphertextBytes: 2 * MiB,
+  maxEntropyBytes: KiB
+} as const
+
+export const ssisHostErrorCodes = [
+  'INVALID_REQUEST', 'INVALID_PARAMS', 'METHOD_NOT_FOUND', 'BUSY', 'CANCELLED', 'TIMEOUT',
+  'TOO_LARGE', 'RESPONSE_TOO_LARGE', 'NOT_FOUND', 'DPAPI_ERROR', 'BACKEND_ERROR', 'BACKEND_CRASH',
+  'PROTOCOL_ERROR', 'PROTOCOL_UNSUPPORTED', 'HOST_LOST', 'HOST_UNAVAILABLE', 'TOO_MANY_REQUESTS',
+  'STREAM_PROTOCOL', 'UNSUPPORTED_PLATFORM'
+] as const
+export type SsisHostErrorCode = typeof ssisHostErrorCodes[number]
+
+export interface SsisHostBandProbe {
+  readonly band: SsisHostTargetBand
+  readonly sqlVersion: '2019' | '2022' | '2025'
+  readonly installed: boolean
+  readonly assemblyVersion?: string
+  readonly location?: string
+}
+
+export interface SsisHostSupportedProbe {
+  readonly supported: true
+  readonly arch: 'x64' | 'x86'
+  readonly runtime: string
+  readonly dpapiAvailable: boolean
+  readonly staReady: boolean
+  readonly bands: readonly SsisHostBandProbe[]
+}
+
+export interface SsisHostUnsupportedProbe {
+  readonly supported: false
+  readonly reason: 'windows-only'
+}
+
+export type SsisHostProbeResult = SsisHostSupportedProbe | SsisHostUnsupportedProbe
+
+export interface SsisHostMethods {
+  'ssisHost.probe': {
+    params: Record<string, never>
+    result: SsisHostSupportedProbe
+  }
+  'ssisHost.stage.begin': {
+    params: { kind: 'package' | 'project'; totalBytes: number; expectedChunks: number; targetBand?: SsisHostTargetBand }
+    result: { stageId: string; maxChunkBytes: number; maxTotalBytes: number }
+  }
+  'ssisHost.stage.chunk': {
+    params: { stageId: string; index: number; dataBase64: string }
+    result: { stageId: string; index: number; receivedChunks: number; receivedBytes: number }
+  }
+  'ssisHost.stage.commit': {
+    params: { stageId: string; sha256?: string }
+    result: { stageId: string; committed: true; bytes: number; sha256: string }
+  }
+  'ssisHost.stage.abort': {
+    params: { stageId: string }
+    result: { stageId: string; aborted: boolean }
+  }
+  'ssisHost.dpapi.protect': {
+    params: { dataBase64: string; entropyBase64?: string }
+    result: { protectedBase64: string }
+  }
+  'ssisHost.dpapi.unprotect': {
+    params: { protectedBase64: string; entropyBase64?: string }
+    result: { dataBase64: string }
+  }
+}
+
+export type SsisHostMethod = keyof SsisHostMethods
+
+export interface SsisHostMethodPolicy {
+  readonly kind: 'unary'
+  readonly deadlineMs: number
+  /** Request carries sensitive payload (package snapshot chunk or DPAPI secret): wire frame is zeroed on both sides. */
+  readonly sensitive?: boolean
+  /** Response carries sensitive plaintext (e.g. DPAPI unprotect): response frame body is zeroed on both sides. */
+  readonly sensitiveResponse?: boolean
+}
+
+const backstopGraceMs = 5000
+
+export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostMethodPolicy } = {
+  'ssisHost.probe': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.stage.begin': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.stage.chunk': { kind: 'unary', deadlineMs: 30_000, sensitive: true },
+  'ssisHost.stage.commit': { kind: 'unary', deadlineMs: 15_000 },
+  'ssisHost.stage.abort': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.dpapi.protect': { kind: 'unary', deadlineMs: 10_000, sensitive: true },
+  'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true }
+}
+
+/** Every method Varia.SsisHost must announce in its HELLO frame. */
+export const ssisHostMethods = Object.keys(ssisHostMethodPolicies) as readonly SsisHostMethod[]
+
+/** Sensitive sidecar request methods (mirrored by SsisHostDispatcher.SensitiveMethods in backend/Varia.SsisHost/SsisHostDispatcher.cs). */
+export const ssisHostSensitiveMethods = ssisHostMethods.filter(method => ssisHostMethodPolicies[method].sensitive === true)
+
+/** Sensitive sidecar response methods (mirrored by IsSensitiveResponse => true handlers in backend/Varia.SsisHost/Handlers/). */
+export const ssisHostSensitiveResponseMethods = ssisHostMethods.filter(method => ssisHostMethodPolicies[method].sensitiveResponse === true)
+
+export function isSsisHostMethod(method: string): method is SsisHostMethod {
+  return Object.hasOwn(ssisHostMethodPolicies, method)
+}
+
+export function ssisHostDeadlineFor(method: SsisHostMethod): { deadlineMs: number; backstopMs: number } {
+  const deadlineMs = ssisHostMethodPolicies[method].deadlineMs
+  return { deadlineMs, backstopMs: deadlineMs === 0 ? 0 : deadlineMs + backstopGraceMs }
+}
+
+export type SsisHostLossReason = 'exit' | 'protocol' | 'helloTimeout' | 'crash' | 'incompatible' | 'spawn' | 'closed'
+
+export type SsisHostState =
+  | { readonly status: 'standby' }
+  | { readonly status: 'unsupported'; readonly reason: 'windows-only' }
+  | { readonly status: 'starting'; readonly generation: number; readonly targetBand?: SsisHostTargetBand }
+  | { readonly status: 'ready'; readonly generation: number; readonly pid: number; readonly runtime: string; readonly platform: string; readonly arch: string; readonly targetBand?: SsisHostTargetBand }
+  | { readonly status: 'unresponsive'; readonly generation: number; readonly silentMs: number }
+  | { readonly status: 'failed'; readonly reason: 'crashLoop' | 'spawn' | 'incompatible'; readonly message: string; readonly details: string }
+  | { readonly status: 'stopped' }
