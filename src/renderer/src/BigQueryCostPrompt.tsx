@@ -5,8 +5,8 @@ import { focusToReturn, returnFocusTo } from './core/focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import SubDialog from './dialogs/SubDialog'
 import EnvironmentTag from './EnvironmentTag'
-import type { CostPromptRequest } from './services/bigquery-cost'
-import { costPromptText, multiCostPromptText, promptTurnLockFor, type MultiProjectCostPromptRequest } from './services/bigquery-cost-prompt'
+import type { CostOptOutScope, CostPromptRequest } from './services/bigquery-cost'
+import { costPromptText, multiCostPromptText, promptTurnLockFor, type CostOptOutScopes, type MultiProjectCostPromptRequest } from './services/bigquery-cost-prompt'
 
 const noopSubscribe = () => () => {}
 const noopSnapshot = () => undefined
@@ -14,6 +14,26 @@ const noopSnapshot = () => undefined
 type ActiveCostPrompt =
   | { readonly kind: 'single'; readonly id: number; readonly request: CostPromptRequest }
   | { readonly kind: 'multi'; readonly id: number; readonly request: MultiProjectCostPromptRequest }
+
+/** Don't ask again: a checkbox, and for a query tab's threshold prompt a scope dropdown (in this tab, or the connection's)
+ *  that waits for the box, with a note saying how long the chosen scope lasts. */
+function OptOut({ label, scopes, checked, scope, onChecked, onScope }: {
+  readonly label: string; readonly scopes: CostOptOutScopes | undefined; readonly checked: boolean; readonly scope: CostOptOutScope
+  readonly onChecked: (checked: boolean) => void; readonly onScope: (scope: CostOptOutScope) => void
+}) {
+  const box = <label className="checkbox-label"><input type="checkbox" checked={checked} onChange={event => onChecked(event.target.checked)} /> {label}</label>
+  if (!scopes) return box
+  return <>
+    <div className="bigquery-cost-opt-out">
+      {box}
+      <select aria-label="Where Don't ask again applies" disabled={!checked} value={scope} onChange={event => onScope(event.target.value === 'connection' ? 'connection' : 'tab')}>
+        <option value="tab">{scopes.tab}</option>
+        <option value="connection">{scopes.connection}</option>
+      </select>
+    </div>
+    <p className="field-note bigquery-cost-opt-out-note">{scopes.notes[scope]}</p>
+  </>
+}
 
 function focusCandidate(): HTMLElement | null {
   const candidate = focusToReturn()
@@ -105,6 +125,15 @@ function ActivePrompt({ active, onBeforeInitialFocus }: { readonly active: Activ
   )
   const [dontAskFor, setDontAskFor] = useState<{ readonly id: number; readonly checked: boolean }>({ id: active.id, checked: false })
   const dontAsk = dontAskFor.id === active.id && dontAskFor.checked
+  // The dropdown starts on the scope chosen last (this session), else "in this tab".
+  const [scopeFor, setScopeFor] = useState<{ readonly id: number; readonly scope: CostOptOutScope }>({ id: active.id, scope: costPrompts.lastScope })
+  const scope = scopeFor.id === active.id ? scopeFor.scope : costPrompts.lastScope
+  const optOutProps = (label: string, scopes: CostOptOutScopes | undefined) => ({
+    label, scopes, checked: dontAsk, scope,
+    onChecked: (checked: boolean) => setDontAskFor({ id: active.id, checked }),
+    onScope: (next: CostOptOutScope) => setScopeFor({ id: active.id, scope: next })
+  })
+  const runAnswer = (scopes: CostOptOutScopes | undefined) => ({ run: true, dontAskAgain: dontAsk, ...dontAsk && scopes ? { scope } : {} })
   const describedBy = useId()
   const bodyRef = useRef<HTMLDivElement>(null)
 
@@ -184,20 +213,20 @@ function ActivePrompt({ active, onBeforeInitialFocus }: { readonly active: Activ
     const text = costPromptText(liveActive.request)
     return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt"
       manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus}
-      onOk={() => costPrompts.answer(active.id, { run: true, dontAskAgain: dontAsk })} onCancel={() => costPrompts.answer(active.id, { run: false })}
+      onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
       status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
       <div id={describedBy} ref={bodyRef}>
         <p className="bigquery-cost-sentence">{text.sentence}</p>
         <p className="field-note">{text.note}</p>
       </div>
-      <label className="checkbox-label"><input type="checkbox" checked={dontAsk} onChange={event => setDontAskFor({ id: active.id, checked: event.target.checked })} /> {text.optOut}</label>
+      <OptOut {...optOutProps(text.optOut, text.scopes)} />
     </SubDialog>
   }
 
   const text = multiCostPromptText(liveActive.request)
   return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt bigquery-cost-prompt-multi"
     manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus}
-    onOk={() => costPrompts.answer(active.id, { run: true, dontAskAgain: dontAsk })} onCancel={() => costPrompts.answer(active.id, { run: false })}
+    onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
     status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
     <div id={describedBy} ref={bodyRef}>
       <p className="bigquery-cost-sentence">{text.sentence}</p>
@@ -218,6 +247,6 @@ function ActivePrompt({ active, onBeforeInitialFocus }: { readonly active: Activ
       <p className="bigquery-cost-total">{text.totalText}</p>
       <p className="field-note">{text.note}</p>
     </div>
-    <label className="checkbox-label"><input type="checkbox" checked={dontAsk} onChange={event => setDontAskFor({ id: active.id, checked: event.target.checked })} /> {text.optOut}</label>
+    <OptOut {...optOutProps(text.optOut, text.scopes)} />
   </SubDialog>
 }

@@ -605,7 +605,7 @@ Messages).
   first, and a pending diagnostics run is dropped. Varia asks in only two cases, each opening with focus on
   Cancel as an alert dialog with a **Cost settings…** link:
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
-    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again for** the connection's name. The threshold is
+    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
     the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
     else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
     prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,
@@ -621,6 +621,19 @@ Messages).
     changed, so a remembered connection never undoes a later Don't ask again, and entries with the same settings share
     one choice (a connect that names one takes effect at once). If the choice cannot be saved, it holds for the session.
     It is a preference, not part of which entry the connection is or of its target.
+
+    **Don't ask again in this tab.** On a query tab, Don't ask again has a scope dropdown beside it, which waits for the box:
+    **in this tab** (the default) or **for** the connection's name (the saved choice above; a multi-server or Cross-Engine
+    prompt says **for these N projects** when several are over). The note under the row says how long the chosen scope
+    lasts, and the next prompt's dropdown starts on the scope chosen last this session. In this tab is kept in memory
+    only (`BigQueryCostService.tabSkips`): it covers that tab's connection, or every flagged target of a multi-server or
+    Cross-Engine tab, and ends when the tab closes, the app restarts, or the tab stops running on that connection.
+    Other tabs keep asking. Over the threshold, a tab that does not ask (for either reason) shows a muted bell on its
+    chip, whose tooltip says why. **Query › Ask Before Costly Queries in This Tab** (also in the palette) is ticked
+    while the tab asks: unticking it is the same choice, made before the first costly run, and ticking it asks again.
+    It is greyed out when Options or every connection the tab runs on already turns the prompt off; a tab can turn the
+    prompt off for itself, never back on over its connection. Prompts that belong to no tab (Script As, Peek and
+    Properties definitions, the index's billed build) offer only the connection's choice.
   - **An incomplete estimate**, once per tab: a script (estimated only up to its first DDL or control statement),
     a 0-byte estimate for a query that reads tables (right for an empty table or skipped partitions, but external and
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or

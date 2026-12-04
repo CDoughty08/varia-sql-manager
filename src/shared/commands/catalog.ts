@@ -343,6 +343,13 @@ export const commandCatalog = {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 'r' }]
   },
+  // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
+  'query.askBeforeCostlyQueries': {
+    title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],
+    precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'", providers: ['bigquery'],
+    unavailableHint: 'Connect this tab to BigQuery. If the cost prompt is off in Tools › Options or for the connection (its Advanced Properties), turn it on there first.',
+    menus: [{ menu: 'query', group: '2_cost', order: 1 }]
+  },
   'workbench.showCommands': {
     title: 'Show All Commands', palette: false, providers: both,
     keybindings: [{ key: 'mod+shift+p' }, { key: 'f1' }],
