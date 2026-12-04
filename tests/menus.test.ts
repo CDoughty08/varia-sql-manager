@@ -420,7 +420,9 @@ describe('menu state', () => {
       'output.highlightRows', 'output.highlightYellow', 'output.highlightGreen', 'output.highlightBlue', 'output.highlightPurple', 'output.highlightRed', 'output.clearHighlight', 'output.clearAllHighlights',
       // Search in results: the results toolbar's search box, its keys in a grid, and the palette.
       'output.find', 'output.findNext', 'output.findPrevious',
-      // The results toolbar's Profile and Row size toggles, also in the grid's menu.
+      // The results toolbar's Preview, Profile and Row size toggles, also in the grid's menu.
+      'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson',
+      'output.previewCell', 'output.toggleCellPreview', 'output.closeCellPreview', 'output.toggleCellPreviewLeft', 'output.moveCellPreviewLeft', 'output.moveCellPreviewRight',
       'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pivot', 'output.closeResult',
       // The column profile's Selected Columns Only button, also in the results toolbar's ⋯ menu.
       'output.toggleProfileSelectedColumns',
@@ -450,7 +452,7 @@ describe('menu state', () => {
       const placed = commandDescriptor(id).menus?.some(placement => nativeMenuIds.includes(placement.menu)) ?? false
       expect(menuCommandIds.includes(id), id).toBe(placed && !commandDescriptor(id).role)
     }
-    expect(toggleCommandIds).toEqual(['view.toggleResultsPane', 'query.includeActualPlan', 'query.includeLivePlan', 'query.includeClientStatistics', 'explorer.groupBySchema', 'ssis.pauseOperations', 'bigquery.pauseJobs', 'editor.toggleWordWrap', 'editor.toggleOvertype', 'editor.toggleWhitespace', 'editor.toggleLineNumbers', 'activity.togglePause', 'activity.toggleSplit', 'output.showSpaces', 'output.showAllWhitespace', 'output.sortTextByChars', 'output.sortTextByBytes', 'output.transpose', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleProfileLeft', 'output.toggleResultsTabs', 'output.toggleRowSize', 'window.togglePanelTabs'])
+    expect(toggleCommandIds).toEqual(['view.toggleResultsPane', 'query.includeActualPlan', 'query.includeLivePlan', 'query.includeClientStatistics', 'explorer.groupBySchema', 'ssis.pauseOperations', 'bigquery.pauseJobs', 'editor.toggleWordWrap', 'editor.toggleOvertype', 'editor.toggleWhitespace', 'editor.toggleLineNumbers', 'activity.togglePause', 'activity.toggleSplit', 'output.showSpaces', 'output.showAllWhitespace', 'output.sortTextByChars', 'output.sortTextByBytes', 'output.transpose', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.toggleCellPreview', 'output.toggleCellPreviewLeft', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleProfileLeft', 'output.toggleResultsTabs', 'output.toggleRowSize', 'window.togglePanelTabs'])
     // Main checks only toggles the schema names.
     expect(menuStateSchema.safeParse({ disabled: [], checked: ['editor.toggleWhitespace', 'editor.toggleLineNumbers'] }).success).toBe(true)
   })

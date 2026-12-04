@@ -1269,9 +1269,40 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    flex-basis, ColumnProfilePanel's profileWidthIn), half the results as a cap until it is measured; docked left, its border
    and sash face the grid. */
 .profile-panel.column-profile { position: relative; min-width: 0; max-width: 50%; }
+.profile-panel.cell-preview-panel { position: relative; min-width: 0; max-width: 60%; flex-shrink: 1; }
 .profile-panel.left { border-left: 0; border-right: 1px solid var(--varia-panel-border); }
 .profile-panel > .profile-sash { position: absolute; top: 0; bottom: 0; left: -3px; margin: 0; }
 .profile-panel.left > .profile-sash { left: auto; right: -3px; }
+.cell-preview-subbar { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.cell-preview-type { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.cell-preview-stat { color: var(--varia-descriptionForeground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell-preview-eol { padding: 0 5px; border-radius: var(--varia-radius-sm); background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-family: var(--varia-font-mono); font-weight: 600; font-size: var(--varia-size-xs); }
+.cell-preview-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.cell-preview-seg { display: inline-flex; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-input-background); }
+.cell-preview-seg > button { height: 20px; padding: 0 7px; border: 0; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.cell-preview-seg > button:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.cell-preview-seg > button[aria-pressed="true"] { background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-weight: 600; transition: none; }
+.cell-preview-seg > button:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
+.cell-preview-seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
+.cell-preview-lang { height: 20px; padding: 0 5px; font-size: var(--varia-size-xs); }
+.cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+.cell-preview-copy:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
+.cell-preview-banner { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
+.cell-preview-banner.warn { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.cell-preview-panel .profile-strip.peek > [data-icon] { flex: none; }
+.cell-preview-panel .profile-strip.peek > span:not([data-icon]) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.cell-preview-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; background: var(--varia-editor-background); }
+.cell-preview-editor { flex: 1; min-height: 0; }
+.cell-preview-editor[hidden] { display: none; }
+.cell-preview-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; color: var(--varia-descriptionForeground); }
+.cell-preview-empty .error { color: var(--varia-errorForeground); }
+.cell-preview-badge { padding: 2px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-style: italic; font-size: var(--varia-size-sm); }
+@media (forced-colors: active) {
+  .cell-preview-seg > button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .cell-preview-seg > button:disabled { color: GrayText; opacity: 1; }
+  .cell-preview-eol { border: 1px solid ButtonBorder; }
+  .cell-preview-banner.warn { border-bottom: 1px solid CanvasText; }
+}
 .profile-head { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .profile-title { font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-descriptionForeground); white-space: nowrap; }
 .profile-head.with-subject { border-bottom: 0; }

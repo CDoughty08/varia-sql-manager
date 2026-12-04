@@ -382,7 +382,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   // A sort or filter being built in any tab holds Sort text by off (it would sort every text-sorted grid again); it is
   // marked so once that operation shows, so a quick one never flashes it.
   const sortHeld = useSyncExternalStore(results.operations.subscribe, () => results.operations.anyBuilding(true))
-  const profile = values['queryResults.grid.columnProfile'], rowSize = values['queryResults.grid.rowSize'], tabs = values['queryResults.grid.layout'] === 'tabs'
+  const cellPreview = values['queryResults.grid.cellPreview'], profile = values['queryResults.grid.columnProfile'], rowSize = values['queryResults.grid.rowSize'], tabs = values['queryResults.grid.layout'] === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
   useEffect(() => { if (gridDisabled && openMenu !== null) setOpenMenu(null) }, [gridDisabled, openMenu])
@@ -416,6 +416,9 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}
     <div className="results-segments results-show" role="group" aria-label="Show">
+      <button type="button" className="results-icon-toggle" aria-label="Cell Preview" aria-pressed={cellPreview} tabIndex={-1} disabled={gridDisabled}
+        title={gridDisabled ? 'Cell preview: unavailable on Summary' : 'Cell preview: inspect full strings, JSON, XML, structs and arrays in a read-only Monaco editor'}
+        onClick={() => void commands.execute('output.toggleCellPreview', undefined, 'toolbar')}><Icon name="eye" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Profile" aria-pressed={profile} tabIndex={-1} disabled={gridDisabled}
         title={gridDisabled ? 'Column profile: unavailable on Summary' : 'Column profile: NULLs, distinct values, lowest and highest, lengths and a histogram for each column'}
         onClick={() => void commands.execute('output.toggleColumnProfile', undefined, 'toolbar')}><Icon name="graph" /></button>

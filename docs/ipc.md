@@ -1913,14 +1913,20 @@ escaping is ASCII (plus U+2028/U+2029 as their three bytes).
 Transposed rows are read by per-row page lookups (`RowAccess`), copying no rows; the writer yields at each 1 MiB chunk
 and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
 
-- **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, viewId?, transposed?,
-  headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint inclusive row ranges (last row 2⁵³ − 1 runs to the
-  end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end at the rows available at start (`partial`: set still
-  open). An upper-bound `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers)
-  over `maxBytes` answers `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results
-  As instead.") with no DATA. Otherwise DATA bodies of at most 1 MiB under credit, checked for cancellation per page,
-  then `{ rows, bytes, truncatedCells, partial, capped }` (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with
-  `transposed: true` (`INVALID_PARAMS`).
+- **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, format?: 'tsv' | 'raw' |
+  'quotedTsv' | 'csv' | 'json', viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
+  inclusive row ranges (last row 2⁵³ − 1 runs to the end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end
+  at the rows available at start (`partial`: set still open). `format` defaults to `'tsv'` (flattened tab-separated);
+  `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
+  `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
+  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
+  transposed JSON always emits column names even when `headers` is false). For `'tsv'` and `'raw'`, an upper-bound
+  `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers) over `maxBytes` answers
+  `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results As instead.") with no
+  DATA; `'quotedTsv'`, `'csv'`, and `'json'` enforce `maxBytes` strictly while draining chunks. Otherwise DATA bodies of
+  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped }`
+  (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
+  (`INVALID_PARAMS`).
 - **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
   viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete

@@ -110,7 +110,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
         // Edit › Copy's copy event: output.copy, as in a results grid, or the grid's own copy without the menu.
         onCopy: headers => {
           if (contextMenu) void commands.execute(headers ? 'output.copyWithHeaders' : 'output.copy', undefined, 'keybinding')
-          else { beginCopy(); void created.copy(headers ?? settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']).then(report('copy the rows'), onUnexpectedError) }
+          else { beginCopy(); void created.copy(headers ?? settings.getSnapshot().values['queryResults.grid.copyColumnHeaders'], undefined, settings.getSnapshot().values['queryResults.grid.copyMultiline']).then(report('copy the rows'), onUnexpectedError) }
         },
         onEscape: () => false,
         // A link cell's click selects its row first, so the owner reads the active row.
@@ -161,7 +161,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
       canFilter: column => !!view()?.canFilter(column),
       sorted: () => (grid.getSnapshot().sort?.length ?? 0) > 0,
       filtered: () => (latest.current.filters?.filters.length ?? 0) > 0,
-      copy: headers => { void grid.copy(headers).then(report('copy the rows'), onUnexpectedError) },
+      copy: (headers, format) => { void grid.copy(headers, format, settings.getSnapshot().values['queryResults.grid.copyMultiline']).then(report('copy the rows'), onUnexpectedError) },
       selectAll: () => view()?.selectAll(),
       sort: (column, descending, add) => grid.sortBy(column, descending, add),
       clearSort: () => grid.sortBy(undefined),

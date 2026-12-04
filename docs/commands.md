@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (488)
+## Commands (498)
 
 ### File
 
@@ -167,6 +167,10 @@ keys it uses are listed below.
 | Change Database… | `query.changeDatabase` | Ctrl+U | Ctrl+U | ⌘U | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Change Database… |
 | Copy (not in the palette) | `output.copy` | Ctrl+C (`outputGridFocus`) | Ctrl+C (`outputGridFocus`) | ⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy |
 | Copy with Headers (not in the palette) | `output.copyWithHeaders` | Ctrl+Shift+C (`outputGridFocus`) | Ctrl+Shift+C (`outputGridFocus`) | ⇧⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy with Headers |
+| Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Raw |
+| Copy as Quoted TSV (Excel) (not in the palette) | `output.copyAsQuotedTsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as Quoted TSV (Excel) |
+| Copy as CSV (not in the palette) | `output.copyAsCsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as CSV |
+| Copy as JSON (not in the palette) | `output.copyAsJson` | — | — | — | Always | Query Output context menu › Copy Special › Copy as JSON |
 | Copy Column Name (not in the palette) | `output.copyColumnName` | — | — | — | Always | Query Output context menu › Copy Column Name |
 | Select All (not in the palette) | `output.selectAll` | Ctrl+A (`outputGridFocus \|\| messagesFocus`) | Ctrl+A (`outputGridFocus \|\| messagesFocus`) | ⌘A (`outputGridFocus \|\| messagesFocus`) | Always | Query Output context menu › Select All |
 | Save Results As… | `output.saveResultsAs` | Ctrl+S (`outputGridFocus`) | Ctrl+S (`outputGridFocus`) | ⌘S (`outputGridFocus`) | Always | Query Output context menu › Save Results As…; Results toolbar › More results tools › Save Results As… |
@@ -224,6 +228,12 @@ keys it uses are listed below.
 | Go to Next Difference | `output.compareNextDifference` | Alt+F5 (`outputGridFocus && resultsGridComparison`) | Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Next Difference; Results toolbar › More results tools › Go to Next Difference |
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
+| Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
+| Show Cell Preview | `output.toggleCellPreview` | — | — | — | Always; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | Always | Cell preview context menu › Close Cell Preview |
+| Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
+| Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
+| Cell Preview: Move to Right (not in the palette) | `output.moveCellPreviewRight` | — | — | — | Always | Cell preview context menu › Move to Right |
 | Show Column Profile | `output.toggleColumnProfile` | — | — | — | Always; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
 | Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | Always | Column profile context menu › Close Column Profile |
 | Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | Always; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
@@ -1102,12 +1112,15 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | Sto**p** Job | `activity.stopJob` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | **T**hen Sort Ascending | `output.thenSortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
-| `2_sort` | Then **S**ort Descending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
+| `2_sort` | Then Sort Descending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Clea**r** Sort | `output.clearSort` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
@@ -1123,10 +1136,19 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
 | `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid'` |
 | `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid'` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
 | `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
+
+#### Query Output context menu › Copy Special
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_formats` | Copy as **Q**uoted TSV (Excel) | `output.copyAsQuotedTsv` | Always |
+| `1_formats` | **C**opy as CSV | `output.copyAsCsv` | Always |
+| `1_formats` | Copy as **J**SON | `output.copyAsJson` | Always |
 
 #### Query Output context menu › Highlight
 
@@ -1293,6 +1315,8 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
+| `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
+| `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
 | `3_show` | Profile Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
 | `3_show` | Column Profile on Left | `output.toggleProfileLeft` | Always |
@@ -1407,7 +1431,17 @@ Right-click the column profile panel beside the results, or press Shift+F10 or t
 | `2_list` | Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
 | `z_close` | **C**lose Column Profile | `output.closeColumnProfile` | Always |
 
-## Context keys (217)
+#### Cell preview context menu (`output.preview.context`)
+
+Right-click the cell preview panel beside the results, or press Shift+F10 or the context-menu key in it. Move to Left or Move to Right docks the panel on the other side of the results (queryResults.grid.cellPreviewPosition); Close Cell Preview closes it.
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_dock` | **M**ove to Left | `output.moveCellPreviewLeft` | `!resultsCellPreviewLeft` |
+| `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
+| `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
+
+## Context keys (219)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1530,6 +1564,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsWhitespaceAll` | boolean | state | The results grid marks every white space character, line breaks included (Show All White Space in Results). |
 | `resultsSortTextChars` | boolean | state | Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters). |
 | `resultsSortTextBytes` | boolean | state | Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes). |
+| `resultsCellPreview` | boolean | state | The cell preview panel shows beside the results (Show Cell Preview). |
+| `resultsCellPreviewLeft` | boolean | state | The cell preview docks on the left of the results (Cell Preview on Left). |
 | `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Show Column Profile). |
 | `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile on Left). |
 | `resultsProfileSelectedOnly` | boolean | state | The column profile lists only the selected columns (Column Profile: Selected Columns Only). |

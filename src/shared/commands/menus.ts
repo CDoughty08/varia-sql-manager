@@ -13,7 +13,7 @@ export const applicationMenus = [
 ] as const
 export type MenubarId = typeof applicationMenus[number]['id']
 /** Context menus, one per kind of target: the editor, an Object Explorer node, Object Explorer's ⋯ menu, a table designer, a query tab, Query Output, a panel tab, a text field, the Integration Services Operations grid, a Search Objects hit, the results toolbar's ⋯, Peek's Properties, the execution plan's outline and Properties, Job Activity Monitor, a job's steps, and the column profile panel. */
-export const contextMenuIds = ['editor.context', 'explorer.context', 'explorer.tools', 'tableDesigner.context', 'documentTab.context', 'output.context', 'dockTab.context', 'input.context', 'ssis.operation.context', 'bigquery.jobs.context', 'search.hit.context', 'output.tools', 'peek.properties.context', 'plan.outline.context', 'plan.properties.context', 'agent.jobs.context', 'agent.steps.context', 'output.profile.context'] as const
+export const contextMenuIds = ['editor.context', 'explorer.context', 'explorer.tools', 'tableDesigner.context', 'documentTab.context', 'output.context', 'dockTab.context', 'input.context', 'ssis.operation.context', 'bigquery.jobs.context', 'search.hit.context', 'output.tools', 'peek.properties.context', 'plan.outline.context', 'plan.properties.context', 'agent.jobs.context', 'agent.steps.context', 'output.profile.context', 'output.preview.context'] as const
 export type ContextMenuId = typeof contextMenuIds[number]
 export const submenuIds = [
   'file.recent',
@@ -28,6 +28,7 @@ export const submenuIds = [
   'explorer.tasks.restore',
   'explorer.jobCategory',
   ...scriptSubmenuIds,
+  'output.copySpecial',
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
@@ -71,6 +72,7 @@ export const menuIds: readonly MenuId[] = [
   'tableDesigner.context',
   'documentTab.context',
   'output.context',
+  'output.copySpecial',
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
@@ -90,7 +92,8 @@ export const menuIds: readonly MenuId[] = [
   'agent.steps.success',
   'agent.steps.failure',
   'agent.steps.add',
-  'output.profile.context'
+  'output.profile.context',
+  'output.preview.context'
 ]
 export const menubarIds: readonly MenubarId[] = applicationMenus.map(menu => menu.id)
 export const isContextMenuId = (menu: MenuId): menu is ContextMenuId => (contextMenuIds as readonly MenuId[]).includes(menu)
@@ -161,6 +164,7 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   },
   // Script as › <verb> To, from src/shared/scripting/catalog.ts.
   ...scriptSubmenuEntries(),
+  'output.copySpecial': { providers: bothProviders, title: 'Copy Special', nativeId: 'output.copySpecial', placements: [{ menu: 'output.context', group: '1_copy', order: 4, mnemonic: 's', when: "outputView == 'grid' || outputView == 'live'" }] },
   // The results grid's Highlight submenu (results PR 8): a colour for the selected rows, or none.
   'output.highlight': { providers: bothProviders, title: 'Highlight', nativeId: 'output.highlight', placements: [{ menu: 'output.context', group: '2_sort', order: 7, mnemonic: 'g', when: "outputView == 'grid'" }] },
   // The results grid's Filter submenu (results PR 4): filters by the selected cells' values, NULL and duplicates (results.view).
