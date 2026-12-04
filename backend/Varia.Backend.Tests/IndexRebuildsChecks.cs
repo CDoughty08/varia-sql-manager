@@ -6,7 +6,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Offline checks for Lane T-3b (docs/index-tiering-plan.md, Work that needs a cold part, K14, D13):
+/// Offline checks for rebuilds with cold parts (docs/search-index.md, Work that needs a cold part):
 /// details digest, cold-part loads before rebuilds, partial-unit guard, Pass 1 stub/Names decisions without Known,
 /// Unconfirmed &amp; PutBack on one dataset through rebuild and stub reload, off-request-path coalesced Apply with bounds,
 /// droppedAt, lookup overlay, pendingPass2 &amp; Hold ChangeStamp race guard, language.hydrate routing (tracked, stub-only,

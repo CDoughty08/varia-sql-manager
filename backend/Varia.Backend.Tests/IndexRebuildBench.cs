@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Hand-run measurement for Lane T-3b (docs/index-tiering-plan.md, Work that needs a cold part):
+/// Hand-run measurement for rebuilds with cold parts (docs/search-index.md, Work that needs a cold part):
 /// measures rebuilds that fall back to a whole read for room at 512 MiB:
 /// (1) 1-view selective re-read on a 300,000-object SQL Server database shape with cold parts, and
 /// (2) off-request-path <c>Apply</c> on a large fake BigQuery dataset (20,000 tables, 220,000 entries) with cold parts.

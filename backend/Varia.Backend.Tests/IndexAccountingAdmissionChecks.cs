@@ -7,7 +7,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Lane T-3a-1 ("Accounting and admission, before any tier is evicted", docs/index-tiering-plan.md):
+/// Index accounting and admission (docs/search-index.md, What the limit covers, Evicting and loading parts):
 /// <list type="bullet">
 /// <item><see cref="StringPool"/> <c>NamesRefs</c> beside <c>Refs</c> and O(1) exact <see cref="StringPool.NamesTextBytes"/>;</item>
 /// <item>Per-tier structural charges (<see cref="TierStructuralCharges"/>) reconciling identically with <see cref="DatabaseIndex.Bytes"/>;</item>

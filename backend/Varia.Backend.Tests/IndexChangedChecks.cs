@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// The explorer.index.changed EVENT's sender (<see cref="IndexChangedNotifier"/>; docs/index-tiering-plan.md, Tiers: Index
+/// The explorer.index.changed EVENT's sender (<see cref="IndexChangedNotifier"/>; docs/search-index.md, Tiers: Index
 /// changes are pushed): invalidated at once, attached and evicted coalesced per connection at most once every 500 ms, each list
 /// capped at 64 and then truncated, a refused publish kept and sent again on the next tick, and publish never under its lock.
 /// A clock of the checks' own drives every window, so nothing here waits on time but the one real-timer check.

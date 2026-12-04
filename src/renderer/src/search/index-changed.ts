@@ -26,7 +26,7 @@ export interface IndexChangedListeners {
 }
 
 /**
- * The renderer's side of explorer.index.changed (docs/index-tiering-plan.md, Tiers: Index changes are pushed; Editor lookups
+ * The renderer's side of explorer.index.changed (docs/search-index.md, Tiers: Index changes are pushed; Editor lookups
  * while a part loads; Clear, key reset and saving off). Main sends it to the main window only, whose renderer popouts and
  * dialog windows share, so each event is handled once. An event for a connection gone or reconnected since (another generation)
  * is ignored.

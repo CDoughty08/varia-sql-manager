@@ -6,7 +6,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// The store's page size (docs/index-tiering-plan.md, T-1b), run by hand: at 4, 8, 16 and 32 KiB, a store holding about
+/// The store's page size (docs/search-index.md, Storage: one SQLite database), run by hand: at 4, 8, 16 and 32 KiB, a store holding about
 /// 1.5 GiB of other sections in <c>parts</c> (1 MiB blocks of random bytes, as sealed blocks are), interleaved save by save
 /// with one scope's Children range 1 in <c>unit_child_names</c>, then the child-name scan of that scope (keyset-paged over its
 /// index, as a cold child search reads it), whole-unit block reads, and the WAL bytes one 30-second batch of <c>unit_use</c>

@@ -1,7 +1,7 @@
 namespace Varia.Backend.Search;
 
 /// <summary>
-/// The cache core's eviction (docs/index-tiering-plan.md, Evicting and loading parts): strict least-recently-used order of
+/// The cache core's eviction (docs/search-index.md, Evicting and loading parts): strict least-recently-used order of
 /// (unit, tier) across connections through <see cref="IndexLedger"/>, leased tiers and parts with no saved copy skipped, wired into
 /// the admission queue's head (<see cref="IndexAdmissionQueue.Evict"/>), the names cap enforced by a background evictor after every
 /// gate is released, and a lowered limit evicting at once. Enabled by default (<see cref="EvictionEnabled"/>) now that both the

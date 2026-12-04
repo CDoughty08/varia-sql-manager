@@ -130,7 +130,7 @@ internal sealed class IndexAdmissionTicket
 }
 
 /// <summary>
-/// Single service-wide memory admission queue (docs/index-tiering-plan.md, Evicting and loading parts):
+/// Single service-wide memory admission queue (docs/search-index.md, Evicting and loading parts):
 /// <list type="bullet">
 /// <item>Interactive reservations go ahead of background ones, FIFO within each.</item>
 /// <item>Anti-starvation: a background reservation that has waited at least <see cref="StarvationThreshold"/> (2 s) goes ahead

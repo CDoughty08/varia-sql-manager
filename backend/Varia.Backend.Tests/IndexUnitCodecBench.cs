@@ -6,7 +6,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-/// <summary>The product's Definitions format, stored <see cref="PackedText"/> frames, against text blocks (UTF-8 in one zstd frame per block) (docs/index-tiering-plan.md, T-1b), run by
+/// <summary>The product's Definitions format, stored <see cref="PackedText"/> frames, against text blocks (UTF-8 in one zstd frame per block) (docs/search-index.md, Sections and blocks), run by
 /// hand with <see cref="Argument"/>: <see cref="IndexFileBench"/>'s database of about 300,000 objects (procedures and views with
 /// distinct bodies) encoded both ways, then decoded whole and its definitions part alone. Prints one JSON line per metric;
 /// measures only.</summary>

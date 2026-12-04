@@ -20,19 +20,19 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
-// The saved index's page size (docs/index-tiering-plan.md, T-1b), run by hand: measures only, no checks.
+// The saved index's page size (docs/search-index.md, Storage: one SQLite database), run by hand: measures only, no checks.
 if (args is [IndexPageSizeBench.Argument, ..])
 {
     await IndexPageSizeBench.RunAsync(args);
     return;
 }
-// The saved index's disk cache sweep, vacuum and churn (docs/index-tiering-plan.md, T-1c), run by hand: measures only, no checks.
+// The saved index's disk cache sweep, vacuum and churn (docs/search-index.md, Use and the sweep), run by hand: measures only, no checks.
 if (args is [IndexCacheBench.Argument, ..])
 {
     await IndexCacheBench.RunAsync(args);
     return;
 }
-// The cache core's eviction throughput/latency and D17 two-connection memory (docs/index-tiering-plan.md, T-3a-2), run by hand: measures only, no checks.
+// The cache core's eviction throughput/latency and two-connection memory (docs/search-index.md, Evicting and loading parts), run by hand: measures only, no checks.
 if (args is [IndexCacheCoreBench.Argument, ..])
 {
     await IndexCacheCoreBench.RunAsync(args);
@@ -44,19 +44,19 @@ if (args is [ColdSearchBench.Argument, ..])
     await ColdSearchBench.RunAsync(args);
     return;
 }
-// Rebuilds with cold parts fallback measurements at 512 MiB (docs/index-tiering-plan.md, T-3b), run by hand: measures only, no checks.
+// Rebuilds with cold parts fallback measurements at 512 MiB (docs/search-index.md, Work that needs a cold part), run by hand: measures only, no checks.
 if (args is [IndexRebuildBench.Argument, ..])
 {
     await IndexRebuildBench.RunAsync(args);
     return;
 }
-// What one large database read whole charges (docs/index-tiering-plan.md, D4), run by hand: measures only, no checks.
+// What one large database read whole charges (docs/search-index.md, Building inside the limit), run by hand: measures only, no checks.
 if (args is [IndexAllowanceBench.Argument, var allowanceServer, var allowanceDatabase])
 {
     await IndexAllowanceBench.RunAsync(allowanceServer, allowanceDatabase);
     return;
 }
-// The Names tier's bytes per object (docs/index-tiering-plan.md, D1), run by hand: measures only, no checks.
+// The Names tier's bytes per object (docs/search-index.md, Tiers), run by hand: measures only, no checks.
 if (args is [IndexNamesBench.Argument, ..])
 {
     await IndexNamesBench.RunAsync(args);
@@ -319,7 +319,7 @@ if (args is [IndexUnitCodecChecks.Argument])
     Console.WriteLine("Passed " + passed + " index codec checks.");
     return;
 }
-// The Definitions block format against stored PackedText frames (docs/index-tiering-plan.md, T-1b), run by hand: measures only.
+// The Definitions block format against stored PackedText frames (docs/search-index.md, Sections and blocks), run by hand: measures only.
 if (args is [IndexUnitCodecBench.Argument])
 {
     IndexUnitCodecBench.Run();

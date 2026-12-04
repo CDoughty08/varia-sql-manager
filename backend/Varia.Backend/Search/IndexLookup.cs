@@ -93,7 +93,7 @@ internal sealed class TableLookup
     /// <summary>The table the arrays index.</summary>
     public ObjectTable Table => table;
     /// <summary>Whether it holds the Children tier's part (children by parent, foreign keys by referenced table): a lookup built while
-    /// Children was cold, or kept over its eviction, holds only the Names tier's name index (docs/index-tiering-plan.md, Lookups are
+    /// Children was cold, or kept over its eviction, holds only the Names tier's name index (docs/search-index.md, Lookups are
     /// split by tier), and answers children by scanning.</summary>
     public bool HasChildren => children is not null;
 
@@ -260,7 +260,7 @@ internal sealed class LookupLedger
 
 /// <summary>
 /// Holds one request's leases on the units an <see cref="IndexLookup"/> or <see cref="BigQueryLookup"/> reads, disposing them when
-/// the scope ends (docs/index-tiering-plan.md, Tiers are immutable and leased). Supports nested scopes (only the outermost disposes)
+/// the scope ends (docs/search-index.md, Tiers are immutable and leased). Supports nested scopes (only the outermost disposes)
 /// and upgrading a unit's lease when a later call needs more tiers (e.g. Names then Names | Children).
 /// </summary>
 internal sealed class LookupLeaseTracker

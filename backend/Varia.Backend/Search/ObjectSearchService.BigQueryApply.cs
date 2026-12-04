@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace Varia.Backend.Search;
 
 /// <summary>One pending BigQuery object detail queued for off-request-path <c>Apply</c> and exposed through the lookup overlay
-/// (docs/index-tiering-plan.md, Work that needs a cold part -> Apply and language.hydrate).</summary>
+/// (docs/search-index.md, Work that needs a cold part -> Apply and language.hydrate).</summary>
 internal sealed record PendingBigQueryObject(
     string Project,
     string Dataset,
@@ -141,7 +141,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Newer-wins per-object merge rule (docs/index-tiering-plan.md, Work that needs a cold part -> Detail fetch numbers):
+    /// Newer-wins per-object merge rule (docs/search-index.md, Work that needs a cold part -> Detail fetch numbers):
     /// higher <c>DetailFetch</c> wins; on equal numbers the side with details wins; on equal nonzero numbers <c>Unconfirmed</c>
     /// wins a tie; <c>PutBack</c> sets/keeps both <c>Unconfirmed</c> and <c>PutBack</c> on a tie.
     /// </summary>
@@ -615,7 +615,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Background coalesced <c>Apply</c> job for one dataset (docs/index-tiering-plan.md, Work that needs a cold part -> Apply):
+    /// Background coalesced <c>Apply</c> job for one dataset (docs/search-index.md, Work that needs a cold part -> Apply):
     /// waits out running builds, honors DDL marks and <c>ChildrenLeftOut</c>, merges into <c>pendingPass2</c> in memory, or
     /// reserves room and runs under the unit's write turn (up to 3 version-move tries), or merges across connections when no disk
     /// copy exists. Never blocks the request path and never evicts its own unit.
@@ -1808,7 +1808,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Pre-read merge for <see cref="Hold"/> (docs/index-tiering-plan.md, Work that needs a cold part -> Hold):
+    /// Pre-read merge for <see cref="Hold"/> (docs/search-index.md, Work that needs a cold part -> Hold):
     /// captures <paramref name="mergeStamp"/> and <paramref name="mergedRef"/> from the currently held copy under
     /// <c>state.Gate</c> and merges newer details from the held copy's hot table/facts, its moved details, and the pending
     /// details set into <paramref name="entries"/> before <see cref="BigQueryReader.Read"/> runs.

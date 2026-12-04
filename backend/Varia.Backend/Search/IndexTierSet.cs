@@ -1,6 +1,6 @@
 namespace Varia.Backend.Search;
 
-/// <summary>Why part of a unit is left out (docs/index-tiering-plan.md, Tiers): one bit per cause, so one never overwrites
+/// <summary>Why part of a unit is left out (docs/search-index.md, Tiers): one bit per cause, so one never overwrites
 /// another. Kept in the unit's stub beside its left-out marks, so the index line can say why.</summary>
 [Flags]
 internal enum IndexLeftOutCause : byte
@@ -18,7 +18,7 @@ internal enum IndexLeftOutCause : byte
     NamesBound = 16
 }
 
-/// <summary>Whether a held unit has a saved copy to load its evicted parts back from (docs/index-tiering-plan.md, Tiers: No key
+/// <summary>Whether a held unit has a saved copy to load its evicted parts back from (docs/search-index.md, Tiers: No key
 /// store, or saving off; Refused for disk space).</summary>
 internal enum IndexDiskCopy : byte
 {
@@ -32,7 +32,7 @@ internal enum IndexDiskCopy : byte
 }
 
 /// <summary>
-/// A unit's compact stub, kept in memory hot or cold (docs/index-tiering-plan.md, Tiers: Every unit keeps a stub): what completion,
+/// A unit's compact stub, kept in memory hot or cold (docs/search-index.md, Tiers: Every unit keeps a stub): what completion,
 /// hover, diagnostics, the checks and the cold scans read before any tier loads. About <see cref="Bytes"/> bytes, charged with the
 /// stubs. Its fields are fixed when the unit is held, but for <see cref="LeftOutCause"/>, which an eviction raises.
 /// </summary>
@@ -191,7 +191,7 @@ internal sealed class IndexStub
 }
 
 /// <summary>
-/// One hot tier of one unit as an immutable sibling (docs/index-tiering-plan.md, Tiers are immutable and leased): the pool references
+/// One hot tier of one unit as an immutable sibling (docs/search-index.md, Tiers are immutable and leased): the pool references
 /// it owns and its structural charge. Readers lease it; eviction only detaches it, under its unit's gate, and its texts go back to
 /// <see cref="StringPool"/> (so to the admission queue's head) and its charge to the budget when the last lease ends, never while a
 /// reader still holds one.
