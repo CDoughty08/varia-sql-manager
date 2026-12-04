@@ -409,8 +409,21 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.patch(id, { trail: updatePlace(state.trail, () => next) })
     const execView = this.execViews.get(id)
     const execHandle = execView && !execView.settledTriggered ? this.executionHandle(id) : undefined
-    if (execHandle) execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
-    else if (this.live(id)) this.options.places.refresh(place.key, next.types, next.source)
+    if (execHandle) {
+      const snap = execHandle.getSnapshot()
+      if (snap.status !== 'ended') {
+        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
+      } else if (snap.ended?.ended === 'failed') {
+        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
+        execHandle.refresh()
+      } else if (this.live(id)) {
+        this.closeLiveExecution(id)
+        this.patch(id, { liveExecution: undefined })
+        this.options.places.refresh(place.key, next.types, next.source)
+      }
+    } else if (this.live(id)) {
+      this.options.places.refresh(place.key, next.types, next.source)
+    }
   }
   /** The run page's Messages (undefined), Data Flows or Details, kept by its step; nothing is read again. */
   setRunView(id: string, view: 'details' | 'dataFlows' | undefined): void {

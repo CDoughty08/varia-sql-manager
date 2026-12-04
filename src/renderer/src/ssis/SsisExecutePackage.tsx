@@ -263,10 +263,7 @@ function AdvancedTab({ state, model, service }: {
           <input id={retryId} className="property-input" type="number" min={0} max={100} disabled={state.executing} value={draft.retryCount}
             onChange={event => update({ retryCount: Math.max(0, Math.min(100, Number.parseInt(event.target.value || '0', 10) || 0)) })} />
         </PropertyField>
-        <label className="checkbox-label">
-          <input type="checkbox" disabled={state.executing} checked={draft.useAnyWorker} onChange={event => update({ useAnyWorker: event.target.checked })} />
-          Use any available worker when selected workers are unavailable
-        </label>
+        <p className="field-note">Runs on any available enabled Scale Out worker.</p>
       </div>}
     </section>
 

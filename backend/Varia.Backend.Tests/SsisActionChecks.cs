@@ -263,22 +263,24 @@ internal static class SsisActionChecks
             && SsisActionService.ConvertVariant("Int64", "9000000000") is 9000000000L
             && SsisActionService.ConvertVariant("UInt32", "100") is 100L
             && SsisActionService.ConvertVariant("UInt64", "1000") is 1000L
-            && SsisActionService.ConvertVariant("UInt64", "18446744073709551615") is 18446744073709551615m
             && SsisActionService.ConvertVariant("Single", "1.5") is 1.5f
             && SsisActionService.ConvertVariant("Double", "3.14") is 3.14d
             && SsisActionService.ConvertVariant("Decimal", "12.34") is 12.34m
             && SsisActionService.ConvertVariant("DateTime", "2026-05-01T12:00:00") is DateTime
             && SsisActionService.ConvertVariant("String", "hello") is "hello",
-            "ConvertVariant converts all 13 SSIS parameter data types cleanly (including UInt64 > Int64.MaxValue)");
+            "ConvertVariant converts all 13 SSIS parameter data types cleanly");
         var badInt = false;
         try { SsisActionService.ConvertVariant("Int32", "not-a-number"); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badInt = true; }
+        var badUInt64 = false;
+        try { SsisActionService.ConvertVariant("UInt64", "18446744073709551615", "BigId"); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("BigId", StringComparison.Ordinal)) { badUInt64 = true; }
         var badDate = false;
         try { SsisActionService.ConvertVariant("DateTime", "0001-01-01T00:00:00", "StartDate"); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("StartDate", StringComparison.Ordinal)) { badDate = true; }
-        check(badInt && badDate, "ConvertVariant refuses invalid numeric and out-of-range SqlDateTime values with INVALID_PARAMS");
+        check(badInt && badUInt64 && badDate, "ConvertVariant refuses invalid numeric, UInt64 > Int64.MaxValue (unsupported by SSISDB sql_variant), and out-of-range SqlDateTime values with INVALID_PARAMS");
 
-        // Validate rejects invalid parameter values BEFORE connecting; Scale Out on SQL 2016 (band 13) returns NOT_SUPPORTED before connecting.
+        // Validate rejects invalid parameter values & Scale Out with useAnyWorker=false BEFORE connecting; Scale Out on SQL 2016 (band 13) returns NOT_SUPPORTED before connecting.
         var host13 = new SsisChecks.FakeHost(13);
         using (var reads = new SsisService(host13))
         using (var actions = new SsisActionService(host13, reads))
@@ -293,21 +295,37 @@ internal static class SsisActionChecks
             catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("Count", StringComparison.Ordinal)) { badParamRejected = true; }
             check(badParamRejected, "SsisActionService.Validate rejects invalid executePackage parameter values before connecting");
 
+            var badScaleOutWorkers = false;
+            try
+            {
+                actions.Validate(new SsisExecuteArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
+                    new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, RunInScaleOut: true, UseAnyWorker: false,
+                        Parameters: [], PropertyOverrides: [])));
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badScaleOutWorkers = true; }
+            check(badScaleOutWorkers, "SsisActionService.Validate refuses Scale Out with useAnyWorker=false when no specific workers are assigned");
+
             var scaleOut2016 = actions.ExecuteAsync(new SsisExecuteArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
                 new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, RunInScaleOut: true,
                     Parameters: [], PropertyOverrides: [])), CancellationToken.None).GetAwaiter().GetResult();
             check(scaleOut2016.Error?.Code == "NOT_SUPPORTED", "Scale Out execution is refused with NOT_SUPPORTED on SQL Server 2016 before connecting");
         }
 
-        // DataFlowKey is deterministic, bounded <= 512 chars, and disambiguates identical tuples within one tick.
+        // DataFlowKey and TaskKey are deterministic, bounded <= 512 chars, and disambiguate identical tuples/paths within one tick.
         var flowSeen1 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var flowSeen2 = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var k1 = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen1);
         var k1Again = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen2);
         var k1Dup = Varia.Backend.Live.SsisExecutionReader.DataFlowKey("DFT", "P1", "Src", "Dst", flowSeen1);
         var longKey = Varia.Backend.Live.SsisExecutionReader.DataFlowKey(new string('A', 200), new string('B', 200), "Src", "Dst", flowSeen1);
-        check(k1 == k1Again && k1 != k1Dup && longKey.Length <= 512,
-            "SsisExecutionReader.DataFlowKey is deterministic across ticks, disambiguates duplicates, and stays within keyCharacters");
+        var taskSeen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var tk1 = Varia.Backend.Live.SsisExecutionReader.TaskKey("\\Package\\Load", 512, taskSeen);
+        var tk2 = Varia.Backend.Live.SsisExecutionReader.TaskKey("\\Package\\Load", 512, taskSeen);
+        var tkLong1 = Varia.Backend.Live.SsisExecutionReader.TaskKey(new string('X', 600), 512, taskSeen);
+        var tkLong2 = Varia.Backend.Live.SsisExecutionReader.TaskKey(new string('X', 600), 512, taskSeen);
+        check(k1 == k1Again && k1 != k1Dup && longKey.Length <= 512
+            && tk1 == "\\Package\\Load" && tk2 == "\\Package\\Load #2" && tkLong1 != tkLong2 && tkLong1.Length <= 512 && tkLong2.Length <= 512,
+            "SsisExecutionReader.DataFlowKey and TaskKey are deterministic, disambiguate duplicates, and stay within keyCharacters");
 
         // ParsePercent extracts 0-100 progress values from SSIS OnProgress messages.
         check(Varia.Backend.Live.SsisExecutionReader.ParsePercent("Progress: 64 percent complete") == 64

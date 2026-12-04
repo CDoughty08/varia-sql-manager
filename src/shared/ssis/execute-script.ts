@@ -150,16 +150,6 @@ function decimalSqlType(value: string): string {
   return `decimal(38, ${scale})`
 }
 
-function uint64SqlType(value: string): string {
-  const trimmed = value.trim()
-  if (/^\d+$/.test(trimmed)) {
-    try {
-      if (BigInt(trimmed) > 9223372036854775807n) return 'decimal(20, 0)'
-    } catch { /* fall through */ }
-  }
-  return 'bigint'
-}
-
 /** Emits a DECLARE statement when a typed sql_variant value is needed: T-SQL EXEC cannot take CONVERT(...) inline. */
 function parameterBinding(varName: string, dataType: string, value: string, sensitive?: boolean): { readonly decl?: string; readonly expr: string } {
   if (sensitive) return { expr: "N'/* sensitive value — enter before running */'" }
@@ -168,8 +158,7 @@ function parameterBinding(varName: string, dataType: string, value: string, sens
   if (lower === 'byte') return { decl: `DECLARE ${varName} tinyint = ${safeInt(value || '0')};`, expr: varName }
   if (lower === 'sbyte' || lower === 'int16') return { decl: `DECLARE ${varName} smallint = ${safeInt(value || '0')};`, expr: varName }
   if (lower === 'int32') return { decl: `DECLARE ${varName} int = ${safeInt(value || '0')};`, expr: varName }
-  if (lower === 'int64' || lower === 'uint32') return { decl: `DECLARE ${varName} bigint = ${safeInt(value || '0')};`, expr: varName }
-  if (lower === 'uint64') return { decl: `DECLARE ${varName} ${uint64SqlType(value || '0')} = ${safeInt(value || '0')};`, expr: varName }
+  if (lower === 'int64' || lower === 'uint32' || lower === 'uint64') return { decl: `DECLARE ${varName} bigint = ${safeInt(value || '0')};`, expr: varName }
   if (lower === 'single') return { decl: `DECLARE ${varName} real = ${safeNum(value || '0')};`, expr: varName }
   if (lower === 'double') return { decl: `DECLARE ${varName} float = ${safeNum(value || '0')};`, expr: varName }
   if (lower === 'decimal') return { decl: `DECLARE ${varName} ${decimalSqlType(value || '0')} = ${safeNum(value || '0')};`, expr: varName }

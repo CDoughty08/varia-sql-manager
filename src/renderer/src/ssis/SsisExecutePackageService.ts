@@ -244,7 +244,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
         } else {
           this.pendingEnvironments.delete(existing.id)
         }
-        if (existing.model) draft = this.reconcileDraft(existing.id, draft, existing.model, false)
+        if (existing.model) draft = this.reconcileDraft(existing.id, draft, existing.model, true)
         this.patch(existing.id, { draft, executeError: undefined })
       }
       this.options.documents.activate(existing.id)

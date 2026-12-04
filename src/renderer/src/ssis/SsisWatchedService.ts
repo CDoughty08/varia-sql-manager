@@ -105,6 +105,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
   }
 
   dismiss(key: string): void {
+    if (this.disposed) return
     const entry = this.getSnapshot().runs.find(item => item.key === key)
     if (!entry) return
     this.publish({ runs: this.getSnapshot().runs.filter(item => item.key !== key) })
@@ -112,6 +113,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
   }
 
   async stop(key: string): Promise<void> {
+    if (this.disposed) return
     const entry = this.getSnapshot().runs.find(item => item.key === key)
     if (!entry || entry.stopping || !isActive(entry)) return
     this.update(key, { stopping: true, error: undefined })
@@ -126,6 +128,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     } catch (thrown) {
       failure = thrown instanceof Error ? thrown.message : String(thrown)
     }
+    if (this.disposed) return
     if (!failure && result && !result.ok) failure = result.error
     if (!failure && result?.ok && result.value.error && result.value.error.code !== 'ALREADY_FINAL') {
       failure = result.value.error.message
@@ -135,6 +138,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
   }
 
   private follow(connectionId: string): void {
+    if (this.disposed) return
     const slots = this.getSnapshot().runs
       .filter(entry => entry.connectionId === connectionId && isActive(entry))
       .slice(0, ssisLimits.watchedExecutions)
@@ -184,12 +188,12 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       })
       if (!changed) return
       this.publish({ runs })
-      if (anyEnded) queueMicrotask(() => this.follow(connectionId))
+      if (anyEnded) queueMicrotask(() => { if (!this.disposed) this.follow(connectionId) })
     })
     const stopStatus = handle.subscribe(() => {
-      if (ended || handle.getSnapshot().status !== 'ended') return
+      if (ended || this.disposed || handle.getSnapshot().status !== 'ended') return
       queueMicrotask(() => {
-        if (this.views.get(connectionId)?.handle !== handle) return
+        if (this.disposed || this.views.get(connectionId)?.handle !== handle) return
         this.views.get(connectionId)?.stop()
         this.views.delete(connectionId)
         const runs = this.getSnapshot().runs.map(entry =>

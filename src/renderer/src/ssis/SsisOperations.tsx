@@ -283,7 +283,7 @@ function Timeline({ model, source, onTask }: { readonly model: SsisExecutionMode
     <div role="row" className="ssis-timeline-head">
       <span role="columnheader">Task</span><span role="columnheader">Timeline (dashed: usual end)</span><span role="columnheader">This run</span><span role="columnheader">Against usual</span>
     </div>
-    {rows.map(row => <div key={row.path} role="row" className="ssis-timeline-row" data-failed={row.failed ? '' : undefined} data-running={row.running ? '' : undefined}>
+    {rows.map((row, index) => <div key={`${row.path}:${index}`} role="row" className="ssis-timeline-row" data-failed={row.failed ? '' : undefined} data-running={row.running ? '' : undefined}>
       <span role="cell" className="ssis-task-cell" style={{ paddingInlineStart: `${row.depth * 12}px` }}>
         <button type="button" className="ssis-task" aria-pressed={source === row.name} title={source === row.name ? 'Show every task\'s messages' : `Show only ${row.name}'s messages`} onClick={() => onTask(row.name)}>
           {row.running && <Icon name="sync" />}

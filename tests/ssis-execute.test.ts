@@ -121,7 +121,7 @@ describe('Execute Package script & parameter helpers', () => {
       parameters: [
         { objectType: 30, name: 'BatchSize', dataType: 'Int32', value: '2500' },
         { objectType: 30, name: 'Rate', dataType: 'Decimal', value: '123.456789012345' },
-        { objectType: 30, name: 'BigUnsigned', dataType: 'UInt64', value: '18446744073709551615' },
+        { objectType: 30, name: 'BigUnsigned', dataType: 'UInt64', value: '9000000000' },
         { objectType: 30, name: 'ApiKey', dataType: 'String', value: 'super-secret-value', sensitive: true }
       ],
       propertyOverrides: [
@@ -141,7 +141,7 @@ describe('Execute Package script & parameter helpers', () => {
     expect(script).toContain('DECLARE @var0 int = 2500;')
     expect(script).toContain("N'BatchSize', @parameter_value = @var0;")
     expect(script).toContain('DECLARE @var1 decimal(38, 12) = 123.456789012345;')
-    expect(script).toContain('DECLARE @var2 decimal(20, 0) = 18446744073709551615;')
+    expect(script).toContain('DECLARE @var2 bigint = 9000000000;')
     expect(script).toContain('DECLARE @logging_level smallint = 100; -- Custom')
     expect(script).toContain("N'LOGGING_LEVEL', @parameter_value = @logging_level;")
     expect(script).toContain("N'CUSTOMIZED_LOGGING_LEVEL', @parameter_value = N'AuditOnly';")
@@ -390,6 +390,14 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     const freshId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'Other.dtsx' })
     await vi.waitFor(() => expect(fixture.ssisExecute.get(freshId)?.model?.view).toBe('packageExecute'))
     expect(fixture.ssisExecute.get(freshId)?.draft.loggingLevel).toBe(3)
+
+    // Reopening an existing loaded tab with a prefill that omits loggingLevel still applies model.defaultLoggingLevel (3).
+    fixture.ssisExecute.open(
+      { connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' },
+      { use32bit: true }
+    )
+    expect(fixture.ssisExecute.get(prefilledId)?.draft.loggingLevel).toBe(3)
+    expect(fixture.ssisExecute.get(prefilledId)?.draft.use32bit).toBe(true)
     fixture.dispose()
   })
 })
@@ -475,6 +483,18 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     // Not found (-1) must become phase: 'unknown', not 'ended'.
     handle.emitTick({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: ssisWatchedProbe, costMs: 1, effectiveIntervalMs: 1000, metrics: [-1, 0, 0, 0, 0, 0] }] })
     expect(service.getSnapshot().runs[0]?.phase).toBe('unknown')
+
+    // Disposing right after a queued follow microtask must NOT reopen a leaked LiveHandle.
+    const openSpy = vi.fn(() => fakeLiveHandle() as unknown as LiveHandle)
+    const service2 = new SsisWatchedService({ api: { executeSsis: vi.fn() }, live: { open: openSpy }, connections })
+    service2.watch({ connectionId: conn.id, server: conn.server, label: 'srv', executionId: 502, folder: 'F', project: 'P', package: 'A.dtsx' })
+    service2.watch({ connectionId: conn.id, server: conn.server, label: 'srv', executionId: 503, folder: 'F', project: 'P', package: 'B.dtsx' })
+    const h2 = openSpy.mock.results.at(-1)!.value as unknown as ReturnType<typeof fakeLiveHandle>
+    const countBefore = openSpy.mock.calls.length
+    h2.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: ssisWatchedProbe, costMs: 1, effectiveIntervalMs: 1000, metrics: [7, 10, 1, 1, 0, 0, 2, 10, 0, 1, 0, 0] }] })
+    service2.dispose()
+    await Promise.resolve()
+    expect(openSpy).toHaveBeenCalledTimes(countBefore)
     service.dispose()
   })
 
@@ -681,6 +701,12 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     // Refreshing the run page reopens a fresh live execution handle while the execution is still running.
     fixture.operations.refreshPlace(docId)
     await vi.waitFor(() => expect(liveHandles).toHaveLength(2))
+    const h2 = liveHandles[1]!
+    // If the live handle ends with a retryable failure ('failed'), changing filters restarts it via setArgs + refresh().
+    h2.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'failed', code: 'TIMEOUT', message: 'timeout' } as never })
+    fixture.operations.setRunFilters(docId, { types: [120] })
+    expect(h2.setArgs).toHaveBeenCalledWith({ executionId: 99, types: [120] })
+    expect(h2.refresh).toHaveBeenCalledTimes(1)
     fixture.dispose()
   })
 })

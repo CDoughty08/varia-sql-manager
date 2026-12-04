@@ -280,6 +280,7 @@ internal sealed class SsisActionService : IDisposable
         if (string.IsNullOrEmpty(action.Project) || action.Project.Length > catalog.Limit("name")) throw Invalid("project.");
         if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName")) throw Invalid("package.");
         if (action.Use32bit is null) throw Invalid("use32bit.");
+        if (action.RunInScaleOut == true && action.UseAnyWorker == false) throw Invalid("useAnyWorker must be true when no specific Scale Out workers are assigned.");
         if (action.ReferenceId is { } refId && (refId < 1 || refId > MaxSafeInteger)) throw Invalid("referenceId.");
         if (action.RetryCount is { } retry && (retry < 0 || retry > 100)) throw Invalid("retryCount.");
         if (action.LoggingLevel is { } level)
@@ -325,9 +326,10 @@ internal sealed class SsisActionService : IDisposable
             "Int32" => int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i32) ? i32 : throw BadVariant("Int32", name),
             "Int64" => long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i64) ? i64 : throw BadVariant("Int64", name),
             "UInt32" => uint.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u32) ? (long)u32 : throw BadVariant("UInt32", name),
-            "UInt64" => ulong.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u64)
-                ? (u64 <= long.MaxValue ? (object)(long)u64 : (decimal)u64)
-                : throw BadVariant("UInt64", name),
+            // SSISDB [internal].[data_type_mapping] accepts only integer sql_variant types (up to bigint) for UInt64; decimal fails with 27147.
+            "UInt64" => ulong.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u64) && u64 <= long.MaxValue
+                ? (long)u64
+                : throw BadVariant("UInt64 (must be 0 to 9223372036854775807 for SSISDB)", name),
             "Single" => float.TryParse(value.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var f32) && float.IsFinite(f32) ? f32 : throw BadVariant("Single", name),
             "Double" => double.TryParse(value.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var f64) && double.IsFinite(f64) ? f64 : throw BadVariant("Double", name),
             "Decimal" => decimal.TryParse(value.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var dec) ? dec : throw BadVariant("Decimal", name),

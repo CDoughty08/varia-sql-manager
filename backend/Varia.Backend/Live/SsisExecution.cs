@@ -168,6 +168,16 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         return baseKey + "#" + n.ToString(CultureInfo.InvariantCulture);
     }
 
+    internal static string TaskKey(string path, int maxLen, Dictionary<string, int> seen)
+    {
+        var baseKey = path.Length <= maxLen ? path : SsisService.Clip(path, maxLen);
+        if (!seen.TryGetValue(baseKey, out var n)) { seen[baseKey] = 1; return baseKey; }
+        seen[baseKey] = n + 1;
+        var suffix = " #" + (n + 1).ToString(CultureInfo.InvariantCulture);
+        var keep = Math.Max(0, maxLen - suffix.Length);
+        return (baseKey.Length <= keep ? baseKey : baseKey[..keep]) + suffix;
+    }
+
     internal static int? ParsePercent(string? message)
     {
         if (string.IsNullOrEmpty(message)) return null;
@@ -339,6 +349,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
 
         var taskRows = new List<LiveRow>(rawTasks.Count);
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenTaskKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in rawTasks)
         {
             seenPaths.Add(t.Path);
@@ -347,8 +358,9 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             var tStart = t.Started ?? ev.Started;
             var tEnd = running ? null : (t.Ended ?? ev.Ended);
             var pct = running && percents.TryGetValue(t.Path, out var p) ? (int?)p : null;
+            var rowKey = TaskKey(t.Path, keyMax, seenTaskKeys);
             taskRows.Add(new LiveRow([
-                LiveCell.Of(t.Path), LiveCell.Of(t.Name), LiveCell.Of(tStart), LiveCell.Of(tEnd),
+                LiveCell.Of(rowKey), LiveCell.Of(t.Name), LiveCell.Of(tStart), LiveCell.Of(tEnd),
                 t.Duration is { } d ? LiveCell.Of(d) : LiveCell.Null, LiveCell.Of(t.Runs),
                 LiveCell.Bit(t.Failed || ev.Failed), LiveCell.Bit(running), pct is { } pv ? LiveCell.Of(pv) : LiveCell.Null
             ]));
@@ -358,8 +370,9 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             if (seenPaths.Contains(path) || taskRows.Count >= taskTake) continue;
             var running = openRun && ev.Pre > ev.Post && !ev.Failed;
             var pct = running && percents.TryGetValue(path, out var p) ? (int?)p : null;
+            var rowKey = TaskKey(path, keyMax, seenTaskKeys);
             taskRows.Add(new LiveRow([
-                LiveCell.Of(path), LiveCell.Of(ev.Name), LiveCell.Of(ev.Started), LiveCell.Of(running ? null : ev.Ended),
+                LiveCell.Of(rowKey), LiveCell.Of(ev.Name), LiveCell.Of(ev.Started), LiveCell.Of(running ? null : ev.Ended),
                 LiveCell.Null, LiveCell.Of(ev.Post), LiveCell.Bit(ev.Failed), LiveCell.Bit(running), pct is { } pv ? LiveCell.Of(pv) : LiveCell.Null
             ]));
         }
