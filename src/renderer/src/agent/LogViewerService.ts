@@ -21,7 +21,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -504,10 +504,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     try {
       window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
     } catch (error) {
-      if (this.stepChecks.get(id) !== check || this.disposed) return
-      const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : undefined
-      if (code === 'RESULT_RELEASED' || code === 'RESULT_UNAVAILABLE' || code === 'RESULT_NOT_FOUND' || code === 'PORT_CLOSED' || code === 'BACKEND_LOST' || code === 'BACKEND_UNAVAILABLE'
-        || (error instanceof Error && error.name === 'AbortError')) return
+      if (this.stepChecks.get(id) !== check || this.disposed || isTransientResultError(error)) return
       onUnexpectedError(error)
       return
     }
@@ -581,7 +578,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
           if (JSON.stringify(current.headStep) !== JSON.stringify(head)) this.patch(id, { headStep: head })
           return
         }
-      })().catch(onUnexpectedError)
+      })().catch(error => { if (this.stepGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
       return
     }
     const expectedRunKey = historyRunKeyText(state.run)
@@ -598,7 +595,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       if (JSON.stringify(current.selectedStep) === JSON.stringify(step)) return
       this.patch(id, { selectedStep: step })
       await this.readMessage(id)
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.stepGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   /** A steps-table row's cells as a step, or undefined without a valid instance. */

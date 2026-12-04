@@ -231,6 +231,12 @@ const invalidSpec = 'This live view names probes its source does not have.'
 export const sameSort = (left?: readonly LiveSort[], right?: readonly LiveSort[]) => (left?.length ?? 0) === (right?.length ?? 0) && (left ?? []).every((key, at) => key.column === right![at].column && key.descending === right![at].descending && key.table === right![at].table)
 const sameFilter = (left?: LiveFilter, right?: LiveFilter) => left === right || (!!left && !!right && left.text === right.text && (left.columns ?? []).join('\u001f') === (right.columns ?? []).join('\u001f') && !!left.columns === !!right.columns)
 const lostCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'RESULT_UNAVAILABLE', 'BACKEND_UNAVAILABLE'])
+const transientResultCodes: ReadonlySet<string> = new Set(['RESULT_RELEASED', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'PORT_CLOSED', 'BACKEND_LOST', 'BACKEND_UNAVAILABLE'])
+/** Whether a live table `getWindow` rejection is a transient revision-retirement, disconnect, or abort error rather than a bug. */
+export function isTransientResultError(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : undefined
+  return (code !== undefined && transientResultCodes.has(code)) || (error instanceof Error && error.name === 'AbortError')
+}
 /** Errors of an update to a stream that is ending: its end reports what happened. Updates wait for live.opened, so a
  *  subscription the backend has not registered yet never answers NOT_FOUND. */
 const endingCodes: ReadonlySet<ErrorCode> = new Set(['NOT_FOUND', 'CANCELLED'])

@@ -400,4 +400,23 @@ describe("the History section's service on its own", () => {
     await copying
     expect(history.get('d1')?.notice).toBeUndefined()
   })
+  it('ignores transient RESULT_RELEASED rejections during rapid run switches without reporting an unexpected error', async () => {
+    const { history, live, connect, deliver } = service()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      connect('c1')
+      history.attach('d1', job)
+      const releasedTable = {
+        handle: { getWindow: async () => { throw Object.assign(new Error('Result released.'), { code: 'RESULT_RELEASED' }) } },
+        descriptor: { rowsAvailable: 1, columns: [] }
+      } as unknown as LiveTable
+      live.handles[0].tables.set('agent.history.list:1', releasedTable)
+      live.handles[0].deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).not.toHaveBeenCalled()
+      // Subsequent normal tick still populates cleanly.
+      await deliver({ 0: table(0, [runRow(25)]), 1: table(1, [stepRow(25, 0)]), 3: table(3, []) })
+      expect(history.get('d1')?.runs).toHaveLength(1)
+    } finally { errorSpy.mockRestore() }
+  })
 })

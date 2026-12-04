@@ -13,7 +13,7 @@ import { liveProbes } from '../../../shared/live/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import type { LiveHandle, LiveOwner, LiveService, LiveTable } from '../live/LiveService'
+import { isTransientResultError, type LiveHandle, type LiveOwner, type LiveService, type LiveTable } from '../live/LiveService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -233,9 +233,16 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
-    const [runCells, stepCells, usualCells] = await Promise.all([
-      cells(runTable, 0, jobHistoryLimits.listRuns), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
-    ])
+    let runCells: Awaited<ReturnType<typeof cells>>, stepCells: Awaited<ReturnType<typeof cells>>, usualCells: Awaited<ReturnType<typeof cells>>
+    try {
+      [runCells, stepCells, usualCells] = await Promise.all([
+        cells(runTable, 0, jobHistoryLimits.listRuns), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
+      ])
+    } catch (error) {
+      if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
+      onUnexpectedError(error)
+      return
+    }
     const state = this.get(id)
     if (this.reads.get(id) !== read || !state || this.disposed) return
     const runs = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)

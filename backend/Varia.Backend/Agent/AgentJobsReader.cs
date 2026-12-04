@@ -207,11 +207,6 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
             lastList = new(rows, jobs.Truncated);
             latest = current;
         }
-        var view = item.View;
-        var filters = (latest.Filters ?? []).Where(filter => filter is not null).ToArray();
-        Func<LiveRow, bool> viewed = row => InView(view, row);
-        Func<LiveRow, bool> kept = row => viewed(row) && Passes(filters, row);
-        var tables = new List<LiveReaderTable> { new(0, rows, jobs.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed) };
         var expandTarget = latest.Expand;
         LiveReaderTable lastRunTable = new(1, []);
         LiveProbeError? lastRunError = null;
@@ -234,13 +229,20 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
                 // The expanded job left the list (deleted, or this login no longer sees it): its last run says so, not "no run".
                 lastRunError = LiveErrors.Create(ListProbe, "NOT_FOUND", GoneMessage) with { Tables = [1] };
             }
-            string? nextExpand;
-            lock (gate) nextExpand = current.Expand;
-            if (SameExpand(nextExpand, expandTarget)) break;
-            expandTarget = nextExpand;
+            lock (gate) latest = current;
+            if (SameExpand(latest.Expand, expandTarget)) break;
+            expandTarget = latest.Expand;
         }
+        var view = item.View;
+        var filters = (latest.Filters ?? []).Where(filter => filter is not null).ToArray();
+        Func<LiveRow, bool> viewed = row => InView(view, row);
+        Func<LiveRow, bool> kept = row => viewed(row) && Passes(filters, row);
+        var tables = new List<LiveReaderTable>
+        {
+            new(0, rows, jobs.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed),
+            lastRunTable
+        };
         if (lastRunError is not null) probeErrors.Add(lastRunError);
-        tables.Add(lastRunTable);
         double?[] values =
         [
             list.Count(job => job.IsRunning), list.Count(job => job.LastOutcome == 0), list.Count(job => job.Status == 3), list.Count(job => !job.Enabled)

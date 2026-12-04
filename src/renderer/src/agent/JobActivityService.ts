@@ -375,7 +375,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     handle.setArgs(jobActivityArgs(next), changed && this.live(id) ? { refresh: true } : undefined)
     if (!this.live(id)) return
     const snapshot = handle.getSnapshot()
-    if (snapshot.status === 'ended' || snapshot.status === 'dormant' || snapshot.probes[agentJobsProbe]?.error?.terminal) handle.refresh()
+    if (snapshot.status === 'ended' || snapshot.status === 'dormant' || (!changed && snapshot.probes[agentJobsProbe]?.error?.terminal)) handle.refresh()
   }
 
   // --- The grid and its selection ----------------------------------------------------------------------------------------
