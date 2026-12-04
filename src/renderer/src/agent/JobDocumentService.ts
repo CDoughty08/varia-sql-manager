@@ -320,10 +320,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (stepName) {
       const state = this.get(id)
       const steps = state?.draft?.steps.steps
-      const found = steps?.find(step => step.name === stepName) ?? steps?.find(step => step.name.toLowerCase() === stepName.toLowerCase())
-      if (found) {
+      if (steps) {
         this.pendingSteps.delete(id)
-        this.patch(id, { step: found.key })
+        const found = steps.find(step => step.name === stepName) ?? steps.find(step => step.name.toLowerCase() === stepName.toLowerCase())
+        if (found) this.patch(id, { step: found.key })
       } else this.pendingSteps.set(id, stepName)
     } else this.pendingSteps.delete(id)
     return id
@@ -742,11 +742,12 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const current = this.get(id)
     if (!current) return
     if (failure || !model) {
+      this.pendingSteps.delete(id)
       const shown = failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, error: notice ? { ...shown, message: `${jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
-    if (kept) { this.restoreOn(id, kept, model); return }
+    if (kept) { this.pendingSteps.delete(id); this.restoreOn(id, kept, model); return }
     const create = !model.job
     const like = create ? current.like : undefined
     const wantedStep = this.pendingSteps.get(id)

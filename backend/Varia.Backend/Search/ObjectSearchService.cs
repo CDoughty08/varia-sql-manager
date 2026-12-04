@@ -1941,7 +1941,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
                         {
                             var jobName = Intern(reader.GetString(1));
                             var stepName = Intern(reader.GetString(2));
-                            var subsystem = reader.FieldCount > 3 && !reader.IsDBNull(3) ? Intern(reader.GetString(3)) : null;
+                            var subsystem = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetString(3) : null;
                             var (text, longer) = definitions && reader.FieldCount > 4 ? Text(reader, 4) : (None, false);
                             var at = Add(new("agentJobStep", "agentJobs", jobName, stepName, Subtype: subsystem));
                             if (text is not null) objects.SetDefinition(at, text, longer);

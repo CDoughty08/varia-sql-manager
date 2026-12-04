@@ -761,13 +761,22 @@ internal static class SearchChecks
             check(serverHits.Hits.Any(h => h.Object is { Kind: "ssisPackage", SsisFolder: "Finance", SsisProject: "BillingETL", Name: "LoadSales.dtsx" }) && dbHits.Hits.Count == 0,
                 "SSIS hits carry ssisFolder/ssisProject refs on server-scoped search and are excluded by a database scope");
 
-            // Dotted search on Folder.Project finds package parameters too, and LabelLength matches Label.Length for every row.
+            // Dotted search (exact and fuzzy) on Folder.Project finds package parameters too, and Label/LabelLength match across ObjectTable and IndexedObject.
             var (dottedMatcher, _) = SearchMatcher.Create("Finance.BillingETL.LoadSales", false, false, false, TimeSpan.FromSeconds(1));
             var dottedHits = IndexSearch.Run(index, new SearchQuery("Finance.BillingETL.LoadSales", false, false, false, true, false, null, null, 50), dottedMatcher!, new ObjectIndexLimits(), new("ready", 0, 0, 9, 0, 0, [], true), CancellationToken.None);
-            var lengthMatch = Enumerable.Range(0, ssis.Table.Count).All(at => ssis.Table.Label(at).Length == ssis.Table.LabelLength(at));
+            var (fuzzyMatcher, _) = SearchMatcher.Create("Financ.ApiSecrt", false, false, false, TimeSpan.FromSeconds(1));
+            var fuzzyHits = IndexSearch.Run(index, new SearchQuery("Financ.ApiSecrt", false, false, false, true, false, null, null, 50, Fuzzy: true), fuzzyMatcher!, new ObjectIndexLimits(), new("ready", 0, 0, 9, 0, 0, [], true), CancellationToken.None);
+            var labelMatch = Enumerable.Range(0, ssis.Table.Count).All(at =>
+            {
+                var row = ssis.Table.Row(at);
+                return ssis.Table.Label(at).Length == ssis.Table.LabelLength(at)
+                    && row.Label == ssis.Table.Label(at)
+                    && row.LabelLength == row.Label.Length;
+            });
             check(dottedHits.Hits.Any(h => h.Object is { Kind: "ssisParameter", SsisFolder: "Finance", SsisProject: "BillingETL", Schema: "LoadSales.dtsx", Name: "ApiSecret" } && h.Label == "Finance.BillingETL.LoadSales.dtsx.ApiSecret")
-                && lengthMatch,
-                "dotted SSIS search finds package parameters under Folder.Project.Package.Param and LabelLength matches Label.Length");
+                && fuzzyHits.Hits.Any(h => h.Object is { Kind: "ssisParameter", SsisFolder: "Finance", SsisProject: "BillingETL", Schema: "LoadSales.dtsx", Name: "ApiSecret" })
+                && labelMatch,
+                "exact and fuzzy dotted SSIS searches find package parameters under Folder.Project.Package.Param and ObjectTable/IndexedObject labels agree");
         }
         finally { index.Dispose(); }
 

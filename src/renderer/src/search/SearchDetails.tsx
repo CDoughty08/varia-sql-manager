@@ -370,7 +370,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
         return <div className="search-details-columns"><LocalGrid table={activeTable} label="Steps" preset="card" empty="This job has no steps." suggestedName={`${display} Steps`} /></div>
       return null
     }
-    if (kind === 'agentJobStep') return <Definition details={details} part={details.definition} />
+    if (kind === 'agentJobStep') return details.agentJob?.status === 'error' ? null : <Definition details={details} part={details.definition} />
     if (kind === 'agentSchedule') {
       const part = details.agentSchedules
       if (!part || part.status === 'loading') return <p className="peek-note">Loading schedule details…</p>
@@ -418,7 +418,7 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       if (active === 'runs') {
         const runs = details.ssisRuns
         if (!runs || runs.status === 'loading') return <p className="peek-note">Loading recent runs…</p>
-        if (runs.status === 'error') return <p className="peek-note error">{runs.message}</p>
+        if (runs.status === 'error') return <p className="peek-note error" role="alert">{runs.message}</p>
         if (!activeTable) return null
         return <div className="search-details-columns"><LocalGrid table={activeTable} label="Recent Runs" preset="card" empty="No executions recorded for this package." suggestedName={`${display} Runs`} /></div>
       }

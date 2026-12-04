@@ -376,7 +376,13 @@ internal sealed partial class ObjectSearchService
                 state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code == "CATALOG_ERROR");
             }
             state.Index.Keep(listed);
-            var refreshSsis = targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase));
+            var ssisDb = SsisDatabase(explorer, names);
+            if (ssisDb is null)
+            {
+                state.Index.ClearSsis();
+                lock (state.Gate) state.Skipped.RemoveFixed(SkipList.Ssis);
+            }
+            var refreshSsis = ssisDb is not null && (targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase)));
             if (targets.Contains(ServerScope))
             {
                 var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token);
@@ -395,12 +401,8 @@ internal sealed partial class ObjectSearchService
             if (refreshSsis)
             {
                 lock (state.Gate) state.Skipped.RemoveFixed(SkipList.Ssis);
-                if (SsisDatabase(explorer, names) is { } ssisDb)
-                {
-                    if (await ReadSsisAsync(args.ConnectionId, state, ssisDb, definitions, source.Token) is { } ssisSkip)
-                        lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
-                }
-                else state.Index.ClearSsis();
+                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, source.Token) is { } ssisSkip)
+                    lock (state.Gate) state.Skipped.Add(SkipList.Ssis, ssisSkip);
             }
             await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop), (at, outcome) =>
             {

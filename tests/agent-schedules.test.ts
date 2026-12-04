@@ -761,6 +761,12 @@ describe('the Schedules document', () => {
     schedules.setMode(id, 'timeline')
     schedules.open('c1', false, 'Nightly 02:30')
     expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'grid', view: 'all', filter: '' })
+    // Requesting a missing schedule on an already-loaded tab never leaves a stale pending target to hijack a later refresh.
+    schedules.open('c1', false, 'MissingSchedule')
+    schedules.setMode(id, 'timeline')
+    schedules.refresh(id)
+    await settled()
+    expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'timeline' })
   })
 })
 

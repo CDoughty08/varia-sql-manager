@@ -833,6 +833,11 @@ describe("the job document's step command models", () => {
     // Already-open tab jumps immediately (case-insensitively) to another step.
     jobDocuments.openJob('c1', 'Nightly load', 'steps', 'extract')
     expect(jobDocuments.get(id)?.step).toBe('s1')
+    // Requesting a missing step on an already-loaded tab never leaves a stale pending target to hijack a later reload.
+    jobDocuments.openJob('c1', 'Nightly load', 'steps', 'MissingStep')
+    jobDocuments.reload(id)
+    await settled()
+    expect(jobDocuments.get(id)?.step).toBe('s1')
     // Closing drops any pending step cleanly.
     jobDocuments.closed(id)
     const id2 = jobDocuments.openJob('c1', 'Nightly load', 'steps', 'Load')

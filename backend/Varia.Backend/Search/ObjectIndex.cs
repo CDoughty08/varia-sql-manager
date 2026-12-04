@@ -13,11 +13,15 @@ namespace Varia.Backend.Search;
 internal sealed record IndexedObject(string Kind, string Folder, string? Schema, string Name, string? ParentKind = null, string? ParentSchema = null, string? ParentName = null,
     DateTime? Modified = null, string? Definition = null, bool DefinitionCut = false, bool System = false, string? Subtype = null, string? ParentFolder = null, IndexedObject? Via = null)
 {
-    /// <summary>What the results show and a name search with a dot matches: schema.name, or the parent's for a child.</summary>
-    public string Label => Schema is not null ? Schema + "." + Name : ParentName is not null ? ParentSchema + "." + ParentName + "." + Name : Name;
+    /// <summary>What the results show and a name search with a dot matches: schema.name, or the parent's for a child (including a package parameter's package name).</summary>
+    public string Label => ParentName is not null
+        ? (ParentSchema is not null ? ParentSchema + "." : "") + ParentName + "." + (Schema is not null ? Schema + "." : "") + Name
+        : Schema is not null ? Schema + "." + Name : Name;
 
     /// <summary><see cref="Label"/>'s length, without building it: a search reads it for every name it scans.</summary>
-    public int LabelLength => Schema is not null ? Schema.Length + 1 + Name.Length : ParentName is not null ? (ParentSchema?.Length ?? 0) + ParentName.Length + 2 + Name.Length : Name.Length;
+    public int LabelLength => ParentName is not null
+        ? (ParentSchema is not null ? ParentSchema.Length + 1 : 0) + ParentName.Length + 1 + (Schema is not null ? Schema.Length + 1 : 0) + Name.Length
+        : Schema is not null ? Schema.Length + 1 + Name.Length : Name.Length;
 }
 
 /// <summary>One database's objects as one read of its catalog left them; replaced whole by the next read.</summary>
@@ -468,8 +472,8 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             if (ssis is null) return;
             var old = ssis;
             ssis = null;
-            Sink?.Gone(IndexUnitKind.Ssis, old);
             Drop(old, old.Bytes);
+            Sink?.Gone(IndexUnitKind.Ssis, old);
         }
     }
 
@@ -1042,7 +1046,10 @@ internal static class IndexSearch
                     rank = end == start ? 2 : start == 0 && end == label.Length ? 0 : start == 0 ? 1 : 2;
                 }
             }
-            if (from < 0 && fuzzy is not null && fuzzy.Match(name, table.Schema(at) ?? table.ParentSchema(at), table.ParentName(at), out var tier, out var cost, out var word, out var width))
+            var ownSchema = table.Schema(at);
+            var parentSchema = table.ParentSchema(at);
+            var qualifierSchema = parentSchema is not null && ownSchema is not null ? parentSchema + "." + ownSchema : ownSchema ?? parentSchema;
+            if (from < 0 && fuzzy is not null && fuzzy.Match(name, qualifierSchema, table.ParentName(at), out var tier, out var cost, out var word, out var width))
             {
                 (from, span) = (offset + word, width);
                 (rank, score, approximate) = (3 + (int)tier, cost, true);

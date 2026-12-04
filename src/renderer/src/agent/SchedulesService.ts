@@ -189,12 +189,14 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
         this.pendingNames.delete(existing.id)
         this.newSchedule(existing.id)
       } else if (scheduleName) {
-        const match = existing.model?.schedules.find(record => record.name === scheduleName) ?? existing.model?.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
-        if (match) {
+        if (existing.model) {
           this.pendingNames.delete(existing.id)
-          this.patch(existing.id, { mode: 'grid', view: 'all', filter: '' })
-          this.select(existing.id, String(match.id))
-          this.options.focus?.(existing.id, 'selected')
+          const match = existing.model.schedules.find(record => record.name === scheduleName) ?? existing.model.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
+          if (match) {
+            this.patch(existing.id, { mode: 'grid', view: 'all', filter: '' })
+            this.select(existing.id, String(match.id))
+            this.options.focus?.(existing.id, 'selected')
+          }
         } else this.pendingNames.set(existing.id, scheduleName)
       } else this.pendingNames.delete(existing.id)
       return existing.id
@@ -229,6 +231,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!current || !result || this.reads.get(id) !== read) return false
     const model = result.ok && !result.value.error ? result.value.agentSchedules : undefined
     if (!model) {
+      this.pendingNames.delete(id)
       const error = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ?? fallback('SQL_ERROR', schedulesText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${schedulesText.savedUnread} ${error.message}` } : error })
       return false
@@ -445,6 +448,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   newSchedule(id: string, from?: AgentScheduleFields): void {
     const state = this.get(id)
     if (!state || state.busy) return
+    this.pendingNames.delete(id)
     // The editor shows only in the grid view, so New schedule (and Duplicate, and New › Schedule… on the Agent node) switches to it.
     if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined, notice: schedulesText.newPending }); this.options.focus?.(id, 'name'); return }
     const fields = from ? { ...from, name: schedulesText.copyName(from.name) } : defaultSchedule(this.now(id).date)
