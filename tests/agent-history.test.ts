@@ -425,6 +425,19 @@ describe('the Log File Viewer', () => {
     await settled()
     expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:91`)
 
+    // Bounded emptySkipped: at most 1 non-recompute 0-row tick is skipped while stepsFor is unset, then the 2nd is accepted.
+    runsGrid.snapshot = { activeKey: `${backup}:92` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', stepsTable([]))
+    handle().deliver({ type: 'live.tick', seq: 11, sampledAt: 11, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    handle().tables.set('agent.history.list:1', stepsTable([]))
+    handle().deliver({ type: 'live.tick', seq: 12, sampledAt: 12, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:92`)
+
     // Error log window changes: non-truncated windowed->windowed recomputes without refresh, while All->windowed (needs clock)
     // and truncated error log window changes pass { refresh: true }.
     logViewer.toggleLog(id, 0)

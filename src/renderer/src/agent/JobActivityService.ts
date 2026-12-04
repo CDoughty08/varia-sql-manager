@@ -25,7 +25,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -441,7 +441,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const before = this.get(id)
       if (!before || (before.overCap === overCap && JSON.stringify(before.selected) === JSON.stringify(kept))) return
       this.patch(id, { selected: kept, overCap })
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.grids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   // --- Bulk verbs ----------------------------------------------------------------------------------------------------------

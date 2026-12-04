@@ -152,6 +152,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly waitingStepTables = new Map<string, LiveTable | undefined>()
   private readonly sameJobSwitch = new Map<string, boolean>()
   private readonly truncatedSkipped = new Map<string, number>()
+  private readonly emptySkipped = new Map<string, number>()
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
@@ -295,7 +296,14 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.reads.set(id, read)
     const count = Math.min(table.descriptor.rowsAvailable, agentLimits.listRows)
     const columns = historySpec.tables![2].columns.length
-    const window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
+    let window: { readonly count: number; readonly text: readonly string[] }
+    try {
+      window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
+    } catch (error) {
+      if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
+      onUnexpectedError(error)
+      return
+    }
     if (this.reads.get(id) !== read) return
     const jobs: HistoryJob[] = []
     for (let row = 0; row < window.count; row++) {
@@ -331,6 +339,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       this.stepChecks.set(state.id, (this.stepChecks.get(state.id) ?? 0) + 1)
       this.sameJobSwitch.delete(state.id)
       this.truncatedSkipped.delete(state.id)
+      this.emptySkipped.delete(state.id)
       if (!moved && connectionId && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
       else this.waitingStepTables.delete(state.id)
       if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
@@ -409,10 +418,12 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         this.waitingStepTables.set(id, this.handles.get(id)?.table(agentHistoryProbe, 1))
         this.sameJobSwitch.set(id, !!before.run && before.run.job === next.run.job)
         this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
       } else {
         this.waitingStepTables.delete(id)
         this.sameJobSwitch.delete(id)
         this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
       }
     }
     this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined } : {} })
@@ -485,15 +496,21 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const rowsAvailable = table.descriptor.rowsAvailable
     const freshTable = tableUpdated && table !== this.waitingStepTables.get(id)
     if (rowsAvailable === 0) {
-      // Only treat a 0-row table 1 as authoritative once it was explicitly recomputed for this run or after this run was already verified,
-      // so an in-flight pre-selection empty tick never flashes "No step rows for this run." while waiting on the new run.
-      if (freshTable && (recomputed || state.stepsFor === wantedKey)) {
-        this.waitingStepTables.delete(id)
-        this.sameJobSwitch.delete(id)
-        this.truncatedSkipped.delete(id)
-        const current = this.get(id)
-        if (current?.run && historyRunKeyText(current.run) === wantedKey && (current.stepsFor !== wantedKey || current.headStep !== undefined || current.selectedStep !== undefined)) {
-          this.patch(id, { stepsFor: wantedKey, headStep: undefined, selectedStep: undefined })
+      // Only treat a 0-row table 1 as authoritative once recomputed, already verified, or after skipping at most one in-flight
+      // non-recompute tick, so an in-flight pre-selection empty tick never flashes empty while never spinning forever.
+      if (freshTable) {
+        const allow = recomputed || state.stepsFor === wantedKey || (this.emptySkipped.get(id) ?? 0) >= 1
+        if (allow) {
+          this.waitingStepTables.delete(id)
+          this.sameJobSwitch.delete(id)
+          this.truncatedSkipped.delete(id)
+          this.emptySkipped.delete(id)
+          const current = this.get(id)
+          if (current?.run && historyRunKeyText(current.run) === wantedKey && (current.stepsFor !== wantedKey || current.headStep !== undefined || current.selectedStep !== undefined)) {
+            this.patch(id, { stepsFor: wantedKey, headStep: undefined, selectedStep: undefined })
+          }
+        } else {
+          this.emptySkipped.set(id, (this.emptySkipped.get(id) ?? 0) + 1)
         }
       }
       return
@@ -527,6 +544,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       this.waitingStepTables.delete(id)
       this.sameJobSwitch.delete(id)
       this.truncatedSkipped.delete(id)
+      this.emptySkipped.delete(id)
       const headChanged = JSON.stringify(current.headStep) !== JSON.stringify(matched)
       if (current.stepsFor !== wantedKey || headChanged) this.patch(id, { stepsFor: wantedKey, headStep: matched })
       return
@@ -539,6 +557,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         this.waitingStepTables.delete(id)
         this.sameJobSwitch.delete(id)
         this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
         if (current.stepsFor !== wantedKey || current.headStep !== undefined) this.patch(id, { stepsFor: wantedKey, headStep: undefined })
         return
       }
@@ -818,7 +837,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const cell = (column: string) => window.text[entryColumns[column]] ?? ''
       const next: ErrorLogEntry = { key: cell('logKey'), date: cell('logDate'), source: cell('logSource'), type: cell('logType'), message: cell('logMessage') }
       if (JSON.stringify(this.get(id)?.entry) !== JSON.stringify(next)) this.patch(id, { entry: next })
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.entryGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   recycleUnavailable(id: string): string | undefined {
@@ -893,6 +912,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.waitingStepTables.delete(id)
     this.sameJobSwitch.delete(id)
     this.truncatedSkipped.delete(id)
+    this.emptySkipped.delete(id)
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)
