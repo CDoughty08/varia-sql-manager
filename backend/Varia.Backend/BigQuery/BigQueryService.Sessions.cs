@@ -82,6 +82,16 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     /// <summary>Whether the session holds a job: one running in it in BigQuery that Varia has not cancelled, or a detached one.
     /// An execution before its insert, or reading a finished job's rows, holds nothing.</summary>
     public bool HoldsJob => ActiveJob && !ActiveCancelled || Tail is { Holds: true };
+
+    (string Session, string? Project, string? Dataset, bool ProjectSet)? defaults;
+    /// <summary>The session's <c>@@dataset_project_id</c> and <c>@@dataset_id</c> as Varia last read them (docs/bigquery.md, Session
+    /// defaults); null when unset or not read. Values read in an earlier BigQuery session (expired, ended or replaced) are not
+    /// this one's, so they read as unset.</summary>
+    public string? DefaultProject => defaults is { } read && read.Session == Id ? read.Project : null;
+    public string? DefaultDataset => defaults is { } read && read.Session == Id ? read.Dataset : null;
+    /// <summary>Whether the session's <c>@@dataset_project_id</c> is set, even to a value too long or oddly shaped to show.</summary>
+    public bool DefaultProjectSet => defaults is { } read && read.Session == Id && read.ProjectSet;
+    public void SetDefaults(string? project, string? dataset, bool projectSet) => defaults = Id is { } id ? (id, project, dataset, projectSet) : null;
 }
 
 /// <summary>What a close found when it settled the session's last job.</summary>
@@ -298,6 +308,47 @@ internal sealed partial class BigQueryService
             scriptStartLine, scriptStartColumn, scriptFrameCount, inProcedure, evaluationKind, destination, bytesProcessed);
 
         static string? Bounded(string? name, int max) => name is { Length: > 0 } && name.Length <= max ? name : null;
+    }
+
+    /// <summary>The default dataset a job of the tab is sent with (docs/bigquery.md, Session defaults). BigQuery refuses a job
+    /// whose default dataset is in another project than the session's <c>@@dataset_project_id</c>, so none is sent then, nor
+    /// when the script itself assigns <c>@@dataset_project_id</c>: its later statements would be refused.</summary>
+    internal static DatasetReference? DefaultDatasetFor(string project, string? dataset, BigQueryTabSession? session, bool setsProject) =>
+        dataset is null || setsProject || session is { DefaultProjectSet: true } && !string.Equals(session.DefaultProject, project, StringComparison.Ordinal)
+            ? null : new DatasetReference { ProjectId = project, DatasetId = dataset };
+
+    /// <summary>A default project or dataset the session answered, kept only within BigQuery's own limits and shapes.</summary>
+    static string? DefaultValue(JsonElement cell, int max, System.Text.RegularExpressions.Regex shape) =>
+        cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty("v", out var value) && value.ValueKind == JsonValueKind.String
+            && value.GetString() is { Length: > 0 } text && text.Length <= max && shape.IsMatch(text) ? text : null;
+
+    /// <summary>
+    /// Reads the session's default project and dataset (<see cref="BigQuerySql.SessionDefaults"/>, free) into the session, run in
+    /// it by the execution that holds its queue, after a job that named them. Answers whether the read succeeded; a failed read
+    /// keeps the values read before.
+    /// </summary>
+    internal async Task<bool> ReadDefaultsAsync(BigQueryTabSession session, CancellationToken token)
+    {
+        if (session.Id is null) return false;
+        var connection = session.Connection;
+        var project = connection.Options.Project;
+        var jobId = NewJobId();
+        try
+        {
+            var inserted = await InsertJobAsync(connection, SessionJob(session, BigQuerySql.SessionDefaults, jobId), null, token);
+            if (BigQueryJobException.Of(inserted) is not null) return false;
+            var location = inserted.JobReference?.Location ?? session.Location;
+            while (true)
+            {
+                using var page = await QueryResultsAsync(connection, project, jobId, location, null, 1, 2000, token);
+                if (!page.JobComplete) continue;
+                if (page.RowCount != 1 || !page.Rows[0].TryGetProperty("f", out var cells) || cells.ValueKind != JsonValueKind.Array || cells.GetArrayLength() != 2) return false;
+                var projectSet = cells[0].ValueKind == JsonValueKind.Object && cells[0].TryGetProperty("v", out var raw) && raw.ValueKind == JsonValueKind.String;
+                session.SetDefaults(DefaultValue(cells[0], BigQueryLimits.Project, BigQueryLimits.ProjectId()), DefaultValue(cells[1], BigQueryLimits.Dataset, BigQueryLimits.DatasetId()), projectSet);
+                return true;
+            }
+        }
+        catch (Exception) when (!token.IsCancellationRequested) { return false; }
     }
 
     /// <summary>Polls jobs.get until the job is DONE.</summary>

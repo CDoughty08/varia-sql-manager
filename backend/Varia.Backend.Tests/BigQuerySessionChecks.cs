@@ -78,6 +78,32 @@ internal static partial class BigQuerySessionChecks
         public JsonNode? AbortError;
         /// <summary>Answers a COMMIT insert before the normal answer: return a reply, or null for the normal one.</summary>
         public Func<FakeJob, BigQueryFake.Reply?>? CommitReply;
+        /// <summary>Each session's @@dataset_project_id and @@dataset_id, as SET statements in its jobs leave them.</summary>
+        public readonly ConcurrentDictionary<string, (string? Project, string? Dataset)> Defaults = new(StringComparer.Ordinal);
+        /// <summary>Reads of the session defaults (<see cref="BigQuerySql.SessionDefaults"/>) refused with this error.</summary>
+        public JsonNode? DefaultsError;
+        public const string DefaultProjectRefusal = "If default_project ID is set, it must be equal to default_dataset's project ID";
+
+        static readonly System.Text.RegularExpressions.Regex SetDefault = new(@"SET\s+@@(dataset_project_id|dataset_id)\s*=\s*(?:'([^']*)'|NULL)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        /// <summary>BigQuery's refusal of a job whose default dataset is in another project than the session's default project,
+        /// with the SET statements of the job itself applied first (a later statement of the same script is refused).</summary>
+        JsonObject? Refusal(string? session, JsonNode query, string sql)
+        {
+            var current = session is not null ? Defaults.GetValueOrDefault(session) : default;
+            var defaultProject = query["defaultDataset"]?["projectId"]?.GetValue<string>();
+            JsonObject Refused() => new() { ["reason"] = "invalid", ["message"] = DefaultProjectRefusal };
+            if (defaultProject is not null && current.Project is { } set0 && set0 != defaultProject) return Refused();
+            foreach (System.Text.RegularExpressions.Match match in SetDefault.Matches(sql))
+            {
+                var value = match.Groups[2].Success ? match.Groups[2].Value : null;
+                current = match.Groups[1].Value.Equals("dataset_project_id", StringComparison.OrdinalIgnoreCase) ? (value, current.Dataset) : (current.Project, value);
+                // A statement after the SET runs under the new default project.
+                if (defaultProject is not null && current.Project is { } set1 && set1 != defaultProject && sql[(match.Index + match.Length)..].Trim().TrimStart(';').Trim().Length > 0) return Refused();
+            }
+            if (session is not null) Defaults[session] = current;
+            return null;
+        }
         public TaskCompletionSource Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>Other requests the fake leaves unanswered until their call is cancelled.</summary>
         public Func<BigQueryFake.Request, bool>? AlsoHang;
@@ -122,6 +148,16 @@ internal static partial class BigQuerySessionChecks
             {
                 job.State = "DONE";
                 job.Error = Gone(session);
+            }
+            else if (job.Sql == BigQuerySql.SessionDefaults)
+            {
+                job.State = "DONE";
+                job.Error = DefaultsError?.DeepClone();
+            }
+            else if (Refusal(job.Session, query, job.Sql) is { } refused)
+            {
+                job.State = "DONE";
+                job.Error = refused;
             }
             else if (job.Sql == BigQuerySql.Commit)
             {
@@ -169,6 +205,9 @@ internal static partial class BigQuerySessionChecks
                 DryRuns.Enqueue(body);
                 var asked = body["configuration"]!["query"]!["connectionProperties"]?.AsArray().FirstOrDefault(item => item?["key"]?.GetValue<string>() == "session_id")?["value"]?.GetValue<string>();
                 if (asked is not null && Expired.Contains(asked)) return new(400, Error(400, Gone(asked)["message"]!.GetValue<string>(), "invalidQuery"));
+                var dryProject = body["configuration"]!["query"]!["defaultDataset"]?["projectId"]?.GetValue<string>();
+                if (asked is not null && dryProject is not null && Defaults.GetValueOrDefault(asked).Project is { } dryDefault && dryDefault != dryProject)
+                    return new(400, Error(400, DefaultProjectRefusal, "invalid"));
                 return BigQueryFake.Fixture("dry-run");
             }
             Inserts.Enqueue(body);
@@ -270,7 +309,14 @@ internal static partial class BigQuerySessionChecks
             Release(job);
             if (job.Error is not null) return new(400, Error(400, job.Error["message"]!.GetValue<string>(), job.Error["reason"]!.GetValue<string>()));
             var answer = new JsonObject { ["kind"] = "bigquery#getQueryResultsResponse", ["jobReference"] = reference, ["jobComplete"] = true, ["totalBytesProcessed"] = "0", ["cacheHit"] = false };
-            if (job.Statement is "SELECT" or "SCRIPT")
+            if (job.Sql == BigQuerySql.SessionDefaults)
+            {
+                var (project, dataset) = job.Session is { } owner ? Defaults.GetValueOrDefault(owner) : default;
+                answer["schema"] = new JsonObject { ["fields"] = new JsonArray(new JsonObject { ["name"] = "dataset_project_id", ["type"] = "STRING", ["mode"] = "NULLABLE" }, new JsonObject { ["name"] = "dataset_id", ["type"] = "STRING", ["mode"] = "NULLABLE" }) };
+                answer["totalRows"] = "1";
+                answer["rows"] = new JsonArray(new JsonObject { ["f"] = new JsonArray(new JsonObject { ["v"] = project }, new JsonObject { ["v"] = dataset }) });
+            }
+            else if (job.Statement is "SELECT" or "SCRIPT")
             {
                 answer["schema"] = new JsonObject { ["fields"] = new JsonArray(new JsonObject { ["name"] = "n", ["type"] = "INTEGER", ["mode"] = "NULLABLE" }) };
                 answer["totalRows"] = "1";
@@ -280,7 +326,8 @@ internal static partial class BigQuerySessionChecks
             return new(200, answer.ToJsonString());
         }
 
-        public IEnumerable<JsonNode> UserInserts => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() is not (BigQuerySql.Commit or BigQuerySql.AbortSession));
+        public IEnumerable<JsonNode> UserInserts => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() is not (BigQuerySql.Commit or BigQuerySql.AbortSession or BigQuerySql.SessionDefaults));
+        public IEnumerable<JsonNode> DefaultReads => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() == BigQuerySql.SessionDefaults);
         public IEnumerable<JsonNode> Commits => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() == BigQuerySql.Commit);
     }
 
@@ -404,6 +451,8 @@ internal static partial class BigQuerySessionChecks
         await AttachAsync(check, key);
         await IdleEndsAsync(check, key);
         await CancelJobsAsync(check, key);
+        SessionDefaultsScan(check);
+        await SessionDefaultsAsync(check, key);
     }
 
     /// <summary>Stop while a script child's residence is being decided (its jobs.get hangs): the set the run's end closes was
@@ -449,8 +498,9 @@ internal static partial class BigQuerySessionChecks
     /// only as parameters, and a session id kept only when it is a token.</summary>
     static void Lint(Action<bool, string> check)
     {
-        var parameters = BigQuerySql.All.SelectMany(sql => System.Text.RegularExpressions.Regex.Matches(sql, @"@(\w+)").Select(match => match.Groups[1].Value)).ToArray();
-        check(BigQuerySql.All.Count == 2 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
+        // A system variable (@@name) is not a parameter.
+        var parameters = BigQuerySql.All.SelectMany(sql => System.Text.RegularExpressions.Regex.Matches(sql, @"(?<!@)@(\w+)").Select(match => match.Groups[1].Value)).ToArray();
+        check(BigQuerySql.All.Count == 3 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
             && parameters.SequenceEqual([BigQuerySql.AbortSessionParameter]),
             "BigQuery's own statements are constant text with no literal, and ABORT_SESSION takes the session id only as a parameter: " + string.Join(", ", parameters));
         check(BigQuerySql.SessionId().IsMatch("CgwKCnZhcmlhLWFscGhhEAEaJDA2ZmQ5ZjZh-YzI0_ZC00=") && !BigQuerySql.SessionId().IsMatch("a'b") && !BigQuerySql.SessionId().IsMatch("")

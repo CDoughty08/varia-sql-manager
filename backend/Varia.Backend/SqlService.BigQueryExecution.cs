@@ -63,6 +63,31 @@ internal sealed partial class SqlService
     /// <summary>A script child's rows failed to read: the query fails, where a failed listing only stops the early reads.</summary>
     private sealed class ChildReadFailure(Exception inner) : Exception(inner.Message, inner);
 
+    /// <summary>How long reading the session's defaults back may take before the run ends without them.</summary>
+    internal static TimeSpan DefaultsReadLimit = TimeSpan.FromSeconds(15);
+
+    internal const string DefaultDatasetSkippedForScript = "This script sets @@dataset_project_id, so it was sent without the tab's default dataset: BigQuery refuses a default dataset in another project than the session's.";
+    internal const string DefaultsUnread = "Varia could not read this tab's BigQuery session defaults (@@dataset_project_id and @@dataset_id) after the query, so the query bar may not show them.";
+
+    internal static string DefaultDatasetSkipped(string? sessionProject, string dataset) =>
+        "This query was sent without the tab's default dataset (" + dataset + "): the tab's BigQuery session resolves names in "
+        + (sessionProject is null ? "another project" : "project " + sessionProject) + ", and BigQuery refuses a default dataset in another project. Reset the session's project to use the Dataset box again.";
+
+    /// <summary>What Messages says when a query changed the session's default project or dataset (docs/bigquery.md, Session defaults).</summary>
+    internal static IEnumerable<string> DefaultsNotes((string? Project, string? Dataset, bool ProjectSet) before, (string? Project, string? Dataset, bool ProjectSet) after, string billing)
+    {
+        if (before.ProjectSet != after.ProjectSet || !string.Equals(before.Project, after.Project, StringComparison.Ordinal))
+        {
+            if (!after.ProjectSet) yield return "This tab's BigQuery session no longer sets a default project: names resolve in " + billing + " again.";
+            else if (after.Project is null) yield return "This tab's BigQuery session now resolves names in another project (@@dataset_project_id). Jobs still bill to " + billing + ".";
+            else yield return "This tab's BigQuery session now resolves names in project " + after.Project + " (@@dataset_project_id). Jobs still bill to " + billing + "."
+                + (string.Equals(after.Project, billing, StringComparison.Ordinal) ? "" : " The tab's Dataset box is not sent while the session's project differs.");
+        }
+        if (!string.Equals(before.Dataset, after.Dataset, StringComparison.Ordinal))
+            yield return after.Dataset is null ? "This tab's BigQuery session no longer sets a default dataset."
+                : "This tab's BigQuery session's default dataset is now " + after.Dataset + " (@@dataset_id); it takes precedence over the tab's Dataset box.";
+    }
+
     private static string TransactionName(BigQueryTransaction state) => state switch { BigQueryTransaction.Open => "open", BigQueryTransaction.Unknown => "unknown", _ => "none" };
 
     /// <summary>The attachment of each job query.attach follows, so a second attach takes the first's over (superseded).</summary>
@@ -82,6 +107,9 @@ internal sealed partial class SqlService
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
+        // Whether the script names the session's default project or dataset (read back after it runs) or assigns the project
+        // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
+        var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
         if (attach is null && BigQueryErrors.IsLegacySql(args.Sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
         if (args.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed is outside its supported range.");
         // Checked before any job runs, so a bad setting costs nothing.
@@ -406,10 +434,17 @@ internal sealed partial class SqlService
                 location = await TabLocationAsync(session, connection, dataset, token);
                 PrepareNames(args.Sql, args.StartLine);
             }
+            var defaultNoted = false;
             for (var attempt = 1; attach is null; attempt++)
             {
                 sessionJob = session.Id is not null;
                 startState = session.Transaction;
+                var defaultDataset = BigQueryService.DefaultDatasetFor(project, dataset, session, defaultsUse.SetsProject);
+                if (dataset is not null && defaultDataset is null && !defaultNoted)
+                {
+                    defaultNoted = true;
+                    messages.Add(defaultsUse.SetsProject ? DefaultDatasetSkippedForScript : DefaultDatasetSkipped(session.DefaultProject, dataset));
+                }
                 var job = new Job
                 {
                     JobReference = new JobReference { ProjectId = project, JobId = jobId, Location = location },
@@ -421,7 +456,7 @@ internal sealed partial class SqlService
                         Query = new JobConfigurationQuery
                         {
                             Query = args.Sql, UseLegacySql = false,
-                            DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
+                            DefaultDataset = defaultDataset,
                             MaximumBytesBilled = cap,
                             // The tab's first job creates its session (emulator mode has none); later jobs carry its id.
                             CreateSession = session.Id is null && !bigQuery.Environment.Emulator ? true : null,
@@ -675,6 +710,18 @@ internal sealed partial class SqlService
             }
             // Its sets are final now: Load into memory may take one.
             if (budget is not null) budget.Executing = false;
+            // A finished job that named the session's defaults: they are read back while the run still holds the queue, so the
+            // next job is sent with a default dataset BigQuery accepts, and Messages says what changed.
+            if (queued && defaultsUse.Mentions && complete && sessionJob && session.Id is not null && session.Tail is null)
+            {
+                var before = (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet);
+                using var limit = new CancellationTokenSource(DefaultsReadLimit);
+                if (await bigQuery.ReadDefaultsAsync(session, limit.Token))
+                {
+                    foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
+                }
+                else messages.Add(DefaultsUnread);
+            }
             if (queued)
             {
                 session.StopActive = null;

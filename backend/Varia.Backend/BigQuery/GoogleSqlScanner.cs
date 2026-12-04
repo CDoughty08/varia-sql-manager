@@ -114,6 +114,32 @@ internal static class GoogleSqlScanner
     /// changed no object, so the index marks nothing for it.</summary>
     public static bool MayChangeObjects(string sql) => Tokens(sql).Any(token => token.Kind == Kind.Word && ObjectWords.Contains(sql.Substring(token.Start, token.Length)));
 
+    /// <summary>How <paramref name="sql"/> touches the session's default project and dataset (docs/bigquery.md, Session
+    /// defaults): whether it names <c>@@dataset_project_id</c> or <c>@@dataset_id</c> at all (outside strings, identifiers and
+    /// comments), so the session's values are read after it runs, and whether a statement assigns <c>@@dataset_project_id</c>
+    /// (a SET earlier in its statement), so the job goes without a default dataset that BigQuery would refuse.</summary>
+    public static (bool Mentions, bool SetsProject) SessionDefaults(string sql)
+    {
+        if (sql.IndexOf("@@", StringComparison.Ordinal) < 0) return (false, false);
+        var mentions = false;
+        var setsProject = false;
+        foreach (var statement in SplitStatements(Tokens(sql)))
+        {
+            var afterSet = false;
+            foreach (var token in statement)
+            {
+                if (token.Kind != Kind.Word) continue;
+                if (Is(sql, token, "SET")) { afterSet = true; continue; }
+                if (token.Start < 2 || sql[token.Start - 1] != '@' || sql[token.Start - 2] != '@') continue;
+                var project = Is(sql, token, "dataset_project_id");
+                if (!project && !Is(sql, token, "dataset_id")) continue;
+                mentions = true;
+                if (project && afterSet) setsProject = true;
+            }
+        }
+        return (mentions, setsProject);
+    }
+
     /// <summary>Whether <paramref name="sql"/> is a read-only <c>DECLARE* + single (SELECT | WITH ... SELECT)</c> script
     /// (allowing parenthesized queries and a single optional trailing semicolon, rejecting empty statements, multi-SELECT
     /// scripts, and non-SELECT/WITH statements).</summary>
