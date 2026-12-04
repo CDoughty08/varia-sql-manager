@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { ResultColumn } from '../../../shared/contracts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { kindInfo } from '../documents'
@@ -122,7 +123,7 @@ export default function CellPreviewPanel({
       for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
       const inst = editorRef.current?.instance
       const editorScroll = inst ? { top: inst.getScrollTop(), left: inst.getScrollLeft() } : undefined
-      restore.current = { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls, editorScroll }
+      restore.current = { focus: isElement(active) && host.contains(active) ? active : null, scrolls, editorScroll }
     }
   }
   useLayoutEffect(() => {
@@ -428,11 +429,11 @@ export default function CellPreviewPanel({
       const ext = kind === 'sqlplan' ? '.sqlplan' : kind === 'xml' ? '.xml' : '.json'
       const rawName = columnInfo.name.replace(/[\\/:*?"<>|\x00-\x1f\x7f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '_').trim().slice(0, 100)
       const base = kind === 'sqlplan' ? 'ExecutionPlan' : (!rawName || /^\.+$/.test(rawName) ? (kind === 'xml' ? 'XML' : 'JSON') : rawName)
-      const text = kind === 'sqlplan' ? pinned.raw.text
-        : resolvedLang === kind && formatted.formatted ? formatted.text
-        : pinned.pretty?.lang === kind && pinned.pretty.formatted ? pinned.pretty.text
+      const formatKind: 'json' | 'xml' = kind === 'json' ? 'json' : 'xml'
+      const text = resolvedLang === formatKind && formatted.formatted ? formatted.text
+        : pinned.pretty?.lang === formatKind && pinned.pretty.formatted ? pinned.pretty.text
         : !pinned.raw.truncated && pinned.raw.text.length <= previewWorkerThreshold
-          ? formatPreviewContent(pinned.raw.text, kind, false).text
+          ? formatPreviewContent(pinned.raw.text, formatKind, false).text
           : pinned.raw.text
       documents.openText({ name: `${base}${ext}`, text, kind })
       if (pinned.raw.truncated) {
