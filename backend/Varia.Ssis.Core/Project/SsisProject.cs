@@ -337,7 +337,8 @@ public static class SsisProjectSerializer
                     {
                         continue;
                     }
-                    var entryPoint = FindLocalAttribute(pkgEl, "EntryPoint") is "1" or "true" or "True";
+                    var entryPointAttr = FindLocalAttribute(pkgEl, "EntryPoint");
+                    var entryPoint = entryPointAttr is not null && (entryPointAttr == "1" || entryPointAttr.Equals("true", StringComparison.OrdinalIgnoreCase));
                     var id = FindLocalAttribute(pkgEl, "ID");
                     project.Packages.Add(new SsisProjectPackageEntry
                     {

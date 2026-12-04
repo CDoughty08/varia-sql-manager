@@ -53,15 +53,17 @@ public sealed class ProjectParamsDocument
     {
         foreach (var param in Parameters)
         {
-            if (!param.Sensitive)
+            if (param.Sensitive)
             {
-                continue;
+                param.Value = null;
+                param.Salt = null;
+                param.Iv = null;
+                param.RawEncryptedValueElement = null;
             }
-            param.Value = null;
-            param.Salt = null;
-            param.Iv = null;
-            param.RawEncryptedValueElement = null;
+            DtsxDataFlowPipeline.StripSensitiveList(param.UnknownProperties);
         }
+
+        DtsxDataFlowPipeline.StripSensitiveList(UnknownElements);
     }
 
     public IReadOnlyList<RedactedProjectParameter> ToRedactedSnapshots() =>
@@ -145,7 +147,13 @@ public static class ProjectParamsSerializer
 
             foreach (var unknownProp in param.UnknownProperties)
             {
-                propsEl.Add(new XElement(unknownProp));
+                var cloned = new XElement(unknownProp);
+                if (stripSensitive)
+                {
+                    if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                    ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                }
+                propsEl.Add(cloned);
             }
 
             root.Add(new XElement(
@@ -156,7 +164,13 @@ public static class ProjectParamsSerializer
 
         foreach (var unknown in document.UnknownElements)
         {
-            root.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            root.Add(cloned);
         }
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
@@ -212,10 +226,10 @@ public static class ProjectParamsSerializer
                         case "IncludeInDebugDump":
                             break;
                         case "Required":
-                            param.Required = prop.Value is "1" or "true" or "True";
+                            param.Required = ParseBool(prop.Value);
                             break;
                         case "Sensitive":
-                            param.Sensitive = prop.Value is "1" or "true" or "True";
+                            param.Sensitive = ParseBool(prop.Value);
                             break;
                         case "DataType":
                             if (int.TryParse(prop.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dt))
@@ -224,7 +238,7 @@ public static class ProjectParamsSerializer
                             }
                             break;
                         case "Value":
-                            if (prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Sensitive")?.Value is "1" or "true" or "True")
+                            if (ParseBool(prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Sensitive")?.Value))
                             {
                                 param.Sensitive = true;
                             }
@@ -252,4 +266,7 @@ public static class ProjectParamsSerializer
 
         return result;
     }
+
+    private static bool ParseBool(string? value) =>
+        value is not null && (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase));
 }

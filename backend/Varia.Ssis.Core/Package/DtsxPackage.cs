@@ -139,14 +139,14 @@ public sealed class DtsxPackage
     {
         foreach (var param in PackageParameters)
         {
-            if (!param.Sensitive)
+            if (param.Sensitive)
             {
-                continue;
+                param.Value = null;
+                param.Salt = null;
+                param.Iv = null;
+                param.RawEncryptedElement = null;
             }
-            param.Value = null;
-            param.Salt = null;
-            param.Iv = null;
-            param.RawEncryptedElement = null;
+            DtsxDataFlowPipeline.StripSensitiveList(param.UnknownElements);
         }
 
         foreach (var variable in Variables)
@@ -174,14 +174,14 @@ public sealed class DtsxPackage
 
     private static void StripSensitiveFromVariable(DtsxVariable variable)
     {
-        if (!variable.Sensitive)
+        if (variable.Sensitive)
         {
-            return;
+            variable.Value = string.Empty;
+            variable.Salt = null;
+            variable.Iv = null;
+            variable.RawEncryptedElement = null;
         }
-        variable.Value = string.Empty;
-        variable.Salt = null;
-        variable.Iv = null;
-        variable.RawEncryptedElement = null;
+        DtsxDataFlowPipeline.StripSensitiveList(variable.UnknownElements);
     }
 
     private static void StripSensitiveFromExecutable(DtsxExecutable executable)
@@ -791,7 +791,13 @@ public static class DtsxSerializer
 
         foreach (var unknown in param.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;

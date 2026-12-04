@@ -431,11 +431,16 @@ internal static class SsisCoreChecks
             Thread.CurrentThread.CurrentUICulture = prevUiCulture;
         }
 
-        // Benign '<!DOCTYPE' text inside XML comments or CDATA must NOT trigger false XmlSecurityViolation.
-        const string benignCommentXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><!-- <!DOCTYPE harmless> --><Root><![CDATA[<!DOCTYPE harmless>&notanentity;]]></Root>";
-        var benignDoc = SsisXml.Parse(benignCommentXml);
+        // Benign '<!DOCTYPE' and '&...;' text inside XML comments, CDATA, and Processing Instructions must NOT trigger false XmlSecurityViolation.
+        const string benignCommentAndPiXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><?xml-stylesheet href=\"a.xsl?x=1&y=2;\"?><?custom-pi <!DOCTYPE harmless ?>\n<!-- <!DOCTYPE harmless> --><Root><![CDATA[<!DOCTYPE harmless>&notanentity;]]></Root>";
+        var benignDoc = SsisXml.Parse(benignCommentAndPiXml);
         check(benignDoc.Root?.Name.LocalName == "Root",
-            "benign <!DOCTYPE text inside comments and CDATA is allowed");
+            "benign <!DOCTYPE and &...; text inside comments, CDATA, and Processing Instructions is allowed");
+
+        // Long custom entity reference (> 64 chars) must still be classified as XmlSecurityViolation (never InvalidXml).
+        var longEntityXml = "<Root>&" + new string('a', 75) + ";</Root>";
+        check(ThrowsCode(() => SsisXml.Parse(longEntityXml), SsisErrorCodes.XmlSecurityViolation),
+            "long custom entity reference (> 64 chars) is refused with XmlSecurityViolation");
     }
 
     private static void CheckPathGuardAttackMatrix(Action<bool, string> check)
@@ -786,12 +791,16 @@ internal static class SsisCoreChecks
                   <SSIS:Property SSIS:Name="CreationName"></SSIS:Property>
                   <SSIS:Property SSIS:Name="Description">Sensitive token</SSIS:Property>
                   <SSIS:Property SSIS:Name="IncludeInDebugDump">0</SSIS:Property>
-                  <SSIS:Property SSIS:Name="Required">1</SSIS:Property>
-                  <SSIS:Property SSIS:Name="Sensitive">1</SSIS:Property>
-                  <SSIS:Property SSIS:Name="Value" SSIS:Sensitive="1" SSIS:Salt="c2FsdA==" SSIS:IV="aXY=">top-secret-marker</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Required">TRUE</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">TRUE</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value" SSIS:Sensitive="TRUE" SSIS:Salt="c2FsdA==" SSIS:IV="aXY=">top-secret-marker</SSIS:Property>
                   <SSIS:Property SSIS:Name="DataType">18</SSIS:Property>
+                  <SSIS:Property SSIS:Name="VendorExtra" SSIS:Sensitive="1">param-unknown-prop-secret</SSIS:Property>
                 </SSIS:Properties>
               </SSIS:Parameter>
+              <UnknownParamsBlock>
+                <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">params-doc-unknown-secret</EncryptedData>
+              </UnknownParamsBlock>
             </SSIS:Parameters>
             """;
 
@@ -812,13 +821,19 @@ internal static class SsisCoreChecks
         check(paramsRound1 == paramsRound2 && paramsRound1.Contains("SSIS:Salt=\"c2FsdA==\"", StringComparison.Ordinal),
             "Project.params round-trip is deterministic");
 
-        // DontSaveSensitive stripping
+        // DontSaveSensitive stripping (write-time and in-place parity across Value, UnknownProperties, and UnknownElements)
         var strippedParamsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: true);
         check(strippedParamsXml.Contains("sql-prod-01", StringComparison.Ordinal)
             && !strippedParamsXml.Contains("top-secret-marker", StringComparison.Ordinal)
             && !strippedParamsXml.Contains("c2FsdA==", StringComparison.Ordinal)
-            && !strippedParamsXml.Contains("SSIS:IV", StringComparison.Ordinal),
-            "Project.params DontSaveSensitive strips sensitive values, Salt, and IV while keeping non-sensitive values");
+            && !strippedParamsXml.Contains("SSIS:IV", StringComparison.Ordinal)
+            && !strippedParamsXml.Contains("param-unknown-prop-secret", StringComparison.Ordinal)
+            && !strippedParamsXml.Contains("params-doc-unknown-secret", StringComparison.Ordinal),
+            "Project.params DontSaveSensitive strips sensitive values, Salt, IV, UnknownProperties, and UnknownElements while keeping non-sensitive values");
+        var inPlaceParams = ProjectParamsSerializer.Parse(sampleParams);
+        inPlaceParams.StripSensitive();
+        check(ProjectParamsSerializer.Write(inPlaceParams, stripSensitive: false) == strippedParamsXml,
+            "ProjectParamsDocument.StripSensitive() matches write-time DontSaveSensitive stripping identically");
 
         // .conmgr parsing, round-trip, and DontSaveSensitive stripping
         const string sampleConmgr = """
@@ -836,6 +851,9 @@ internal static class SsisCoreChecks
                   <DTS:Password DTS:Sensitive="1">encrypted-password-blob</DTS:Password>
                 </DTS:ConnectionManager>
               </DTS:ObjectData>
+              <UnknownConmgrBlock>
+                <DTS:Password DTS:Sensitive="1">conmgr-unknown-secret</DTS:Password>
+              </UnknownConmgrBlock>
             </DTS:ConnectionManager>
             """;
 
@@ -851,8 +869,13 @@ internal static class SsisCoreChecks
             && !strippedConmgrXml.Contains("p;a;s;s", StringComparison.Ordinal)
             && !strippedConmgrXml.Contains("backup-secret", StringComparison.Ordinal)
             && !strippedConmgrXml.Contains("encrypted-password-blob", StringComparison.Ordinal)
+            && !strippedConmgrXml.Contains("conmgr-unknown-secret", StringComparison.Ordinal)
             && !strippedConmgrXml.Contains("DTS:Password", StringComparison.Ordinal),
-            ".conmgr DontSaveSensitive strips quoted/unquoted Password/Pwd keys and DTS:Password nodes");
+            ".conmgr DontSaveSensitive strips quoted/unquoted Password/Pwd keys, DTS:Password, and UnknownElements");
+        var inPlaceConmgr = ConnectionManagerSerializer.Parse(sampleConmgr);
+        inPlaceConmgr.StripSensitive();
+        check(ConnectionManagerSerializer.Write(inPlaceConmgr, stripSensitive: false) == strippedConmgrXml,
+            "ConnectionManagerDocument.StripSensitive() matches write-time DontSaveSensitive stripping identically");
 
         // Clearing ConnectionString to null on a parsed .conmgr removes the stale attribute inside RawObjectData.
         var clearedConmgr = ConnectionManagerSerializer.Parse(sampleConmgr);
@@ -882,10 +905,22 @@ internal static class SsisCoreChecks
                 <DTS:PackageParameter DTS:DataType="8" DTS:ObjectName="Token" DTS:Sensitive="True">
                   <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1" DTS:Salt="c2FsdA==">param-secret-value</DTS:Property>
                 </DTS:PackageParameter>
+                <DTS:PackageParameter DTS:DataType="8" DTS:ObjectName="NonSensParam">
+                  <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue">safe-param</DTS:Property>
+                  <UnknownParamBlock>
+                    <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">pkg-param-unknown-secret</EncryptedData>
+                  </UnknownParamBlock>
+                </DTS:PackageParameter>
               </DTS:PackageParameters>
               <DTS:Variables>
                 <DTS:Variable DTS:Namespace="User" DTS:ObjectName="EncryptedVar">
                   <DTS:VariableValue DTS:DataType="8" DTS:Sensitive="1" DTS:Salt="dmFyU2FsdA==" DTS:IV="dmFySVY="><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>dmFyQ2lwaGVy</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="PlainVarWithSecretUnknown">
+                  <DTS:VariableValue DTS:DataType="8">safe-var</DTS:VariableValue>
+                  <UnknownVarBlock>
+                    <DTS:Password DTS:Sensitive="1">var-unknown-secret</DTS:Password>
+                  </UnknownVarBlock>
                 </DTS:Variable>
               </DTS:Variables>
               <DTS:Executables>
@@ -938,6 +973,8 @@ internal static class SsisCoreChecks
             && !strippedDtsx.Contains("blob-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("case-insensitive-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("param-secret-value", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("pkg-param-unknown-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("var-unknown-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("c2FsdA==", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dmFyU2FsdA==", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dmFyQ2lwaGVy", StringComparison.Ordinal)

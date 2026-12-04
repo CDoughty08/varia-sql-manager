@@ -168,10 +168,11 @@ public static class SsisXml
     private sealed class BoundedXmlTextReader(TextReader inner, long maxCharacters) : TextReader
     {
         private long _charsRead;
-        private int _scanState; // 0=normal, 1=in comment, 2=in cdata
+        private int _scanState; // 0=normal, 1=in comment, 2=in cdata, 3=in processing instruction
         private readonly char[] _ring = new char[16];
         private int _ringCount;
         private bool _inEntityRef;
+        private bool _entityOverflow;
         private readonly StringBuilder _entityBuf = new(16);
 
         public override int Peek() => inner.Peek();
@@ -236,10 +237,21 @@ public static class SsisXml
                 return;
             }
 
+            if (_scanState == 3)
+            {
+                if (EndsWith("?>"))
+                {
+                    _scanState = 0;
+                    _ringCount = 0;
+                }
+                return;
+            }
+
             if (EndsWith("<!--"))
             {
                 _scanState = 1;
                 _inEntityRef = false;
+                _entityOverflow = false;
                 _ringCount = 0;
                 return;
             }
@@ -248,6 +260,16 @@ public static class SsisXml
             {
                 _scanState = 2;
                 _inEntityRef = false;
+                _entityOverflow = false;
+                _ringCount = 0;
+                return;
+            }
+
+            if (EndsWith("<?"))
+            {
+                _scanState = 3;
+                _inEntityRef = false;
+                _entityOverflow = false;
                 _ringCount = 0;
                 return;
             }
@@ -260,6 +282,7 @@ public static class SsisXml
             if (ch == '&')
             {
                 _inEntityRef = true;
+                _entityOverflow = false;
                 _entityBuf.Clear();
             }
             else if (_inEntityRef)
@@ -267,19 +290,26 @@ public static class SsisXml
                 if (ch == ';')
                 {
                     _inEntityRef = false;
+                    var overflowed = _entityOverflow;
+                    _entityOverflow = false;
                     var name = _entityBuf.ToString();
-                    if (!IsAllowedEntityName(name))
+                    if (overflowed || !IsAllowedEntityName(name))
                     {
                         throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited entity reference.");
                     }
                 }
-                else if (ch is '<' or '&' || char.IsWhiteSpace(ch) || _entityBuf.Length >= 64)
+                else if (ch == '<' || char.IsWhiteSpace(ch))
                 {
                     _inEntityRef = false;
+                    _entityOverflow = false;
+                }
+                else if (_entityBuf.Length < 64)
+                {
+                    _entityBuf.Append(ch);
                 }
                 else
                 {
-                    _entityBuf.Append(ch);
+                    _entityOverflow = true;
                 }
             }
         }

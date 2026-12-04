@@ -142,6 +142,8 @@ public sealed class ConnectionManagerDocument
         {
             StripSensitiveFromElement(RawObjectData);
         }
+
+        DtsxDataFlowPipeline.StripSensitiveList(UnknownElements);
     }
 
     internal static void StripSensitiveFromElement(XElement element)
@@ -370,7 +372,13 @@ public static class ConnectionManagerSerializer
 
         foreach (var unknown in document.UnknownElements)
         {
-            root.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            root.Add(cloned);
         }
 
         return root;
