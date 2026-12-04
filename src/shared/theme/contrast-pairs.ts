@@ -152,7 +152,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['documentTabs.inactiveForeground'], strip),
   ...text(['documentTabs.iconForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground']),
   ...text(['breadcrumb.foreground', 'breadcrumb.separatorForeground', 'editorLineNumber.foreground', 'editorLineNumber.activeForeground', 'emptyState.foreground'], editor),
-  ...text(['editor.foreground'], editor, ['editor.background', 'editor.lineHighlightBackground']),
+  ...text(['editor.foreground'], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
   ...text(['emptyState.foreground', 'emptyState.titleForeground'], panel),
   ...text(['panelTitle.activeForeground', 'panelTitle.inactiveForeground'], panelTitle),
   ...text(['panelTitle.activeForeground'], widget),
@@ -216,7 +216,7 @@ export const contrastPairs: readonly ContrastPair[] = [
       ...text([foreground], ['resultsGrid.background', background, 'resultsGrid.selectionOverlay'])
     ]),
   ...text(['resultsGrid.truncationForeground', 'resultsMessages.foreground', 'textPreformat.foreground', 'warningForeground'], panel),
-  ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground']),
+  ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
   // The readability audit: the remaining text each surface draws (styles.css and Monaco's widgets).
   // Title-bar menu labels at rest; a hovered button's text on every surface buttons sit on, banners and the status bar's
   // Script As buttons included.
@@ -278,8 +278,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['resultsGrid.activeCellBorder'], panel, [...grid, 'resultsGrid.selectionOverlay'], [...striped, 'resultsGrid.hitOverlay', 'resultsGrid.selectionOverlay']),
   ...graphic(['resultsGrid.truncationForeground', 'resultsGrid.splitterBackground'], panel),
   ...graphic(['statusBar.onlineIndicator', 'statusBar.idleIndicator'], statusBar, ...statusBarStates),
-  // A bookmark is the only sign of itself in the indicator margin.
-  ...graphic(['editorBookmark.foreground'], editor),
+  // A bookmark is the only sign of itself in the indicator margin, and overview ruler marks show matching selections.
+  ...graphic(['editorBookmark.foreground', 'editorOverviewRuler.selectionHighlightForeground'], editor),
   ...graphic(['button.background'], widget),
   // Resting control outlines (Approach B: calm ≥ 1.5:1 at rest; focusBorder and hover borders carry ≥ 3:1) on every surface
   // the controls sit on: fields and dialogs; the toolbar's server and database lists; Cancel on the Output toolbar; Object

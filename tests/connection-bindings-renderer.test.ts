@@ -52,7 +52,7 @@ describe('authoritative runtime connection bindings', () => {
     const f = fixture()
     f.push(f.change(2))
     const before = f.connectionTargets.getSnapshot()
-    f.push(f.change(1, 'Old'), { ...f.change(3), authentication: { principal: { ...principal, id: 'sid:another' }, credential: null } }, { ...f.change(3), targetId: id(2) }, { ...f.change(3), handle: { id: id(99), generation: 1 } }, { ...f.change(3), options: { ...f.change(3).options, server: 'different-endpoint' } })
+    f.push(f.change(1, 'Old'), { ...f.change(3), authentication: { principal: { ...principal, id: 'sid:another' }, credential: null } }, { ...f.change(3), targetId: id(2) }, { ...f.change(3), handle: { id: id(99), generation: 1 } }, { ...f.change(3), options: { ...f.change(3).options as SqlServerTargetOptions, server: 'different-endpoint' } })
     f.api.pushConnectionBindings({ generation: 2, changes: [{ ...f.change(3), handle: { id: f.handle, generation: 2 } }] })
     expect(f.connectionTargets.getSnapshot()).toBe(before)
     f.push({ ...f.change(3), authentication: { principal, credential: null } })

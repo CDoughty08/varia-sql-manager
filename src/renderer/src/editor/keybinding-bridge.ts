@@ -39,8 +39,24 @@ export function toMonacoKeybinding(chords: readonly string[], platform: Platform
 export interface BridgeMonaco {
   readonly editor: {
     registerCommand(id: string, handler: (...args: unknown[]) => void): Disposable
-    addKeybindingRules(rules: { keybinding: number; command: string; when: string }[]): Disposable
+    addKeybindingRules(rules: { keybinding: number; command: string; when?: string }[]): Disposable
   }
+}
+/**
+ * Monaco default chords that collide with Varia's own SSMS bridge chords: unbinding them in Monaco lets Varia's bridge
+ * rules dispatch without competing against the contrib defaults (the actions remain in the F1 palette and are remappable).
+ */
+export const shadowedMonacoChords: readonly { readonly chords: readonly string[]; readonly command: string }[] = [
+  { chords: ['mod+k', 'mod+x'], command: 'editor.action.trimTrailingWhitespace' },
+  { chords: ['mod+k', 'mod+l'], command: 'editor.toggleFold' }
+]
+/** Unbinds Monaco's colliding default chords on `platform` so Varia's SSMS chords win cleanly. */
+export function unbindShadowedMonacoChords(monaco: BridgeMonaco, platform: Platform): Disposable {
+  const mod = platform === 'darwin' ? 'meta' : 'ctrl'
+  return monaco.editor.addKeybindingRules(shadowedMonacoChords.map(entry => ({
+    keybinding: toMonacoKeybinding(entry.chords.map(chord => chord.replaceAll('mod', mod)), platform),
+    command: '-' + entry.command
+  })))
 }
 export const bridgeCommandId = (id: CommandId): string => 'varia.' + id
 /** A query's text: Peek's read-only editor is a Monaco editor too, but query commands never act on it. */

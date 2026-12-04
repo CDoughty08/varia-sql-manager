@@ -122,6 +122,12 @@ export class PeekEditor implements Disposable {
     shown?.model.dispose()
   }
 
+  /** Reapplies model options (indentation and bracket pair colorization) when Tools › Options changes. */
+  refreshModelOptions(): void {
+    if (this.disposed || !this.shown || !this.options.modelOptions || this.shown.model.isDisposed?.()) return
+    this.shown.model.updateOptions(this.options.modelOptions())
+  }
+
   /** `slot` no longer shows the definition (another tab does): the editor leaves the document and keeps its model. */
   hide(slot: HTMLElement): void {
     if (this.host?.element.parentElement === slot) this.host.element.remove()

@@ -502,8 +502,9 @@ export function PeekBody({
     // A promoted tab lives in the Query editor pane, so its widgets hide with that pane; the card floats outside every pane.
     const made = new PeekEditor({ monaco: workbench.monaco, create: container => createQueryEditor(workbench, container, { ...peekEditorUse, inEditorPane }),
       modelOptions: settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions })
+    const unsubscribe = workbench.settings?.subscribe?.(() => made.refreshModelOptions())
     setEditor(made)
-    return () => made.dispose()
+    return () => { unsubscribe?.(); made.dispose() }
   }, [workbench, inEditorPane])
   // The model of a definition the view has moved on from goes at once, even while another tab shows.
   const shownKey = effectiveDefinitionText === undefined ? undefined : String(open.id)

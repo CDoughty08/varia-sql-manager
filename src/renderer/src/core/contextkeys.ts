@@ -275,7 +275,7 @@ export interface ContextKeyOptions {
   readonly queries: ExternalStore<QuerySnapshot>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly backend: ExternalStore<BackendSnapshot>
-  readonly editorOptions: ExternalStore<EditorOptions>
+  readonly editorOptions: ExternalStore<Pick<EditorOptions, 'wordWrap' | 'whitespace' | 'lineNumbers'>>
   /** Settings read by keys of their own (`resultsWhitespaceSpaces`, `resultsWhitespaceAll`, `resultsSortTextChars`, `resultsSortTextBytes`, `resultsColumnProfile`, `resultsProfileSelectedOnly`, `resultsProfileLeft`, `resultsRowSize`, `resultsTabs`). */
   readonly settings?: ExternalStore<{ readonly values: SettingsValues }>
   readonly quickInput?: ExternalStore<{ readonly visible: boolean }>

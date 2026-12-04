@@ -2813,6 +2813,13 @@ async function workbench(id, method, params, credit) {
       if (xml.includes('IX_Status')) return respond(id, { ...fixturePlan, statements: fixturePlan.statements.map(statement => ({ ...statement, text: '' })) })
       return respond(id, { version: '', build: '', notices: [], statements: [] })
     }
+    case 'bigquery.setDefaultDataset': {
+      const connection = workbenchConnections.get(params.connectionId)
+      // As the backend's dispatch answers a handle that is not BigQuery's (or not open).
+      if (!connection?.bigQuery) return fail(id, 'UNSUPPORTED_PROVIDER', 'bigquery.setDefaultDataset needs a BigQuery connection.')
+      workbenchConnections.set(params.connectionId, { ...connection, database: params.dataset ?? '' })
+      return respond(id, { dataset: params.dataset ?? '' })
+    }
     case 'connections.connect': {
       if (params.provider === 'bigquery') {
         const info = { id: crypto.randomUUID(), server: params.project, database: params.dataset ?? '', serverVersion: 'BigQuery', login: 'Anonymous (emulator)', principalId: 'bigquery:anonymous:emulator', providerId: 'bigquery', ...params.displayName ? { displayName: params.displayName } : {} }

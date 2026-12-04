@@ -1,6 +1,7 @@
 import type { editor } from 'monaco-editor'
 import type { Workbench } from '../core/workbench'
 import type { Disposable } from '../core/types'
+import type { MonacoEditorOptions } from '../services/editor-options'
 import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
@@ -32,49 +33,59 @@ export interface QueryEditorUse {
   readonly definitionLinks?: boolean
 }
 
+/** Safe query-editor defaults before Tools › Options (also keeps partial test doubles on the SSMS defaults). */
+const defaultEditorOptions: editor.IStandaloneEditorConstructionOptions = {
+  fontLigatures: false,
+  mouseWheelZoom: true,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  find: { autoFindInSelection: 'multiline', seedSearchStringFromSelection: 'selection', loop: true, addExtraSpaceOnTop: false },
+  wordBasedSuggestions: 'off',
+  acceptSuggestionOnEnter: 'off'
+}
+
+/** Compact cards (Peek, Agent Job Steps) omit chrome that crowds short or narrow editors. */
+const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions => ({
+  ...options,
+  minimap: { ...options.minimap, enabled: false },
+  stickyScroll: { ...options.stickyScroll, enabled: false },
+  scrollBeyondLastLine: false,
+  rulers: []
+})
+
 /**
  * Creates a query editor in `container`. Each editor group has one, which shows the group's active text document; Peek has
  * one per card or tab, read-only (`use`).
  */
 export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
+  const transform = use.compact ? compactEditorOptions : undefined
+  const initialOptions = workbench.editorOptions.monacoOptions()
   // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.
   const overflow = container.ownerDocument.createElement('div')
   overflow.className = 'monaco-editor editor-overflow-widgets'
   container.ownerDocument.body.appendChild(overflow)
   const instance = workbench.monaco.editor.create(container, {
+    ...defaultEditorOptions,
     model: null,
     theme: 'varia',
     overflowWidgetsDomNode: overflow,
     fixedOverflowWidgets: true,
-    // Tools › Options: font size, word wrap, line numbers, drag and drop, current-line highlight. Indentation is the model's.
-    ...workbench.editorOptions.monacoOptions(),
+    // Tools › Options: General, Transact-SQL, Fonts and Colors, and Monaco Advanced. Indentation is the model's.
+    ...(transform ? transform(initialOptions) : initialOptions),
     fontFamily: editorFontFamily,
-    // Cascadia Code's ligatures would join SQL's <=, <> and != into one glyph.
-    fontLigatures: false,
-    mouseWheelZoom: true,
-    minimap: { enabled: false },
     automaticLayout: true,
-    scrollBeyondLastLine: false,
     padding: { top: use.compact ? 4 : 16 },
     // SSMS's indicator margin: bookmarks show there.
     glyphMargin: !use.compact,
     // SSMS's Comment Selection writes --SELECT, with no space, and leaves empty lines alone.
     comments: { insertSpace: false, ignoreEmptyLines: true },
-    // Quick Find starts from a single-line selection, and looks in a multi-line one, as SSMS's Look in: Selection does.
-    // With nothing selected, Quick Find and Replace seed the word after the caret themselves (contributions/editing.ts):
-    // Monaco's 'always' would also take the word that ends at the caret.
-    find: { autoFindInSelection: 'multiline', seedSearchStringFromSelection: 'selection', loop: true, addExtraSpaceOnTop: false },
     // The workbench's editor menu (MenuService) replaces Monaco's; right-click still moves the caret first.
     contextmenu: false,
     // A middle-drag selects a column on Linux too, as elsewhere. Not a paste guard (standalone Monaco has no selection
     // clipboard): core/primary-selection.ts keeps Linux's PRIMARY selection out.
     selectionClipboard: false,
-    // SQL completion comes from SqlLanguageService / IndexCompletionService; document-word noise pollutes SQL dropdowns.
-    wordBasedSuggestions: 'off',
-    // Enter inserts a newline instead of accepting quick-suggested clause keywords over table aliases (Tab/click still accept).
-    acceptSuggestionOnEnter: 'off',
     // OVR (the Insert key) shows a block caret, as Visual Studio does.
     overtypeCursorStyle: 'block',
     ...readOnly ? { readOnly: true, readOnlyMessage: { value: readOnly.message }, tabFocusMode: true } : {},
@@ -82,7 +93,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
-  const options = workbench.editorOptions.bindEditor(instance)
+  const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
   // its view. Observe just that view's class attribute, never the editor's changing text DOM.
   const Observer = container.ownerDocument.defaultView?.MutationObserver ?? MutationObserver

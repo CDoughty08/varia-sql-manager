@@ -427,8 +427,9 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       create: container => createQueryEditor(workbench, container, definitionEditorUse),
       modelOptions: settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions
     })
+    const unsubscribe = workbench.settings?.subscribe?.(() => made.refreshModelOptions())
     setDefinitionEditor(made)
-    return () => { setDefinitionEditor(undefined); made.dispose() }
+    return () => { unsubscribe?.(); setDefinitionEditor(undefined); made.dispose() }
   }, [workbench, definitionVisited])
 
   const definitionText = state?.definition?.status === 'ready' ? state.definition.value.text : undefined

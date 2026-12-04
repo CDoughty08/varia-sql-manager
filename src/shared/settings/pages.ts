@@ -28,6 +28,19 @@ export const settingPages = [
   { id: 'textEditor.transactSql.tabs', title: 'Tabs', parent: 'textEditor.transactSql', layout: 'form', sections: [{ label: 'Tab' }] },
   { id: 'textEditor.googleSql', providers: bigQueryOnly, title: 'GoogleSQL', parent: 'textEditor' },
   { id: 'textEditor.googleSql.general', providers: bigQueryOnly, title: 'General', parent: 'textEditor.googleSql', layout: 'form', description: 'BigQuery query tabs. Not in SSMS.' },
+  {
+    id: 'textEditor.monacoAdvanced', providers: bothProviders, title: 'Monaco Advanced', parent: 'textEditor', layout: 'form',
+    description: 'Fine-grained Monaco editor appearance, highlighting, guides, minimap, and editing behavior. Changes apply to all query editors immediately. Not in SSMS.',
+    sections: [
+      { label: 'Highlights & Selection', description: 'Matching text highlights, bracket pairs, and active line styling.' },
+      { label: 'Cursor & Caret', description: 'Caret shape, blink animation, scrolling margin, and multi-cursor behavior.' },
+      { label: 'Display & Typography', description: 'Line spacing, ligatures, whitespace, control characters, and vertical ruler.' },
+      { label: 'Guides, Folding & Sticky Scroll', description: 'Indent guides, bracket guides, code folding, and sticky scope headers.' },
+      { label: 'Minimap & Scrolling', description: 'Script overview minimap and smooth or fast scroll behavior.' },
+      { label: 'Line Numbers & Word Wrap', description: 'Gutter numbering modes and line-wrapping behavior.' },
+      { label: 'Editing, Auto-Closing & Find', description: 'Auto-closing delimiters, line clipboard, IntelliSense triggers, and Find behavior.' }
+    ]
+  },
   { id: 'queryExecution', title: 'Query Execution' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },
   { id: 'queryExecution.sqlServer.general', title: 'General', parent: 'queryExecution.sqlServer', layout: 'form' },

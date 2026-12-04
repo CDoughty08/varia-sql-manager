@@ -243,6 +243,7 @@ noted where it matters.
 | `bigquery.account`, `bigquery.projects` | invoke | unary | control | 30 s, sensitive. BigQuery before connecting: `{ authentication, keyFile?, impersonateServiceAccount? }` (`.projects` adds `pageToken?` ≤ 1,024). Main adds `credential` (`{ source: 'file' \| 'adc' \| 'metadata' \| 'anonymous', json? ≤ 64 KiB }`), which the renderer never holds. Answers `{ kind, account ≤ 256, impersonated? }` and `{ projects: { id, friendlyName? ≤ 256 }[] ≤ 1,000, nextPageToken? }` ([BigQuery](bigquery.md#pre-connect-methods)). |
 | `bigquery.connectionProjects` | invoke | unary | metadata | 30 s. Connected BigQuery handle: `{ connectionId, pageToken? ≤ 1,024 }`; lists one page of accessible projects through the principal's rate limiter (`projects.list`, free) for Object Explorer's Star a Project… picker. Answers the same `{ projects, nextPageToken? }` shape as `bigquery.projects`. |
 | `bigquery.endIdleSessions` | main only | unary | control | 10 s (main gives up after 15 s). Before every backend stop main makes, except of a backend that is not responding: `{ keepJobKeys?: uuid[] ≤ 1,024 }`; ends every idle BigQuery session but a kept key's with an open or unknown transaction, and answers `{ failedAborts }` ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)) |
+| `bigquery.setDefaultDataset` | main only | unary | metadata | 30 s. A connect main reused for a live BigQuery handle named another default dataset: `{ connectionId: uuid, dataset? ≤ 1,024 }` (none clears it); takes the dataset and, on an Automatic connection, its location (`datasets.get`), answering `{ dataset }` (`''` for none) ([BigQuery](bigquery.md#connect-and-disconnect)) |
 | `bigquery.cancelJobs` | main only | unary | control | 60 s, sensitive. A saved profile's jobs without a handle: the credential fields of `bigquery.account` plus `project` and `jobs: { jobId ≤ 1,024, location? ≤ 64 }[] ≤ 64`; cancels each, waits for DONE, lists its children and aborts its session, answering `{ jobs: { jobId, cancelled, note?, error? }[] }` |
 | `bigquery.dryRun` | invoke | unary | metadata | 30 s. A free dry run on a connected BigQuery handle: `{ connectionId, sql ≤ 1,000,000, dataset? ≤ 1,024, sessionId? }` (the tab's id: a tab that holds a BigQuery session dry-runs in it; none is created), or `{ connectionId, remote }` for a sort, filter or value list of a windowed result ([Remote results](#remote-results)). Answers `{ bytesProcessed, incomplete?: 'script' \| 'lowerBound' \| 'unknown' \| 'zeroBytes', statementType?, faked?, fallback? }`; a query BigQuery refuses is `SQL_ERROR` with its `[line:column]` ([BigQuery's Cost](bigquery.md#cost)) |
 | `databases.list` | invoke | unary | metadata | 45 s; for a BigQuery handle, the billing project's datasets |
@@ -364,7 +365,7 @@ Notes:
 
 `mainOnlyMethods` (`results.copy`, `results.export`, `entra.cache.clear`, `results.setMemoryLimit`,
 `explorer.index.setMemoryLimit`, `debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`,
-`explorer.indexStore.configure`, `explorer.indexStore.clear`) are sent only by main: they are in no renderer schema
+`bigquery.setDefaultDataset`, `explorer.indexStore.configure`, `explorer.indexStore.clear`) are sent only by main: they are in no renderer schema
 (`requestSchemas`) and no port schema (`portRequestSchema`).
 
 **Microsoft Entra ID.** The six Entra types (`entraMfa`, `entraPassword`, `entraIntegrated`, `entraServicePrincipal`,
@@ -769,7 +770,7 @@ a `bigquery` connect opens a BigQuery handle ([BigQuery](bigquery.md)). `.databa
 (BigQuery's datasets); `.preview` refuses `bigquery` with `UNSUPPORTED_PROVIDER`. `live.subscribe` and `live.update` serve
 both, each source only the engines its catalogue entry names (Job History's `bigquery.jobs` is BigQuery's). `bigquery.account`,
 `bigquery.projects`, `bigquery.connectionProjects`, `bigquery.dryRun`, `bigquery.properties`, `bigquery.indexEstimate`, `bigquery.endIdleSessions`,
-`bigquery.cancelJobs`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `results.remoteQuery`, `query.attach` and
+`bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `results.remoteQuery`, `query.attach` and
 `language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup` serves both engines (in-process Search Objects index lookup). Two main-only channels serve the Connect dialog:
 `varia:connections-pick-key-file` (main's file picker; answers an opaque reference and the file's name) and
 `varia:connections-confirm-source` (records a federation token file the user confirmed), one serves the cost prompt:

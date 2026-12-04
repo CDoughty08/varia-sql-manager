@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, requestSchemas, resultsCopyRequestSchema, resultsSaveRequestSchema, validateRequest, validateResult } from '../src/main/validation'
+import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, bigQuerySetDefaultDatasetSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, requestSchemas, resultsCopyRequestSchema, resultsSaveRequestSchema, validateRequest, validateResult } from '../src/main/validation'
 import { jumpLookupLimits, languageHydrateLimits } from '../src/shared/language-lookup'
 import { connectContext } from '../src/main/connection-requests'
 import { jobProgressSchema, portRequestSchema, queryEventSchema, queryResultSchema, sessionCloseResultSchema } from '../src/shared/ipc/port-messages'
@@ -481,6 +481,18 @@ describe('IPC validation', () => {
       expect(() => validateRequest('bigquery.connectionProjects', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
     expect(validateResult('bigquery.connectionProjects', { projects: [{ id: 'varia-alpha', friendlyName: 'Alpha' }], nextPageToken: 'tok' }))
       .toEqual({ projects: [{ id: 'varia-alpha', friendlyName: 'Alpha' }], nextPageToken: 'tok' })
+
+    // bigquery.setDefaultDataset is main's own: a reused BigQuery connect's other dataset, or none.
+    expect(mainOnlyMethods).toContain('bigquery.setDefaultDataset')
+    expect(methodPolicies['bigquery.setDefaultDataset']).toEqual({ kind: 'unary', lane: 'metadata', deadlineMs: 30_000, providers: ['bigquery'] })
+    expect(bigQuerySetDefaultDatasetParams(connectionId, 'finance')).toEqual({ connectionId, dataset: 'finance' })
+    expect(bigQuerySetDefaultDatasetParams(connectionId, undefined)).toEqual({ connectionId })
+    expect(bigQuerySetDefaultDatasetParams(connectionId, '')).toEqual({ connectionId })
+    for (const bad of [{ connectionId: 'not-a-uuid' }, { connectionId, dataset: '' }, { connectionId, dataset: 'not a dataset' }, { connectionId, dataset: 'd'.repeat(1025) }, { connectionId, project: 'varia-alpha' }])
+      expect(bigQuerySetDefaultDatasetSchema.safeParse(bad).success, JSON.stringify(bad).slice(0, 80)).toBe(false)
+    expect(bigQuerySetDefaultDatasetSchema.safeParse({ connectionId, dataset: 'd'.repeat(1024) }).success).toBe(true)
+    expect(bigQuerySetDefaultDatasetResultSchema.parse({ dataset: '' })).toEqual({ dataset: '' })
+    for (const bad of [{}, { dataset: 'not a dataset' }, { dataset: 'sales', location: 'EU' }]) expect(bigQuerySetDefaultDatasetResultSchema.safeParse(bad).success).toBe(false)
   })
   it('rejects an oversized array at its bound without one issue per element (GHSA-mrhx-c7xc-m3w5)', () => {
     const oversized = connectionCancelSchema.safeParse({ requestIds: Array.from({ length: 2000 }, () => null) })

@@ -5,7 +5,7 @@ import { defaultRules, type Platform, type ResolvedRule } from '../../../shared/
 import { focusedEditor } from '../editor/actions'
 import { focusWindowOf } from '../core/focus'
 import { caretFindSeed } from '../editor/find-seed'
-import { followEditorBridge, registerEditorBridge, type BridgeMonaco } from '../editor/keybinding-bridge'
+import { followEditorBridge, registerEditorBridge, unbindShadowedMonacoChords, type BridgeMonaco } from '../editor/keybinding-bridge'
 import { onUnexpectedError } from '../core/errors'
 import { snippetById, snippets, type Snippet } from '../editor/snippets'
 import { applyTextOp, caseEdits, checkSelectionSize, indentEdits, type TextSelection } from '../editor/text-ops'
@@ -137,6 +137,8 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     // Varia's own editor chords follow the Shortcuts page's rules.
     followEditorBridge(monaco, commands, workbench.platform, workbench.keybindings, onUnexpectedError),
     registerEditorBridge(monaco, commands, workbench.platform, seededFindRules(workbench.platform)),
+    // Unbind Monaco contrib chords that collide with SSMS bridge chords (Ctrl+K Ctrl+X Insert Snippet, Ctrl+K Ctrl+L Clear Bookmarks).
+    unbindShadowedMonacoChords(monaco, workbench.platform),
     ...seededFindActions.map(([id, action, when]) => commands.register(id, { run: seededFind(action, when) })),
     commands.register('edit.goToLine', { run: goToLine }),
     commands.register('edit.makeUppercase', { run: changeCase('upper') }),

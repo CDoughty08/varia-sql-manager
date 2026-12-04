@@ -1572,6 +1572,8 @@ async function environmentLabels() {
   await page.screenshot({ path: resolve('artifacts', 'environment-long-label.png') })
   // A long name and a long label in history: the name gives way and the tag stays inside the row, as PROD does.
   dialog = await open()
+  // Connect opens blank: on Linux that is SQL authentication with no login, which cannot be saved.
+  await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await dialog.getByLabel('Server Name', { exact: true }).fill('sql-reporting-replica-eastus2.corp.example.com')
   await dialog.getByLabel('Name', { exact: true }).fill('Finance data warehouse - primary replica (EU West)')
   await dialog.getByLabel('Environment', { exact: true }).selectOption('custom')

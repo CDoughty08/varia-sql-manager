@@ -67,6 +67,18 @@ export function bigQueryTargetOptions(options: BigQueryConnectionOptions): BigQu
 export function targetOptionsOf(options: ProviderConnectionOptions): ConnectionTargetOptions {
   return options.provider === 'bigquery' ? bigQueryTargetOptions(options) : connectionTargetOptions(options)
 }
+/** The settings that make two targets one connection. BigQuery's default dataset is not among them: a connect naming
+ *  another dataset changes the live connection's (docs/bigquery.md, Connect and disconnect). */
+export function identityOptionsOf(options: ConnectionTargetOptions): Omit<ConnectionTargetOptions, 'dataset'> {
+  if (!isBigQueryTarget(options)) return options
+  const { dataset: _dataset, ...identity } = options
+  return identity
+}
+/** BigQuery's target settings with another default dataset (none when absent), in the schema's key order. */
+export function withBigQueryDataset(options: BigQueryTargetOptions, dataset: string | undefined): BigQueryTargetOptions {
+  const { dataset: _dataset, ...rest } = options
+  return bigQueryTargetOptionsSchema.parse(dataset ? { ...rest, dataset } : rest)
+}
 
 export const connectionCredentialReferenceSchema = z.object({ profileId: uuid, revision: uuid }).strict().readonly()
 export type ConnectionCredentialReference = z.infer<typeof connectionCredentialReferenceSchema>

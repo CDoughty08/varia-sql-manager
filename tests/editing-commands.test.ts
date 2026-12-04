@@ -56,7 +56,9 @@ describe('editing commands', () => {
     const { monaco } = setup()
     expect(monaco.editor.registerCommand.mock.calls.map(call => call[0])).toEqual(['varia.editor.splitDown', 'varia.editor.focusNextGroup', 'varia.editor.focusPreviousGroup', 'varia.edit.toggleBookmark', 'varia.edit.previousBookmark', 'varia.edit.nextBookmark', 'varia.edit.clearBookmarks',
       'varia.edit.insertSnippet', 'varia.edit.surroundWith', 'varia.edit.find', 'varia.edit.replace', 'varia.edit.findNext', 'varia.edit.findPrevious'])
-    expect(monaco.editor.addKeybindingRules.mock.calls.flatMap(call => call[0]).every(rule => rule.when === 'editorTextFocus && !variaPeekEditor')).toBe(true)
+    const added = monaco.editor.addKeybindingRules.mock.calls.flatMap(call => call[0])
+    expect(added.filter(rule => !rule.command.startsWith('-')).every(rule => rule.when === 'editorTextFocus && !variaPeekEditor')).toBe(true)
+    expect(added.filter(rule => rule.command.startsWith('-')).map(rule => rule.command)).toEqual(['-editor.action.trimTrailingWhitespace', '-editor.toggleFold'])
   })
   it('take Ctrl+F, Ctrl+H, F3 and Shift+F3 from Monaco in editor text, so the keys seed as the menus do', async () => {
     const { monaco, commands, target } = setup({ platform: 'win32' })

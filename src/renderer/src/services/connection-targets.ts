@@ -1,8 +1,8 @@
 import {
   backendConnectionHandleSchema, connectionAuthenticationSchema, connectionDetailsSchema, connectionLifecycleSchema, connectionTargetLimits,
-  connectionWorkspaceSchema, isBigQueryTarget, persistedConnectionTargetSchema, principalFits, samePrincipal,
+  connectionWorkspaceSchema, identityOptionsOf, isBigQueryTarget, persistedConnectionTargetSchema, principalFits, samePrincipal,
   type BackendConnectionHandle, type ConnectionAuthentication, type ConnectionDetails, type ConnectionFailureReason, type ConnectionLifecycle,
-  type ConnectionTarget, type ConnectionWorkspace, type PersistedConnectionTarget
+  type ConnectionTarget, type ConnectionTargetOptions, type ConnectionWorkspace, type PersistedConnectionTarget
 } from '../../../shared/connection-targets'
 import { SnapshotStore } from '../core/store'
 import { connectionBindingsChangedSchema, type ConnectionBindingsChanged } from '../../../shared/connection-bindings'
@@ -29,6 +29,13 @@ const persisted = ({ lifecycle: _lifecycle, ...target }: ConnectionTarget): Pers
 const entry = (target: PersistedConnectionTarget, lifecycle: ConnectionLifecycle): ConnectionTarget => Object.freeze({
   ...persistedConnectionTargetSchema.parse(target), lifecycle: connectionLifecycleSchema.parse(lifecycle)
 })
+
+/** A target's settings without the one a binding change may move (SQL Server's database; BigQuery's dataset). */
+function boundSettings(options: ConnectionTargetOptions): object {
+  if (isBigQueryTarget(options)) return identityOptionsOf(options)
+  const { database: _database, ...settings } = options
+  return settings
+}
 
 /**
  * Target metadata and lifecycle only. Main owns credential-sensitive equivalence and all backend calls. A stale
@@ -91,6 +98,18 @@ export class ConnectionTargetService extends SnapshotStore<readonly ConnectionTa
     return true
   }
 
+  /** A new target already connecting, in one publish, so pruning never sees it hidden and idle. Its Explorer membership is
+   *  the caller's: a hidden one joins Explorer only once its connect is accepted (`reveal`). */
+  addConnecting(target: PersistedConnectionTarget, generation: number, attemptId: string, credentialIntent: ConnectionCredentialIntent = 'preserve'): ConnectionOperation | undefined {
+    const parsed = persistedConnectionTargetSchema.parse(target)
+    if (this.get(parsed.id) || this.getSnapshot().length >= connectionTargetLimits.targets || !validGeneration(generation) || generation !== this.generation) return undefined
+    if (credentialIntent !== 'preserve' && credentialIntent !== 'update-credentials') return undefined
+    const lifecycle = connectionLifecycleSchema.parse({ state: 'connecting', attemptId })
+    const operation = this.begin(parsed.id, attemptId, generation, 'connect', credentialIntent)
+    this.publish(Object.freeze([...this.getSnapshot(), entry({ ...parsed, resumeWanted: true }, lifecycle)]))
+    return operation
+  }
+
   add(target: PersistedConnectionTarget): boolean {
     const parsed = persistedConnectionTargetSchema.parse(target)
     if (this.get(parsed.id) || this.getSnapshot().length >= connectionTargetLimits.targets) return false
@@ -120,9 +139,9 @@ export class ConnectionTargetService extends SnapshotStore<readonly ConnectionTa
         || lifecycle.handle.id !== change.handle.id || lifecycle.handle.generation !== change.handle.generation) continue
       const previous = this.bindingRevisions.get(target.id), expected = target.expectedPrincipal, actual = change.authentication.principal
       if (previous?.id === change.handle.id && previous.generation === change.handle.generation && previous.revision >= change.revision) continue
-      if (!expected || !samePrincipal(expected, actual) || isBigQueryTarget(target.options)) continue
-      const { database: _oldDatabase, ...oldSettings } = target.options, { database: _newDatabase, ...newSettings } = change.options
-      if (JSON.stringify(oldSettings) !== JSON.stringify(newSettings)) continue
+      if (!expected || !samePrincipal(expected, actual) || isBigQueryTarget(target.options) !== isBigQueryTarget(change.options)) continue
+      // Only the binding a mutation may move: SQL Server's initial database, BigQuery's default dataset.
+      if (JSON.stringify(boundSettings(target.options)) !== JSON.stringify(boundSettings(change.options))) continue
       const { credential: oldCredential, ...rest } = persisted(target)
       const credential = change.authentication.credential === undefined ? oldCredential : change.authentication.credential ?? undefined
       const replacement = persistedConnectionTargetSchema.safeParse({ ...rest, options: change.options, ...credential ? { credential } : {} })

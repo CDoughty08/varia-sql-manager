@@ -19,6 +19,7 @@ import {
   settingGridRow, settingRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
 } from './options-form'
 import PropertyGrid, { controlId } from './PropertyGrid'
+import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import { indexStorageNote } from './index-storage-note'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
@@ -263,6 +264,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [query, setQuery] = useState('')
   const [modifiedOnly, setModifiedOnly] = useState(false)
   const [browseScope, setBrowseScope] = useState<'all' | 'page'>('page')
+  const [monacoSection, setMonacoSection] = useState<string>('all')
+  const [showMonacoPreview, setShowMonacoPreview] = useState(true)
   const [focused, setFocused] = useState<string>()
   const [hovered, setHovered] = useState<string>()
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
@@ -322,6 +325,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const form = pageForm(page, draft, platform)
   const indexStorageText = indexStorageNote(indexStorage, draft['objectExplorer.search.saveIndex'] === true, draft['objectExplorer.search.saveUnencrypted'] === true)
   const shownRows = form.groups.flatMap(group => group.rows)
+  const visibleGroups = form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all'
+    ? form.groups.filter(group => group.label === monacoSection)
+    : form.groups
+  const visibleRows = visibleGroups.flatMap(group => group.rows)
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
 
   // The Modified view keeps the row being edited even once it matches the saved value again, so typing or toggling it
@@ -386,7 +393,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (request === firstRequest.current || !request.open) return
     firstRequest.current = request
     if (request.page && pageById(request.page)) showPage(request.page)
-    if (request.setting) { focusSetting.current = request.setting; setFocused(request.setting) }
+    if (request.setting) { setMonacoSection('all'); focusSetting.current = request.setting; setFocused(request.setting) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request])
 
@@ -412,6 +419,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setPage(target)
     setTreeFocus(node)
     setBrowseScope('page')
+    setMonacoSection('all')
     setFocused(undefined)
     setHovered(undefined)
     setExpanded(current => new Set([...current, ...ancestorIds(target), ...target === id ? [] : [id]]))
@@ -469,6 +477,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (!result.ok) {
       const [first] = result.errors
       setErrors(new Map(result.errors.map(item => [item.key, item.message])))
+      setMonacoSection('all')
       showPage(first.page)
       focusSetting.current = first.key
       setFocused(first.key)
@@ -563,8 +572,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const highlight = (label: string): ReactNode => searchResult ? highlightParts(label, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text) : label
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
   const activeKey = hovered ?? focused
-  const describedRow = (showingUnified ? unifiedRows : shownRows).find(row => row.key === activeKey)
-    ?? (showingUnified ? unifiedRows[0] : shownRows[0])
+  const describedRow = (showingUnified ? unifiedRows : visibleRows).find(row => row.key === activeKey)
+    ?? (showingUnified ? unifiedRows[0] : visibleRows[0])
   const described = describedRow
     ? { title: describedRow.def.label, text: describedRow.def.description, notes: rowNotes(describedRow.def) }
     : { title: showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title, text: showingUnified ? '' : form.page.description ?? '', notes: [] }
@@ -682,7 +691,17 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
                   : <p className="options-note">{highlight('Color theme')}: View › Theme</p>)}
-                {groups(form.groups)}
+                {form.page.id === 'textEditor.monacoAdvanced' && <div className="options-monaco-header">
+                  <div className="options-monaco-toolbar">
+                    <div className="chip-group dense options-monaco-sections" role="group" aria-label="Monaco Advanced sections">
+                      <button type="button" className="chip" aria-pressed={monacoSection === 'all'} onClick={() => setMonacoSection('all')}>All ({shownRows.length})</button>
+                      {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={monacoSection === group.label} onClick={() => setMonacoSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
+                    </div>
+                    <button type="button" className="chip options-monaco-preview-toggle" aria-expanded={showMonacoPreview} aria-controls={showMonacoPreview ? 'monaco-advanced-preview' : undefined} onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
+                  </div>
+                  {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
+                </div>}
+                {groups(visibleGroups)}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
               </div>}
         </>}

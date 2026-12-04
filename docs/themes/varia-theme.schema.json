@@ -1071,6 +1071,31 @@
           "description": "(VS Code) Selected text in the editor. Default $textSelection (Dark #2f3b66, Light #c8d2fa).",
           "markdownDescription": "(VS Code) Selected text in the editor. Default `$textSelection` (Dark `#2f3b66`, Light `#c8d2fa`)."
         },
+        "editor.selectionHighlightBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Other occurrences of the selected text in the editor. Default $selection/95 (Dark #21273bf2, Light #e7ebfcf2).",
+          "markdownDescription": "(VS Code) Other occurrences of the selected text in the editor. Default `$selection/95` (Dark `#21273bf2`, Light `#e7ebfcf2`)."
+        },
+        "editor.selectionHighlightBorder": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Outline of other occurrences of the selected text in the editor; none by default. Default $accent/0 (Dark #8f9cff00, Light #4453d000).",
+          "markdownDescription": "(VS Code) Outline of other occurrences of the selected text in the editor; none by default. Default `$accent/0` (Dark `#8f9cff00`, Light `#4453d000`)."
+        },
+        "editorOverviewRuler.selectionHighlightForeground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Overview ruler marks for other occurrences of the selected text. Default $accent/70 (Dark #8f9cffb3, Light #4453d0b3).",
+          "markdownDescription": "(VS Code) Overview ruler marks for other occurrences of the selected text. Default `$accent/70` (Dark `#8f9cffb3`, Light `#4453d0b3`)."
+        },
+        "editor.wordHighlightBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Other occurrences of the symbol at the caret. Default Dark $hover/80, Light $hover/65 (Dark #262a32cc, Light #dfe2e7a6).",
+          "markdownDescription": "(VS Code) Other occurrences of the symbol at the caret. Default Dark `$hover/80`, Light `$hover/65` (Dark `#262a32cc`, Light `#dfe2e7a6`)."
+        },
+        "editor.wordHighlightBorder": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Outline of other occurrences of the symbol at the caret; none by default. Default $accent/0 (Dark #8f9cff00, Light #4453d000).",
+          "markdownDescription": "(VS Code) Outline of other occurrences of the symbol at the caret; none by default. Default `$accent/0` (Dark `#8f9cff00`, Light `#4453d000`)."
+        },
         "editorLineNumber.foreground": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Line numbers. Made opaque over editor.background. Default $textMuted (Dark #9298a4, Light #5c6370).",

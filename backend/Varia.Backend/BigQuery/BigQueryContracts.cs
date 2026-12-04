@@ -31,6 +31,9 @@ internal sealed record BigQueryProjectsArgs(string Authentication, string? KeyFi
 
 /// <summary>bigquery.connectionProjects' parameters: a live BigQuery connection handle and optional page token.</summary>
 internal sealed record BigQueryConnectionProjectsArgs(string ConnectionId, string? PageToken = null);
+/// <summary>bigquery.setDefaultDataset (main only): the live handle's new default dataset, none when null.</summary>
+internal sealed record BigQuerySetDefaultDatasetArgs(string ConnectionId, string? Dataset = null);
+internal sealed record BigQuerySetDefaultDatasetResult(string Dataset);
 
 /// <summary>The dialog's account line: the account the credential signs in as (an email, or a federated subject), what kind
 /// of account it is, and the service account it impersonates, if any.</summary>

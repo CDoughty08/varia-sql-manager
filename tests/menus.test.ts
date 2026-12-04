@@ -34,7 +34,8 @@ describe('menu model', () => {
       expect(outline('edit.findReplace', platform)).toEqual(['edit.find', 'edit.replace', '-', 'edit.findNext', 'edit.findPrevious'])
       // Word Wrap is here, where SSMS has it, and not in View.
       expect(outline('edit.advanced', platform)).toEqual(['edit.makeUppercase', 'edit.makeLowercase', '-', 'editor.toggleWhitespace', 'editor.toggleWordWrap', '-', 'edit.commentLines', 'edit.uncommentLines',
-        'edit.toggleLineComment', '-', 'edit.increaseIndent', 'edit.decreaseIndent', '-', 'edit.toggleBrackets', 'edit.commasToFront', 'edit.commasToEnd'])
+        'edit.toggleLineComment', '-', 'edit.increaseIndent', 'edit.decreaseIndent', '-', 'edit.toggleBrackets', 'edit.commasToFront', 'edit.commasToEnd', '-',
+        'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', '-', 'edit.addSelectionToNextMatch', 'edit.changeAllOccurrences'])
       expect(outline('edit.bookmarks', platform)).toEqual(['edit.toggleBookmark', '-', 'edit.previousBookmark', 'edit.nextBookmark', '-', 'edit.clearBookmarks', '-', 'edit.previousBookmarkInDocument', 'edit.nextBookmarkInDocument'])
       expect(outline('edit.intellisense', platform)).toEqual(['edit.insertSnippet', 'edit.surroundWith', '-', 'edit.refreshIntelliSense', '-', 'edit.nextSqlIssue', 'edit.previousSqlIssue'])
       expect(outline('view', platform)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', '-', 'layout.save', 'layout.load', 'layout.reset', '-', 'activity.open', 'ssis.allOperations', 'agent.jobActivity', '-', 'submenu:view.theme', '-',
@@ -441,6 +442,8 @@ describe('menu state', () => {
       // Stepping through the results' tabs: keys, the tabs' own arrow keys and the palette; Window › Go to Result… lists them.
       'output.nextResult', 'output.previousResult', 'output.nextResultView', 'output.previousResultView',
       'explorer.newMultiServerQuery', 'explorer.newCrossEngineQuery', 'explorer.refreshSelected', 'explorer.clearMultiSelect', 'explorer.disconnectSelected', 'explorer.selectAllSqlServers', 'explorer.selectAllBigQueryProjects', 'explorer.toggleMultiSelect',
+      // Line and multi-cursor commands available from the F1 command palette (and Shortcuts) without crowding Edit › Advanced.
+      'edit.deleteLines', 'edit.duplicateSelection', 'edit.insertLineAbove', 'edit.insertLineBelow', 'edit.joinLines', 'edit.sortLinesAscending', 'edit.sortLinesDescending', 'edit.removeDuplicateLines', 'edit.trimTrailingWhitespace', 'edit.moveSelectionToNextMatch', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds',
       // Browser tab keys and the palette: Go to Result 1 to 8 and the last, the same for query tabs and object inspector sections.
       'output.goToResult1', 'output.goToResult2', 'output.goToResult3', 'output.goToResult4', 'output.goToResult5', 'output.goToResult6', 'output.goToResult7', 'output.goToResult8', 'output.goToLastResult',
       'document.goToQuery1', 'document.goToQuery2', 'document.goToQuery3', 'document.goToQuery4', 'document.goToQuery5', 'document.goToQuery6', 'document.goToQuery7', 'document.goToQuery8', 'document.goToLastQuery',

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (503)
+## Commands (522)
 
 ### File
 
@@ -51,6 +51,25 @@ keys it uses are listed below.
 | Toggle Line Comment | `edit.toggleLineComment` | Ctrl+/ * | Ctrl+/ * | ⌘/ * | `activeDocumentIsText` | Edit › Advanced › Toggle Line Comment |
 | Comment Selection | `edit.commentLines` | Ctrl+K Ctrl+C * | Ctrl+K Ctrl+C * | ⌘K ⌘C * | `activeDocumentIsText` | Edit › Advanced › Comment Selection |
 | Uncomment Selection | `edit.uncommentLines` | Ctrl+K Ctrl+U * | Ctrl+K Ctrl+U * | ⌘K ⌘U * | `activeDocumentIsText` | Edit › Advanced › Uncomment Selection |
+| Move Line Up | `edit.moveLinesUp` | Alt+Up * | Alt+Up * | ⌥↑ * | `activeDocumentIsText` | Edit › Advanced › Move Line Up |
+| Move Line Down | `edit.moveLinesDown` | Alt+Down * | Alt+Down * | ⌥↓ * | `activeDocumentIsText` | Edit › Advanced › Move Line Down |
+| Copy Line Up | `edit.copyLinesUp` | Shift+Alt+Up * | Ctrl+Shift+Alt+Up * | ⌥⇧↑ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Up |
+| Copy Line Down | `edit.copyLinesDown` | Shift+Alt+Down * | Ctrl+Shift+Alt+Down * | ⌥⇧↓ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Down |
+| Delete Line | `edit.deleteLines` | Ctrl+Shift+K * | Ctrl+Shift+K * | ⇧⌘K * | `activeDocumentIsText` | — |
+| Duplicate Selection | `edit.duplicateSelection` | — | — | — | `activeDocumentIsText` | — |
+| Insert Line Above | `edit.insertLineAbove` | Ctrl+Shift+Enter * | Ctrl+Shift+Enter * | ⇧⌘↩ * | `activeDocumentIsText` | — |
+| Insert Line Below | `edit.insertLineBelow` | — | — | — | `activeDocumentIsText` | — |
+| Join Lines | `edit.joinLines` | — | — | ⌃J * | `activeDocumentIsText` | — |
+| Sort Lines Ascending | `edit.sortLinesAscending` | — | — | — | `activeDocumentIsText` | — |
+| Sort Lines Descending | `edit.sortLinesDescending` | — | — | — | `activeDocumentIsText` | — |
+| Delete Duplicate Lines | `edit.removeDuplicateLines` | — | — | — | `activeDocumentIsText` | — |
+| Trim Trailing Whitespace | `edit.trimTrailingWhitespace` | — | — | — | `activeDocumentIsText` | — |
+| Add Selection To Next Find Match | `edit.addSelectionToNextMatch` | Ctrl+D * | Ctrl+D * | ⌘D * | `activeDocumentIsText` | Edit › Advanced › Add Selection To Next Find Match |
+| Move Last Selection To Next Find Match | `edit.moveSelectionToNextMatch` | Ctrl+K Ctrl+D * | Ctrl+K Ctrl+D * | ⌘K ⌘D * | `activeDocumentIsText` | — |
+| Change All Occurrences | `edit.changeAllOccurrences` | Ctrl+F2 * | Ctrl+F2 * | ⌘F2 * | `activeDocumentIsText` | Edit › Advanced › Change All Occurrences |
+| Add Cursor Above | `edit.addCursorAbove` | Ctrl+Alt+Up * | Shift+Alt+Up * | ⌥⌘↑ * | `activeDocumentIsText` | — |
+| Add Cursor Below | `edit.addCursorBelow` | Ctrl+Alt+Down * | Shift+Alt+Down * | ⌥⌘↓ * | `activeDocumentIsText` | — |
+| Add Cursors to Line Ends | `edit.addCursorsToLineEnds` | Shift+Alt+I * | Shift+Alt+I * | ⌥⇧I * | `activeDocumentIsText` | — |
 | Find Next | `edit.findNext` | F3 * | F3 * | ⌘G *, F3 * | `activeDocumentIsText` | Edit › Find and Replace › Find Next |
 | Find Previous | `edit.findPrevious` | Shift+F3 * | Shift+F3 * | ⇧⌘G *, ⇧F3 * | `activeDocumentIsText` | Edit › Find and Replace › Find Previous |
 | Go To Line… | `edit.goToLine` | Ctrl+G (`editorFocus`) | Ctrl+G (`editorFocus`) | ⌃G (`editorFocus`) | `activeDocumentIsText` | Edit › Go To Line… |
@@ -693,6 +712,12 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `5_sql` | Toggle **B**rackets | `edit.toggleBrackets` | Always |
 | `5_sql` | Move Commas to **F**ront | `edit.commasToFront` | Always |
 | `5_sql` | Move Commas to **E**nd | `edit.commasToEnd` | Always |
+| `6_lines` | M**o**ve Line Up | `edit.moveLinesUp` | Always |
+| `6_lines` | Mo**v**e Line Down | `edit.moveLinesDown` | Always |
+| `6_lines` | **C**opy Line Up | `edit.copyLinesUp` | Always |
+| `6_lines` | Co**p**y Line Down | `edit.copyLinesDown` | Always |
+| `7_selection` | **A**dd Selection To Next Find Match | `edit.addSelectionToNextMatch` | Always |
+| `7_selection` | Chan**g**e All Occurrences | `edit.changeAllOccurrences` | Always |
 
 #### Edit › Bookmarks
 
