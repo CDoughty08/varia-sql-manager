@@ -18,6 +18,10 @@ internal sealed record LiveReaderTable(int Table, List<LiveRow> Rows, long More 
 internal sealed record LiveReaderSample(LiveRawSample? Raw, List<LiveReaderTable> Tables, List<LiveProbeError> Errors, bool Sampled = true, IReadOnlyList<LiveStatus>? Status = null,
     bool SeriesReset = false);
 
+/// <summary>What an atomic args update on a reader or sampler needs from the scheduler: probes whose tables can be rebuilt
+/// in memory at once (<see cref="Recomputes"/>), and probes whose SQL read must run again (<see cref="Rereads"/>, null for every probe).</summary>
+internal sealed record LiveArgsPlan(IReadOnlyCollection<string> Recomputes, IReadOnlyCollection<string>? Rereads);
+
 /// <summary>A SQL source whose probes run several statements each and build their rows in C# (the Activity Monitor), rather
 /// than one LiveSql batch. SqlSampler keeps everything else: the pooled connection, the live gates, the statement budget (one
 /// token for all of a probe's statements), the delta engine, the table writers, back-off and error mapping. A statement error
@@ -33,8 +37,25 @@ internal interface ILiveSqlReader
     Task<LiveReaderSample> ReadAsync(SqlConnection connection, string prologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token);
     /// <summary>New args from live.subscribe or live.update, already checked for the source.</summary>
     void Apply(object args);
+    /// <summary>Atomically classifies <paramref name="args"/> into in-memory recomputes vs. SQL rereads and commits the new
+    /// args under the reader's own lock, preventing concurrent <see cref="ReadAsync"/> completions from racing between classification and Apply.</summary>
+    LiveArgsPlan ApplyArgs(object args)
+    {
+        var recomputes = Recomputes(args);
+        var rereads = Rereads(args);
+        Apply(args);
+        return new(recomputes, rereads);
+    }
     /// <summary>Before Apply on live.update: the probes whose rows the args change (ILiveSampler.Rereads); null for every probe.</summary>
     IReadOnlyCollection<string>? Rereads(object args) => null;
+    /// <summary>Before Apply on live.update: the probes whose args change can be rebuilt immediately in memory without SQL
+    /// (e.g. selecting a run or changing in-memory filters on a cached read); empty by default.</summary>
+    IReadOnlyCollection<string> Recomputes(object args) => [];
+    /// <summary>Rebuilds the probe's snapshot tables in memory from cached rows after an args change (no SQL, no gate, no
+    /// connection); null when no cached read is available.</summary>
+    LiveReaderSample? Recompute(LiveDue item) => null;
+    /// <summary>Called when storing snapshot tables (during SampleAsync or Recompute) hit the result memory budget, naming the tables that could not be stored.</summary>
+    void OnTableBudget(string probe, IReadOnlyCollection<int> tables) { }
     /// <summary>The connection was lost and may reach another server: per-row rates start again.</summary>
     void Reset();
     /// <summary>The prologue the reader's statements run with once its session probe has chosen one (an SSISDB reader reads

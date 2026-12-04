@@ -404,4 +404,40 @@ describe('LogFileViewer Option A', () => {
     expect(copyBtn.textContent).toBe('Copy')
     expect(copyBtn.hasAttribute('data-copied')).toBe(false)
   })
+
+  it('replaces the previous run steps grid with a loading skeleton when switching runs until the new run steps arrive', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const historyHandle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    expect(host.querySelector('[data-live-table="1"]')).not.toBeNull()
+    expect(host.querySelector('.lfv-run-loading')).toBeNull()
+
+    // Switch selected run to Backup:5 while table 1 still holds Nightly:12's steps.
+    await act(async () => {
+      fixture.logViewer.attachRuns(id, {
+        subscribe: () => () => {},
+        getSnapshot: () => ({ activeKey: `${backup}:5` })
+      } as never)
+      await settled()
+    })
+    expect(host.querySelector('[data-live-table="1"]')).toBeNull()
+    expect(host.querySelector('.lfv-run-loading .skeleton[role="status"]')?.textContent).toContain("Reading the run's steps")
+
+    // Deliver Backup:5's steps: the loading skeleton disappears and Run steps mounts for the new run.
+    const backupSteps = tableOf(1, [
+      rowFor(1, { stepInstance: '5', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 13:00:00', stepDuration: '00:01:02', stepJobId: backup })
+    ])
+    historyHandle.tables.set(`${agentHistoryProbe}:1`, backupSteps)
+    await act(async () => {
+      historyHandle.deliver({
+        type: 'live.tick',
+        seq: 2,
+        sampledAt: 2,
+        samples: [{ probe: agentHistoryProbe, costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }]
+      })
+      await settled()
+    })
+    expect(host.querySelector('.lfv-run-loading')).toBeNull()
+    expect(host.querySelector('[data-live-table="1"]')).not.toBeNull()
+    expect(host.querySelector('[role="region"][aria-label="Message details"] .lfv-details-meta')?.textContent).toContain('Succeeded')
+  })
 })
