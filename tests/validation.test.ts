@@ -623,11 +623,11 @@ describe('IPC validation', () => {
       expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
       expect(methodPolicies[method].lane, `${method}.lane`).toBe('ssisStudio')
     }
+    expect(methodPolicies['ssisStudio.createProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.openProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
-    expect(methodPolicies['ssisStudio.createProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
   })
 })

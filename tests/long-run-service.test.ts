@@ -93,6 +93,10 @@ describe('LongRunService', () => {
     extras.forEach(handle => handle.dispose())
     local.dispose()
     expect(api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0, serverTotal: 0 })
+
+    // Passing a mismatched scope for a kind is rejected rather than emitting invalid wire state.
+    expect(() => runs.begin({ kind: 'ssis.localRun', connectionId: '', server: 'Pkg.dtsx', scope: 'server' })).toThrow(/requires scope "local"/)
+    expect(() => runs.begin({ kind: 'ssis.deploy', connectionId: 'sql-1', server: 'sql-prod', scope: 'local' })).toThrow(/requires scope "server"/)
   })
   it('stays usable when main cannot be told, and stops telling it once disposed', async () => {
     const { api, runs } = service()

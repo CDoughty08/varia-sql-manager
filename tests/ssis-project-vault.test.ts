@@ -274,4 +274,187 @@ describe('SsisProjectVault', () => {
     expect(snapshot!.projects[0]?.vaultUnlocked).toBe(true)
     expect(JSON.stringify(snapshot)).not.toContain(secretPassword)
   })
+
+  it('clears stale handles on switch, preserves session passwords on addToSolution, skips invalid file paths, and cancels in-flight RPCs', async () => {
+    const dir = makeTempDir()
+    const sol1Dir = join(dir, 'Sol1')
+    const sol2Dir = join(dir, 'Sol2')
+    const p1Dir = join(sol1Dir, 'SecureOne')
+    const p2Dir = join(sol1Dir, 'AddedTwo')
+    const s2ProjDir = join(sol2Dir, 'OtherProj')
+    mkdirSync(p1Dir, { recursive: true })
+    mkdirSync(p2Dir, { recursive: true })
+    mkdirSync(s2ProjDir, { recursive: true })
+    const sln1 = join(sol1Dir, 'Sol1.sln')
+    const sln2 = join(sol2Dir, 'Sol2.sln')
+    const p1Path = join(p1Dir, 'SecureOne.dtproj')
+    const p2Path = join(p2Dir, 'AddedTwo.dtproj')
+    const s2ProjPath = join(s2ProjDir, 'OtherProj.dtproj')
+    writeFileSync(sln1, 'sln1', 'utf8')
+    writeFileSync(sln2, 'sln2', 'utf8')
+    writeFileSync(p1Path, '<Project />', 'utf8')
+    writeFileSync(p2Path, '<Project />', 'utf8')
+    writeFileSync(s2ProjPath, '<Project />', 'utf8')
+
+    const vault = new SsisProjectVault(join(dir, 'ssis-project-passwords.json'), testCipher())
+    const registry = new SsisWorkspaceRegistry()
+    const trust = new SsisWorkspaceTrustStore(join(dir, 'ssis-workspace-trust.json'))
+    const recent = new SsisRecentStore(join(dir, 'ssis-recent.json'))
+    const cancelSpy = vi.fn()
+    let releasePendingLoad: (() => void) | undefined
+    const createCalls: Array<Record<string, unknown>> = []
+
+    const session = new SsisStudioSessionService({
+      registry,
+      trust,
+      vault,
+      recent,
+      backend: {
+        cancel: cancelSpy,
+        async request(method, params, options) {
+          options?.onSent?.(77, 3)
+          if (method === 'ssisStudio.openSolution') {
+            const p = params as { solutionPath: string }
+            if (p.solutionPath === realpathSync(sln1)) {
+              return {
+                solutionSessionId: 'sess-1',
+                name: 'Sol1',
+                format: 'sln',
+                projects: [{ name: 'SecureOne', relativePath: 'SecureOne\\SecureOne.dtproj', projectGuid: '11111111-1111-1111-1111-111111111111' }]
+              } as never
+            }
+            return {
+              solutionSessionId: 'sess-2',
+              name: 'Sol2',
+              format: 'sln',
+              projects: [{ name: 'OtherProj', relativePath: 'OtherProj\\OtherProj.dtproj', projectGuid: '33333333-3333-3333-3333-333333333333' }]
+            } as never
+          }
+          if (method === 'ssisStudio.openProject') {
+            const p = params as { projectKey: string; solutionSessionId?: string }
+            return {
+              solutionSessionId: p.solutionSessionId ?? 'sess-1',
+              projectKey: p.projectKey,
+              name: p.projectKey.startsWith('1111') ? 'SecureOne' : 'OtherProj',
+              deploymentModel: 'Project',
+              targetServerVersion: 'SQLServer2022',
+              protectionLevel: p.projectKey.startsWith('1111') ? 'EncryptSensitiveWithPassword' : 'DontSaveSensitive',
+              requiresPassword: p.projectKey.startsWith('1111'),
+              locked: p.projectKey.startsWith('1111'),
+              hasProjectParams: false,
+              projectParamCount: 0,
+              sensitiveParamCount: 0,
+              // Include an escaped package path that MUST be skipped by projectResultToSummary!
+              packages: [
+                { name: 'Valid.dtsx', relativePath: 'Valid.dtsx', entryPoint: true, protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false },
+                { name: 'Escape.dtsx', relativePath: '../outside.dtsx', entryPoint: false, protectionLevel: 'DontSaveSensitive', executableCount: 0, hasLayoutSidecar: false }
+              ],
+              connectionManagers: [],
+              externalScripts: [],
+              variaLayouts: []
+            } as never
+          }
+          if (method === 'ssisStudio.unlockProject') {
+            return {
+              solutionSessionId: 'sess-1',
+              projectKey: '11111111-1111-1111-1111-111111111111',
+              name: 'SecureOne',
+              deploymentModel: 'Project',
+              targetServerVersion: 'SQLServer2022',
+              protectionLevel: 'EncryptSensitiveWithPassword',
+              requiresPassword: true,
+              locked: false,
+              hasProjectParams: false,
+              projectParamCount: 0,
+              sensitiveParamCount: 0,
+              packages: [
+                { name: 'Valid.dtsx', relativePath: 'Valid.dtsx', entryPoint: true, protectionLevel: 'EncryptSensitiveWithPassword', executableCount: 1, hasLayoutSidecar: false },
+                { name: 'Escape.dtsx', relativePath: '../outside.dtsx', entryPoint: false, protectionLevel: 'EncryptSensitiveWithPassword', executableCount: 0, hasLayoutSidecar: false }
+              ],
+              connectionManagers: [],
+              externalScripts: [],
+              variaLayouts: []
+            } as never
+          }
+          if (method === 'ssisStudio.createProject') {
+            createCalls.push(params as Record<string, unknown>)
+            return {
+              solutionSessionId: 'sess-1',
+              solutionPath: realpathSync(sln1),
+              projectPath: realpathSync(p2Path),
+              projectGuid: '22222222-2222-2222-2222-222222222222',
+              project: {
+                solutionSessionId: 'sess-1',
+                projectKey: '22222222-2222-2222-2222-222222222222',
+                name: 'AddedTwo',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'DontSaveSensitive',
+                requiresPassword: false,
+                locked: false,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            } as never
+          }
+          if (method === 'ssisStudio.loadProject') {
+            await new Promise<void>(resolve => { releasePendingLoad = resolve })
+            throw new Error('Cancelled')
+          }
+          if (method === 'ssisStudio.closeSolution') return { closed: true } as never
+          throw new Error(`Unexpected RPC: ${method}`)
+        }
+      },
+      authorizeExternalProject: vi.fn(async () => false)
+    })
+
+    // 1. Open Sol1 and unlock SecureOne in session memory (NOT saved to vault).
+    const opened1 = await session.openFromDialogPath(sln1)
+    const oldSolId = opened1.solutionId!
+    const p1Id = opened1.projects[0]!.id
+    const unlocked = await session.unlockProject({
+      projectId: p1Id,
+      password: 'SessionOnlyPassword!',
+      rememberInVault: false,
+      tryOtherLocked: false
+    })
+    // Escaped package '../outside.dtsx' MUST be skipped (never emitted with a fake UUID).
+    expect(unlocked.workspace.projects[0]!.packages.map(p => p.name)).toEqual(['Valid.dtsx'])
+    expect(vault.hasSessionPassword(p1Id)).toBe(true)
+
+    // 2. addToSolution reuses 'sess-1' and preserves SecureOne's session-only unlocked password!
+    const afterAdd = await session.createProject({
+      mode: 'addToSolution',
+      projectName: 'AddedTwo',
+      deploymentModel: 'Project',
+      targetServerVersion: 'SQLServer2022',
+      protectionLevel: 'DontSaveSensitive',
+      cleanGitMode: true
+    })
+    expect(createCalls).toHaveLength(1)
+    expect(createCalls[0]!.solutionSessionId).toBe('sess-1')
+    expect(afterAdd.projects).toHaveLength(2)
+    expect(afterAdd.projects.find(p => p.id === p1Id)?.state).toBe('loaded')
+    expect(vault.hasSessionPassword(p1Id)).toBe(true)
+
+    // 3. cancel(requestIds) forwards to backend.cancel for tracked in-flight request!
+    const cancelReqId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const pendingLoad = session.loadProject(p1Id, cancelReqId).catch(() => null)
+    const cancelResult = session.cancel([cancelReqId])
+    expect(cancelResult.cancelled).toBe(1)
+    expect(cancelSpy).toHaveBeenCalledWith(3, 77)
+    releasePendingLoad?.()
+    await pendingLoad
+
+    // 4. Opening Sol2 purges stale handles from Sol1 (no handle leak).
+    const opened2 = await session.openFromDialogPath(sln2)
+    expect(registry.get(oldSolId)).toBeUndefined()
+    expect(registry.get(p1Id)).toBeUndefined()
+    expect(registry.get(opened2.solutionId!)).toBeDefined()
+  })
 })

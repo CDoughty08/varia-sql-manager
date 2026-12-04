@@ -166,6 +166,7 @@ export interface SsisCreateProjectInput {
   readonly password?: string
   readonly rememberPassword?: boolean
   readonly cleanGitMode: boolean
+  readonly requestId?: string
 }
 
 export interface SsisUnlockProjectInput {
@@ -173,6 +174,7 @@ export interface SsisUnlockProjectInput {
   readonly password: string
   readonly rememberInVault: boolean
   readonly tryOtherLocked: boolean
+  readonly requestId?: string
 }
 
 export interface SsisUnlockProjectResult {
@@ -189,6 +191,7 @@ export interface SsisSetSecretInput {
   readonly ownerId: string
   readonly secretName: string
   readonly value: string
+  readonly requestId?: string
 }
 
 // ============================================================================
@@ -283,6 +286,7 @@ export interface SsisStudioMainMethods {
   }
   'ssisStudio.createProject': {
     params: {
+      readonly solutionSessionId?: string
       readonly rootPath: string
       readonly solutionPath?: string
       readonly solutionName?: string
@@ -291,6 +295,7 @@ export interface SsisStudioMainMethods {
       readonly targetServerVersion: SsisTargetServerVersion
       readonly protectionLevel: SsisProtectionLevel
       readonly cleanGitMode: boolean
+      readonly password?: string
     }
     result: BackendSsisCreateProjectResult
   }

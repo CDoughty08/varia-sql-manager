@@ -128,8 +128,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   register('varia:ssis-studio-close-solution', () => session.closeSolution(), 'Could not close SSIS solution.')
 
   register('varia:ssis-studio-load-project', async arg => {
-    const { projectId } = ssisProjectIdSchema.parse(arg)
-    return session.loadProject(projectId)
+    const { projectId, requestId } = ssisProjectIdSchema.parse(arg)
+    return session.loadProject(projectId, requestId)
   }, 'Could not load SSIS project.')
 
   register('varia:ssis-studio-unload-project', async arg => {
@@ -169,8 +169,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   register('varia:ssis-studio-list-recent', () => session.listRecent(), 'Could not list recent SSIS workspaces.')
 
   register('varia:ssis-studio-open-recent', async arg => {
-    const { id } = ssisRecentIdSchema.parse(arg)
-    return session.openRecent(id)
+    const { id, requestId } = ssisRecentIdSchema.parse(arg)
+    return session.openRecent(id, requestId)
   }, 'Could not open recent SSIS workspace.')
 
   register('varia:ssis-studio-pin-recent', async arg => {

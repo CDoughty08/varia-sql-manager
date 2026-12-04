@@ -7,6 +7,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import NewProjectModal from '../src/renderer/src/ssis-studio/NewProjectModal'
 import SolutionExplorer from '../src/renderer/src/ssis-studio/SolutionExplorer'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import TrustBanner from '../src/renderer/src/ssis-studio/TrustBanner'
 import UnlockModal from '../src/renderer/src/ssis-studio/UnlockModal'
 import VaultModal from '../src/renderer/src/ssis-studio/VaultModal'
@@ -299,5 +300,126 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(onSave).toHaveBeenCalledOnce()
     expect(fixture.api.closeWindow).toHaveBeenCalledOnce()
     reg.dispose()
+  })
+
+  it('confirmDirty saves and closes solution cleanly, and detects concurrent edits during save', async () => {
+    const closeSpy = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        kind: 'none' as const,
+        name: '',
+        displayLocation: '',
+        trusted: false,
+        projects: [],
+        vaultAvailable: true,
+        hostState: { supported: true, status: 'standby' as const }
+      }
+    }))
+    const confirmClose = vi.fn<(...args: [string]) => Promise<{ ok: true; value: 'save' | 'discard' | 'cancel' }>>()
+    const ssisService = new SsisStudioService({
+      platform: 'win32',
+      confirmClose,
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: sampleWorkspace })),
+        openSolutionDialog: vi.fn(),
+        openStandaloneDialog: vi.fn(),
+        pickProjectFolder: vi.fn(),
+        createProject: vi.fn(),
+        closeSolution: closeSpy,
+        loadProject: vi.fn(),
+        unloadProject: vi.fn(),
+        unlockProject: vi.fn(),
+        setStartupProject: vi.fn(),
+        trustWorkspace: vi.fn(),
+        revokeTrust: vi.fn(),
+        listVault: vi.fn(async () => ({ ok: true as const, value: sampleVault })),
+        forgetProjectPassword: vi.fn(),
+        clearVault: vi.fn(),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        openRecent: vi.fn(),
+        pinRecent: vi.fn(),
+        removeRecent: vi.fn(),
+        probeHost: vi.fn(),
+        setSecret: vi.fn(),
+        cancel: vi.fn(),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      }
+    })
+    cleanups.push(() => ssisService.dispose())
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 1. Normal save-and-close via closeSolution(): onSave returns true -> dirty flag cleared, closeSolution succeeds without false error.
+    const onSaveOk = vi.fn(async () => true)
+    ssisService.registerDirtyDocument(
+      { id: 'dtsx:clean-save', name: 'CleanSave.dtsx', revision: 1, projectId: 'proj-startup' },
+      onSaveOk
+    )
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    await ssisService.closeSolution()
+    expect(onSaveOk).toHaveBeenCalledOnce()
+    expect(closeSpy).toHaveBeenCalledOnce()
+    expect(ssisService.getSnapshot().error).toBe('')
+    expect(ssisService.dirtyCloseGuard.dirtyDocuments()).toEqual([])
+
+    // 2. Concurrent edit during saveDocument(): newer dirty revision is NOT deleted and closeSolution reports conflict.
+    let workspaceListener: ((ws: SsisWorkspaceSnapshot) => void) | undefined
+    const ssisService2 = new SsisStudioService({
+      platform: 'win32',
+      confirmClose,
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: sampleWorkspace })),
+        openSolutionDialog: vi.fn(),
+        openStandaloneDialog: vi.fn(),
+        pickProjectFolder: vi.fn(),
+        createProject: vi.fn(),
+        closeSolution: closeSpy,
+        loadProject: vi.fn(),
+        unloadProject: vi.fn(),
+        unlockProject: vi.fn(),
+        setStartupProject: vi.fn(),
+        trustWorkspace: vi.fn(),
+        revokeTrust: vi.fn(),
+        listVault: vi.fn(async () => ({ ok: true as const, value: sampleVault })),
+        forgetProjectPassword: vi.fn(),
+        clearVault: vi.fn(),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        openRecent: vi.fn(),
+        pinRecent: vi.fn(),
+        removeRecent: vi.fn(),
+        probeHost: vi.fn(),
+        setSecret: vi.fn(),
+        cancel: vi.fn(),
+        onWorkspaceChanged: listener => { workspaceListener = listener; return () => {} },
+        onRecentChanged: () => () => {}
+      }
+    })
+    cleanups.push(() => ssisService2.dispose())
+    workspaceListener?.(sampleWorkspace)
+
+    let resolveSave!: (ok: boolean) => void
+    let markSaveStarted!: () => void
+    const saveStarted = new Promise<void>(resolve => { markSaveStarted = resolve })
+    ssisService2.registerDirtyDocument(
+      { id: 'dtsx:race', name: 'Race.dtsx', revision: 1, projectId: 'proj-startup' },
+      () => {
+        markSaveStarted()
+        return new Promise<boolean>(resolve => { resolveSave = resolve })
+      }
+    )
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    const closePromise = ssisService2.closeSolution()
+    await saveStarted
+    const newerReg = ssisService2.registerDirtyDocument(
+      { id: 'dtsx:race', name: 'Race.dtsx', revision: 2, projectId: 'proj-startup' },
+      async () => true
+    )
+    resolveSave(true)
+    await closePromise
+    expect(closeSpy).toHaveBeenCalledOnce()
+    expect(ssisService2.dirtyCloseGuard.documentRevision('dtsx:race')).toBe(2)
+    expect(ssisService2.getSnapshot().error).toContain('changed while saving')
+    newerReg.dispose()
   })
 })

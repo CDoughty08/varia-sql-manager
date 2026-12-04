@@ -84,7 +84,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       const entry = this.dirtyMap.get(id)
       if (!entry) return true
       const saved = await entry.onSave()
-      if (saved) this.markDocumentClean(id)
+      if (saved && this.dirtyMap.get(id) === entry) {
+        this.dirtyMap.delete(id)
+        this.syncDirtyList()
+      }
       return saved
     },
     documentRevision: id => this.dirtyMap.get(id)?.doc.revision
@@ -176,13 +179,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       const decision = unwrap(await this.api.confirmClose(doc.name))
       if (this.disposed || decision === 'cancel') return false
       if (decision === 'save') {
-        const entry = this.dirtyMap.get(doc.id)
-        if (entry) {
-          const saved = await entry.onSave()
-          if (!saved || this.disposed) return false
-          if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
-            throw new Error(`${doc.name} changed while saving. Review the latest changes before closing.`)
-          }
+        const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+        if (!saved || this.disposed) return false
+        if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+          throw new Error(`${doc.name} changed while saving. Review the latest changes before closing.`)
         }
       } else {
         const current = this.dirtyMap.get(doc.id)

@@ -1437,7 +1437,9 @@ internal sealed record SsisStudioCreateProjectArgs(
     string ProtectionLevel,
     bool CleanGitMode,
     string? SolutionPath = null,
-    string? SolutionName = null);
+    string? SolutionName = null,
+    string? SolutionSessionId = null,
+    string? Password = null);
 internal sealed record SsisStudioCloseSolutionArgs(string SolutionSessionId);
 internal sealed record SsisStudioLoadProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
 internal sealed record SsisStudioUnloadProjectArgs(string SolutionSessionId, string ProjectKey);

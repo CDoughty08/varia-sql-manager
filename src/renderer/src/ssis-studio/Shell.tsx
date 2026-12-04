@@ -210,7 +210,9 @@ function SsisWorkspaceOverview() {
             </div>
             <p className="ssis-project-card-meta">
               {project.deploymentModel} model · {project.protectionLevel}
-              {project.state === 'loaded' ? ` · ${project.packages.length} packages · ${project.connectionManagers.length} connections · ${project.projectParamCount} params` : ''}
+              {project.state === 'loaded'
+                ? ` · ${project.packages.length} ${project.packages.length === 1 ? 'package' : 'packages'} · ${project.connectionManagers.length} ${project.connectionManagers.length === 1 ? 'connection' : 'connections'} · ${project.projectParamCount} ${project.projectParamCount === 1 ? 'param' : 'params'}`
+                : ''}
             </p>
             {project.error && <p className="ssis-project-card-error">{project.error}</p>}
             <div className="ssis-project-card-actions">

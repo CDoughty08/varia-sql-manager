@@ -130,16 +130,16 @@ export function validateRawPathSyntax(path: string, isRoot: boolean, platform: N
   if (path.indexOf(':', colonStart) >= 0) {
     throw new SsisPathViolationError('Colons and NTFS Alternate Data Streams are prohibited.')
   }
-  // Validate path segments against .git, Windows reserved names, wildcards, trailing dots/spaces (and '..' for roots).
-  const body = path.slice(colonStart)
-  for (const rawSeg of body.split(/[\\/]+/)) {
-    if (!rawSeg) continue
-    if (rawSeg === '..') {
-      if (isRoot) throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")
-      continue
+  // Refuse parent traversal on workspace roots; segment-level checks (.git, Windows reserved names,
+  // wildcards, trailing dots/spaces) are applied strictly to segments INSIDE `canonicalRoot`
+  // (matching `SsisPathGuard.cs`) so benign ancestors above the root are never rejected.
+  if (isRoot) {
+    const body = path.slice(colonStart)
+    for (const rawSeg of body.split(/[\\/]+/)) {
+      if (rawSeg === '..') {
+        throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")
+      }
     }
-    if (rawSeg === '.') continue
-    validatePathSegment(rawSeg)
   }
 }
 
@@ -198,6 +198,53 @@ function splitRelativeSegments(relative: string): string[] {
     out.push(part)
   }
   return out
+}
+
+/**
+ * Walks every existing prefix of an absolute path via `lstat`/`readlink` BEFORE calling `realpath`,
+ * refusing any symlink or reparse point whose target is a UNC share, NT device path, ADS, or unsafe target.
+ * Prevents outbound SMB/NTLM resolution when canonicalizing external sibling `.dtproj` roots.
+ */
+async function verifyNoUnsafeSymlinksBeforeRealpath(
+  absolutePath: string,
+  deps: SsisPathGuardDeps
+): Promise<void> {
+  const platform = deps.platform ?? process.platform
+  const ls = deps.lstat ?? (p => lstat(p))
+  const rl = deps.readlink ?? (p => readlink(p))
+  const prefixLen = rootPrefixLength(absolutePath)
+  if (prefixLen === 0) return
+  let current = absolutePath.slice(0, prefixLen)
+  const parts = absolutePath.slice(prefixLen).split(/[\\/]+/).filter(Boolean)
+  let hops = 0
+  for (const part of parts) {
+    if (part === '.') continue
+    if (part === '..') throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")
+    current = join(current, part)
+    let entry: { isSymbolicLink(): boolean } | undefined
+    try {
+      entry = await ls(current)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return
+      throw new SsisPathViolationError('External project path could not be inspected safely.')
+    }
+    if (entry.isSymbolicLink()) {
+      hops++
+      if (hops > maxSymlinkHops) {
+        throw new SsisPathViolationError('Too many symbolic link hops while inspecting external path.')
+      }
+      let target: string
+      try {
+        target = await rl(current)
+      } catch {
+        throw new SsisPathViolationError('Symbolic link target could not be read.')
+      }
+      if (isUnsafeLinkTarget(target, platform)) {
+        throw new SsisPathViolationError('Symbolic link points to a prohibited UNC, device, or ADS target.')
+      }
+    }
+  }
 }
 
 /** Validates and canonicalizes an existing local directory as a workspace root. */
@@ -451,6 +498,11 @@ export class SsisWorkspaceRegistry {
       if (!resolved.toLowerCase().endsWith('.dtproj')) {
         throw new SsisPathViolationError('Solution project entry must target a .dtproj file.')
       }
+      const st = this.deps.stat ?? (p => stat(p))
+      const info = await st(resolved).catch(() => null)
+      if (!info || !info.isFile()) {
+        throw new SsisPathViolationError('Solution project entry is not a regular file.')
+      }
       const key = normalizeProjectKey(projectGuid, resolved, this.platform)
       const handle: RegisteredSsisHandle = {
         id: randomUUID(),
@@ -465,7 +517,8 @@ export class SsisWorkspaceRegistry {
       return handle
     }
 
-    // External sibling `.dtproj` outside the solution directory: validate raw candidate, canonicalize, and prompt.
+    // External sibling `.dtproj` outside the solution directory: walk symlinks BEFORE `realpath`,
+    // canonicalize, verify regular-file status, and prompt for explicit authorization.
     const candidateAbs = isRootedSyntax(relativePath) ? relativePath : resolve(solutionDir, relativePath)
     validateRawPathSyntax(candidateAbs, true, this.platform)
     const extDir = dirname(candidateAbs)
@@ -474,8 +527,14 @@ export class SsisWorkspaceRegistry {
     if (extname(fileName).toLowerCase() !== '.dtproj') {
       throw new SsisPathViolationError('External solution project must target a .dtproj file.')
     }
+    await verifyNoUnsafeSymlinksBeforeRealpath(candidateAbs, this.deps)
     const canonicalExternalRoot = await canonicalizeWorkspaceRoot(extDir, this.deps)
     const canonicalExternalPath = await resolveContainedPath(canonicalExternalRoot, fileName, this.deps)
+    const st = this.deps.stat ?? (p => stat(p))
+    const extInfo = await st(canonicalExternalPath).catch(() => null)
+    if (!extInfo || !extInfo.isFile()) {
+      throw new SsisPathViolationError('External solution project is not a regular file.')
+    }
 
     const isActuallyContained = isPathContained(solution.canonicalRoot, canonicalExternalPath, false, this.platform)
     if (!isActuallyContained) {
@@ -553,8 +612,14 @@ export class SsisWorkspaceRegistry {
     return this.handles.get(id)
   }
 
-  clearWorkspaceHandles(): void {
-    this.handles.clear()
+  clearWorkspaceHandles(keepIds?: ReadonlySet<string>): void {
+    if (!keepIds || keepIds.size === 0) {
+      this.handles.clear()
+      return
+    }
+    for (const id of [...this.handles.keys()]) {
+      if (!keepIds.has(id)) this.handles.delete(id)
+    }
   }
 
   clearAll(): void {

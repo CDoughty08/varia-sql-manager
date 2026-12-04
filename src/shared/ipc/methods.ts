@@ -240,7 +240,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // SSIS Studio (main-only Varia.Backend RPCs on the dedicated ssisStudio lane; never renderer-callable).
   'ssisStudio.openSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.openProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
-  'ssisStudio.createProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.createProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
   'ssisStudio.closeSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
   'ssisStudio.loadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.unloadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },

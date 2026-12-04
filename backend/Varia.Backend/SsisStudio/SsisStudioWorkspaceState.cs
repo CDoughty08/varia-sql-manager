@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Varia.Ssis.Core.Crypto;
 
 namespace Varia.Backend.SsisStudio;
@@ -107,11 +109,19 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
         private readonly Dictionary<string, char[]> projectPasswords = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Dictionary<string, char[]>> projectSecrets = new(StringComparer.OrdinalIgnoreCase);
 
+        private static void ZeroChars(char[] chars)
+        {
+            if (chars.Length > 0)
+            {
+                CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(chars.AsSpan()));
+            }
+        }
+
         public void SetPassword(string projectKey, string password)
         {
             if (projectPasswords.TryGetValue(projectKey, out var existing))
             {
-                Array.Clear(existing);
+                ZeroChars(existing);
             }
             projectPasswords[projectKey] = password.ToCharArray();
         }
@@ -137,7 +147,7 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
             var composite = $"{slotKind}\0{ownerId}\0{secretName}";
             if (slots.TryGetValue(composite, out var existing))
             {
-                Array.Clear(existing);
+                ZeroChars(existing);
             }
             slots[composite] = value.ToCharArray();
         }
@@ -159,12 +169,12 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
             var removed = false;
             if (projectPasswords.Remove(projectKey, out var pw))
             {
-                Array.Clear(pw);
+                ZeroChars(pw);
                 removed = true;
             }
             if (projectSecrets.Remove(projectKey, out var slots))
             {
-                foreach (var chars in slots.Values) Array.Clear(chars);
+                foreach (var chars in slots.Values) ZeroChars(chars);
                 slots.Clear();
                 removed = true;
             }
@@ -173,11 +183,11 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
 
         public void ScrubAll()
         {
-            foreach (var pw in projectPasswords.Values) Array.Clear(pw);
+            foreach (var pw in projectPasswords.Values) ZeroChars(pw);
             projectPasswords.Clear();
             foreach (var slots in projectSecrets.Values)
             {
-                foreach (var chars in slots.Values) Array.Clear(chars);
+                foreach (var chars in slots.Values) ZeroChars(chars);
                 slots.Clear();
             }
             projectSecrets.Clear();

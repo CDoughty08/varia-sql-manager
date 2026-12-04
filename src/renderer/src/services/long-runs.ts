@@ -29,7 +29,10 @@ export class LongRunService extends SnapshotStore<LongRunSnapshot> implements Di
 
   /** Registers a run; disposing the result ends it (once; later calls do nothing). */
   begin(run: LongRunRegistration): Disposable {
-    const scope = run.scope ?? longRunScopeOf(run.kind)
+    const scope = longRunScopeOf(run.kind)
+    if (run.scope !== undefined && run.scope !== scope) {
+      throw new Error(`Long run kind "${run.kind}" requires scope "${scope}", got "${run.scope}".`)
+    }
     const entry: LongRunEntry = { id: ++this.ids, kind: run.kind, connectionId: run.connectionId, server: run.server, scope }
     if (run.refused) this.owners.set(entry, run.refused)
     this.change([...this.getSnapshot().runs, entry])

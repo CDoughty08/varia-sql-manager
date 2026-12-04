@@ -35,9 +35,14 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
       '\\\\?\\C:\\temp\\etl.sln',
       '\\\\.\\C:\\temp\\etl.sln',
       'C:\\repo\\pkg.dtsx:secretstream',
-      'pkg.dtsx:Zone.Identifier',
-      '.git/HEAD',
-      'sub/.git/index',
+      'pkg.dtsx:Zone.Identifier'
+    ]
+    for (const candidate of forbiddenRaw) {
+      expect(() => validateRawPathSyntax(candidate, false, 'win32'), candidate).toThrow(SsisPathViolationError)
+    }
+    const forbiddenSegments = [
+      '..',
+      '.git',
       'CON',
       'NUL.dtsx',
       'COM1.dtproj',
@@ -47,17 +52,14 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
       'trailing-dot.',
       'trailing-space '
     ]
-    for (const candidate of forbiddenRaw) {
-      expect(() => validateRawPathSyntax(candidate, false, 'win32'), candidate).toThrow(SsisPathViolationError)
+    for (const seg of forbiddenSegments) {
+      expect(() => validatePathSegment(seg), seg).toThrow(SsisPathViolationError)
     }
     for (const rootTraversal of ['../outside.dtproj', 'sub/../../outside.dtproj', 'sub\\..\\.git\\config']) {
       expect(() => validateRawPathSyntax(rootTraversal, true, 'win32'), rootTraversal).toThrow(SsisPathViolationError)
     }
     expect(() => validateRawPathSyntax('C:\\repo\\Project\\Package.dtsx', true, 'win32')).not.toThrow()
     expect(() => validatePathSegment('Package.dtsx')).not.toThrow()
-    expect(() => validatePathSegment('..')).toThrow(SsisPathViolationError)
-    expect(() => validatePathSegment('.git')).toThrow(SsisPathViolationError)
-    expect(() => validatePathSegment('CON.dtsx')).toThrow(SsisPathViolationError)
   })
 
   it('enforces realpath containment and refuses symlink escapes and dangling symlinks', async () => {
@@ -176,5 +178,69 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
     // Standalone key derivation when no GUID is provided.
     const standaloneKey = normalizeProjectKey(undefined, realpathSync(insideProj))
     expect(standaloneKey).toBe(`standalone:${canonicalPathHash(realpathSync(insideProj))}`)
+  })
+
+  it('allows benign ancestor segments above canonicalRoot while refusing them inside canonicalRoot', async () => {
+    const dir = makeTempDir()
+    const workspaceRoot = join(dir, '.git', 'workspace')
+    mkdirSync(workspaceRoot, { recursive: true })
+    const dtproj = join(workspaceRoot, 'Valid.dtproj')
+    writeFileSync(dtproj, '<Project />', 'utf8')
+
+    // Ancestor `.git` above canonicalRoot is permitted (matches SsisPathGuard.cs).
+    const resolved = await resolveContainedPath(workspaceRoot, 'Valid.dtproj')
+    expect(resolved).toBe(realpathSync(dtproj))
+
+    // Segment `.git` or Windows reserved name INSIDE canonicalRoot is still refused.
+    await expect(resolveContainedPath(workspaceRoot, '.git/config')).rejects.toThrow(SsisPathViolationError)
+    await expect(resolveContainedPath(workspaceRoot, 'AUX/bad.dtsx')).rejects.toThrow(SsisPathViolationError)
+  })
+
+  it('refuses external .dtproj directories and symlinks to UNC shares before realpath', async () => {
+    const dir = makeTempDir()
+    const solDir = join(dir, 'Sol')
+    const extDir = join(dir, 'External')
+    mkdirSync(solDir, { recursive: true })
+    mkdirSync(join(extDir, 'Folder.dtproj'), { recursive: true })
+    const slnPath = join(solDir, 'App.sln')
+    writeFileSync(slnPath, 'Microsoft Visual Studio Solution File', 'utf8')
+
+    // 1. Directory named Folder.dtproj is rejected as non-regular file.
+    const reg = new SsisWorkspaceRegistry()
+    const solHandle = await reg.registerFromDialog('solution', slnPath)
+    await expect(
+      reg.registerSolutionProject(solHandle.id, 'DirProj', join('..', 'External', 'Folder.dtproj'), '', async () => true)
+    ).rejects.toThrow(/regular file/i)
+
+    // 2. External symlink targeting a UNC share is rejected BEFORE realpath is invoked.
+    const realpathCalls: string[] = []
+    const symlinkPath = join(extDir, 'SmbLink.dtproj')
+    const guarded = new SsisWorkspaceRegistry({
+      platform: 'win32',
+      lstat: async p => {
+        if (p.toLowerCase() === symlinkPath.toLowerCase()) {
+          return { isSymbolicLink: () => true, isDirectory: () => false }
+        }
+        return { isSymbolicLink: () => false, isDirectory: () => true }
+      },
+      readlink: async p => {
+        if (p.toLowerCase() === symlinkPath.toLowerCase()) return '\\\\attacker\\share\\evil.dtproj'
+        return p
+      },
+      realpath: async p => {
+        realpathCalls.push(p)
+        return p
+      },
+      stat: async p => ({
+        isDirectory: () => !p.endsWith('.sln') && !p.endsWith('.dtproj'),
+        isFile: () => p.endsWith('.sln') || p.endsWith('.dtproj')
+      })
+    })
+    const sol2 = await guarded.registerFromDialog('solution', slnPath)
+    realpathCalls.length = 0
+    await expect(
+      guarded.registerSolutionProject(sol2.id, 'SmbProj', join('..', 'External', 'SmbLink.dtproj'), '', async () => true)
+    ).rejects.toThrow(SsisPathViolationError)
+    expect(realpathCalls).toEqual([])
   })
 })

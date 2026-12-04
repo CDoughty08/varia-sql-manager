@@ -19,9 +19,9 @@ const safeProjectName = z.string()
   .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Name uses a reserved Windows device name.')
   .refine(name => name.toLowerCase() !== '.git', 'Name cannot be .git.')
 
-export const ssisProjectIdSchema = z.object({ projectId: opaqueId }).strict()
+export const ssisProjectIdSchema = z.object({ projectId: opaqueId, requestId: opaqueId.optional() }).strict()
 export const ssisOptionalProjectIdSchema = z.object({ projectId: opaqueId.optional() }).strict()
-export const ssisRecentIdSchema = z.object({ id: opaqueId }).strict()
+export const ssisRecentIdSchema = z.object({ id: opaqueId, requestId: opaqueId.optional() }).strict()
 export const ssisPinRecentSchema = z.object({ id: opaqueId, pinned: z.boolean() }).strict()
 export const ssisVaultEntryIdSchema = z.object({ entryId: opaqueId }).strict()
 
@@ -29,7 +29,8 @@ export const ssisUnlockProjectSchema = z.object({
   projectId: opaqueId,
   password: z.string().min(1).max(ssisStudioLimits.maxPasswordChars),
   rememberInVault: z.boolean(),
-  tryOtherLocked: z.boolean()
+  tryOtherLocked: z.boolean(),
+  requestId: opaqueId.optional()
 }).strict()
 
 export const ssisCreateProjectSchema = z.object({
@@ -42,7 +43,8 @@ export const ssisCreateProjectSchema = z.object({
   protectionLevel: z.enum(ssisProtectionLevels),
   password: z.string().min(1).max(ssisStudioLimits.maxPasswordChars).optional(),
   rememberPassword: z.boolean().optional(),
-  cleanGitMode: z.boolean()
+  cleanGitMode: z.boolean(),
+  requestId: opaqueId.optional()
 }).strict()
   .refine(
     input => input.mode === 'addToSolution' || input.locationId !== undefined,
@@ -59,7 +61,8 @@ export const ssisSetSecretSchema = z.object({
   slotKind: z.enum(ssisSecretSlotKinds),
   ownerId: z.string().min(1).max(ssisStudioLimits.maxSecretSlotKeyChars),
   secretName: z.string().min(1).max(ssisStudioLimits.maxSecretSlotKeyChars),
-  value: z.string().max(ssisStudioLimits.maxSecretValueChars)
+  value: z.string().max(ssisStudioLimits.maxSecretValueChars),
+  requestId: opaqueId.optional()
 }).strict()
 
 export const ssisCancelSchema = z.object({
