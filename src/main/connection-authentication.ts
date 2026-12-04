@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  bigQueryTargetOptions, connectionAuthenticationSchema, connectionTargetLimits, connectionTargetOptions, connectionWorkspaceSchema, targetOptionsOf,
+  bigQueryTargetOptions, connectionAuthenticationSchema, connectionTargetLimits, connectionTargetOptions, connectionWorkspaceSchema, isBigQueryTarget, targetOptionsOf, withBigQueryDataset,
   type ConnectionAuthentication, type ConnectionTargetOptions, type ConnectionWorkspace, type PersistedConnectionTarget
 } from '../shared/connection-targets'
 import type { ConnectContext } from '../shared/connections'
@@ -84,6 +84,15 @@ export class ConnectionAuthenticationGuard {
     const pin = this.pins.get(id), authentication = connectionAuthenticationSchema.parse(value), clean = connectionTargetOptions(options)
     if (!pin || !sameSettings(pin.options, previous) || !sameSettings({ ...clean, database: previous.database }, previous) || !equal(pin.expectedPrincipal, authentication.principal)) throw different()
     const next = Object.freeze({ id, options: clean, expectedPrincipal: authentication.principal, ...authentication.credential ? { credential: authentication.credential } : {} })
+    if (!equal(pin, next)) { this.pins.set(id, next); this.version++ }
+  }
+
+  /** Only main's reuse of this exact live BigQuery target, after the backend set the dataset, may change its pinned default
+   *  dataset; every other setting and the account stay. */
+  rebindDataset(id: string, dataset: string | undefined): void {
+    const pin = this.pins.get(id)
+    if (!pin || !isBigQueryTarget(pin.options)) throw different()
+    const next = Object.freeze({ ...pin, options: withBigQueryDataset(pin.options, dataset) })
     if (!equal(pin, next)) { this.pins.set(id, next); this.version++ }
   }
 

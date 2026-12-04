@@ -124,11 +124,19 @@ internal sealed class BigQueryConnection(string id, BigQueryConnectOptions optio
     private int leases;
     private bool closed, disposed;
 
+    /// <summary>The options and default location together: bigquery.setDefaultDataset replaces both at once, so a reader of
+    /// one through <see cref="Binding"/> sees the other from the same dataset.</summary>
+    internal sealed record DatasetBinding(BigQueryConnectOptions Options, string? Location);
+    private volatile DatasetBinding binding = new(options, location);
+
     public string Id { get; } = id;
-    public BigQueryConnectOptions Options { get; } = options;
+    public DatasetBinding Binding => binding;
+    public BigQueryConnectOptions Options => binding.Options;
     public BigQueryClient Client { get; } = client;
     public BigQueryPrincipal Principal { get; } = principal;
-    public string? Location { get; } = location;
+    public string? Location => binding.Location;
+    /// <summary>bigquery.setDefaultDataset: the default dataset (none when null) and the location it implies.</summary>
+    public void Rebind(string? dataset, string? location) => binding = new(binding.Options with { Dataset = dataset }, location);
     public Google.Apis.Auth.OAuth2.ICredential? Credential { get; } = credential;
     /// <summary>Datasets' locations read for tabs whose dataset is not the connection's (datasets.get, free); null when
     /// BigQuery named none or the read failed.</summary>
@@ -349,6 +357,30 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         catch (Exception error) { throw BigQueryErrors.Map(error, kind: KindOf(connection.Options.Authentication), token: token); }
     }
 
+    /// <summary>bigquery.setDefaultDataset (main only): a connect main reused for this handle named another default dataset.
+    /// An Automatic connection's location becomes the dataset's (datasets.get, free; none without a dataset), as at connect;
+    /// a failed read leaves the handle as it was. Tabs that name their own dataset are unaffected.</summary>
+    public async Task<BigQuerySetDefaultDatasetResult> SetDefaultDatasetAsync(BigQuerySetDefaultDatasetArgs args, CancellationToken token)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
+        if (args.Dataset is { } name && (name.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(name)))
+            throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
+        var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        var options = connection.Options;
+        var location = options.Location;
+        if (location is null && args.Dataset is { } dataset)
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(PreConnectLimit);
+            try { location = await MetadataAsync(connection, BqMethod.DatasetsGet, t => DatasetLocationAsync(connection.Client, options.Project, dataset, t), budget.Token); }
+            catch (Exception error) { throw BigQueryErrors.Map(error, options.Project, kind: KindOf(options.Authentication), token: token); }
+        }
+        // A deadline main already answered must not change the handle behind it.
+        token.ThrowIfCancellationRequested();
+        connection.Rebind(args.Dataset, location);
+        return new(args.Dataset ?? "");
+    }
+
     static BigQueryProjectList MapProjectList(ProjectList page)
     {
         var projects = new List<BigQueryProject>();
@@ -466,12 +498,15 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
         (string Id, string? Location)? session = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: { } id } held && held.Connection == connection ? (id, held.Location) : null;
-        var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? connection.Options.Dataset;
+        // The default dataset and its location from one snapshot: bigquery.setDefaultDataset may change both meanwhile.
+        var bound = connection.Binding;
+        var resolvedDataset = args.NoDefaultDataset ? null : args.Dataset ?? bound.Options.Dataset;
         string? location = null;
-        if (session is null && connection.Options.Location is null && resolvedDataset is not null
-            && !string.Equals(resolvedDataset, connection.Options.Dataset, StringComparison.Ordinal))
+        if (session is null && bound.Options.Location is null && resolvedDataset is not null)
         {
-            location = await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
+            location = string.Equals(resolvedDataset, bound.Options.Dataset, StringComparison.Ordinal)
+                ? bound.Location
+                : await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
         }
         var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
         return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);

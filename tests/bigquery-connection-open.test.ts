@@ -13,6 +13,7 @@ import { connectionHistory } from '../src/main/connection-history'
 import { BackendError } from '../src/main/backend/errors'
 import { testCipher } from '../src/main/secret-cipher'
 import type { BackendConnectionHandle } from '../src/shared/connection-targets'
+import type { ConnectionBindingsChanged } from '../src/shared/connection-bindings'
 import type { BigQueryConnectionOptions, ConnectionInfo } from '../src/shared/contracts'
 
 const options: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-alpha', dataset: 'sales', authentication: 'gcloud' }
@@ -34,10 +35,12 @@ async function fixture() {
   let principal: string | null = ada
   const open = vi.fn(async (_params: unknown, generation: number, _signal: AbortSignal) => answer(generation, principal))
   const close = vi.fn(async (_handle: BackendConnectionHandle) => ({ disconnected: true }))
-  const service = new ConnectionOpenService({ authentication, savedPasswords, connections, open, close, generation: () => 1, bindingsChanged: () => {} })
+  const setBigQueryDataset = vi.fn(async (_handle: BackendConnectionHandle, dataset: string | undefined) => ({ dataset: dataset ?? '' }))
+  const bindingsChanged = vi.fn((_event: ConnectionBindingsChanged) => {})
+  const service = new ConnectionOpenService({ authentication, savedPasswords, connections, open, close, generation: () => 1, bindingsChanged, setBigQueryDataset })
   services.push(service)
   const request = (extra: Record<string, unknown> = {}) => ({ requestId: randomUUID(), targetId: randomUUID(), credentialPolicy: 'preserve', ...extra })
-  return { service, open, close, authentication, bigQuery, request, signInAs: (value: string | null) => { principal = value } }
+  return { service, open, close, authentication, bigQuery, request, setBigQueryDataset, bindingsChanged, signInAs: (value: string | null) => { principal = value } }
 }
 
 describe('BigQuery connections through the connection owner', () => {
@@ -148,5 +151,132 @@ describe('BigQuery connections through the connection owner', () => {
     await service.disconnect(liveId)
     expect(service.bigQueryHandle(liveId)).toBeUndefined()
     expect([...service.liveBigQueryPrincipals()]).toEqual([])
+  })
+
+  it("changes a live connection's default dataset when a connect names another one, instead of opening a second target", async () => {
+    const { service, close, authentication, bigQuery, request, setBigQueryDataset, bindingsChanged } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    await service.accept(first.requestId)
+    const handle = { id: opened.value.id, generation: 1 }
+    const finance = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, finance)).toMatchObject({ ok: true, value: { id: handle.id, targetId: first.targetId, database: 'finance' } })
+    await service.accept(finance.requestId)
+    // The duplicate handle Google signed in for is closed; the backend set the dataset on the live one.
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(setBigQueryDataset).toHaveBeenCalledWith(handle, 'finance')
+    expect(bindingsChanged).toHaveBeenLastCalledWith({ generation: 1, changes: [expect.objectContaining({ targetId: first.targetId, handle, options: expect.objectContaining({ project: 'varia-alpha', dataset: 'finance' }) })] })
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'finance' })
+    // History records the dataset connected to, as a new connection's would be.
+    expect((await bigQuery.load()).library.profiles.map(profile => profile.options.dataset)).toEqual(expect.arrayContaining(['sales', 'finance']))
+    // The same dataset again changes nothing; none clears it.
+    const again = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, again)).toMatchObject({ ok: true, value: { id: handle.id, database: 'finance' } })
+    await service.accept(again.requestId)
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(1)
+    const { dataset: _dataset, ...none } = options, cleared = request()
+    expect(await service.connect(none, cleared)).toMatchObject({ ok: true, value: { id: handle.id, targetId: first.targetId, database: '' } })
+    await service.accept(cleared.requestId)
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, undefined)
+    expect(authentication.resolve(first.targetId)?.options).not.toHaveProperty('dataset')
+    // A dataset the backend cannot set fails the connect and leaves the connection's own.
+    setBigQueryDataset.mockRejectedValueOnce(new BackendError('NOT_FOUND', 'Not found: Dataset varia-alpha:missing.'))
+    expect(await service.connect({ ...options, dataset: 'missing' }, request())).toMatchObject({ ok: false })
+    expect(authentication.resolve(first.targetId)?.options).not.toHaveProperty('dataset')
+    // Disconnected, the target reconnects only with the dataset it had: another dataset opens its own target.
+    await service.disconnect(handle.id)
+    const other = request()
+    expect(await service.connect(options, other)).toMatchObject({ ok: true, value: { targetId: other.targetId, database: 'sales' } })
+  })
+
+  it('changes the dataset only on an accepted connection, one connect at a time, and re-sends one the backend took that main did not record', async () => {
+    const { service, authentication, request, setBigQueryDataset } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    const handle = { id: opened.value.id, generation: 1 }
+    // Its receipt is still with the renderer: changing the dataset now would hand the renderer the old one after the change.
+    expect(await service.connect({ ...options, dataset: 'finance' }, request())).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    expect(setBigQueryDataset).not.toHaveBeenCalled()
+    await service.accept(first.requestId)
+    // Two connects naming other datasets take turns: the second waits for the first's change and settlement, then finds
+    // the first's receipt not yet accepted and is refused without asking the backend.
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    setBigQueryDataset.mockImplementationOnce(async (_handle, dataset) => { await held; return { dataset: dataset ?? '' } })
+    const finance = request()
+    const both = Promise.all([service.connect({ ...options, dataset: 'finance' }, finance), service.connect({ ...options, dataset: 'marketing' }, request())])
+    await vi.waitFor(() => expect(setBigQueryDataset).toHaveBeenCalledTimes(1))
+    release()
+    expect(await both).toMatchObject([{ ok: true, value: { id: handle.id, database: 'finance' } }, { ok: false, error: { code: 'BUSY' } }])
+    await service.accept(finance.requestId)
+    const marketing = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, marketing)).toMatchObject({ ok: true, value: { id: handle.id, database: 'marketing' } })
+    await service.accept(marketing.requestId)
+    expect(setBigQueryDataset.mock.calls.map(call => call[1])).toEqual(['finance', 'marketing'])
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'marketing' })
+    // A backend answer main cannot record leaves the dataset to be re-sent by the next connect, even one naming main's own.
+    setBigQueryDataset.mockResolvedValueOnce({ dataset: 'staging' })
+    expect(await service.connect({ ...options, dataset: 'finance' }, request())).toMatchObject({ ok: false })
+    const resync = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, resync)).toMatchObject({ ok: true, value: { id: handle.id, database: 'marketing' } })
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, 'marketing')
+    await service.accept(resync.requestId)
+    const settled = setBigQueryDataset.mock.calls.length
+    const quiet = request()
+    expect(await service.connect({ ...options, dataset: 'marketing' }, quiet)).toMatchObject({ ok: true })
+    await service.accept(quiet.requestId)
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(settled)
+  })
+
+  it('keeps a stopped change that reached the backend, answers later connects with it, and lets no pinned reconnect undo it', async () => {
+    const { service, authentication, request, setBigQueryDataset } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    await service.accept(first.requestId)
+    const handle = { id: opened.value.id, generation: 1 }
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    setBigQueryDataset.mockImplementationOnce(async (_handle, dataset) => { await held; return { dataset: dataset ?? '' } })
+    const stopped = request()
+    const stopping = service.connect({ ...options, dataset: 'finance' }, stopped)
+    await vi.waitFor(() => expect(setBigQueryDataset).toHaveBeenCalledTimes(1))
+    service.cancel([stopped.requestId])
+    expect(await stopping).toMatchObject({ ok: false, error: { code: 'CANCELLED' } })
+    // Queued behind the change: a new target naming the same dataset, and a Reconnect of the root on its old one.
+    const later = request(), reconnect = { ...request(), targetId: first.targetId }
+    const both = Promise.all([service.connect({ ...options, dataset: 'finance' }, later), service.connect(options, reconnect)])
+    release()
+    const [joined, refused] = await both
+    expect(joined).toMatchObject({ ok: true, value: { id: handle.id, database: 'finance' } })
+    // Refused (its pin moved with the change, or the turn's pinned guard), never moving the handle back.
+    expect(refused).toMatchObject({ ok: false })
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(1)
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'finance' })
+    await service.accept(later.requestId)
+    // A deadline may answer before the backend's change lands: the next connect re-sends main's dataset.
+    setBigQueryDataset.mockRejectedValueOnce(new BackendError('TIMEOUT', 'The request timed out.'))
+    expect(await service.connect({ ...options, dataset: 'marketing' }, request())).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } })
+    const resync = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, resync)).toMatchObject({ ok: true, value: { database: 'finance' } })
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, 'finance')
+  })
+
+  it('reconnects a second root of the same project on its own dataset while the other is live, moving neither', async () => {
+    const { service, open, authentication, request, setBigQueryDataset } = await fixture()
+    open.mockImplementation(async (params: unknown, generation: number) => ({ ...answer(generation, ada), database: (params as BigQueryConnectionOptions).dataset ?? '' }))
+    const finance = request()
+    const first = await service.connect({ ...options, dataset: 'finance' }, finance) as { ok: true; value: ConnectionInfo }
+    await service.accept(finance.requestId)
+    await service.disconnect(first.value.id)
+    const sales = request()
+    expect(await service.connect(options, sales)).toMatchObject({ ok: true, value: { targetId: sales.targetId, database: 'sales' } })
+    await service.accept(sales.requestId)
+    const pinned = { provider: 'bigquery', project: 'varia-alpha', principal: ada }
+    const resumed = await service.connect({ ...options, dataset: 'finance' }, { ...request(), targetId: finance.targetId, mode: 'background', expectedPrincipal: pinned })
+    expect(resumed).toMatchObject({ ok: true, value: { targetId: finance.targetId, database: 'finance' } })
+    expect((resumed as { ok: true; value: ConnectionInfo }).value.id).not.toBe(first.value.id)
+    expect(setBigQueryDataset).not.toHaveBeenCalled()
+    expect(authentication.resolve(sales.targetId)?.options).toMatchObject({ dataset: 'sales' })
+    expect(authentication.resolve(finance.targetId)?.options).toMatchObject({ dataset: 'finance' })
   })
 })

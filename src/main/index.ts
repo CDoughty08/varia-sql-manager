@@ -29,7 +29,7 @@ import { LanguageRequests } from './backend/language-requests'
 import { cancellableRequests, connectionRequestLimits, RendererRequests } from './backend/renderer-requests'
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
-import { connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
+import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptAgentKind } from '../shared/agent/kept'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
@@ -1170,7 +1170,9 @@ app.whenReady().then(async () => {
       finally { signal.removeEventListener('abort', cancel); load.end() }
     },
     close: handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }),
-    bindingsChanged: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:connection-bindings-changed', event) }
+    bindingsChanged: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:connection-bindings-changed', event) },
+    setBigQueryDataset: async (handle, dataset) => bigQuerySetDefaultDatasetResultSchema.parse(await backend.request('bigquery.setDefaultDataset',
+      bigQuerySetDefaultDatasetParams(handle.id, dataset), { generation: handle.generation }))
   })
   connectionOpen.backendState(backend.state)
   const library = connectionLibrary({ connections: connectionStore, savedPasswords, bigQuery: bigQueryStore })

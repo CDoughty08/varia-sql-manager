@@ -86,6 +86,7 @@ internal static partial class BigQueryChecks
             await PreConnectAsync(check, key);
             await EmulatorAsync(check);
             await DryRunAsync(check, key);
+            await DefaultDatasetAsync(check, key);
         }
         finally { temp.Delete(recursive: true); }
     }

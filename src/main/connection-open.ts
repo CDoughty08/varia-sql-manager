@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BackendState, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
+import type { BackendState, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
 import { connectContextSchema, type ConnectContext } from '../shared/connections'
 import { backendConnectionHandleSchema, connectionAuthenticationSchema, connectionTargetLimits, type BackendConnectionHandle, type ConnectionCredentialReference, type ConnectionFailureReason } from '../shared/connection-targets'
 import { connectionBindingsChangedSchema, type ConnectionBindingsChanged } from '../shared/connection-bindings'
@@ -16,6 +16,8 @@ export interface ConnectionOpenDeps extends ConnectionRequestDeps {
   readonly open: (options: unknown, generation: number, signal: AbortSignal) => Promise<ConnectionInfo>
   readonly close: (handle: BackendConnectionHandle) => Promise<{ disconnected: boolean; failedAborts?: number }>
   readonly bindingsChanged?: (event: ConnectionBindingsChanged) => void
+  /** bigquery.setDefaultDataset on this handle; absent, a BigQuery connect naming another dataset fails instead. */
+  readonly setBigQueryDataset?: (handle: BackendConnectionHandle, dataset: string | undefined) => Promise<{ dataset: string }>
 }
 interface Receipt {
   readonly id: string
@@ -38,6 +40,10 @@ interface Owned {
   cleanup?: Promise<void>
   fenced: boolean
   bindingEventRevision: number
+  /** The BigQuery reused connect in progress: each one's dataset change and settlement take turns. */
+  rebinding?: Promise<unknown>
+  /** The backend took a dataset main could not record (a disconnect raced it): the next turn re-sends its dataset. */
+  datasetDrift?: boolean
 }
 interface Mutation { readonly id: string; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
@@ -53,7 +59,7 @@ export async function validateOpenedConnection(value: unknown, generation: numbe
     throw error
   }
 }
-/** Binding changes are SQL Server's alone (applyBinding refuses BigQuery's), so a BigQuery binding is never a mutation's. */
+/** Object-action binding changes are SQL Server's alone (applyBinding refuses BigQuery's; its dataset moves through rebindBigQueryDataset). */
 function sqlServerBinding<T extends { options: Omit<ConnectionOptions, 'password'> | { provider: 'bigquery' } }>(binding: T | undefined): (T & { options: Omit<ConnectionOptions, 'password'> }) | undefined {
   return binding && binding.options.provider !== 'bigquery' ? binding as T & { options: Omit<ConnectionOptions, 'password'> } : undefined
 }
@@ -152,12 +158,14 @@ export class ConnectionOpenService {
       const active = receipt, request = prepared
       const { nonInteractive: _nonInteractive, ...comparisonOptions } = request.params as ProviderConnectionOptions & { nonInteractive?: boolean }
       // prepare() refused a principal of another provider, mode or project. BigQuery's pin is compared as its mode and identity.
-      const expected = request.context?.expectedPrincipal
+      const expected = request.context?.expectedPrincipal, pinned = !!this.deps.authentication.resolve(request.context!.targetId!)
       const expectedPrincipal = expected?.provider === 'sqlserver' ? expected : expected?.provider === 'bigquery' ? { authentication: options.authentication, id: expected.principal } : undefined
       const result = await this.reuse.connect({
         targetId: request.context!.targetId!, generation, options: comparisonOptions,
         expectedPrincipal, credentialIntent: request.context?.credentialIntent,
         forceAuthenticate: request.requireFreshAuthentication,
+        // A target main already pinned (Reconnect, startup resume, a dialog opened for it) keeps its own dataset.
+        ownDataset: pinned,
         signal: active.controller.signal
       }, async signal => {
         const connection = await this.deps.open(request.params, generation, signal)
@@ -211,8 +219,19 @@ export class ConnectionOpenService {
       const initialized = await abortable(owner.initialization, active.controller.signal)
       let info = { ...initialized }
       if (!ownsSettlement) {
-        ownsSettlement = true
-        const settlement = settleReused(request, info, this.deps, result.authenticated === true).finally(() => this.retainReachablePins())
+        // Settlement takes over the prepared request only once it starts: a connect that ended while waiting for its
+        // turn has already released it.
+        // A BigQuery settlement reads the handle as its turn leaves it, never the copy taken before an earlier turn changed it.
+        const settle = (rebound: boolean) => {
+          if (active.finished) throw cancelled()
+          ownsSettlement = true
+          return settleReused(request, options.provider === 'bigquery' ? { ...owner.info } : info, this.deps, result.authenticated === true, rebound).finally(() => this.retainReachablePins())
+        }
+        // A BigQuery connect's dataset change and its settlement share one turn, so another connect's change cannot move
+        // the pin between them.
+        const settlement = options.provider === 'bigquery'
+          ? this.bigQueryTurn(owner, () => this.rebindBigQueryDataset(owner, active, (comparisonOptions as BigQueryConnectionOptions).dataset, pinned).then(settle))
+          : settle(false)
         this.track(active, settlement)
         const outcome = await abortable(settlement, active.controller.signal)
         if (!outcome.ok) throw new OpenFailure(outcome)
@@ -413,6 +432,58 @@ export class ConnectionOpenService {
       owner.fenced = false
       throw error
     } finally { owner.closing = undefined }
+  }
+
+  /**
+   * A BigQuery connect that main reused for a live handle naming another default dataset: the backend sets it on the handle
+   * (with the location it implies), then main moves its binding and pin and tells the renderer, as a SQL Server binding
+   * change does. Answers whether the dataset changed; a failure leaves the handle's dataset as it was.
+   */
+  private bigQueryTurn<T>(owner: Owned, work: () => Promise<T>): Promise<T> {
+    const turn = (owner.rebinding ?? Promise.resolve()).catch(() => {}).then(work)
+    owner.rebinding = turn
+    return turn
+  }
+
+  /**
+   * Runs in the owner's BigQuery turn. Answers whether the dataset changed; a failure before the backend answers leaves the
+   * handle's dataset as it was. Once the backend has changed it, main records the change even if the connect was
+   * cancelled meanwhile, so the backend, main and the renderer agree (docs/connection-ownership.md).
+   */
+  private async rebindBigQueryDataset(owner: Owned, receipt: Receipt, requested: string | undefined, pinned: boolean): Promise<boolean> {
+    const dataset = requested || undefined
+    const handle = { id: owner.info.id, generation: owner.info.generation }, binding = this.reuse.binding(handle)
+    const key = handleKey(handle), current = () => this.deps.generation() === handle.generation && this.handles.get(key) === owner && !owner.fenced && !owner.closing
+    // A handle disconnected while this connect waited for its turn: nothing to settle.
+    if (!binding || !current()) throw cancelled()
+    if (binding.options.provider !== 'bigquery') return false
+    const same = (binding.options.dataset || undefined) === dataset
+    // Drift is re-sent only by a turn free to change the handle; one that is not settles on main's own dataset.
+    if (same && (!owner.datasetDrift || !owner.accepted)) return false
+    if (receipt.controller.signal.aborted) throw cancelled()
+    // A pinned target matched this handle on its own dataset; a change since (a stopped connect's) is not its to undo.
+    if (pinned && !same) throw new BackendError('BUSY', 'This connection changed its default dataset meanwhile. Connect again.')
+    // A receipt delivered before the change would hand the renderer the old dataset after the change event it ignored.
+    if (!owner.accepted || [...owner.receipts].some(id => id !== receipt.id && this.receipts.get(id)?.state === 'delivered'))
+      throw new BackendError('BUSY', 'Wait for this connection to finish opening before changing its default dataset.')
+    if (!this.deps.setBigQueryDataset) throw new BackendError('BACKEND_ERROR', 'This connection cannot change its default dataset.')
+    // Until main records the answer the backend may hold either dataset (a deadline can answer before the change lands);
+    // the next turn re-sends, which is harmless when nothing changed.
+    const pin = this.deps.authentication.resolve(binding.targetId)
+    if (!pin?.expectedPrincipal) throw cancelled()
+    owner.datasetDrift = true
+    // A handle a disconnect closed meanwhile is refused by dispatch as not BigQuery's: that is this connect cancelled.
+    const answer = await this.deps.setBigQueryDataset(handle, dataset).catch(error => { throw current() ? error : cancelled() })
+    if ((answer.dataset || undefined) !== dataset) throw new BackendError('BACKEND_ERROR', 'The default dataset could not be changed.')
+    if (!current() || this.deps.authentication.resolve(binding.targetId) !== pin || !this.reuse.rebindDataset(handle, dataset)) throw cancelled()
+    this.deps.authentication.rebindDataset(binding.targetId, dataset)
+    const options = this.reuse.binding(handle)!.options
+    const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...pin.credential ? { credential: pin.credential } : {} })
+    owner.info = Object.freeze({ ...owner.info, database: dataset ?? '' })
+    owner.initialization = Promise.resolve(owner.info)
+    this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: handle.generation, changes: [{ targetId: binding.targetId, handle, revision: ++owner.bindingEventRevision, options, authentication }] }))
+    owner.datasetDrift = false
+    return true
   }
 
   beginBindingMutation(request: ActionExecuteRequest): string | undefined {

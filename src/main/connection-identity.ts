@@ -3,7 +3,7 @@ import type { AuthenticationMode, BigQueryAuthenticationMode } from '../shared/a
 import { showsIdentity, usesPassword } from '../shared/auth'
 import type { AdvancedConnectionOptions, BigQueryConnectionOptions, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
 import { advancedDefaults, bigQueryConnectionOptionsSchema, connectionOptionsSchema } from '../shared/connections'
-import { bigQueryTargetOptions } from '../shared/connection-targets'
+import { bigQueryTargetOptions, identityOptionsOf } from '../shared/connection-targets'
 
 declare const connectionIdentityKey: unique symbol
 /** Main-owned, process-local comparison material. Never include it in IPC, persisted state, logs or errors. */
@@ -54,7 +54,8 @@ export class ConnectionIdentityRegistry {
     if (!parsed.success || principal.authentication !== parsed.data.authentication || !principal.id.startsWith('bigquery:') || principal.id.length > 1024) return undefined
     const value = parsed.data
     const credential = createHmac('sha256', this.#secret).update(JSON.stringify(['credential', 'bigquery', value.authentication, value.keyFile ?? '', value.impersonateServiceAccount?.toLowerCase() ?? '', principal.id])).digest('hex') as ConnectionCredentialKey
-    const key = createHmac('sha256', this.#secret).update(JSON.stringify(['bigquery', bigQueryTargetOptions(value)])).update('\0').update(credential).digest('hex') as ConnectionIdentityKey
+    // The default dataset is a setting of the live connection, not its identity (identityOptionsOf).
+    const key = createHmac('sha256', this.#secret).update(JSON.stringify(['bigquery', identityOptionsOf(bigQueryTargetOptions(value))])).update('\0').update(credential).digest('hex') as ConnectionIdentityKey
     return Object.freeze({ key, credential })
   }
 

@@ -1,5 +1,5 @@
 import type { BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../../../shared/contracts'
-import { connectionAuthenticationSchema, connectionDetailsSchema, isBigQueryTarget, targetOptionsOf, targetServerName, type BackendConnectionHandle, type ConnectionAuthentication, type ConnectionDetails, type ConnectionLifecycle, type ConnectionFailureReason, type ConnectionTargetOptions } from '../../../shared/connection-targets'
+import { connectionAuthenticationSchema, connectionDetailsSchema, identityOptionsOf, isBigQueryTarget, targetOptionsOf, targetServerName, type BackendConnectionHandle, type ConnectionAuthentication, type ConnectionDetails, type ConnectionLifecycle, type ConnectionFailureReason, type ConnectionTargetOptions } from '../../../shared/connection-targets'
 import { SnapshotStore } from '../core/store'
 import { ConnectionTargetService, type ConnectionCompletion, type ConnectionCredentialIntent, type ConnectionOperation } from './connection-targets'
 import type { ConnectionBindingsChanged } from '../../../shared/connection-bindings'
@@ -142,8 +142,8 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
     const accepted = this.connectionTargets.applyBindings(update)
     for (const change of accepted) {
       const info = this.metadata.get(change.targetId)
-      if (info?.id === change.handle.id && info.generation === change.handle.generation && !isBigQueryTarget(change.options))
-        this.metadata.set(change.targetId, { ...info, database: change.options.database || info.database, authentication: change.authentication })
+      if (info?.id === change.handle.id && info.generation === change.handle.generation) this.metadata.set(change.targetId, { ...info, authentication: change.authentication,
+        database: isBigQueryTarget(change.options) ? change.options.dataset ?? '' : change.options.database || info.database })
     }
     if (accepted.length) this.refresh()
     return accepted.length > 0
@@ -156,7 +156,16 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
   beginConnect(options: ProviderConnectionOptions, generation: number, targetId: string = crypto.randomUUID(), details = detailsOf(options), credentialIntent: ConnectionCredentialIntent = 'preserve'): ConnectionAttempt | undefined {
     this.markLostBefore(generation)
     const registry = this.connectionTargets, created = !registry.get(targetId)
-    if (created && !registry.add({ id: targetId, options: targetOptionsOf(options), details, inExplorer: true, resumeWanted: true })) return undefined
+    // A new target with a connected twin's settings is usually main reusing that twin: it joins Explorer only once accepted
+    // as its own, so the provisional root never flickers beside the live one.
+    // BigQuery's twin may differ in its default dataset, which main then changes on the twin.
+    const targetOptions = created ? targetOptionsOf(options) : undefined, encoded = targetOptions && JSON.stringify(identityOptionsOf(targetOptions))
+    const shadowed = created && registry.getSnapshot().some(target => target.lifecycle.state === 'connected' && JSON.stringify(identityOptionsOf(target.options)) === encoded)
+    if (shadowed) {
+      const hidden = registry.addConnecting({ id: targetId, options: targetOptions!, details, inExplorer: false, resumeWanted: true }, generation, crypto.randomUUID(), credentialIntent)
+      return hidden ? { operation: hidden, created, targetEpochs: new Map(this.targetEpochs) } : undefined
+    }
+    if (created && !registry.add({ id: targetId, options: targetOptions!, details, inExplorer: true, resumeWanted: true })) return undefined
     const operation = registry.beginConnect(targetId, generation, crypto.randomUUID(), credentialIntent)
     if (!operation && created) { registry.removeFromExplorer(targetId); registry.pruneUnreferenced(new Set(registry.getSnapshot().filter(target => target.id !== targetId).map(target => target.id))) }
     return operation ? { operation, created, targetEpochs: new Map(this.targetEpochs) } : undefined
