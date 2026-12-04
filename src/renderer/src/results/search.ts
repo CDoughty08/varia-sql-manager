@@ -77,6 +77,8 @@ interface TabState {
   mode: SearchMode
   status: TabSearch['status']
   error?: string
+  /** Run-level cell-search failure kept across step-level ensureRun failures/recoveries in both mode. */
+  partialError?: string
   /** A windowed result answered REMOTE_RESULT while others were searched. */
   skipped?: boolean
   current: number
@@ -97,6 +99,8 @@ interface TabState {
   revealSelect: boolean
   /** The reveal a grid has carried out. */
   revealed?: number
+  /** True while a fresh search has not yet revealed its first match (survives an interrupting resultsChanged re-run). */
+  revealPending?: boolean
   /** The signature a released run read searched again at, so a read that fails again says so instead of looping. */
   retried?: string
   announcement: string
@@ -167,7 +171,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     tab.current = tab.current < 0 ? (delta > 0 ? 0 : total - 1) : (tab.current + delta + total) % total
     this.reveal(tab, select)
     // A failed run read said so; this step reads again if it needs to, and says so again if that fails.
-    if (tab.status === 'failed') { tab.status = 'done'; tab.error = undefined }
+    if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
     this.publishTab(tabId, tab)
     if (tab.mode !== 'columns') void this.ensureRun(tabId, tab)
   }
@@ -233,8 +237,12 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     tab.current = -1
     tab.grids = []
     tab.names = new Map()
+    tab.columnCount = 0
     tab.error = undefined
+    tab.partialError = undefined
     tab.skipped = false
+    tab.retried = undefined
+    tab.revealPending = !!tab.text
     tab.status = tab.text ? 'searching' : 'idle'
     // A new search empties the live region, so a count it settles on is said even when it is the last search's.
     tab.announcement = ''
@@ -306,7 +314,8 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       const total = this.total(tab)
       tab.current = total === 0 ? -1 : fresh || tab.current < 0 ? 0 : !at ? Math.min(tab.current, total - 1)
         : placeAmong([...tab.names].map(([key, hits]) => ({ key, total: hits.length })), at.key, before, () => Math.max(0, tab.names.get(at.key)!.indexOf(at.column)), total)
-      if (fresh && total > 0) this.reveal(tab)
+      if (tab.revealPending && total > 0) this.reveal(tab)
+      tab.revealPending = false
       this.publishTab(tabId, tab)
       return
     }
@@ -324,6 +333,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     }
     const grids: GridRun[] = []
     let skipped = false
+    let cellError: string | undefined
     const end = (failure: string | undefined) => {
       tab.abort = undefined
       if (!fresh) {
@@ -331,12 +341,20 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       }
       if (both) { tab.names = matched!.names; tab.columnCount = matched!.columnCount }
       tab.grids = grids
-      if (fresh && tab.current < 0 && this.total(tab) > 0) { tab.current = 0; this.reveal(tab) }
-      // Shown again as the step showed it: a step from a grid still moves its active cell.
-      if (!fresh && tab.reveal !== steps && tab.current >= 0) this.reveal(tab, tab.revealSelect)
+      const stepped = !fresh && tab.reveal !== steps
+      if (tab.revealPending && this.total(tab) > 0) {
+        if (tab.current < 0) tab.current = 0
+        this.reveal(tab)
+      } else if (stepped && tab.current >= 0) {
+        // Shown again as the step showed it: a step from a grid still moves its active cell.
+        this.reveal(tab, tab.revealSelect)
+      }
+      tab.revealPending = false
       const hasColHits = both && this.columnHitsOf(tab) > 0
-      tab.status = failure && grids.length === 0 && !hasColHits ? 'failed' : 'done'
-      tab.error = failure && grids.length === 0 && !hasColHits ? failure : undefined
+      const failedAll = !!failure && grids.length === 0 && !hasColHits
+      tab.status = failedAll ? 'failed' : 'done'
+      tab.partialError = !failedAll && both && cellError ? cellError : undefined
+      tab.error = failedAll ? failure : tab.partialError
       tab.skipped = skipped && (grids.length > 0 || hasColHits)
       this.publishTab(tabId, tab)
       // A kept place may be outside the runs the searches returned.
@@ -365,6 +383,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     this.publishTab(tabId, tab)
     void (async () => {
       let failure: string | undefined
+      const orderOf = new Map(targets.map((target, at) => [target.key, at]))
       for (let index = 0; index < targets.length; index++) {
         const target = targets[index]
         if (abort.signal.aborted) return
@@ -373,13 +392,21 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
         try {
           const found = await target.handle.search(tab.text, 0, { maxMatches: this.maxMatches, signal: abort.signal })
           if (abort.signal.aborted) return
-          grids.push(this.gridRun(target, found))
+          const run = this.gridRun(target, found)
+          // In fresh both mode, the user may have stepped onto a later grid's column hit before this grid's cells
+          // resolved; inserting this grid's cell hits shifts that later match's index by run.total.
+          if (fresh && both && tab.current >= 0 && run.total > 0) {
+            const active = this.locateMatch(tab)
+            const activeKey = active ? (active.kind === 'column' ? active.key : active.grid.key) : undefined
+            if (activeKey !== undefined && (orderOf.get(activeKey) ?? -1) > index) tab.current += run.total
+          }
+          grids.push(run)
         } catch (error) {
           if (abort.signal.aborted || isAbort(error)) return
           if (error instanceof ResultError && error.code === 'REMOTE_RESULT') skipped = true
+          else if (!(error instanceof ResultError && error.code === 'RESULT_RELEASED')) cellError ??= error instanceof Error ? error.message : searchFailed
           // A released or lost result has nothing to find; any other failure is said once the others are searched.
           failure ??= error instanceof Error ? error.message : searchFailed
-          continue
         }
         if (!fresh) continue
         if (tab.current < 0 && this.firstMatchReady(tab, targets, index)) { tab.current = 0; this.reveal(tab) }
@@ -511,12 +538,12 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
   /** Reads the run that holds the active match when the grid's run does not: the next one forward or back from the run it
    *  has, or the first or last when a step wrapped around. */
   private async ensureRun(tabId: string, tab: TabState): Promise<void> {
+    // A read for an earlier step is stale either way, including when stepping onto a column-name hit in both mode.
+    tab.fetch?.abort()
+    tab.fetch = undefined
     const at = this.locateMatch(tab)
     if (!at || at.kind !== 'cell') return
     const { grid, local } = at
-    // A read for an earlier step is stale either way: left running, it would replace the run that holds the active match.
-    tab.fetch?.abort()
-    tab.fetch = undefined
     if (local >= grid.first && local < grid.first + grid.rows.length) return
     const abort = tab.fetch = new AbortController()
     const last = grid.rows.length > 0 ? grid.rows[grid.rows.length - 1] : -1
@@ -526,8 +553,12 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       const found = await grid.handle.search(tab.text, fromRow, { maxMatches: this.maxMatches, backward, signal: abort.signal })
       if (abort.signal.aborted) return
       tab.fetch = undefined
-      Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns })
-      if (tab.status === 'failed') { tab.status = 'done'; tab.error = undefined }
+      const mergedColumns = found.matchedColumns ?? found.matchColumns
+      const matchedColumns = mergedColumns.length > 0
+        ? [...new Set([...grid.matchedColumns, ...mergedColumns])].sort((a, b) => a - b)
+        : grid.matchedColumns
+      Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns })
+      if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
       this.publishTab(tabId, tab)
     } catch (error) {
       if (abort.signal.aborted || isAbort(error)) return
@@ -552,6 +583,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
 
   private reveal(tab: TabState, select = false): void {
     tab.reveal++
+    tab.revealPending = false
     tab.revealSelect = select
     const active = this.locateMatch(tab)
     tab.revealKey = active ? (active.kind === 'column' ? active.key : active.grid.key) : undefined
@@ -681,20 +713,31 @@ export function searchBoxKeyAction(event: Pick<KeyboardEvent, 'key' | 'shiftKey'
 
 /** What the live region says for a search: its count and what it counts ("2 of 8 matches"), the failure, or nothing while it
  *  runs or the box is empty. */
-export function searchAnnouncement(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'>, format: (n: number) => string): string {
+export function searchAnnouncement(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'> & Partial<Pick<TabSearch, 'columnHits' | 'cellHits'>>, format: (n: number) => string): string {
   const said = searchAnnouncementOf(search, format)
-  return said && search.skipped ? `${said}. ${skippedText}` : said
+  if (!said) return ''
+  const notes = [search.skipped ? skippedText : '', search.status !== 'failed' && search.error ? `Cell search failed: ${search.error}` : ''].filter(Boolean)
+  return notes.length ? `${said}. ${notes.join('. ')}` : said
 }
 
 /** Said after the count when a windowed BigQuery result could not be searched. */
 export const skippedText = 'A result windowed in BigQuery was not searched'
 
-function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error'>, format: (n: number) => string): string {
+function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'> & Partial<Pick<TabSearch, 'columnHits' | 'cellHits'>>, format: (n: number) => string): string {
   if (!search.text || search.status === 'searching') return ''
   if (search.status === 'failed') return search.error ? `Search failed: ${search.error}` : 'Search failed'
   if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
   if (search.total === 0) return 'No matches'
-  return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${search.partial ? '+' : ''} matches`
+  const more = search.partial || !!search.error ? '+' : ''
+  const base = `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more} matches`
+  if (search.mode === 'both' && search.columnHits !== undefined && search.cellHits !== undefined) {
+    const colLabel = `${format(search.columnHits)} ${search.columnHits === 1 ? 'column' : 'columns'}`
+    if (search.error && search.cellHits === 0) return `${base}, ${colLabel}`
+    const cellMore = search.partial || search.skipped || !!search.error ? '+' : ''
+    const cellLabel = `${format(search.cellHits)}${cellMore} ${search.cellHits === 1 && !cellMore ? 'cell' : 'cells'}`
+    return `${base}, ${colLabel} and ${cellLabel}`
+  }
+  return base
 }
 
 /** The search box's count: "3 of 1,204" (values or both), "2 of 40 columns" (columns), "No matches", or nothing before a search. */
@@ -703,18 +746,26 @@ export function searchCount(search: TabSearch, format: (n: number) => string): s
   if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
   if (search.status === 'failed') return 'Search failed'
   // A windowed result left unsearched may hold matches: "No matches+" says the count is not the whole story.
-  if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped ? 'No matches+' : 'No matches'
-  const more = search.partial || search.skipped || search.status === 'searching' ? '+' : ''
+  if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped || !!search.error ? 'No matches+' : 'No matches'
+  const more = search.partial || search.skipped || !!search.error || search.status === 'searching' ? '+' : ''
   return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more}`
 }
 
 /** The tooltip for the search box's count: includes the column/cell breakdown in both mode and any error or skipped note. */
 export function searchCountTitle(search: TabSearch, count: string, format: (n: number) => string): string | undefined {
-  if (search.error) return search.error
+  if (search.status === 'failed') return search.error || count || undefined
   if (!count) return undefined
-  const more = search.partial || search.skipped || search.status === 'searching' ? '+' : ''
-  const base = search.mode === 'both' && search.total > 0
-    ? `${count} (${format(search.columnHits)} ${search.columnHits === 1 ? 'column' : 'columns'}, ${format(search.cellHits)}${more} ${search.cellHits === 1 ? 'cell' : 'cells'})`
+  const more = search.partial || search.skipped || !!search.error || search.status === 'searching' ? '+' : ''
+  const colLabel = `${format(search.columnHits)} ${search.columnHits === 1 ? 'column' : 'columns'}`
+  const cellLabel = `${format(search.cellHits)}${more} ${search.cellHits === 1 && !more ? 'cell' : 'cells'}`
+  const base = search.mode === 'both'
+    ? search.total > 0
+      ? search.error
+        ? `${count} (${search.cellHits > 0 ? `${colLabel}, ${cellLabel}` : colLabel}; cell search failed: ${search.error.replace(/\.$/, '')})`
+        : `${count} (${colLabel}, ${cellLabel})`
+      : search.error
+        ? `${count} (cell search failed: ${search.error.replace(/\.$/, '')})`
+        : count
     : count
   return search.skipped ? `${base}. ${skippedText}` : base
 }

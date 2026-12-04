@@ -16,7 +16,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `varia` | The brand mark in the title bar. |
 | `server` | Servers: Object Explorer's server nodes, saved and discovered connections. |
 | `database` | Databases, and query documents. |
-| `table` | Tables and table types, the table designer. |
+| `table` | Tables and table types, the table designer, and Both mode in the results toolbar search box. |
 | `view` | Views. |
 | `procedure` | Stored procedures. |
 | `key` | Keys: primary-key columns, credentials, asymmetric, symmetric and column keys. |

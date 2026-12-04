@@ -2197,7 +2197,7 @@ export class GridView {
   private paintName(mark: NonNullable<RowSlot['mark']>, header: HTMLElement, column: number, selected: boolean): void {
     if (mark.sort) this.paintSort(header, mark.sort, column)
     if (mark.funnel) this.paintFunnel(mark.funnel, column)
-    const columns = this.searchMarks?.columns, state = columns ? columns[column] : 2
+    const columns = this.searchMarks?.columns, state = columns && column < columns.length ? columns[column] : 2
     const search = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
     const look = 'rg-rn' + (selected ? ' sel' : '') + (this.descriptor.columns[column].name ? '' : ' unnamed') + (mark.funnel && this.canFilter(column) ? ' fb' : '') + (search ? ' ' + headerMarks[search] : '')
     if (look !== mark.look) { mark.look = look; mark.el.className = look }
@@ -2322,7 +2322,7 @@ export class GridView {
     const marks = this.searchMarks
     if (marks) {
       if (marks.cells && marks.handle === this.handle && marks.cells.has(cellKey(sourceRow, sourceColumn))) bits |= marks.current && marks.current.row === sourceRow && marks.current.column === sourceColumn ? HIT | CUR : HIT
-      if (marks.columns && !marks.columns[sourceColumn]) bits |= DIM
+      if (marks.columns && sourceColumn < marks.columns.length && !marks.columns[sourceColumn]) bits |= DIM
     }
     if (bits !== cell.bits) {
       if ((bits ^ cell.bits) & SEL) cell.el.setAttribute('aria-selected', bits & SEL ? 'true' : 'false')
@@ -2453,7 +2453,7 @@ export class GridView {
       for (const item of ranges) if (column >= item.left && column <= item.right) { sel = true; break }
       if (sel !== header.sel) { header.sel = sel; header.el.classList.toggle('sel', sel) }
       // A transposed grid marks a matched name in its name cell (paintName).
-      const columns = this.rotated ? undefined : this.searchMarks?.columns, state = columns ? columns[column] : 2
+      const columns = this.rotated ? undefined : this.searchMarks?.columns, state = columns && column < columns.length ? columns[column] : 2
       const mark = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
       if (mark !== header.mark) {
         if (header.mark) header.el.classList.remove(headerMarks[header.mark])

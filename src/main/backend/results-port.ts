@@ -947,7 +947,7 @@ export function searchAnswers(answer: ResultsSearchResult, request: Pick<Results
   if (rows.length !== columnsOf.length || answer.first + rows.length > answer.total || rows.length > request.maxMatches + wire.page.maxColumns) return false
   let matchedSet: Set<number> | undefined
   if (matchedColumns !== undefined) {
-    if ((answer.total === 0) !== (matchedColumns.length === 0)) return false
+    if ((answer.total === 0) !== (matchedColumns.length === 0) || matchedColumns.length > answer.total) return false
     matchedSet = new Set()
     for (let k = 0; k < matchedColumns.length; k++) {
       const column = matchedColumns[k]
@@ -956,13 +956,16 @@ export function searchAnswers(answer: ResultsSearchResult, request: Pick<Results
       matchedSet.add(column)
     }
   }
+  const seenInRun = matchedSet ? new Set<number>() : undefined
   for (let k = 0; k < rows.length; k++) {
     const row = rows[k]
     if (row >= answer.rows || (request.backward ? row >= request.fromRow : row < request.fromRow)) return false
     if (columns !== undefined && columnsOf[k] >= columns) return false
     if (matchedSet && !matchedSet.has(columnsOf[k])) return false
+    seenInRun?.add(columnsOf[k])
     if (k > 0 && (row < rows[k - 1] || (row === rows[k - 1] && columnsOf[k] <= columnsOf[k - 1]))) return false
   }
+  if (matchedSet && matchedSet.size - seenInRun!.size > answer.total - rows.length) return false
   return true
 }
 
