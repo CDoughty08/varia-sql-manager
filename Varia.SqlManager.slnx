@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="backend/Varia.Backend/Varia.Backend.csproj" />
   <Project Path="backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj" />
+  <Project Path="backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
   <Project Path="backend/Varia.Updater/Varia.Updater.csproj" />
 </Solution>

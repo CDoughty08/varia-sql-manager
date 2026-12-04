@@ -17,6 +17,7 @@ on:
       - build/**
       - package-lock.json
       - global.json
+      - backend/Directory.Packages.props
       - backend/Varia.Backend/Varia.Backend.csproj
       - backend/Varia.Updater/**
       - src/main/app-protocol.ts
