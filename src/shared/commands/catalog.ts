@@ -349,7 +349,7 @@ export const commandCatalog = {
     precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'",
     // Every engine: a Cross-Engine tab's file view and T-SQL pane count as SQL Server, and the precondition already
     // limits it to a tab with a BigQuery connection.
-    providers: ['sqlserver', 'bigquery'],
+    providers: both,
     unavailableHint: 'Connect this tab to BigQuery. If the cost prompt is off in Tools › Options or for the connection (its Advanced Properties), turn it on there first.',
     menus: [{ menu: 'query', group: '2_cost', order: 1 }]
   },

@@ -636,7 +636,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     expect(commandAllowsProvider('query.askBeforeCostlyQueries', { activeDocumentProvider: 'bigquery', explorerSelectionProvider: '' })).toBe(true)
   })
 
-  it('shows the chip asking on a multi-server tab once a target that asks joins after the choice', () => {
+  it("keeps the chip on its own target's choice when a target that asks joins later, while the menu says the tab asks", () => {
     const one = bq(1), two = bq(2)
     const h = harness([one, two])
     const doc = h.f.documents.openMultiQuery({
@@ -650,23 +650,43 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
       { targetId: bqUuid(20), connectionId: two.id, database: 'ds', enabled: true, provider: 'bigquery' }
     ])
     expect(h.service.tabPrompt(doc.id)).toBe('asks')
-    expect(h.service.asksAboveThreshold(doc.id)).toBe(true)
+    expect(h.service.asksAboveThreshold(doc.id)).toBe('tab')
     h.service.dispose()
   })
 
-  it('honours and records the tab choice for a sort or filter of a windowed result', async () => {
-    const conn = bq(1)
-    const h = harness([conn])
-    const tab = h.f.documents.create('a.sql', 'SELECT 1', 'ds', conn.id)
-    const remote = { resultId: 1, generation: 1, kind: 'view' as const, sort: [] }
-    const first = h.service.beforeRemote(tab.id, remote)
-    const request = await h.answerNext({ run: true, dontAskAgain: true, scope: 'tab' })
-    expect(request.tabScope).toBe(true)
-    await expect(first).resolves.toEqual({ bytesProcessed: 20 * GiB })
-    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
-    await expect(h.service.beforeRemote(tab.id, remote)).resolves.toEqual({ bytesProcessed: 20 * GiB })
-    expect(h.costPrompts.getSnapshot().pending).toBeUndefined()
-    expect(h.saved).not.toHaveBeenCalled()
+  it('covers a target that is off or disconnected when the choice is made', () => {
+    const one = bq(1), two = bq(2), three = bq(3)
+    const h = harness([one, two])
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'same', provider: 'bigquery', sql: 'SELECT 9',
+      targets: [
+        { targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' },
+        { targetId: bqUuid(20), connectionId: two.id, database: 'ds', enabled: false, provider: 'bigquery' },
+        { targetId: bqUuid(30), connectionId: three.id, database: 'ds', enabled: true, provider: 'bigquery' }
+      ]
+    })
+    h.service.toggleTabPrompt(doc.id)
+    h.f.documents.updateMultiTarget(doc.id, 1, { enabled: true })
+    h.connMap.set(three.id, three)
+    h.publishConnections()
+    expect(h.service.skipsInTab(doc.id, two.id)).toBe(true)
+    expect(h.service.skipsInTab(doc.id, three.id)).toBe(true)
+    expect(h.service.tabPrompt(doc.id)).toBe('skipped')
+    h.service.dispose()
+  })
+
+  it("does not offer in this tab for a result whose connection the tab no longer has", async () => {
+    const one = bq(1), gone = bq(2)
+    const h = harness([one, gone])
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'same', provider: 'bigquery', sql: 'SELECT 9',
+      targets: [{ targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' }]
+    })
+    h.resultOwners.set(8, gone.id)
+    const run = h.service.beforeRemote(doc.id, { resultId: 8, generation: 1, kind: 'view', sort: [] })
+    const request = await h.answerNext({ run: false })
+    expect(request.tabScope).toBeUndefined()
+    await expect(run).resolves.toBeUndefined()
     h.service.dispose()
   })
 

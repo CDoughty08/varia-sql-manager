@@ -639,7 +639,7 @@ Messages).
     multi-server or Cross-Engine prompt says **for these N projects** when several are over). The note under the row says how long the chosen scope
     lasts, and the next prompt's dropdown starts on the scope chosen last this session. In this tab is kept in memory
     only (`BigQueryCostService.tabSkips`): it covers that tab's connection, or every BigQuery target of a multi-server or
-    Cross-Engine tab that still asks (not only the flagged ones), and ends when the tab closes, the app restarts, or the
+    Cross-Engine tab, on or off (not only the flagged ones; a target added later still asks), and ends when the tab closes, the app restarts, or the
     tab moves to another connection (or the target is removed); one with the same project and account counts as the
     same connection, as for the saved choice. A reconnect, a disconnect and connect again, or turning a target off and on
     keeps it, and so does turning the connection's own prompt off and on again in Advanced Properties.

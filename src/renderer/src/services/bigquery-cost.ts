@@ -347,6 +347,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     try { server = connection?.options.provider === 'bigquery' ? `server:${connectionKey(connection.options)}` : undefined } catch { server = undefined }
     return [slot.targetId && `target:${slot.targetId}`, slot.connectionId && `id:${slot.connectionId}`, connection?.targetId && `target:${connection.targetId}`, server].filter((key): key is string => !!key)
   }
+  /** Whether the tab has this connection (as one of its targets, by any of its names). */
+  private holds(tabId: string, connectionId: string): boolean {
+    const keys = this.slotKeys({ connectionId })
+    return this.tabSlots(tabId).some(slot => this.slotKeys(slot).some(key => keys.includes(key)))
+  }
   /** A connection's names in this tab: those of the tab's slot that holds it, else its own. */
   private keysIn(tabId: string, connectionId: string): string[] {
     return this.slotKeys(this.tabSlots(tabId).find(slot => slot.connectionId === connectionId) ?? { connectionId })
@@ -383,13 +388,17 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     return skipped.some(names => keys.some(key => names.has(key)))
   }
   /** Don't ask again in this tab: the threshold prompt stops asking in this tab only, about these connections and every
-   *  other one the tab runs on that still asks, so a multi-server tab that was asked about one target stops asking too. */
+   *  other BigQuery connection the tab has, on or off and connected or not, except one whose own prompt is already off;
+   *  so a multi-server tab that was asked about one target stops asking about the rest too. */
   dontAskInTab(tabId: string, connectionIds: readonly string[] = []): void {
     if (this.disposed || !this.deps.documents.get(tabId)) return
-    const asking = this.liveTabConnections(tabId).filter(connection => this.deps.optOut.asks(connection)).map(connection => connection.id)
+    const optedOut = (connectionId: string | undefined) => {
+      const connection = connectionId && this.deps.connections.isLive(connectionId) ? this.deps.connections.get(connectionId) : undefined
+      return !!connection && isBigQueryConnection(connection) && !this.deps.optOut.asks(connection)
+    }
+    const others = this.tabSlots(tabId).filter(slot => !optedOut(slot.connectionId)).map(slot => this.slotKeys(slot))
     const skipped = this.tabSkips.get(tabId) ?? []
-    for (const connectionId of new Set([...connectionIds, ...asking])) {
-      const keys = this.keysIn(tabId, connectionId)
+    for (const keys of [...connectionIds.map(connectionId => this.keysIn(tabId, connectionId)), ...others]) {
       const names = skipped.find(known => keys.some(key => known.has(key)))
       if (names) for (const key of keys) names.add(key)
       else if (keys.length) skipped.push(new Set(keys))
@@ -627,7 +636,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** The prompts for an estimate, in turn (the threshold, then an incomplete estimate's warning); resolves whether to run. */
-  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal, rerunOf?: string, tab = entry?.id): Promise<boolean> {
+  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal, rerunOf?: string, tabId = entry?.id): Promise<boolean> {
+    // In this tab is offered only for a connection the tab still has (not a result's owner removed from its targets).
+    const tab = tabId && this.holds(tabId, connection.id) ? tabId : undefined
     await this.deps.optOut.refresh(connection)
     if (signal?.aborted || this.disposed) return false
     const settings = this.deps.settings, threshold = () => gibibytes(this.thresholdGiB(connection)) ?? 0
@@ -685,8 +696,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!this.deps.settings.get('queryExecution.bigQuery.costPrompt')) return false
     if (!connection) return true
     if (!this.deps.optOut.asks(connection)) return false
-    // A multi-server tab with a target that still asks asks, as its menu item says.
-    return this.skipsInTab(tabId, connection.id) && this.tabPrompt(tabId) === 'skipped' ? 'tab' : true
+    // The chip's estimate is this target's: whether Execute asks about it (the menu item speaks for the whole tab).
+    return this.skipsInTab(tabId, connection.id) ? 'tab' : true
   }
 
   /** A connect that names the cost-prompt choice or the connection's threshold (Advanced Properties): main saved it, and
