@@ -228,6 +228,39 @@ describe('BigQuery connections through the connection owner', () => {
     expect(setBigQueryDataset).toHaveBeenCalledTimes(settled)
   })
 
+  it('keeps a stopped change that reached the backend, answers later connects with it, and lets no pinned reconnect undo it', async () => {
+    const { service, authentication, request, setBigQueryDataset } = await fixture()
+    const first = request()
+    const opened = await service.connect(options, first) as { ok: true; value: ConnectionInfo }
+    await service.accept(first.requestId)
+    const handle = { id: opened.value.id, generation: 1 }
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    setBigQueryDataset.mockImplementationOnce(async (_handle, dataset) => { await held; return { dataset: dataset ?? '' } })
+    const stopped = request()
+    const stopping = service.connect({ ...options, dataset: 'finance' }, stopped)
+    await vi.waitFor(() => expect(setBigQueryDataset).toHaveBeenCalledTimes(1))
+    service.cancel([stopped.requestId])
+    expect(await stopping).toMatchObject({ ok: false, error: { code: 'CANCELLED' } })
+    // Queued behind the change: a new target naming the same dataset, and a Reconnect of the root on its old one.
+    const later = request(), reconnect = { ...request(), targetId: first.targetId }
+    const both = Promise.all([service.connect({ ...options, dataset: 'finance' }, later), service.connect(options, reconnect)])
+    release()
+    const [joined, refused] = await both
+    expect(joined).toMatchObject({ ok: true, value: { id: handle.id, database: 'finance' } })
+    // Refused (its pin moved with the change, or the turn's pinned guard), never moving the handle back.
+    expect(refused).toMatchObject({ ok: false })
+    expect(setBigQueryDataset).toHaveBeenCalledTimes(1)
+    expect(authentication.resolve(first.targetId)?.options).toMatchObject({ dataset: 'finance' })
+    await service.accept(later.requestId)
+    // A deadline may answer before the backend's change lands: the next connect re-sends main's dataset.
+    setBigQueryDataset.mockRejectedValueOnce(new BackendError('TIMEOUT', 'The request timed out.'))
+    expect(await service.connect({ ...options, dataset: 'marketing' }, request())).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } })
+    const resync = request()
+    expect(await service.connect({ ...options, dataset: 'finance' }, resync)).toMatchObject({ ok: true, value: { database: 'finance' } })
+    expect(setBigQueryDataset).toHaveBeenLastCalledWith(handle, 'finance')
+  })
+
   it('reconnects a second root of the same project on its own dataset while the other is live, moving neither', async () => {
     const { service, open, authentication, request, setBigQueryDataset } = await fixture()
     open.mockImplementation(async (params: unknown, generation: number) => ({ ...answer(generation, ada), database: (params as BigQueryConnectionOptions).dataset ?? '' }))

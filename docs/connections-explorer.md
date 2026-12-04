@@ -90,7 +90,9 @@ any remembered password was already removed and must be re-entered). The footer 
 Connect and Cancel.
 
 Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
-type used last); History holds earlier connections. Reconnect and Execute open with their server's settings filled in.
+type used last); History holds earlier connections. Reconnect, and Execute on a tab that remembers its connection, open
+with that server's settings filled in; Execute on a tab with no connection, and Activity Monitor, open a new connection of
+the tab's engine (SQL Server for Activity Monitor). Connect already open keeps its form for them.
 
 Equivalent connections share one root only after main verifies identity: account, credentials, submitted destination,
 initial database, TLS, advanced settings and execution policy. A saved profile or similar server name is not enough.

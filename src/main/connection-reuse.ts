@@ -109,7 +109,8 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
       ...(request.principal ? { principal: { ...request.principal } } : {}),
       ...(request.expectedPrincipal ? { expectedPrincipal: { ...request.expectedPrincipal } } : {}) }
     const key = this.#key(candidate.options, candidate.principal)
-    if (key && [...this.#live.values()].some(value => value.key === key && value.disconnecting)) return Promise.resolve({ status: 'busy' })
+    // A root of the same project on another dataset disconnecting does not hold this connect up.
+    if (key && [...this.#live.values()].some(value => value.key === key && datasetOf(value.options) === datasetOf(candidate.options) && value.disconnecting)) return Promise.resolve({ status: 'busy' })
     const candidatePrincipal = candidate.principal ?? candidate.expectedPrincipal
     const live = key ? this.#matchingLive(key, candidatePrincipal, candidate) : undefined
     if (live && !candidate.forceAuthenticate) {
@@ -336,7 +337,7 @@ export class ConnectionReuseCoordinator<T extends BackendConnectionHandle> {
           // Cleanup crosses an await: a disconnect or generation change may have taken that handle in the meantime.
           outcome = !pending.cancelled && !this.#disposed && this.#live.get(handleKey(equivalent.connection)) === equivalent
             && !equivalent.disconnecting && request.generation === this.#generation ? this.#outcome(equivalent, 'reused', request.forceAuthenticate) : { status: 'cancelled' }
-        } else if (!key || occupied || [...this.#live.values()].some(value => value.targetId === request.targetId || value.key === key && value.disconnecting)) {
+        } else if (!key || occupied || [...this.#live.values()].some(value => value.targetId === request.targetId || value.key === key && datasetOf(value.options) === datasetOf(request.options) && value.disconnecting)) {
           await this.#cleanup(answer.connection)
           outcome = { status: key ? 'busy' : 'identity-changed' }
         } else if (this.#live.size >= connectionTargetLimits.targets) {

@@ -375,6 +375,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             try { location = await MetadataAsync(connection, BqMethod.DatasetsGet, t => DatasetLocationAsync(connection.Client, options.Project, dataset, t), budget.Token); }
             catch (Exception error) { throw BigQueryErrors.Map(error, options.Project, kind: KindOf(options.Authentication), token: token); }
         }
+        // A deadline main already answered must not change the handle behind it.
+        token.ThrowIfCancellationRequested();
         connection.Rebind(args.Dataset, location);
         return new(args.Dataset ?? "");
     }

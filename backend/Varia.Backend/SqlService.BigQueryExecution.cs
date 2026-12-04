@@ -799,7 +799,10 @@ internal sealed partial class SqlService
     /// </summary>
     private async Task<string?> TabLocationAsync(BigQueryTabSession? session, BigQueryConnection connection, string? dataset, CancellationToken token)
     {
-        var datasetLocation = await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
+        // The connection's own dataset pairs with its location from one snapshot, as bigquery.setDefaultDataset may change both.
+        var bound = connection.Binding;
+        var own = dataset is not null && string.Equals(dataset, bound.Options.Dataset, StringComparison.Ordinal);
+        var datasetLocation = own ? null : await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
         if (session?.Id is not null && session.Location is { } sessionLocation)
         {
             if (datasetLocation is not null && !string.Equals(datasetLocation, sessionLocation, StringComparison.OrdinalIgnoreCase))
@@ -807,7 +810,7 @@ internal sealed partial class SqlService
                     + ". Choose the dataset again with Query › Change Database… to switch the tab to " + datasetLocation + ", which ends its session.");
             return sessionLocation;
         }
-        return datasetLocation ?? connection.Location;
+        return datasetLocation ?? (own ? bound.Location : connection.Location);
     }
 
     /// <summary>Reads the result's rows into its set, page by page, until BigQuery has no more or the set stores no more (the

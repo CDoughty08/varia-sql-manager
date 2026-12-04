@@ -144,6 +144,9 @@ describe('authenticated connection receipt adoption', () => {
     const change = (options: BigQueryTargetOptions, revision = 1) => ({ generation: 1, changes: [{ targetId: id(5), handle: { id: id(60), generation: 1 }, revision, options, authentication: { principal } }] })
     // Another project is not a dataset change.
     expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, project: 'varia-beta', dataset: 'finance' })))).toBe(false)
+    // Nor is another location or billing cap: a BigQuery change may move only the dataset.
+    expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, dataset: 'finance', location: 'EU' })))).toBe(false)
+    expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, dataset: 'finance', maximumBytesBilled: 1_000_000 })))).toBe(false)
     expect(connections.bindingsChanged(change(bigQueryTargetOptions({ ...bigQuery, dataset: 'finance' })))).toBe(true)
     expect(connections.connectionTargets.get(id(5))?.options).toMatchObject({ dataset: 'finance' })
     expect(connections.get(id(60))?.database).toBe('finance')
