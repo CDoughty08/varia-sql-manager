@@ -145,6 +145,47 @@ internal static class AgentErrorLogChecks
         check(AgentErrorLogReader.Message(new string('m', AgentErrorLogReader.MessageChars + 10)) is { Length: AgentErrorLogReader.MessageChars } longText && longText.EndsWith('…')
             && AgentErrorLogReader.Message("x\r\n") == "x" && AgentErrorLogReader.Message(null) is null,
             "a message keeps at most MessageChars characters, ending in an ellipsis when cut, without its line break");
+
+        // Instant in-memory Recompute for date-window changes on a non-truncated read; truncated or log/text changes still reread SQL.
+        var recRan = new List<string>();
+        var recReader = new AgentErrorLogReader(new([0, 1], 7)) { Reader = Fake(recRan, []) };
+        await recReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        recRan.Clear();
+        var narrow = new AgentErrorLogLiveArgs([0, 1], 1);
+        var widen = new AgentErrorLogLiveArgs([0, 1], null);
+        var otherText = new AgentErrorLogLiveArgs([0, 1], 7, "Login");
+        check(recReader.Recomputes(narrow).SequenceEqual([AgentErrorLogReader.ReadProbe]) && recReader.Rereads(narrow)?.Count == 0
+            && recReader.Recomputes(widen).SequenceEqual([AgentErrorLogReader.ReadProbe]) && recReader.Rereads(widen)?.Count == 0
+            && recReader.Recomputes(otherText).Count == 0 && recReader.Rereads(otherText) is null,
+            "on a non-truncated error log read, window changes recompute in memory while log or text changes reread SQL");
+        recReader.Apply(narrow);
+        var narrowSample = recReader.Recompute(Due());
+        recReader.Apply(widen);
+        var wideSample = recReader.Recompute(Due());
+        check(recRan.Count == 0 && narrowSample is { Status: null, Tables: [{ Rows.Count: 2 }] } && wideSample is { Status: null, Tables: [{ Rows.Count: 5 }] }
+            && full.Recomputes(new AgentErrorLogLiveArgs([0, 1], 1)).Count == 0,
+            "error log Recompute narrows and widens the date window in memory with zero SQL and omits status; truncated reads reread SQL");
+
+        // Starting with Days: null reads no server clock (ServerNow == null), so narrowing to Days: 7 must reread SQL for the clock.
+        var clocklessCache = new AgentErrorLogReader(new([0, 1], null)) { Reader = Fake([], []) };
+        await clocklessCache.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var addWindow = new AgentErrorLogLiveArgs([0, 1], 7);
+        check(clocklessCache.Recomputes(addWindow).Count == 0 && clocklessCache.Rereads(addWindow) is null,
+            "an error log read without a date window has no server clock cached, so adding a window rereads SQL");
+
+        // Multi-log cache bound: when total raw rows across logs exceed logRows even though in-window rows stay below cap,
+        // the read succeeds without truncation but does not cache an unbounded full set, so widening rereads SQL.
+        var oldLog = Enumerable.Range(0, cap - 1).Select(at => LogRow(10 * 24 * 60 + at, 3, "old " + at)).ToList();
+        var recentLog = Enumerable.Range(0, 5).Select(at => LogRow(at + 1, 3, "new " + at)).ToList();
+        var bounded = new AgentErrorLogReader(new([0, 1], 1))
+        {
+            Reader = Fake([], [], (statement, archive) => statement.Id == "errorLog"
+                ? new(statement.Columns, archive == 0 ? oldLog : recentLog, false) : null)
+        };
+        var boundedSample = await bounded.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(boundedSample.Sampled && boundedSample.Tables[0].More == 0 && boundedSample.Tables[0].Rows.Count == 5
+            && bounded.Recomputes(new AgentErrorLogLiveArgs([0, 1], null)).Count == 0 && bounded.Rereads(new AgentErrorLogLiveArgs([0, 1], null)) is null,
+            "when total raw rows across logs exceed logRows, the window read stays untruncated but drops the in-memory cache so widening rereads SQL");
     }
 
     private static async Task ListAsync(Action<bool, string> check)

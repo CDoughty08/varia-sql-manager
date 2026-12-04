@@ -50,7 +50,9 @@ internal enum IndexUnitKind : byte
     /// <summary>A BigQuery dataset's read.</summary>
     Dataset = 4,
     /// <summary>The resource database's objects, shared by fingerprint.</summary>
-    Resource = 5
+    Resource = 5,
+    /// <summary>The SSIS Catalog (SSISDB)'s folders, projects, packages, environments, parameters and variables.</summary>
+    Ssis = 6
 }
 
 internal enum IndexProvider : byte
@@ -342,7 +344,7 @@ internal static class IndexFileContainer
         var objects = BinaryPrimitives.ReadInt32LittleEndian(plain[12..]);
         var memory = BinaryPrimitives.ReadInt64LittleEndian(plain[16..]);
         int identity = BinaryPrimitives.ReadUInt16LittleEndian(plain[24..]);
-        if (kind is < (byte)IndexUnitKind.Database or > (byte)IndexUnitKind.Resource || provider is < (byte)IndexProvider.SqlServer or > (byte)IndexProvider.BigQuery
+        if (kind is < (byte)IndexUnitKind.Database or > (byte)IndexUnitKind.Ssis || provider is < (byte)IndexProvider.SqlServer or > (byte)IndexProvider.BigQuery
             || flags > 3 || plain[3] != 0 || ticks < 0 || ticks > DateTime.MaxValue.Ticks || objects < 0 || memory < 0
             || identity > IndexFileLimits.IdentityBytes || plain.Length < FixedHeaderBytes + identity) throw Refused(IndexFileProblem.Corrupt);
         var sync = BinaryPrimitives.ReadInt32LittleEndian(plain[(26 + identity)..]);

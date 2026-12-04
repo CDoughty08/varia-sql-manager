@@ -231,8 +231,9 @@ internal sealed class LiveTableSet(ResultStore store, string subscriptionId, Liv
 
     /// <summary>Re-emits each due probe's snapshot tables from the rows their newest revisions held, in the probe's new sort: no
     /// SQL, no facets (the rows did not change). A table that holds no rows (not written yet, out of the hold allowance, its last
-    /// revision not stored) or whose order would not change is left out; one the budget cut is a BUDGET error, as a sample's.</summary>
-    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due)
+    /// revision not stored) or whose order would not change is left out; one the budget cut is a BUDGET error, as a sample's.
+    /// Tables listed in <paramref name="skip"/> were already written in the same tick (e.g. by an in-memory recompute).</summary>
+    public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due, IReadOnlySet<int>? skip = null)
     {
         var samples = new List<LiveSample>();
         var errors = new List<LiveProbeError>();
@@ -243,6 +244,7 @@ internal sealed class LiveTableSet(ResultStore store, string subscriptionId, Liv
             var full = new List<int>();
             for (var index = 0; index < spec.Tables.Count; index++)
             {
+                if (skip?.Contains(index) == true) continue;
                 if (!snapshots.TryGetValue((spec.Id, index), out var table) || table.Resort(item.Sort, item.Tracks.GetValueOrDefault(index)) is not { } write) continue;
                 if (write.Sample is { } sample) written.Add(sample);
                 if (write.Budget) full.Add(index);
@@ -342,6 +344,8 @@ internal sealed class LiveSnapshotTable
     private List<(LiveRow Row, bool Departed, int At)> held = [];
     private long heldMore, heldBytes;
     private bool holding;
+    /// <summary>This revision's rows are held for a re-sort.</summary>
+    internal bool Holding => holding;
     /// <summary>The sort columns the newest revision was stored in: a re-sort that would not change them writes nothing.</summary>
     private (int Index, bool Descending)[] sorted = [];
     private List<LiveFacet>? sentFacets;
@@ -357,7 +361,8 @@ internal sealed class LiveSnapshotTable
         this.spec = spec;
         this.index = index;
         key = [.. spec.Key.Select(id => spec.Columns.FindIndex(column => column.Id == id))];
-        rowCap = Math.Clamp(spec.RowCap > 0 ? spec.RowCap : owner.Limits.SnapshotRows, 1, owner.Limits.SnapshotRows);
+        // A source that holds its rows itself (Job History) may cap higher than a SQL read, which reads at most SnapshotRows.
+        rowCap = Math.Clamp(spec.RowCap > 0 ? spec.RowCap : owner.Limits.SnapshotRows, 1, Math.Max(owner.Limits.SnapshotRows, owner.Limits.HeldSnapshotRows));
     }
 
     public long Revision => revision;

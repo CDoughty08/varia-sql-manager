@@ -57,11 +57,16 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
     public int EffectiveIntervalMs { get; set; } = intervalMs;
     /// <summary>The last sample held nothing open, so a probe with an idle interval samples at it (LiveSubscription.InForce).</summary>
     public bool Idle { get; set; }
+    /// <summary>The smoothed time between samples while they wait for turns (LiveTurns), or null while they do not.</summary>
+    public double? SharedEwma { get; set; }
     public bool Paused { get; set; }
     public LiveSortArgs[]? Sort { get; set; }
     /// <summary>An update changed the sort since the probe's tables were last written: the next tick re-emits them re-sorted
     /// from the rows they hold (no SQL), unless the probe is sampled in it anyway.</summary>
     public bool Resort { get; set; }
+    /// <summary>An args update changed what is derived from cached rows in memory: the next tick rebuilds the probe's
+    /// snapshot tables without SQL, unless the probe is sampled in it anyway.</summary>
+    public bool Recompute { get; set; }
     public string? View { get; set; }
     public LiveFilterArgs? Filter { get; set; }
     /// <summary>Track lists by table index: the latest one for each keyed snapshot table.</summary>
@@ -94,9 +99,10 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
 /// and the interval in force.</summary>
 internal sealed record LiveDue(LiveProbeState Probe, string? Gap, int? Skipped, long? ElapsedMs, LiveSortArgs[]? Sort, IReadOnlyDictionary<int, LiveTrackArgs> Tracks,
     int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null);
-/// <summary>One tick's samples and errors; Spid when the source opened a new session for it, and Cursors where its append
-/// tables settled (the resume token follows them).</summary>
-internal sealed record LiveSampleBatch(List<LiveSample> Samples, List<LiveProbeError> Errors, int? Spid = null, IReadOnlyList<LiveCursor>? Cursors = null);
+/// <summary>One tick's samples and errors; Spid when the source opened a new session for it, Cursors where its append
+/// tables settled (the resume token follows them), and Unrecomputed for probes whose in-memory Recompute found no cache
+/// (e.g. after Reset) so the scheduler falls back to a SQL reread.</summary>
+internal sealed record LiveSampleBatch(List<LiveSample> Samples, List<LiveProbeError> Errors, int? Spid = null, IReadOnlyList<LiveCursor>? Cursors = null, IReadOnlyList<string>? Unrecomputed = null);
 /// <summary>The opened frame's facts: each probe's state, and for a SQL source its band, session and isolation.</summary>
 internal sealed record LiveOpening(IReadOnlyList<LiveOpenedProbe> Probes, int? Band = null, int? Spid = null, string? Isolation = null);
 
@@ -117,8 +123,22 @@ internal interface ILiveSampler : IDisposable
     /// <summary>A new sort for probes not due: their snapshot tables again, re-sorted from the rows their newest revisions hold
     /// (samples marked resorted), never a statement. A source without snapshot tables has nothing to re-sort.</summary>
     LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => new([], []);
+    /// <summary>Before Apply: the probes whose args change can be rebuilt immediately in memory without SQL; empty by default.</summary>
+    IReadOnlyCollection<string> Recomputes(object args) => [];
+    /// <summary>Rebuilds the given probes' snapshot tables in memory from cached rows after an args change (no SQL, no gate,
+    /// no connection), folding in any pending re-sort on the same probe. <paramref name="beginTick"/> is false when
+    /// <see cref="SampleAsync"/> already began the tick's per-tick budget/facet accounting.</summary>
+    LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true) => new([], []);
     /// <summary>New args from live.update, already validated for the source.</summary>
     void Apply(object args);
+    /// <summary>Atomically classifies <paramref name="args"/> into in-memory recomputes vs. SQL rereads and commits them.</summary>
+    LiveArgsPlan ApplyArgs(object args)
+    {
+        var recomputes = Recomputes(args);
+        var rereads = Rereads(args);
+        Apply(args);
+        return new(recomputes, rereads);
+    }
     /// <summary>Before Apply: the probes whose rows the args change from those in force, which read again at once; null for every
     /// probe. A source whose args only change what is written, or only some probes' rows, names fewer, so no costly probe runs
     /// early for nothing.</summary>
@@ -134,6 +154,9 @@ internal interface ILiveSampler : IDisposable
     bool HasRates => true;
     /// <summary>After a sample: whether it left the probe nothing open, so a probe with an idleIntervalMs samples at it.</summary>
     bool IsIdle(string probe) => false;
+    /// <summary>After a sample: whether the next should come at once, whatever the interval (a listing still loading that made
+    /// progress, or one stopped by new args). A sample that made no progress says no, so a stalled source keeps its schedule.</summary>
+    bool Hurry(string probe) => false;
     /// <summary>Nothing is due for a while (every probe paused, or the next one far off): give back what is held between
     /// ticks, such as a pooled connection.</summary>
     void Idle() { }
@@ -215,6 +238,23 @@ internal sealed class LiveSubscription : IDisposable
     /// <summary>The interval in force, which samples report as effectiveIntervalMs: the load guard's, or, while the last sample held
     /// nothing open, the larger of that and the probe's idleIntervalMs.</summary>
     public static int InForce(LiveProbeState probe) => probe.Idle && probe.Spec.IdleIntervalMs > 0 ? Math.Max(probe.Spec.IdleIntervalMs, probe.EffectiveIntervalMs) : probe.EffectiveIntervalMs;
+
+    /// <summary>The interval a sample reports: the one in force, or, while samples wait their turn on a busy server and come at
+    /// least half as late again, the time they really take between them, to the second, so the view says it is slowed (and is not
+    /// called stale) instead of claiming an interval it does not keep.</summary>
+    private int Reported(LiveProbeState probe, LiveDue item, bool shared)
+    {
+        var inForce = InForce(probe);
+        if (!shared) { probe.SharedEwma = null; return inForce; }
+        if (item.ElapsedMs is { } elapsed) probe.SharedEwma = probe.SharedEwma is { } ewma ? SharedWeight * elapsed + (1 - SharedWeight) * ewma : elapsed;
+        if (probe.SharedEwma is not { } achieved || achieved < SlowedShare * inForce) return inForce;
+        return (int)Math.Clamp(Math.Round(achieved / 1000) * 1000, inForce, limits.IntervalMs.Max);
+    }
+
+    /// <summary>How much of the newest gap between shared samples the smoothed one takes.</summary>
+    private const double SharedWeight = 0.5;
+    /// <summary>Samples this many times later than the interval in force read as slowed; closer is ordinary jitter.</summary>
+    internal const double SlowedShare = 1.5;
 
     /// <summary>A random start within a quarter of the subscription's first second, so views opened together never wake
     /// together. One phase for all of a subscription's probes, so probes with one interval share a tick (one round of SQL and
@@ -329,12 +369,12 @@ internal sealed class LiveSubscription : IDisposable
         }
     }
 
-    /// <summary>How long until a probe is due: 0 when one is or a re-sort waits, −1 when none will be until an update.</summary>
+    /// <summary>How long until a probe is due: 0 when one is or an in-memory recompute or re-sort waits, −1 when none will be until an update.</summary>
     public int WaitMs(long now)
     {
         lock (gate)
         {
-            if (Probes.Exists(probe => probe.Resort)) return 0;
+            if (Probes.Exists(probe => probe.Resort || probe.Recompute)) return 0;
             long next = long.MaxValue;
             foreach (var probe in Probes) if (!Paused && !probe.Paused && probe.Stopped is null) next = Math.Min(next, probe.DueAt);
             return next == long.MaxValue ? -1 : (int)Math.Clamp(next - now, 0, int.MaxValue);
@@ -345,44 +385,84 @@ internal sealed class LiveSubscription : IDisposable
     /// was unacknowledged or a sample ran long are skipped and counted, never replayed in a burst.</summary>
     public List<LiveDue> TakeDue(long now)
     {
-        lock (gate)
+        lock (gate) return TakeDueLocked(now);
+    }
+
+    private List<LiveDue> TakeDueLocked(long now)
+    {
+        var due = new List<LiveDue>();
+        foreach (var probe in Probes)
         {
-            var due = new List<LiveDue>();
-            foreach (var probe in Probes)
-            {
-                if (Paused || probe.Paused || probe.Stopped is not null || probe.DueAt > now) continue;
-                var period = PeriodOf(probe);
-                var missed = (int)Math.Min(int.MaxValue, (now - probe.DueAt) / period);
-                var gap = probe.LastSampleAt < 0 ? "baseline" : probe.Resumed ? "resumed" : missed > 0 ? "late" : null;
-                // The settings an update may change, as they are now: the sampler reads them outside the lock.
-                // A first sample has no slots before it to miss, however long the opened frame waited for its acknowledgement.
-                due.Add(new LiveDue(probe, gap, missed > 0 && probe.LastSampleAt >= 0 ? missed : null, probe.LastSampleAt < 0 ? null : now - probe.LastSampleAt, probe.Sort,
-                    new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter));
-                probe.DueAt += (long)(missed + 1) * period;
-                probe.LastSampleAt = now;
-                probe.AskedAt = null;
-                probe.Resumed = false;
-                // The sample is written in the sort it took above.
-                probe.Resort = false;
-            }
-            return due;
+            if (Paused || probe.Paused || probe.Stopped is not null || probe.DueAt > now) continue;
+            var period = PeriodOf(probe);
+            var missed = (int)Math.Min(int.MaxValue, (now - probe.DueAt) / period);
+            var gap = probe.LastSampleAt < 0 ? "baseline" : probe.Resumed ? "resumed" : missed > 0 ? "late" : null;
+            // The settings an update may change, as they are now: the sampler reads them outside the lock.
+            // A first sample has no slots before it to miss, however long the opened frame waited for its acknowledgement.
+            due.Add(new LiveDue(probe, gap, missed > 0 && probe.LastSampleAt >= 0 ? missed : null, probe.LastSampleAt < 0 ? null : now - probe.LastSampleAt, probe.Sort,
+                new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter));
+            probe.DueAt += (long)(missed + 1) * period;
+            probe.LastSampleAt = now;
+            probe.AskedAt = null;
+            probe.Resumed = false;
+            // The sample is written with the latest args and sort taken above.
+            probe.Resort = false;
+            probe.Recompute = false;
         }
+        return due;
+    }
+
+    /// <summary>The probes whose args changed what is built from cached rows and that are not due now, each with its sort and
+    /// track lists as they are now (plus whether a re-sort was also queued on that probe, so one tick never emits the same probe
+    /// twice). Paused and stopped probes too, as it runs no SQL.</summary>
+    public List<(LiveDue Due, bool Resort)> TakeRecomputes()
+    {
+        lock (gate) return TakeRecomputesLocked();
+    }
+
+    private List<(LiveDue Due, bool Resort)> TakeRecomputesLocked()
+    {
+        var recomputes = new List<(LiveDue, bool)>();
+        foreach (var probe in Probes)
+        {
+            if (!probe.Recompute) continue;
+            probe.Recompute = false;
+            var resort = probe.Resort;
+            probe.Resort = false;
+            recomputes.Add((new LiveDue(probe, null, null, null, probe.Sort, new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, InForce(probe), View: probe.View, Filter: probe.Filter), resort));
+        }
+        return recomputes;
     }
 
     /// <summary>The probes whose sort changed and that are not due now, each with its sort and track lists as they are now: the
     /// tick re-emits their tables from the rows they hold. Paused and stopped probes too, as it runs no SQL.</summary>
     public List<LiveDue> TakeResorts()
     {
+        lock (gate) return TakeResortsLocked();
+    }
+
+    private List<LiveDue> TakeResortsLocked()
+    {
+        var resorts = new List<LiveDue>();
+        foreach (var probe in Probes)
+        {
+            if (!probe.Resort) continue;
+            probe.Resort = false;
+            resorts.Add(new LiveDue(probe, null, null, null, probe.Sort, new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, View: probe.View, Filter: probe.Filter));
+        }
+        return resorts;
+    }
+
+    /// <summary>Takes due probes, in-memory recomputes, and re-sorts atomically under one lock so a single probe is never taken
+    /// into more than one bucket in the same tick.</summary>
+    public (List<LiveDue> Due, List<(LiveDue Due, bool Resort)> Recomputes, List<LiveDue> Resorts) TakeWork(long now)
+    {
         lock (gate)
         {
-            var resorts = new List<LiveDue>();
-            foreach (var probe in Probes)
-            {
-                if (!probe.Resort) continue;
-                probe.Resort = false;
-                resorts.Add(new LiveDue(probe, null, null, null, probe.Sort, new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, View: probe.View, Filter: probe.Filter));
-            }
-            return resorts;
+            var due = TakeDueLocked(now);
+            var recomputes = TakeRecomputesLocked();
+            var resorts = TakeResortsLocked();
+            return (due, recomputes, resorts);
         }
     }
 
@@ -408,7 +488,7 @@ internal sealed class LiveSubscription : IDisposable
     /// load guard and, after a baseline or a pause, brings the next sample within a second; an error backs off (the first
     /// retries at the interval, later ones double up to the cap, ±10 %), except BUDGET, which retries at the interval as
     /// memory may free at any time; a terminal error stops the probe.</summary>
-    public LiveSampleBatch Complete(IReadOnlyList<LiveDue> due, LiveSampleBatch batch, long now)
+    public LiveSampleBatch Complete(IReadOnlyList<LiveDue> due, LiveSampleBatch batch, long now, bool shared = false)
     {
         lock (gate)
         {
@@ -438,11 +518,12 @@ internal sealed class LiveSubscription : IDisposable
                     Guard(probe, sample.CostMs, item.TakenAt);
                     // A refresh asked for while this sample ran (new filters, F5) still comes when it was asked for.
                     if (probe.AskedAt is { } asked) probe.DueAt = Math.Min(probe.DueAt, asked);
+                    if (Sampler.Hurry(probe.Spec.Id)) probe.DueAt = Math.Min(probe.DueAt, now);
                     // Rates need two samples: the second comes within a second, then the probe settles on its interval. The sample
                     // says whether it has rates: a source also starts again from a baseline after a failed first attempt or a lost
                     // connection, which the schedule cannot see. A baseline has no earlier slots to have skipped.
                     if (sample.Gap is "baseline" or "resumed" && Sampler.HasRates) probe.DueAt = Math.Min(probe.DueAt, item.TakenAt + Math.Min(PeriodOf(probe), QuickMs));
-                    samples.Add(sample with { EffectiveIntervalMs = InForce(probe), Skipped = sample.Gap == "baseline" ? null : sample.Skipped });
+                    samples.Add(sample with { EffectiveIntervalMs = Reported(probe, item, shared), Skipped = sample.Gap == "baseline" ? null : sample.Skipped });
                 }
                 if (error is null) continue;
                 int retry;
@@ -517,8 +598,9 @@ internal sealed class LiveSubscription : IDisposable
     }
 }
 
-/// <summary>live.subscribe and live.update (docs/ipc.md, Live subscriptions). A registry by subscription id: at most 32
-/// in the backend and 8 per SQL Server, counted by the server a connection reaches (BUSY), a duplicate id refused
+/// <summary>live.subscribe and live.update (docs/ipc.md, Live subscriptions). A registry by subscription id: at most 128
+/// in the backend and 32 per SQL Server, counted by the server a connection reaches (BUSY), which sample in turn, 8 at once
+/// (LiveTurns), a duplicate id refused
 /// (DUPLICATE_REQUEST) before its sampler is built; a disconnect ends that connection's subscriptions (disconnected) and a
 /// shutdown all of them. Every request is validated against the catalogue as main's schemas validate it. SQL sources run
 /// their statements under the live gates, which unary methods on lane live share (RunGatedAsync). Nothing is logged.</summary>
@@ -536,6 +618,10 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
     private LiveLimitsJson Limits => catalog.Limits;
     /// <summary>Live statements at once: per connection id and in the backend.</summary>
     public LiveGates Gates { get; } = new((catalog ?? LiveCatalog.Current).Limits.StatementsPerConnection, (catalog ?? LiveCatalog.Current).Limits.Statements, host.IsConnected);
+    /// <summary>Turns to sample, per server and per connection id, first come, first served.</summary>
+    public LiveTurns Turns { get; } = new((catalog ?? LiveCatalog.Current).Limits.PerServer, (catalog ?? LiveCatalog.Current).Limits.StatementsPerConnection);
+    /// <summary>A wait for a turn at least this long marks the tick as shared: the view is told how many views share its server.</summary>
+    internal const int SharedWaitMs = 250;
     /// <summary>The schedule's randomness (phases and retry jitter); the checks fix it.</summary>
     internal Func<double> Random { get; set; } = System.Random.Shared.NextDouble;
     /// <summary>Rewrites a SQL probe's command text (probe id, text → text), so the live checks can make a probe wait on a lock
@@ -684,11 +770,14 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
             foreach (var track in args.Track ?? []) subscription.Probes.Find(probe => probe.Spec.Id == track.Probe)!.Tracks[track.Table] = track;
             if (sourceArgs is not null)
             {
-                var rereads = subscription.Sampler.Rereads(sourceArgs);
-                subscription.Sampler.Apply(sourceArgs);
-                // New args are a new filter for the probes they change: those read again as a view or filter change does, so
-                // their rows match without waiting out an interval (a filter chip on a 60 s view would otherwise).
-                foreach (var probe in subscription.Probes) if (rereads?.Contains(probe.Spec.Id) ?? true) subscription.Reread(probe, now);
+                var plan = subscription.Sampler.ApplyArgs(sourceArgs);
+                // Args that only change what is built from cached rows rebuild at once without SQL; probes whose SQL read changes
+                // read again as a view or filter change does, so their rows match without waiting out an interval.
+                foreach (var probe in subscription.Probes)
+                {
+                    if (plan.Recomputes.Contains(probe.Spec.Id)) probe.Recompute = true;
+                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; subscription.Reread(probe, now); }
+                }
             }
             if (args.Paused is { } all) subscription.SetPaused(all, now);
             if (args.Refresh is true) subscription.Refresh(now);
@@ -725,7 +814,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
     private void Admit(string id, string server)
     {
         if (running.ContainsKey(id)) throw new RequestException("DUPLICATE_REQUEST", "This live view is already open.");
-        if (running.Count >= Limits.BackendSubscriptions || running.Values.Count(other => other.Server == server) >= Limits.PerServer)
+        if (running.Count >= Limits.BackendSubscriptions || running.Values.Count(other => other.Server == server) >= Limits.PerServerViews)
             throw new RequestException("BUSY", "Too many live views are open for this server. Close one and retry.");
     }
 
@@ -769,12 +858,42 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 }
                 // Never sample while the renderer has not applied the previous frame.
                 await context.WaitForAckAsync(token).ConfigureAwait(false);
-                var due = subscription.TakeDue(Now);
-                // Taken with the due probes, so a probe is never both sampled and re-sorted in one tick (a sort that arrives while
-                // this tick samples is re-emitted by the next one).
-                var resorts = subscription.TakeResorts();
-                if (due.Count == 0 && resorts.Count == 0) continue;
-                var batch = due.Count == 0 ? new LiveSampleBatch([], []) : subscription.Complete(due, await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false), Now);
+                // Taken atomically, so a probe is never sampled, recomputed and re-sorted in the same tick.
+                var (due, recomputes, resorts) = subscription.TakeWork(Now);
+                if (due.Count == 0 && recomputes.Count == 0 && resorts.Count == 0) continue;
+                var batch = new LiveSampleBatch([], []);
+                int? shared = null;
+                if (due.Count > 0)
+                {
+                    var asked = Now;
+                    using (await Turns.TakeAsync(subscription.Server, subscription.ConnectionId, token).ConfigureAwait(false))
+                    {
+                        var waited = Now - asked;
+                        var sampled = await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false);
+                        var views = running.Values.Count(other => other.Server == subscription.Server);
+                        // More views than turns on the server: the session goes back to the pool before the turn passes on, so
+                        // the server never holds more live sessions than it has turns.
+                        if (views > Limits.PerServer) subscription.Sampler.Idle();
+                        var sharing = waited >= SharedWaitMs || views > Limits.PerServer;
+                        if (sharing) shared = views;
+                        batch = subscription.Complete(due, sampled, Now, sharing);
+                    }
+                }
+                if (recomputes.Count > 0)
+                {
+                    var rawRebuilt = subscription.Sampler.Recompute(recomputes, beginTick: due.Count == 0);
+                    if (rawRebuilt.Unrecomputed is { Count: > 0 } missed)
+                    {
+                        lock (subscription.Gate)
+                        {
+                            var now = Now;
+                            foreach (var id in missed)
+                                if (subscription.Probes.Find(probe => probe.Spec.Id == id) is { } probe) subscription.Reread(probe, now);
+                        }
+                    }
+                    var rebuilt = subscription.Resorted(rawRebuilt, Now);
+                    batch = batch with { Samples = [.. batch.Samples, .. rebuilt.Samples], Errors = [.. batch.Errors, .. rebuilt.Errors.Take(Math.Max(0, Limits.Errors - batch.Errors.Count))] };
+                }
                 if (resorts.Count > 0)
                 {
                     var resorted = subscription.Resorted(subscription.Sampler.Resort(resorts), Now);
@@ -785,7 +904,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 // A token only when an append table's cursor moved and it fits: the renderer keeps the last one it saw.
                 string? moved = null;
                 if (batch.Cursors is { Count: > 0 } cursors && LiveResume.Encode(subscription.Source.Id, cursors, Limits.ResumeCharacters) is { } next && next != resume) resume = moved = next;
-                var tick = new LiveTickEvent("live.tick", ++seq, sampledAt, batch.Spid, moved, batch.Samples, batch.Errors.Count == 0 ? null : batch.Errors);
+                var tick = new LiveTickEvent("live.tick", ++seq, sampledAt, batch.Spid, moved, batch.Samples, batch.Errors.Count == 0 ? null : batch.Errors, shared);
                 if (!context.TrySendCreditedEvent(tick)) throw new InvalidOperationException("A live frame was sent while another was outstanding.");
                 subscription.Ticks++;
                 if (subscription.Sampler.Ended)

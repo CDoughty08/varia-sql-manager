@@ -363,7 +363,14 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       if (reorder) { dragging.current = rowId; transfer.setData(explorerServerDragType, '') }
       if (connection && target) {
         transfer.setData(explorerTargetDragType, '')
-        serverDrop.start({ connectionId: connection.id, ...target.database ? { database: target.database } : {}, label: target.database ?? connection.displayName ?? connection.server, server: connection.displayName ?? connection.server })
+        const server = connection.displayName ?? connection.server
+        // A selected server carries the whole selection (the dragged one first): a multi-server drop.
+        const selection = node?.kind === 'server' ? explorer.multiSelectedTargets() : []
+        const members = selection.length > 1 && selection.some(item => item.rowId === rowId)
+          ? [{ connectionId: connection.id, server }, ...selection.filter(item => item.rowId !== rowId).map(item => ({ connectionId: item.connectionId, server: item.label }))]
+          : undefined
+        const label = members ? `${members.length} ${selection[0]!.provider === 'bigquery' ? 'BigQuery projects' : 'SQL Servers'}` : target.database ?? server
+        serverDrop.start({ connectionId: connection.id, ...target.database ? { database: target.database } : {}, label, server, ...members ? { members } : {} })
       }
       if (reorder || connection) peek.cancelHover()
       if (insertable) { transfer.setData('text/plain', text); transfer.setData(explorerDragType, JSON.stringify({ v: 1, text })) }

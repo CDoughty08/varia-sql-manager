@@ -66,29 +66,29 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.definitions', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index module definitions', type: 'boolean', default: true, varia: true,
     keywords: ['search', 'index', 'definitions', 'procedures', 'text'],
-    description: 'Also keeps the text of procedures, functions, views and triggers you may VIEW DEFINITION of, so Search Objects can find text inside them (up to 1,000,000 characters of each, within the index memory limit). Applies to the next build.'
+    description: 'Also keeps the text of procedures, functions, views and triggers you may VIEW DEFINITION of, so Search Objects can find text inside them (up to 1,000,000 characters of each). When saving is on, definitions stay on disk and are searched there when evicted from memory; otherwise they stay within the index memory limit. Applies to the next build.'
   },
   {
     key: 'objectExplorer.search.memoryLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index memory limit',
-    type: 'integer', min: objectSearchLimits.memoryMiB.min, max: objectSearchLimits.memoryMiB.max, default: objectSearchLimits.memoryMiB.default, unit: 'MiB', varia: true,
+    type: 'integer', min: objectSearchLimits.memoryMiB.min, max: objectSearchLimits.memoryMiB.max, default: objectSearchLimits.memoryMiB.default, unit: 'MiB', varia: true, applies: 'immediately',
     keywords: ['search', 'index', 'memory', 'limit', 'definitions', 'bigquery', 'ram'],
-    description: 'The most memory the Search Objects indexes of all connections hold together. Definitions stop being kept once less than a quarter of it is free, and BigQuery indexes take at most five eighths of it between them (less what SQL Server holds), so SQL Server’s definitions keep their room; Search Objects says when anything was left out for memory. Applies to the next build. Lowering it drops nothing an index already holds: disconnect the server to give its memory back.'
+    description: 'The most memory the Search Objects indexes of all connections hold together. Applies at once to the backend. With saving on, memory works as a hot cache while the rest stays on disk: object names stay hot up to half the limit, and columns, details, definitions and listings load on demand and evict least recently used; lowering the limit evicts at once. With saving off or no key store, memory holds the whole index (definitions stop being kept once less than a quarter is free, and BigQuery leaves room for SQL Server’s definitions), and lowering it drops nothing until a server disconnects.'
   },
   {
     key: 'objectExplorer.search.saveIndex', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index between sessions', type: 'boolean', default: true, varia: true,
     keywords: ['search', 'index', 'save', 'disk', 'cache', 'persist', 'restart', 'encrypted'],
-    description: 'Saves each part of a Search Objects index (a database, a server’s own objects, a BigQuery dataset) to your Varia profile as soon as it has been read, encrypted under a key kept in the operating system’s key store, so the index does not have to be read from the server again after a restart. While it is False nothing is saved, and the indexes already saved are deleted. Clear Saved Search Indexes deletes them at any time.'
+    description: 'Saves each Search Objects index (databases, a server’s own objects, BigQuery datasets) into an encrypted SQLite database in your Varia profile, keyed from the operating system’s key store, so the disk holds the complete index and restarts skip re-reading unchanged units. Turning it off deletes the store and rebuilds units that had parts on disk from the server under memory-only rules. Clear Saved Search Indexes deletes it at any time.'
   },
   {
     key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved index disk limit',
     type: 'integer', min: objectSearchLimits.store.diskMiB.min, max: objectSearchLimits.store.diskMiB.max, default: objectSearchLimits.store.diskMiB.default, unit: 'MiB', varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'disk', 'limit', 'space', 'cache'],
-    description: 'The most disk space the saved Search Objects indexes take. Past it, the indexes used least recently are deleted first; one not used for 30 days is deleted whatever the space. Lowering the limit deletes down to it at once.'
+    description: 'Bounds the SQLite pages in use by the saved Search Objects index (its -wal file sits outside the limit and truncates when idle). When a save needs space, Varia removes unheld units unused for 30 days, then least recently used unheld units, then held units idle for 10 minutes. A save is refused—staying in memory, evictable, with the index line suggesting raising this limit—only when everything on disk was used in the last 10 minutes or one unit exceeds the limit. Clear Saved Search Indexes frees the space at any time.'
   },
   {
     key: 'objectExplorer.search.saveUnencrypted', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index unencrypted when there is no key store', type: 'boolean', default: false, varia: true,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'unencrypted', 'plaintext', 'keyring', 'keychain', 'linux'],
-    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. True saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. False deletes an index saved that way.'
+    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. True saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. False deletes an index saved that way. While it is True, an encrypted index found when the key store does not answer is deleted and saved again unencrypted, so a key store that answers only on some launches means a rebuild at each change; while it is False, that encrypted index is kept for when the key store is back.'
   },
   {
     key: 'objectExplorer.search.bigQueryAccessibleProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index all accessible BigQuery projects', type: 'boolean', default: true, varia: true,

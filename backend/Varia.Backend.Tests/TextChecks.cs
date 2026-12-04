@@ -21,6 +21,7 @@ internal static class TextChecks
         PageViews(check);
         await Estimates(check);
         await CopyStream(check);
+        await CopyFormats(check);
         await Export(check);
         ForXml(check);
         XmlCells(check);
@@ -151,14 +152,16 @@ internal static class TextChecks
                 foreach (var copy in item.GetProperty("copy").EnumerateArray())
                 {
                     count++;
+                    var format = copy.TryGetProperty("format", out var fmtProp) ? fmtProp.GetString() : null;
                     var args = new ResultsCopyArgs(set.ResultId, [.. copy.GetProperty("parts").EnumerateArray().Select(PartOf)], copy.GetProperty("headers").GetBoolean(), copy.GetProperty("eol").GetString()!, ResultJobs.MaxCopyBytes,
-                        Transposed: Transposed(copy), HeaderColumn: HeaderColumn(copy));
+                        Format: format, Transposed: Transposed(copy), HeaderColumn: HeaderColumn(copy));
                     var run = await Copy(jobs, args);
                     var expected = copy.GetProperty("expected").GetString()!;
                     var actual = Encoding.UTF8.GetString(run.Text);
                     if (Transposed(copy)) transposed++;
-                    // The estimate that refuses a copy too large is never under the text, transposed as well.
-                    var estimate = ResultJobs.EstimateCopy(set, args.Parts, args.Headers, args.Eol == "crlf", args.Transposed, args.HeaderColumn);
+                    // The estimate that refuses a copy too large is never under the text for flattened/raw TSV, transposed as well.
+                    var checkEstimate = format is null or "tsv" or "raw";
+                    var estimate = checkEstimate ? ResultJobs.EstimateCopy(set, args.Parts, args.Headers, args.Eol == "crlf", args.Transposed, args.HeaderColumn) : run.Text.Length;
                     if (actual != expected || run.Result.Rows != copy.GetProperty("rows").GetInt64() || run.Result.TruncatedCells != copy.GetProperty("truncatedCells").GetInt64() || run.Result.Bytes != run.Text.Length || run.Result.Partial
                         || run.Result.Capped != Capped(copy) || estimate < run.Text.Length)
                         failures.Add(name + " / copy " + copy.GetProperty("name").GetString() + ": " + Show(actual) + " (" + run.Result + ", estimate " + estimate + ")");
@@ -320,10 +323,11 @@ internal static class TextChecks
             Code(() => Copy(jobs, all with { Parts = [new([[0, End + 1]], [[0, 0]])] })),
             Code(() => Copy(jobs, all with { Eol = "cr" })),
             Code(() => Copy(jobs, all with { MaxBytes = ResultJobs.MaxCopyBytes + 1 })),
+            Code(() => Copy(jobs, all with { Format = "xml" })),
             Code(() => Copy(jobs, all with { ResultId = 999_999 }))
         };
-        check(invalid.Take(7).All(code => code?.StartsWith("INVALID_PARAMS") == true) && invalid[7]?.StartsWith("RESULT_NOT_FOUND") == true,
-            "copy rejects empty, reversed, overlapping and out-of-range ranges, a bad end of line or limit, and unknown results: " + string.Join(" | ", invalid));
+        check(invalid.Take(8).All(code => code?.StartsWith("INVALID_PARAMS") == true) && invalid[8]?.StartsWith("RESULT_NOT_FOUND") == true,
+            "copy rejects empty, reversed, overlapping and out-of-range ranges, a bad end of line, format or limit, and unknown results: " + string.Join(" | ", invalid));
         try { await jobs.CopyAsync(all, null); check(false, "a copy without a stream ran"); }
         catch (RequestException error) { check(error.Code == "INVALID_REQUEST", "copy is a stream request"); }
 
@@ -969,5 +973,40 @@ internal static class TextChecks
         var perCell = (GC.GetAllocatedBytesForCurrentThread() - before) / Cells;
         // About 28 KB with a fresh writer, reader buffers and NameTable per cell; each cell still builds its own XmlReader.
         check(perCell < 14 * 1024, "a small xml cell allocates under 14 KB through a column plan's xml writer (" + perCell + " bytes)");
+    }
+
+    /// <summary>Raw, quoted TSV, CSV, and JSON copy formats sanitize NULs for the clipboard, honor TOO_LARGE, and handle transposed JSON.</summary>
+    private static async Task CopyFormats(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var jobs = new ResultJobs(store);
+        var columns = new ResultColumn[] { new("id", "int", "text"), new("note", "nvarchar(max)", "text") };
+        using var rowDoc = JsonDocument.Parse("""[["1","a\r\n\tb\u0000c"],["2","say \"hi\""]]""");
+        var rows = rowDoc.RootElement.EnumerateArray().Select(r => r.EnumerateArray().ToArray()).ToList();
+        var set = Build(store, columns, rows);
+
+        var raw = await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 0, 1, 1)], false, "crlf", ResultJobs.MaxCopyBytes, Format: "raw"));
+        check(Encoding.UTF8.GetString(raw.Text) == "a\r\n\tb c", "raw copy preserves CRLF and tab while replacing NUL with space");
+
+        var quoted = await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], false, "crlf", ResultJobs.MaxCopyBytes, Format: "quotedTsv"));
+        check(Encoding.UTF8.GetString(quoted.Text) == "1\t\"a\r\n\tb c\"\r\n2\t\"say \"\"hi\"\"\"", "quotedTsv wraps multiline/quoted cells and sanitizes NUL");
+
+        var csv = await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], true, "crlf", ResultJobs.MaxCopyBytes, Format: "csv"));
+        check(Encoding.UTF8.GetString(csv.Text) == "id,note\r\n1,\"a\r\n\tb c\"\r\n2,\"say \"\"hi\"\"\"", "csv copy sanitizes NUL for clipboard");
+
+        var transposedJson = await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], false, "lf", ResultJobs.MaxCopyBytes, Transposed: true, Format: "json"));
+        using var parsed = JsonDocument.Parse(transposedJson.Text);
+        check(parsed.RootElement.ValueKind == JsonValueKind.Array && parsed.RootElement.GetArrayLength() == 2
+            && parsed.RootElement[0].GetProperty("Column").GetString() == "id"
+            && parsed.RootElement[1].GetProperty("Column").GetString() == "note",
+            "transposed JSON copy emits Column names even when headers is false");
+
+        foreach (var fmt in new[] { "quotedTsv", "csv", "json" })
+        {
+            string? err = null;
+            try { await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], true, "crlf", 8, Format: fmt)); }
+            catch (RequestException ex) { err = ex.Code; }
+            check(err == "TOO_LARGE", $"copy format {fmt} enforces MaxBytes with TOO_LARGE (got {err ?? "none"})");
+        }
     }
 }

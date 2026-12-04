@@ -177,7 +177,7 @@ from start to exit:
   check in `npm run check`, a live group or a smoke suite contacts a real Google Cloud project, and none of them reads a
   project id or credential from the environment; only the opt-in group below does.
 - **Real BigQuery project (opt-in, billed).** `-- --bigquery-real-project` (`BigQueryRealProjectChecks`) answers what only
-  Google can, following the open real-project checklist (R1 to R21; each check prints its id). It is run by hand by the
+  Google can, following the open real-project checklist (R1 to R22; each check prints its id). It is run by hand by the
   owner, never in CI (it refuses when `CI` is set) and never with `VARIA_TEST_BIGQUERY_ENDPOINT`. It needs
   `VARIA_TEST_BIGQUERY_PROJECT` and `VARIA_TEST_BIGQUERY_CONFIRM` set to the same project id, which stays out of the
   repository, and ADC (`gcloud auth application-default login`) or `VARIA_TEST_BIGQUERY_KEY_FILE` (a service account key).
@@ -185,7 +185,8 @@ from start to exit:
   - `free` (the default): no job. The connect probe and identity pin (R2), Varia's dry-run estimate, All users'
     `jobs.list` fields and a page token reused with a smaller page (R1), `tables.get` with `fields` and with
     `selectedFields` (R5), and dry runs of `INFORMATION_SCHEMA` (R8), a value-list filter (R9) and a parameterised
-    `TABLESAMPLE` (R10).
+    `TABLESAMPLE` (R10), and Job History's `fields` masks on `jobs.list` and `jobs.get` with its sampler loading Last 14
+    days whole against a direct listing of the window (R22).
   - `zero`: jobs that read no table and bill nothing. JSON-number job fields and the 409 body (R11), the REST shape of
     RANGE, DATETIME and TIME (R12), and a session: a dry run with its id (R7), a failure inside its transaction, its
     children's minimal projection and `CALL BQ.ABORT_SESSION` with a STRING parameter (R13).
@@ -311,6 +312,10 @@ from start to exit:
     `VARIA_TEST_OFFLINE_SUITE_MS=<ms>` changes that). A new offline suite goes in Program.cs's `offlineSuites`, with its
     measured seconds in `OfflineSuites.Weights` if over 0.3 s, and in `OfflineSuites.Alone` if it changes or measures
     process-wide state (console, environment variables, a static override, GC measurements, lock contention counts).
+    Prefer a setting on the instance under check to a static override: the saved index's bounds and timers are properties
+    of its store, file options or host, and `IndexStoreChecks` fails if its namespace grows a settable static. Program.cs
+    lengthens every store host's close limit once at startup (a starved runner passes the product's second); a check of a
+    stuck close sets the product's limit on its own host.
   - The result suites (`packedPass`) run a second time with `ResultStore.DefaultPacking` = `EveryComplete`, so every
     reader meets packed pages through the accessor. A new result suite joins `packedPass` unless it sets each store's
     packing itself (`FusedReadChecks` and its `FusedWhole` suite). In those checks: compare budget figures with

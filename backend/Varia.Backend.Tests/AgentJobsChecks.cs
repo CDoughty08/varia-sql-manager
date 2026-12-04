@@ -183,6 +183,45 @@ internal static class AgentJobsChecks
         check(some.Sampled && some.Tables[0].Rows.Count == 4 && some.Tables[1].Rows.Count == 0 && some.Errors.Count == 2 && some.Errors.All(error => error.Code == "PERMISSION_DENIED")
             && some.Errors.Any(error => error.Tables is [1]) && some.Tables[0].Rows.All(row => row.Cells[Col("elapsed")].IsNull),
             "a refused activity or history read leaves only its own part empty (no elapsed time, no last run), as error values naming what they feed");
+
+        // Column value filter changes on a cached list recompute in memory without SQL; expand/watch reread only their own probe;
+        // an expand change arriving while LastRunHistory is in flight re-reads the new job's last run.
+        var recRan = new List<string>();
+        var recJobs = new AgentJobsReader(new()) { Reader = Fake(recRan) };
+        await recJobs.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        recRan.Clear();
+        var filteredArgs = new AgentJobsLiveArgs(Filters: [new AgentJobColumnFilterDto("category", ["ETL"])]);
+        var expandArgs = new AgentJobsLiveArgs(Expand: Nightly.ToString(), Filters: filteredArgs.Filters);
+        var watchOnlyArgs = new AgentJobsLiveArgs(Watch: [Backup.ToString()]);
+        check(recJobs.Recomputes(filteredArgs).SequenceEqual([AgentJobsReader.ListProbe]) && recJobs.Rereads(filteredArgs)?.Count == 0
+            && recJobs.Recomputes(expandArgs).Count == 0 && recJobs.Rereads(expandArgs)?.SequenceEqual([AgentJobsReader.ListProbe]) == true
+            && recJobs.Recomputes(watchOnlyArgs).Count == 0 && recJobs.Rereads(watchOnlyArgs)?.SequenceEqual([AgentJobsReader.WatchedProbe]) == true,
+            "agent.jobs recomputes column filters in memory and rereads only the affected probe for expand or watch changes");
+        recJobs.Apply(filteredArgs);
+        var recomputedList = recJobs.Recompute(Due(AgentJobsReader.ListProbe));
+        check(recRan.Count == 0 && recomputedList is { Tables: [{ Table: 0, Rows.Count: 4, View: not null }] }
+            && recomputedList.Tables[0].Rows.Count(row => recomputedList.Tables[0].View!(row)) == 1,
+            "agent.jobs Recompute applies column filters to cached job rows with zero SQL");
+
+        // In-flight expand switch: switching from Nightly to Backup while LastRunHistory runs yields Backup's last run (empty here, not Nightly's).
+        AgentJobsReader? raceJobs = null;
+        var raceCalls = new List<Guid>();
+        raceJobs = new AgentJobsReader(new(Expand: Nightly.ToString()))
+        {
+            Reader = Fake([], (statement, job) =>
+            {
+                if (statement.Id == "lastRunHistory" && job is Guid id)
+                {
+                    raceCalls.Add(id);
+                    if (id == Nightly) raceJobs!.Apply(new AgentJobsLiveArgs(Expand: Backup.ToString()));
+                    if (id == Backup) return new AgentResult(statement.Columns, [], false);
+                }
+                return null;
+            })
+        };
+        var raceSample = await raceJobs.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        check(raceCalls.SequenceEqual([Nightly, Backup]) && raceSample.Tables[1].Rows.Count == 0,
+            "switching expanded job while LastRunHistory is in flight re-reads the new job rather than emitting the old job's steps");
     }
 
     private static async Task WatchedAsync(Action<bool, string> check)

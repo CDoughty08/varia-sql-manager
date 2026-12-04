@@ -10,7 +10,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
-  agentHistoryProbe, agentHistorySource, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyDefaultDays, historyUnitLabels, logViewerTabName, parseHistoryRunKey,
+  agentHistoryProbe, agentHistorySource, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyDefaultDays, historyRunKeyText, historyUnitLabels, logViewerTabName, parseHistoryRunKey,
   type AgentHistoryDelete, type AgentPurgeUnit, type HistoryFilters, type HistoryOutcome
 } from '../../../shared/agent/history'
 import { agentAvailability, agentJobsSource, agentServiceProbe, type AgentAvailability, type AgentServiceSample } from '../../../shared/agent/jobs'
@@ -21,7 +21,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -31,6 +31,7 @@ import type { PaneService } from '../services/panes'
 const historySpec = liveProbes[agentHistoryProbe]
 const columnsOf = (table: number) => Object.fromEntries(historySpec.tables![table].columns.map((column, index) => [column.id, index])) as Record<string, number>
 const jobColumns = columnsOf(2)
+const runColumns = columnsOf(0)
 const stepColumns = columnsOf(1)
 const errorLogSpec = liveProbes[agentErrorLogProbe]
 const entryColumns = Object.fromEntries(errorLogSpec.tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
@@ -68,8 +69,16 @@ export interface LogViewerState extends HistoryFilters {
   readonly caps?: { readonly maxRows?: number; readonly perJob?: number }
   /** Checked jobs the history cap left unread in the last sample (the probe's historySkippedJobs). */
   readonly skipped?: number
+  /** Removed last runs the runs grid lists in the last sample (the probe's historyRemovedRuns). */
+  readonly removed?: number
+  /** Why Agent Properties could not open from the removed runs' bar. */
+  readonly propertiesError?: string
+  /** The selected runs row when it is a removed last run (no run's rows to read): Message details explains it. */
+  readonly removedRun?: RemovedRun
   /** The selected run's first row (its job outcome row, or its first step of a run with none): the details pane's heading with no step selected. */
   readonly headStep?: HistoryStep
+  /** The run (`<job>:<instance>`) whose rows table 1 currently holds, or undefined while the selected run's steps are loading. */
+  readonly stepsFor?: string
   readonly confirm?: DeleteConfirm
   /** The last Delete History's outcome line (msdb's messages), until the next one or Close. */
   readonly deleted?: string
@@ -101,7 +110,32 @@ export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly newId?: () => string
   /** After a Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
   readonly recycled?: (connectionId: string) => void
+  /** Opens SQL Server Agent Properties on History for a connection (the removed runs' bar); throws when it cannot. */
+  readonly agentProperties?: (connectionId: string) => void
 }
+
+/** The bar over the runs grid while it lists removed last runs (the probe's historyRemovedRuns): how many, and the tooltip with what deletes
+ *  history: Agent's limits where read (not when they are off, -1), this viewer's Delete History and other purges, which all leave the last run. */
+export function removedRunsText(count: number, caps?: { readonly maxRows?: number; readonly perJob?: number }): { readonly text: string; readonly title: string } {
+  const number = count.toLocaleString('en-US')
+  const text = count === 1
+    ? "1 run has no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted it, so only its start and outcome are known."
+    : `${number} runs have no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted their history, so only their start and outcome are known.`
+  const title = caps?.maxRows === undefined
+    ? "SQL Server Agent's history limits, Delete History or a history purge deleted this history. SQL Server Agent Properties › History shows the limits."
+    : caps.maxRows < 0
+      ? "SQL Server Agent's history limits are off, so Delete History or a history purge deleted this history."
+      : `SQL Server Agent keeps at most ${caps.maxRows.toLocaleString('en-US')} history ${caps.maxRows === 1 ? 'row' : 'rows'}${caps.perJob !== undefined ? `, ${caps.perJob.toLocaleString('en-US')} per job` : ''}, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.`
+  return { text, title }
+}
+
+/** A selected removed last run (a runs row keyed job:0): its row's cells, for Message details. */
+export interface RemovedRun { readonly key: string; readonly job: string; readonly started: string; readonly outcome: string }
+/** Message details for a selected removed last run: what is known of it, and why the rest is gone. */
+export function removedRunDetails(caps?: { readonly maxRows?: number; readonly perJob?: number }): string {
+  return `Only this run's start and outcome are left, stored as the job's last run. Its steps, duration and messages are no longer in msdb's job history.\n\n${removedRunsText(1, caps).title}`
+}
+const removedRunKey = /^[0-9a-fA-F-]{36}:0$/
 
 export const logViewerText = {
   denied: "This login cannot read SQL Server Agent's job history: msdb grants it to sysadmin and to members of SQLAgentUserRole, SQLAgentReaderRole and SQLAgentOperatorRole.",
@@ -146,7 +180,13 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly stepGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly watches = new Map<string, () => void>()
   private readonly reads = new Map<string, number>()
-  private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string }>()
+  private readonly stepChecks = new Map<string, number>()
+  private readonly waitingStepTables = new Map<string, LiveTable | undefined>()
+  private readonly sameJobSwitch = new Map<string, boolean>()
+  private readonly truncatedSkipped = new Map<string, number>()
+  private readonly emptySkipped = new Map<string, number>()
+  private readonly removedReads = new Map<string, number>()
+  private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
@@ -226,18 +266,22 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) return
-      const value = (key: string) => { const entry = sample.status?.find(item => item.id === key); return typeof entry?.value === 'number' ? entry.value : undefined }
-      if (sample.status?.length) {
-        const caps = { maxRows: value('historyMaxRows'), perJob: value('historyMaxRowsPerJob') }
-        const before = this.get(state.id)?.caps
-        if (before?.maxRows !== caps.maxRows || before?.perJob !== caps.perJob) this.patch(state.id, { caps })
+      if (!sample.resorted) {
+        const value = (key: string) => { const entry = sample.status?.find(item => item.id === key); return typeof entry?.value === 'number' ? entry.value : undefined }
+        if (sample.status?.length) {
+          const caps = { maxRows: value('historyMaxRows'), perJob: value('historyMaxRowsPerJob') }
+          const before = this.get(state.id)?.caps
+          if (before?.maxRows !== caps.maxRows || before?.perJob !== caps.perJob) this.patch(state.id, { caps })
+        }
+        // Sent only while the cap left checked jobs unread; a sample without it clears it.
+        if (sample.tables?.length || sample.status?.length) {
+          const skipped = value('historySkippedJobs'), removed = value('historyRemovedRuns')
+          if (this.get(state.id)?.skipped !== skipped) this.patch(state.id, { skipped })
+          if (this.get(state.id)?.removed !== removed) this.patch(state.id, { removed, ...removed === undefined ? { propertiesError: undefined } : {} })
+        }
+        void this.readJobs(state.id)
       }
-      // Sent only while the cap left checked jobs unread; a sample without it clears it.
-      if (sample.tables?.length || sample.status?.length) {
-        const skipped = value('historySkippedJobs')
-        if (this.get(state.id)?.skipped !== skipped) this.patch(state.id, { skipped })
-      }
-      void this.readJobs(state.id)
+      void this.verifySteps(state.id, sample.tables?.some(table => table.table === 1) ?? false, !!sample.resorted)
     })
     const serviceTicks = service.onTick(({ tick }) => {
       for (const sample of tick.samples) {
@@ -286,7 +330,14 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.reads.set(id, read)
     const count = Math.min(table.descriptor.rowsAvailable, agentLimits.listRows)
     const columns = historySpec.tables![2].columns.length
-    const window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
+    let window: { readonly count: number; readonly text: readonly string[] }
+    try {
+      window = count ? await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false }) : { count: 0, text: [] as string[] }
+    } catch (error) {
+      if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
+      onUnexpectedError(error)
+      return
+    }
     if (this.reads.get(id) !== read) return
     const jobs: HistoryJob[] = []
     for (let row = 0; row < window.count; row++) {
@@ -316,9 +367,15 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const confirm = state.confirm?.running ? state.confirm : undefined
       const recycle = state.recycle?.running ? state.recycle : undefined
       this.patch(state.id, {
-        connectionId, confirm, recycle, selectedStep: undefined, message: undefined, profile: { status: 'unknown' },
-        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined } : {}
+        connectionId, confirm, recycle, selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined, profile: { status: 'unknown' },
+        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined, deleted: undefined } : {}
       })
+      this.stepChecks.set(state.id, (this.stepChecks.get(state.id) ?? 0) + 1)
+      this.sameJobSwitch.delete(state.id)
+      this.truncatedSkipped.delete(state.id)
+      this.emptySkipped.delete(state.id)
+      if (!moved && connectionId && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
+      else this.waitingStepTables.delete(state.id)
       if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
       if (connectionId) void this.readProfile(state.id)
       // A run kept through a lost connection reads its message again on the new one (nothing else would, as the run did not change).
@@ -378,15 +435,51 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!before) return
     const runChanged = 'run' in patch && (patch.run?.job !== before.run?.job || patch.run?.instance !== before.run?.instance)
     const next = { ...before, ...patch, ...extra }
-    this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, message: undefined } : {} })
+    const beforeArgs = historyArgs(before), nextArgs = historyArgs(next)
+    const sqlChanged = JSON.stringify(beforeArgs.jobs) !== JSON.stringify(nextArgs.jobs) || beforeArgs.days !== nextArgs.days
+    if (runChanged) {
+      this.stepChecks.set(id, (this.stepChecks.get(id) ?? 0) + 1)
+      const stepGridState = this.gridStates.get(`${id}:1`)
+      if (stepGridState) {
+        stepGridState.topRow = 0
+        stepGridState.virtualTop = 0
+        stepGridState.scrollLeft = 0
+        delete stepGridState.selection
+        delete stepGridState.keys
+        delete stepGridState.keysIn
+      }
+      if (next.run) {
+        this.waitingStepTables.set(id, this.handles.get(id)?.table(agentHistoryProbe, 1))
+        this.sameJobSwitch.set(id, !!before.run && before.run.job === next.run.job)
+        this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
+      } else {
+        this.waitingStepTables.delete(id)
+        this.sameJobSwitch.delete(id)
+        this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
+      }
+    }
+    // New sources (or another connection) list other runs: a selected removed last run goes with the old ones.
+    const sources = 'checked' in patch ? { removedRun: undefined } : {}
+    this.patch(id, { ...patch, ...extra, ...sources, ...runChanged ? { selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined } : {} })
     this.syncErrorLog(id)
-    if (runChanged) void this.readMessage(id)
-    if (JSON.stringify(historyArgs(next)) === JSON.stringify(historyArgs(before))) return
+    if (runChanged) {
+      void this.readMessage(id)
+      // Only check the existing table 1 immediately when it is not already known to belong to another run.
+      if (next.run && !before.stepsFor) void this.verifySteps(id, false, false)
+    }
+    if (JSON.stringify(nextArgs) === JSON.stringify(beforeArgs)) return
     const handle = this.handles.get(id)
     if (!handle) return
     // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
-    handle.setArgs(historyArgs(next))
-    if (this.live(id)) handle.refresh()
+    // SQL-reading changes (checked jobs, date window) carry refresh in the same update while live so load-guard slowdowns do not stall them;
+    // in-memory changes (run selection, outcome, text, step) recompute immediately without SQL or refresh.
+    handle.setArgs(nextArgs, sqlChanged && this.live(id) ? { refresh: true } : undefined)
+    if (this.live(id)) {
+      const status = handle.getSnapshot().status
+      if (status === 'ended' || status === 'dormant') handle.refresh()
+    }
   }
 
   // --- Grids, the selected run and step, and the details pane ----------------------------------------------------------------
@@ -394,16 +487,50 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   attachRuns(id: string, grid: LiveGrid | undefined): void {
     this.grids.get(id)?.stop()
     this.grids.delete(id)
-    if (!grid) return
+    // No runs grid (no job checked, a failed read): no selected removed last run either.
+    if (!grid) { if (this.get(id)?.removedRun) this.patch(id, { removedRun: undefined }); return }
     const follow = () => {
       const key = grid.getSnapshot().activeKey
-      const run = key === undefined ? undefined : parseHistoryRunKey(key)
       const state = this.get(id)
-      if (!state || (run?.job === state.run?.job && run?.instance === state.run?.instance)) return
+      if (!state) return
+      // A removed last run has no rows to read: no run, and Message details explains it from the row's own cells.
+      if (key !== undefined && removedRunKey.test(key)) {
+        if (state.run) this.setFilters(id, { run: undefined })
+        // Read on every grid change: the key stays job:0 while the row's start or outcome may change.
+        this.readRemovedRun(id, grid, key).catch(onUnexpectedError)
+        return
+      }
+      if (state.removedRun) this.patch(id, { removedRun: undefined })
+      const run = key === undefined ? undefined : parseHistoryRunKey(key)
+      if (run?.job === state.run?.job && run?.instance === state.run?.instance) return
       this.setFilters(id, { run })
     }
     this.grids.set(id, { grid, stop: grid.subscribe(follow) })
     follow()
+  }
+
+  /** The selected removed last run's cells (date, job, outcome), read from the runs grid's active row. */
+  private async readRemovedRun(id: string, grid: LiveGrid, key: string): Promise<void> {
+    // Only the newest read lands: an older one resolving later would put back stale cells.
+    const read = (this.removedReads.get(id) ?? 0) + 1
+    this.removedReads.set(id, read)
+    const snapshot = grid.getSnapshot(), table = snapshot.table, row = snapshot.selection?.active.row
+    if (!table || row === undefined || row < 0 || row >= table.descriptor.rowsAvailable) return
+    const columns = historySpec.tables![0].columns.length
+    let window: Awaited<ReturnType<LiveTable['handle']['getWindow']>>
+    try {
+      window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: false })
+    } catch (error) {
+      if (this.removedReads.get(id) !== read || this.disposed || isTransientResultError(error)) return
+      onUnexpectedError(error)
+      return
+    }
+    if (this.removedReads.get(id) !== read || !window.count || grid.getSnapshot().activeKey !== key || !this.get(id)) return
+    const cell = (column: string) => window.text[runColumns[column]] ?? ''
+    // The active row no longer holds that key (the table moved under it): show nothing rather than another row's cells.
+    if (cell('runKey').toLowerCase() !== key.toLowerCase()) { if (this.get(id)?.removedRun) this.patch(id, { removedRun: undefined }); return }
+    const removedRun = { key, job: cell('runJob'), started: cell('runDate'), outcome: cell('runOutcome') }
+    if (JSON.stringify(this.get(id)?.removedRun) !== JSON.stringify(removedRun)) this.patch(id, { removedRun })
   }
 
   attachSteps(id: string, grid: LiveGrid | undefined): void {
@@ -415,9 +542,106 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.stepChanged(id)
   }
 
+  /** While the selected run's steps are unread (another run's table 1, or none yet), what the bottom pane says in place of table 1. */
+  stepsWaiting(id: string): { readonly kind: 'loading' | 'notice' | 'failed'; readonly text: string; readonly code?: string } | undefined {
+    const state = this.get(id)
+    if (!state?.run) return undefined
+    if (state.stepsFor === historyRunKeyText(state.run)) return undefined
+    if (!this.live(id)) return { kind: 'notice', text: "The run's steps are read when the server is connected again." }
+    const error = this.handles.get(id)?.getSnapshot().probes[agentHistoryProbe]?.error
+    if (error && (!error.tables || error.tables.includes(1))) return { kind: 'failed', text: error.message, ...error.code ? { code: error.code } : {} }
+    return { kind: 'loading', text: "Reading the run's steps…" }
+  }
+
+  /** Checks whether table 1's rows belong to the selected run (`state.run`), updating `stepsFor` and `headStep` only when they do. */
+  private async verifySteps(id: string, tableUpdated: boolean, recomputed: boolean): Promise<void> {
+    const state = this.get(id)
+    if (!state?.run) return
+    const wantedRun = state.run
+    const wantedKey = historyRunKeyText(wantedRun)
+    const table = this.handles.get(id)?.table(agentHistoryProbe, 1)
+    if (!table) return
+    const check = (this.stepChecks.get(id) ?? 0) + 1
+    this.stepChecks.set(id, check)
+    const rowsAvailable = table.descriptor.rowsAvailable
+    const freshTable = tableUpdated && table !== this.waitingStepTables.get(id)
+    if (rowsAvailable === 0) {
+      // Only treat a 0-row table 1 as authoritative once recomputed, already verified, or after skipping at most one in-flight
+      // non-recompute tick, so an in-flight pre-selection empty tick never flashes empty while never spinning forever.
+      if (freshTable) {
+        const allow = recomputed || state.stepsFor === wantedKey || (this.emptySkipped.get(id) ?? 0) >= 1
+        if (allow) {
+          this.waitingStepTables.delete(id)
+          this.sameJobSwitch.delete(id)
+          this.truncatedSkipped.delete(id)
+          this.emptySkipped.delete(id)
+          const current = this.get(id)
+          if (current?.run && historyRunKeyText(current.run) === wantedKey && (current.stepsFor !== wantedKey || current.headStep !== undefined || current.selectedStep !== undefined)) {
+            this.patch(id, { stepsFor: wantedKey, headStep: undefined, selectedStep: undefined })
+          }
+        } else {
+          this.emptySkipped.set(id, (this.emptySkipped.get(id) ?? 0) + 1)
+        }
+      }
+      return
+    }
+    const columns = historySpec.tables![1].columns.length
+    const count = Math.min(rowsAvailable, historySpec.tables![1].rowCap ?? rowsAvailable)
+    let window: Awaited<ReturnType<LiveTable['handle']['getWindow']>>
+    try {
+      window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
+    } catch (error) {
+      if (this.stepChecks.get(id) !== check || this.disposed || isTransientResultError(error)) return
+      onUnexpectedError(error)
+      return
+    }
+    if (this.stepChecks.get(id) !== check || this.disposed) return
+    const current = this.get(id)
+    if (!current?.run || historyRunKeyText(current.run) !== wantedKey) return
+    let matched: HistoryStep | undefined
+    let allSameJob = window.count > 0
+    for (let at = 0; at < window.count; at++) {
+      const slice = window.text.slice(at * columns, (at + 1) * columns)
+      const rowJob = slice[stepColumns['stepJobId']] ?? ''
+      if (!rowJob || rowJob.toLowerCase() !== wantedRun.job) allSameJob = false
+      const step = this.stepOf(slice)
+      if (step?.instance !== wantedRun.instance) continue
+      if (rowJob && rowJob.toLowerCase() !== wantedRun.job) continue
+      matched = step
+      break
+    }
+    if (matched) {
+      this.waitingStepTables.delete(id)
+      this.sameJobSwitch.delete(id)
+      this.truncatedSkipped.delete(id)
+      this.emptySkipped.delete(id)
+      const headChanged = JSON.stringify(current.headStep) !== JSON.stringify(matched)
+      if (current.stepsFor !== wantedKey || headChanged) this.patch(id, { stepsFor: wantedKey, headStep: matched })
+      return
+    }
+    // A >rowCap run sorted so its key row falls past rowCap: accept it when freshly delivered for this job rather than spinning forever.
+    // On a same-job switch, skip at most one non-recompute truncated tick in case a prior SQL read was in flight before setArgs.
+    if (table.descriptor.truncated && allSameJob && freshTable) {
+      const allow = recomputed || current.stepsFor === wantedKey || !this.sameJobSwitch.get(id) || (this.truncatedSkipped.get(id) ?? 0) >= 1
+      if (allow) {
+        this.waitingStepTables.delete(id)
+        this.sameJobSwitch.delete(id)
+        this.truncatedSkipped.delete(id)
+        this.emptySkipped.delete(id)
+        if (current.stepsFor !== wantedKey || current.headStep !== undefined) this.patch(id, { stepsFor: wantedKey, headStep: undefined })
+        return
+      }
+      this.truncatedSkipped.set(id, (this.truncatedSkipped.get(id) ?? 0) + 1)
+      return
+    }
+    if (current.stepsFor === wantedKey) this.patch(id, { stepsFor: undefined, headStep: undefined, selectedStep: undefined })
+  }
+
   private stepChanged(id: string): void {
     const entry = this.stepGrids.get(id)
     if (!entry) return
+    const state = this.get(id)
+    if (!state?.run || state.stepsFor !== historyRunKeyText(state.run)) return
     const snapshot = entry.grid.getSnapshot()
     const read = ++entry.read
     const table = snapshot.table, row = snapshot.selection?.active.row
@@ -427,28 +651,40 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       // With no step selected the details pane shows the run's key row (its job outcome row, or its first step): find that row, wherever
       // the grid's sort put it, to head the pane.
       const instance = this.get(id)?.run?.instance
+      const job = this.get(id)?.run?.job
       if (table && instance !== undefined && table.descriptor.rowsAvailable > 0) void (async () => {
         const count = Math.min(table.descriptor.rowsAvailable, historySpec.tables![1].rowCap ?? table.descriptor.rowsAvailable)
         const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
         if (this.stepGrids.get(id) !== entry || entry.read !== read) return
+        const current = this.get(id)
+        if (!current?.run || current.stepsFor !== historyRunKeyText(current.run) || current.run.instance !== instance) return
         for (let at = 0; at < window.count; at++) {
-          const head = this.stepOf(window.text.slice(at * columns, (at + 1) * columns))
+          const slice = window.text.slice(at * columns, (at + 1) * columns)
+          const head = this.stepOf(slice)
           if (head?.instance !== instance) continue
-          if (JSON.stringify(this.get(id)?.headStep) !== JSON.stringify(head)) this.patch(id, { headStep: head })
+          const rowJob = slice[stepColumns['stepJobId']] ?? ''
+          if (rowJob && job && rowJob.toLowerCase() !== job) continue
+          if (JSON.stringify(current.headStep) !== JSON.stringify(head)) this.patch(id, { headStep: head })
           return
         }
-      })().catch(onUnexpectedError)
+      })().catch(error => { if (this.stepGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
       return
     }
+    const expectedRunKey = historyRunKeyText(state.run)
+    const expectedJob = state.run.job
     void (async () => {
       const window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: false })
       if (this.stepGrids.get(id) !== entry || entry.read !== read || !window.count) return
+      const current = this.get(id)
+      if (!current?.run || current.stepsFor !== expectedRunKey || historyRunKeyText(current.run) !== expectedRunKey) return
+      const rowJob = window.text[stepColumns['stepJobId']] ?? ''
+      if (rowJob && rowJob.toLowerCase() !== expectedJob) return
       const step = this.stepOf(window.text)
       if (!step) return
-      if (JSON.stringify(this.get(id)?.selectedStep) === JSON.stringify(step)) return
+      if (JSON.stringify(current.selectedStep) === JSON.stringify(step)) return
       this.patch(id, { selectedStep: step })
       await this.readMessage(id)
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.stepGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   /** A steps-table row's cells as a step, or undefined without a valid instance. */
@@ -528,11 +764,22 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!this.get(id)) return
     const outcome = deleteOutcome(result, jobs.length, thrown, agentHistory.olderThan)
     if (!outcome.ok) { this.patch(id, { confirm: { ...confirm, running: false, error: { ...outcome.code ? { code: outcome.code } : {}, message: outcome.message } } }); return }
-    this.patch(id, { confirm: undefined, deleted: outcome.line, message: undefined, selectedStep: undefined })
+    this.patch(id, { confirm: undefined, deleted: outcome.line, message: undefined, selectedStep: undefined, headStep: undefined })
     // The selected run may outlive an older-than delete: read its message again (gone, if the delete took it).
     void this.readMessage(id)
     this.options.focus?.(id)
     this.refresh(id)
+  }
+  /** Whether the removed runs' bar can open SQL Server Agent Properties (the document has a connection and the workbench wired it). */
+  canOpenAgentProperties(id: string): boolean { return !!this.options.agentProperties && !!this.options.documents.get(id)?.connectionId }
+  /** The removed runs' bar: SQL Server Agent Properties on History, for its limits; a refusal (no Agent node listed) shows beside it. */
+  openAgentProperties(id: string): void {
+    const connectionId = this.options.documents.get(id)?.connectionId
+    if (!connectionId || !this.options.agentProperties) return
+    try {
+      this.options.agentProperties(connectionId)
+      if (this.get(id)?.propertiesError) this.patch(id, { propertiesError: undefined })
+    } catch (failure) { this.patch(id, { propertiesError: failure instanceof Error ? failure.message : String(failure) }) }
   }
   closeDeleted(id: string): void { if (this.get(id)?.deleted) this.patch(id, { deleted: undefined }) }
 
@@ -594,12 +841,21 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const entry = this.errorHandles.get(id)
     if (!args) { if (entry) this.closeErrorLog(id); return }
     const text = JSON.stringify(args)
+    const sqlKey = JSON.stringify({ logs: args.logs, text: args.text })
+    const hadDays = args.days !== undefined
     if (entry) {
       if (entry.args === text) return
+      const sqlChanged = entry.sqlKey !== sqlKey || (!entry.hadDays && hadDays) || !!entry.handle.table(agentErrorLogProbe, 0)?.descriptor.truncated
       entry.args = text
+      entry.sqlKey = sqlKey
+      entry.hadDays = hadDays
       // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
-      entry.handle.setArgs(args)
-      if (this.live(id)) entry.handle.refresh()
+      // Log-list, search-text, All->windowed (needs server clock), or truncated reads need SQL (carry refresh while live); other window changes recompute in memory.
+      entry.handle.setArgs(args, sqlChanged && this.live(id) ? { refresh: true } : undefined)
+      if (this.live(id)) {
+        const status = entry.handle.getSnapshot().status
+        if (status === 'ended' || status === 'dormant') entry.handle.refresh()
+      }
       return
     }
     const owner = documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
@@ -607,7 +863,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const handle = this.options.live.open({
       connectionId: state.connectionId, source: agentErrorLogSource, args, probes: [{ probe: agentErrorLogProbe, intervalMs: errorLogSpec.intervalMs.default }]
     }, { ...owner, connectionId })
-    this.errorHandles.set(id, { handle, args: text })
+    this.errorHandles.set(id, { handle, args: text, sqlKey, hadDays })
   }
   private closeErrorLog(id: string): void {
     this.attachEntries(id, undefined)
@@ -662,7 +918,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const cell = (column: string) => window.text[entryColumns[column]] ?? ''
       const next: ErrorLogEntry = { key: cell('logKey'), date: cell('logDate'), source: cell('logSource'), type: cell('logType'), message: cell('logMessage') }
       if (JSON.stringify(this.get(id)?.entry) !== JSON.stringify(next)) this.patch(id, { entry: next })
-    })().catch(onUnexpectedError)
+    })().catch(error => { if (this.entryGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
   }
 
   recycleUnavailable(id: string): string | undefined {
@@ -733,6 +989,11 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.services.get(id)?.dispose()
     this.services.delete(id)
     this.reads.delete(id)
+    this.stepChecks.delete(id)
+    this.waitingStepTables.delete(id)
+    this.sameJobSwitch.delete(id)
+    this.truncatedSkipped.delete(id)
+    this.emptySkipped.delete(id)
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)

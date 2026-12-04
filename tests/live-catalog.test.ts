@@ -59,8 +59,10 @@ describe('live catalogue', () => {
         for (const key of table.key) expect(table.columns.map(column => column.id), id).toContain(key)
         const columnIds = table.columns.map(column => column.id)
         if (table.mode === 'snapshot') {
-          // A snapshot's own settings: a row cap within the limit, departed rows only where rows have a key, facets on its own columns.
-          expect(table.rowCap === undefined || (Number.isInteger(table.rowCap) && table.rowCap >= 1 && table.rowCap <= L.snapshotRows), id).toBe(true)
+          // A snapshot's own settings: a row cap within the limit (a SQL read's, or the higher one of a source that holds its rows
+          // itself), departed rows only where rows have a key, facets on its own columns.
+          const cap = liveSources[probe.source as keyof typeof liveSources].scope === 'bigquery' ? L.heldSnapshotRows : L.snapshotRows
+          expect(table.rowCap === undefined || (Number.isInteger(table.rowCap) && table.rowCap >= 1 && table.rowCap <= cap), id).toBe(true)
           expect(!table.departed || table.key.length > 0, id).toBe(true)
           expect((table.facets ?? []).length, id).toBeLessThanOrEqual(L.facetColumns)
           expect(new Set(table.facets ?? []).size, id).toBe((table.facets ?? []).length)
@@ -157,8 +159,8 @@ describe('live catalogue', () => {
     expect(history).toMatchObject({ intervalMs: { default: 5000 }, idleIntervalMs: 60_000, budgetMs: { max: L.budgetMs.max }, filterMode: 'memory' })
     expect(history.idleIntervalMs!).toBeLessThanOrEqual(L.intervalMs.max)
     expect(history.tables).toHaveLength(1)
-    expect(history.tables![0]).toMatchObject({ id: 'jobs', mode: 'snapshot', key: ['job'], rowCap: 1000 + 4 * 1000 })
-    expect(history.tables![0].rowCap!).toBeLessThanOrEqual(L.snapshotRows)
+    expect(history.tables![0]).toMatchObject({ id: 'jobs', mode: 'snapshot', key: ['job'], rowCap: 35_000 + 4 * 1000 })
+    expect(history.tables![0].rowCap!).toBeLessThanOrEqual(L.heldSnapshotRows)
     expect(history.tables![0].columns.at(-1)).toMatchObject({ id: 'tone', role: 'tone' })
     // No other probe has an idle interval yet, and none is below its probe's default.
     for (const id of liveProbeIds) if (liveProbes[id].idleIntervalMs !== undefined) expect(liveProbes[id].idleIntervalMs!, id).toBeGreaterThan(liveProbes[id].intervalMs.default)

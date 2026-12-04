@@ -67,23 +67,32 @@ internal sealed class BigQueryBulkTable(string? type)
 }
 
 /// <summary>What is left of the estimate the cost prompts showed, shared by a build's locations: each job is capped at it, and a job
-/// whose floor it no longer covers is not started.</summary>
+/// whose floor it no longer covers is not started. Also carries optional build-memory charge hooks (K22) so bulk dataset rows
+/// are charged to the build allowance as they stream.</summary>
 internal sealed class BigQueryBulkBudget(long bytes)
 {
     public long Remaining { get; set; } = bytes;
+    public Func<long, bool>? TryChargeMemory { get; init; }
+    public Action<long>? ReleaseMemory { get; init; }
 }
 
 /// <summary>What the bulk queries returned for one dataset: tables by name, view text by name and routine bodies by name (both empty
-/// without definitions).</summary>
-internal sealed class BigQueryBulkDataset(string dataset)
+/// without definitions). Rows are charged to the build allowance when a memory hook is given (K22) and released on <see cref="Dispose"/>
+/// or when the dataset overflows.</summary>
+internal sealed class BigQueryBulkDataset(string dataset, Func<long, bool>? tryChargeMemory = null, Action<long>? releaseMemory = null) : IDisposable
 {
+    /// <summary>Approximate per-row object/dictionary overhead added to UTF-16 character bytes when charging build memory.</summary>
+    public const long RowOverheadBytes = 64;
+
     public string Dataset { get; } = dataset;
     public Dictionary<string, BigQueryBulkTable> Tables { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> Views { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> Routines { get; } = new(StringComparer.Ordinal);
     /// <summary>Characters kept so far; past <see cref="BigQueryBulkSql.DatasetChars"/> the dataset keeps nothing (<see cref="Over"/>).</summary>
     public long Chars { get; private set; }
-    /// <summary>The dataset's rows went past their budget and were dropped: its objects get their details from the free calls.</summary>
+    /// <summary>Build-allowance bytes currently charged for this dataset's rows (released on <see cref="Dispose"/> or overflow).</summary>
+    public long ChargedBytes { get; private set; }
+    /// <summary>The dataset's rows went past their budget (character or build memory) and were dropped: its objects get their details from the free calls.</summary>
     public bool Over { get; private set; }
 
     /// <summary>A field row for a table, keeping at most <see cref="BigQueryIndexLimits.Columns"/> (BigQuery's own limit, nested fields included).</summary>
@@ -101,16 +110,41 @@ internal sealed class BigQueryBulkDataset(string dataset)
         if (!into.ContainsKey(name) && Charge(name.Length + text.Length)) into[name] = text;
     }
 
+    /// <summary>Estimated bytes held by a dataset constructed without streaming hooks (for fake sources in tests).</summary>
+    public long EstimatedBytes => Over ? 0 : Chars * 2L + (Tables.Values.Sum(table => (long)table.Fields.Count) + Views.Count + Routines.Count) * RowOverheadBytes;
+
     bool Charge(long chars)
     {
         if (Over) return false;
+        var bytes = chars * 2L + RowOverheadBytes;
+        if (Chars + chars > BigQueryBulkSql.DatasetChars || (tryChargeMemory is not null && !tryChargeMemory(bytes)))
+        {
+            Over = true;
+            Tables.Clear();
+            Views.Clear();
+            Routines.Clear();
+            ReleaseCharged();
+            return false;
+        }
         Chars += chars;
-        if (Chars <= BigQueryBulkSql.DatasetChars) return true;
-        Over = true;
+        if (tryChargeMemory is not null) ChargedBytes += bytes;
+        return true;
+    }
+
+    private void ReleaseCharged()
+    {
+        if (ChargedBytes <= 0) return;
+        var back = ChargedBytes;
+        ChargedBytes = 0;
+        releaseMemory?.Invoke(back);
+    }
+
+    public void Dispose()
+    {
         Tables.Clear();
         Views.Clear();
         Routines.Clear();
-        return false;
+        ReleaseCharged();
     }
 }
 

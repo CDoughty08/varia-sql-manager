@@ -24,7 +24,9 @@ internal sealed class SsisCatalog
     private sealed record RunCountJson(List<int> Errors, List<int> Warnings);
     private sealed record BackupFileJson(int Since, string File);
     private sealed record CreateJson(List<BackupFileJson> BackupFiles, string AssemblyFile, string CleanupStep);
-    private sealed record CatalogJson(int Version, List<ActionJson> Actions, string CatalogDatabase, CreateJson CreateCatalog, List<ErrorJson> Errors, List<string> Features, List<int> FinalStatuses,
+    private sealed record EditorJson(string Kind, int? Min = null, int? Max = null, string? Unit = null, List<CodeJson>? Choices = null);
+    private sealed record PropertyJson(string Name, string Label, string Section, string Description, EditorJson Editor, bool Writable, string? Locked = null, bool? Hidden = null);
+    private sealed record CatalogJson(int Version, List<ActionJson> Actions, string CatalogDatabase, List<PropertyJson> CatalogProperties, CreateJson CreateCatalog, List<ErrorJson> Errors, List<string> Features, List<int> FinalStatuses,
         Dictionary<string, long> Limits, List<CodeJson> LoggingLevels, List<CodeJson>? MessageSourceTypes, List<CodeJson> MessageTypes, List<int> OpenStatuses, List<KindJson> OperationKinds, List<CodeJson> OperationStatuses,
         List<OperationTile> OperationTiles, List<CodeJson> OperationTypes,
         List<CodeJson> ParameterObjectTypes, RunCountJson RunCountTypes, List<int> StoppableOperationTypes, int SucceededStatus, List<ViewJson> Views);
@@ -38,6 +40,8 @@ internal sealed class SsisCatalog
     {
         if (json.Version != Version) throw new InvalidOperationException("Unsupported SSIS catalogue version.");
         CatalogDatabase = json.CatalogDatabase;
+        CatalogProperties = json.CatalogProperties.Select(row => new SsisCatalogProperty(row.Name, row.Label, row.Writable, row.Editor.Kind, row.Editor.Min, row.Editor.Max,
+            row.Editor.Choices?.Select(choice => choice.Code).ToArray() ?? [])).ToList();
         backupFiles = [.. json.CreateCatalog.BackupFiles.OrderByDescending(row => row.Since).Select(row => (row.Since, row.File))];
         AssemblyFile = json.CreateCatalog.AssemblyFile;
         CleanupStep = json.CreateCatalog.CleanupStep;
@@ -73,6 +77,10 @@ internal sealed class SsisCatalog
     /// <summary>"SSISDB": SSMS fixes the catalog's name.</summary>
     public string CatalogDatabase { get; }
     public IReadOnlyList<string> Features { get; }
+    /// <summary>catalog.catalog_properties as Catalog Properties shows them, in the catalogue's order: configureCatalog sets only the
+    /// writable ones, each value held to its editor.</summary>
+    public IReadOnlyList<SsisCatalogProperty> CatalogProperties { get; }
+    public SsisCatalogProperty? CatalogProperty(string name) => CatalogProperties.FirstOrDefault(property => property.Name == name);
     /// <summary>Create Catalog's assembly beside the catalog backup, and the step a failure after its restore adds.</summary>
     public string AssemblyFile { get; }
     public string CleanupStep { get; }
@@ -116,6 +124,29 @@ internal sealed class SsisCatalog
     public SsisActionSpec? Action(string verb) => actions.GetValueOrDefault(verb);
     public bool Retryable(string code) => errors.TryGetValue(code, out var retryable) ? retryable : throw new InvalidOperationException("Unknown SSIS error code " + code + ".");
     public int Limit(string name) => checked((int)Limits[name]);
+}
+
+/// <summary>One catalog property (src/shared/ssis/catalog.ts catalogPropertySpecs): its name, label, whether configureCatalog may set
+/// it, and its editor's kind with its range (integer) or codes (choice).</summary>
+internal sealed record SsisCatalogProperty(string Name, string Label, bool Writable, string Editor, int? Min, int? Max, int[] Choices)
+{
+    /// <summary>Whether a value is one configure_catalog takes for this property, in the one spelling Varia sends: TRUE or FALSE, an
+    /// integer in range without sign or leading zeros, one of the choices or logging levels, or a customized level's name.</summary>
+    public bool Accepts(string value, IReadOnlyDictionary<int, string> loggingLevels)
+    {
+        if (!Writable || value.Length > 255) return false;
+        static int? Number(string text) => text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) && (text == "0" || text[0] != '0') ? int.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : null;
+        return Editor switch
+        {
+            "boolean" => value is "TRUE" or "FALSE",
+            "integer" => Number(value) is { } n && n >= Min && n <= Max,
+            "choice" => Number(value) is { } n && Choices.Contains(n),
+            "loggingLevel" => Number(value) is { } n && loggingLevels.ContainsKey(n),
+            // A sysname, without control characters: the catalog checks that the level exists.
+            "customizedLevel" => value.Length is > 0 and <= 128 && !value.Any(char.IsControl) && value.Trim().Length == value.Length,
+            _ => false
+        };
+    }
 }
 
 /// <summary>One Operations tile (src/shared/ssis/catalog.ts operationTiles): the probe series it shows, the statuses it counts,

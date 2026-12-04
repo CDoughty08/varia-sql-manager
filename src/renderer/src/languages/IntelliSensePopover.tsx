@@ -35,7 +35,7 @@ export interface BigQueryQuerySource {
   readonly path: string
 }
 
-export type QuerySourceHealth = 'indexed' | 'namesOnly' | 'building' | 'notIndexed'
+export type QuerySourceHealth = 'indexed' | 'namesOnly' | 'building' | 'loading' | 'notIndexed'
 
 export interface BigQueryWaveSummary {
   readonly state: 'none' | 'building' | 'ready'
@@ -133,6 +133,7 @@ export function summarizeBigQueryWaves(
 
 export function classifyQuerySourceHealth(answer: LanguageLookupAnswer | undefined, projectNamesOnly: boolean): QuerySourceHealth {
   if (!answer) return 'notIndexed'
+  if (answer.state === 'loading') return 'loading'
   if (answer.state === 'building') return 'building'
   if (answer.object) return answer.object.detailed && !projectNamesOnly ? 'indexed' : 'namesOnly'
   if (answer.state === 'partial' && projectNamesOnly) return 'namesOnly'
@@ -499,9 +500,9 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
                 <div className="intellisense-popover-sources" role="list" aria-label="Active query sources">
                   {querySources.map(source => {
                     const health = sourceHealth.get(source.path) ?? 'notIndexed'
-                    const canStar = connected && !!principal && !!bigQueryStarred && source.project !== connection?.server && !starredProjects.includes(source.project) && health !== 'indexed'
-                    const healthLabel = health === 'indexed' ? 'Indexed' : health === 'namesOnly' ? 'Names only' : health === 'building' ? 'Indexing' : 'Not indexed'
-                    const healthTone: StatusTone = health === 'indexed' ? 'success' : health === 'building' ? 'running' : health === 'namesOnly' ? 'warning' : 'neutral'
+                    const canStar = connected && !!principal && !!bigQueryStarred && source.project !== connection?.server && !starredProjects.includes(source.project) && health !== 'indexed' && health !== 'loading'
+                    const healthLabel = health === 'indexed' ? 'Indexed' : health === 'namesOnly' ? 'Names only' : health === 'loading' ? 'Loading' : health === 'building' ? 'Indexing' : 'Not indexed'
+                    const healthTone: StatusTone = health === 'indexed' ? 'success' : health === 'building' || health === 'loading' ? 'running' : health === 'namesOnly' ? 'warning' : 'neutral'
                     return <div key={source.path} className="intellisense-popover-row" role="listitem">
                       <span className="intellisense-popover-mono intellisense-popover-source-path" title={source.path}>{source.path}</span>
                       <span className="intellisense-popover-source-actions">

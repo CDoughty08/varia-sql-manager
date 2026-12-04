@@ -262,20 +262,21 @@ export async function explorerSubmenuItems(page, path, submenus) {
  * click is forced, so it goes where the item was even if the menu closed meanwhile: it then lands on the tree below,
  * selects another row and runs nothing (a Windows run lost Delete so). The press is therefore checked where it landed:
  * only a press that missed the item opens the menu again; once one reaches it, what it runs is the caller's to check.
+ * `role` is the item's role: menuitemradio for a choice such as Filter by category ›'s.
  */
-export async function chooseExplorerMenuItem(page, path, name) {
+export async function chooseExplorerMenuItem(page, path, name, role = 'menuitem') {
   const names = [name].flat(), submenus = names.slice(0, -1)
   name = names.join(' › ')
   let presses = 0
   await expect(async () => {
     const menu = submenus.length ? await openExplorerSubmenu(page, path, submenus) : await openExplorerMenu(page, ...path)
-    const item = menu.getByRole('menuitem', { name: names.at(-1), exact: true })
+    const item = menu.getByRole(role, { name: names.at(-1), exact: true })
     // The item by its command, not its element: a menu that renders again keeps the item's id.
-    await item.evaluate(element => {
+    await item.evaluate((element, role) => {
       const id = element.getAttribute('data-item-id')
       window.__variaMenuPress = 'none'
-      addEventListener('pointerdown', event => { window.__variaMenuPress = event.target.closest?.('[role="menuitem"]')?.getAttribute('data-item-id') === id ? 'item' : 'elsewhere' }, { capture: true, once: true })
-    }, undefined, { timeout: 2000 })
+      addEventListener('pointerdown', event => { window.__variaMenuPress = event.target.closest?.(`[role="${role}"]`)?.getAttribute('data-item-id') === id ? 'item' : 'elsewhere' }, { capture: true, once: true })
+    }, role, { timeout: 2000 })
     presses++
     // A press that reached the item chose it, even if the click then reports a failure: it is never pressed again.
     const failure = await item.click({ force: true, timeout: 2000 }).then(() => undefined, error => error)

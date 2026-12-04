@@ -164,7 +164,7 @@ describe('LogFileViewer Option A', () => {
     expect(sourcesRegion.textContent).toContain('0 / 2')
     expect(sourcesRegion.querySelector('.lfv-rail-foot')?.textContent).toContain('Retention: 10,000 rows · 500/job')
 
-    // Filter bar: Segmented Window radiogroup, Outcome select, Message contains, Step # mono input, Clear
+    // Filter bar: Segmented Window radiogroup, Outcome select, Job, step or message, Step # mono input, Clear
     const toolbar = host.querySelector('[role="toolbar"][aria-label="History filters"]')!
     expect(toolbar.querySelector('[role="radiogroup"]')).not.toBeNull()
     expect(toolbar.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')?.options[0].textContent).toBe('Outcome: All')
@@ -176,6 +176,55 @@ describe('LogFileViewer Option A', () => {
     expect(host.querySelector('.lfv-main > .lfv-note')?.textContent).toContain('10,000 history rows')
   })
 
+  it('shows the removed last runs band with Agent Properties, explains a selected removed run, and drops it when the runs grid goes', async () => {
+    const { host, id, fixture } = await mountViewer()
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const runs = tableOf(0, [
+      rowFor(0, { runKey: `${nightly}:12`, runJob: 'Nightly', runOutcome: 'Failed', runDate: '2026-11-22 14:00:00' }),
+      rowFor(0, { runKey: `${backup}:0`, runJob: 'Backup', runOutcome: 'Succeeded · history deleted', runDate: '2026-11-22 06:00:00' })
+    ])
+    handle.tables.set(`${agentHistoryProbe}:0`, runs)
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15_000,
+        status: [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, { id: 'historyRemovedRuns', value: 1 }] }] })
+      await settled()
+    })
+    const band = host.querySelector('[role="note"][aria-label="Runs with deleted history"]')!
+    expect(band.textContent).toContain('1 run has no history left in msdb')
+    const button = Array.from(band.querySelectorAll('button')).find(item => item.textContent === 'Agent Properties…')!
+    expect(button.title).toContain('at most 1,000 history rows, 100 per job')
+    await act(async () => { button.click(); await settled() })
+    expect(fixture.logViewerAgentProperties).toHaveBeenCalledWith('c1')
+    fixture.logViewerAgentProperties.mockImplementationOnce(() => { throw new Error('No Agent node.') })
+    await act(async () => { button.click(); await settled() })
+    expect(band.querySelector('[role="alert"]')?.textContent).toBe('No Agent node.')
+    // Selecting the removed row: no run is read (its key has instance 0), and Message details explains it.
+    const snapshot = { activeKey: `${backup}:0`, table: runs, selection: { active: { row: 1, col: 0 } } }
+    await act(async () => { fixture.logViewer.attachRuns(id, { subscribe: () => () => {}, getSnapshot: () => snapshot } as never); await settled() })
+    expect(fixture.logViewer.get(id)?.run).toBeUndefined()
+    expect(handle.args.at(-1)).not.toHaveProperty('run')
+    const details = host.querySelector('section[aria-label="Selected run"]')!
+    expect(details.textContent).toContain('Last run of Backup')
+    expect(details.textContent).toContain('Succeeded · history deleted · 2026-11-22 06:00:00')
+    expect(details.textContent).toContain("Its steps, duration and messages are no longer in msdb's job history.")
+    // Selecting a normal run after it: that run is read, and the removed run's details go.
+    const normal = { activeKey: `${nightly}:12`, table: runs, selection: { active: { row: 0, col: 0 } } }
+    await act(async () => { fixture.logViewer.attachRuns(id, { subscribe: () => () => {}, getSnapshot: () => normal } as never); await settled() })
+    expect(fixture.logViewer.get(id)?.removedRun).toBeUndefined()
+    expect(fixture.logViewer.get(id)?.run).toEqual({ job: nightly, instance: 12 })
+    expect(host.textContent).not.toContain('Last run of Backup')
+    await act(async () => { fixture.logViewer.attachRuns(id, { subscribe: () => () => {}, getSnapshot: () => snapshot } as never); await settled() })
+    expect(fixture.logViewer.get(id)?.removedRun?.job).toBe('Backup')
+    // Other sources list other runs: unchecking a job drops the selected removed run.
+    await act(async () => { fixture.logViewer.toggleJob(id, nightly); await settled() })
+    expect(fixture.logViewer.get(id)?.removedRun).toBeUndefined()
+    await act(async () => { fixture.logViewer.attachRuns(id, { subscribe: () => () => {}, getSnapshot: () => snapshot } as never); await settled() })
+    expect(fixture.logViewer.get(id)?.removedRun?.job).toBe('Backup')
+    // The runs grid going (no job checked, a failed read) takes the selected removed run with it.
+    await act(async () => { fixture.logViewer.attachRuns(id, undefined); await settled() })
+    expect(fixture.logViewer.get(id)?.removedRun).toBeUndefined()
+    expect(host.querySelector('section[aria-label="Selected run"]')).toBeNull()
+  })
   it('collapses Select logs rail, hides its separator, and rescues focus back to Sources toggle when focus was inside the rail', async () => {
     const { host } = await mountViewer()
     const sourcesBtn = host.querySelector<HTMLButtonElement>('.lfv-sources-toggle')!
@@ -354,5 +403,41 @@ describe('LogFileViewer Option A', () => {
     })
     expect(copyBtn.textContent).toBe('Copy')
     expect(copyBtn.hasAttribute('data-copied')).toBe(false)
+  })
+
+  it('replaces the previous run steps grid with a loading skeleton when switching runs until the new run steps arrive', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const historyHandle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    expect(host.querySelector('[data-live-table="1"]')).not.toBeNull()
+    expect(host.querySelector('.lfv-run-loading')).toBeNull()
+
+    // Switch selected run to Backup:5 while table 1 still holds Nightly:12's steps.
+    await act(async () => {
+      fixture.logViewer.attachRuns(id, {
+        subscribe: () => () => {},
+        getSnapshot: () => ({ activeKey: `${backup}:5` })
+      } as never)
+      await settled()
+    })
+    expect(host.querySelector('[data-live-table="1"]')).toBeNull()
+    expect(host.querySelector('.lfv-run-loading .skeleton[role="status"]')?.textContent).toContain("Reading the run's steps")
+
+    // Deliver Backup:5's steps: the loading skeleton disappears and Run steps mounts for the new run.
+    const backupSteps = tableOf(1, [
+      rowFor(1, { stepInstance: '5', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 13:00:00', stepDuration: '00:01:02', stepJobId: backup })
+    ])
+    historyHandle.tables.set(`${agentHistoryProbe}:1`, backupSteps)
+    await act(async () => {
+      historyHandle.deliver({
+        type: 'live.tick',
+        seq: 2,
+        sampledAt: 2,
+        samples: [{ probe: agentHistoryProbe, costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }]
+      })
+      await settled()
+    })
+    expect(host.querySelector('.lfv-run-loading')).toBeNull()
+    expect(host.querySelector('[data-live-table="1"]')).not.toBeNull()
+    expect(host.querySelector('[role="region"][aria-label="Message details"] .lfv-details-meta')?.textContent).toContain('Succeeded')
   })
 })

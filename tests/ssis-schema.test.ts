@@ -12,7 +12,8 @@ const targets: { readonly [V in typeof describeViews[number]]: ObjectRef } = {
   project: { kind: 'ssisProject', ssisFolder: 'Finance', name: 'Loads' },
   package: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'Loads', name: 'p'.repeat(260) },
   packageExecute: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' },
-  environment: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: ' ' }
+  environment: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: ' ' },
+  packages: { kind: 'ssisCatalog', name: 'SSISDB' }
 }
 const accepts = (value: unknown) => expect(ssisDescribeSchema.safeParse(value).success, JSON.stringify(value)).toBe(true)
 const rejects = (value: unknown) => expect(ssisDescribeSchema.safeParse(value).success, JSON.stringify(value)).toBe(false)

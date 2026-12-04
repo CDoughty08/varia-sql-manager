@@ -4,6 +4,7 @@ import { connectionInfo, connectionOptions, queryOutput, workbenchFixture } from
 import { deferred, documentFixture } from './fixtures/documents'
 import { TargetService } from '../src/renderer/src/services/targets'
 import type { QueryService } from '../src/renderer/src/services/queries'
+import { ServerDropService } from '../src/renderer/src/editor-groups/server-drop'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
@@ -71,6 +72,24 @@ describe('query targets', () => {
     expect(documents.getSnapshot().busy).toBe(false)
     expect(queries.getSnapshot()[tab.id]?.summary).toBeDefined()
     expect(results.getSnapshot()[tab.id]?.status).toBe('completed')
+  })
+  it('end the session and release the results when several servers dropped on a query make it multi-server', async () => {
+    const { targets, documents, api, queries, results, connections, tab } = await fixture()
+    const drop = new ServerDropService({ documents, queries, targets, connections, results })
+    drop.start({ connectionId: 'server-b', label: '2 SQL Servers', server: 'server-b', members: [{ connectionId: 'server-b', server: 'server-b' }, { connectionId: 'server-a', server: 'server-a' }] })
+    expect(await drop.moveQuery(tab.id, { left: 0, top: 0, width: 10, height: 10 }, undefined, undefined, undefined, true)).toBe(true)
+    expect(api.closeQuerySession).toHaveBeenCalledWith(tab.id)
+    const document = documents.get(tab.id)!
+    expect(document).toMatchObject({ multiMode: 'same', database: '' })
+    expect(document.connectionId).toBeUndefined()
+    // Shift kept server-a, on its database, ahead of the dragged one.
+    expect(document.multiTargets!.map(target => [target.connectionId, target.database])).toEqual([['server-a', 'AppData'], ['server-b', 'master']])
+    // The single-server results are gone; one line says what happened.
+    const view = results.getSnapshot()[tab.id]
+    expect(view?.sets ?? []).toHaveLength(0)
+    expect(view?.messages.map(message => message.text)).toEqual(['query.sql now targets 2 SQL Servers. Its session on server-a.example ended and its results were closed.'])
+    // A second drop is additive.
+    expect(queries.getSnapshot()[tab.id]?.summary).toBeUndefined()
   })
   it('keep the session, database, and results when the current server is chosen again', async () => {
     const { targets, documents, api, queries, tab } = await fixture()

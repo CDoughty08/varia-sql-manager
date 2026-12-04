@@ -17,8 +17,9 @@ export type MethodKind = 'unary' | 'stream'
  *  metadata slot while the user signs in in the web browser, for up to 3 minutes; those sign-ins run one at a time. A live
  *  subscription (lane live) takes no slot: its own task samples on its own schedule, one tick at a time. Its statements,
  *  and those of a unary method on lane live, run under the live gates (2 per connection, 8 in all, each waited for at most
- *  the statement's budget, then BUSY). */
-export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis'
+ *  the statement's budget, then BUSY). lookup runs editor lookups, completion and hover without holding metadata slots,
+ *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all). */
+export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'lookup'
 
 export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly kind: MethodKind
@@ -59,8 +60,8 @@ export const restoreDescribeDeadlineMs = 130_000
 
 export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } = {
   'language.status': control,
-  'language.complete': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
-  'language.hover': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
+  'language.complete': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
+  'language.hover': { kind: 'unary', lane: 'lookup', deadlineMs: 30_000 },
   'language.diagnostics': { kind: 'unary', lane: 'metadata', deadlineMs: 30_000 },
   // Refresh cancels obsolete language work before rebuilding metadata, so it must reach an occupied metadata lane.
   'language.refresh': { kind: 'unary', lane: 'control', deadlineMs: 30_000 },
@@ -163,6 +164,10 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Reads the index's counters only: what a stopped build kept, since its CANCELLED answer carries no status.
   'explorer.indexStatus': { kind: 'unary', lane: 'explorer', deadlineMs: 5_000, ...both },
   'explorer.search': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000, ...both },
+  // Continues a live cold scan by searchId (15 s per-method deadline; returns empty batch rather than failing when slot-queued).
+  'explorer.search.more': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000, ...both },
+  // Cancels a live cold scan's token and releases it immediately on the control lane.
+  'explorer.search.close': { ...control, ...both },
   // The backend answers its own 15 s budget (peekLimits.budgetMs) as a TIMEOUT value, inside this deadline.
   'explorer.peek': { kind: 'unary', lane: 'explorer', deadlineMs: 30_000 },
   'explorer.peekDependencies': { kind: 'unary', lane: 'explorer', deadlineMs: 30_000 },
@@ -209,8 +214,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'agent.counterValues': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'agent.errorLogs': { kind: 'unary', lane: 'metadata', deadlineMs: 45_000 },
   'language.parse': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000 },
-  // In-memory reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers never wait long.
-  'language.lookup': { kind: 'unary', lane: 'metadata', deadlineMs: 10_000, ...both },
+  // Reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers run on the
+  // slotless lookup lane so cold-part waits (at most 8 s) never occupy metadata slots.
+  'language.lookup': { kind: 'unary', lane: 'lookup', deadlineMs: 10_000, ...both },
   // Free on-demand REST tables.get / routines.get hydration into the in-memory index, rate-limited per principal.
   'language.hydrate': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] },
   // Help › Clear Entra ID Token Cache: empties memory only, at once.
@@ -219,6 +225,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'explorer.indexStore.configure': { ...control, ...both, sensitive: true },
   // Clear Saved Search Indexes: deletes the store's files, a few thousand at most, off the frame loop.
   'explorer.indexStore.clear': { ...control, ...both, deadlineMs: 60_000 },
+  // Tools › Options' index memory limit, from main: updates the index budget limit and shares in memory at once.
+  'explorer.index.setMemoryLimit': { ...control, ...both },
   // No deadline and no backstop: only CANCEL, a disconnect, a loss or the source ending ends it.
   // Both engines: each source names its own (src/shared/live/catalog.ts), which main (optionsAllow) and the backend check.
   'live.subscribe': { kind: 'stream', lane: 'live', deadlineMs: 0, creditedEvents: true, ...both },
@@ -229,7 +237,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
 export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs',
-  'explorer.indexStore.configure', 'explorer.indexStore.clear'] as const satisfies readonly BackendMethod[]
+  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

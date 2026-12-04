@@ -189,14 +189,17 @@ internal static class ResultSearchChecks
         var store = new ResultStore(1L << 30, 1L << 29);
         var set = Fill(store);
         var cafe = Find(set, "cafe");
-        check(Show(cafe) == "0:1,1:1,2:1,3:3" && cafe.Total == 4 && cafe.First == 0 && cafe.Searched == 6,
+        check(Show(cafe) == "0:1,1:1,2:1,3:3" && cafe.Total == 4 && cafe.First == 0 && cafe.Searched == 6 && cafe.MatchedColumns.SequenceEqual([1, 3]),
             "a _CI_AI column matches any case and accent, a _CS_AS one only the same case, and a binary value its 0x hex, ignoring case (" + Show(cafe) + ")");
+        var cafeTruncated = Find(set, "cafe", 0, false, 1);
+        check(Show(cafeTruncated) == "0:1" && cafeTruncated.MatchedColumns.SequenceEqual([1, 3]),
+            "MatchedColumns reports every distinct column matching across the whole result even when maxMatches truncates the run");
         var abc = Find(set, "abc");
-        check(Show(abc) == "1:2,2:4,4:4", "a _BIN2 column matches by code point and a _CS_AS one by case (" + Show(abc) + ")");
+        check(Show(abc) == "1:2,2:4,4:4" && abc.MatchedColumns.SequenceEqual([2, 4]), "a _BIN2 column matches by code point and a _CS_AS one by case (" + Show(abc) + ")");
         var one = Find(set, "1");
-        check(Show(one) == "0:0,0:3,1:0,1:3,4:0" && one.Approximate,
+        check(Show(one) == "0:0,0:3,1:0,1:3,4:0" && one.Approximate && one.MatchedColumns.SequenceEqual([0, 3]),
             "a number matches its display text, binary values their hex digits, NULL never, and a truncated value searched by its prefix makes the outcome approximate (" + Show(one) + ")");
-        check(Find(set, "NULL").Total == 0 && Find(set, "0x").Total == 4 && Find(set, "0XCA").Total == 1 && Find(set, "zzz") is { Total: 1, Approximate: false },
+        check(Find(set, "NULL") is { Total: 0, MatchedColumns.Length: 0 } && Find(set, "0x").Total == 4 && Find(set, "0XCA").Total == 1 && Find(set, "zzz") is { Total: 1, Approximate: false },
             "NULL cells are never matched, binary values match 0x as the grid shows it, and a truncated value that matches leaves the outcome exact");
         check(Find(set, "q").Total == 0 && Find(set, "é").Total == 4, "text no cell contains finds nothing; an accented letter matches the plain one in an accent-insensitive column (tea), not in an accent-sensitive one");
         var cancelled = false;

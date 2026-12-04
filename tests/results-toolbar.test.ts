@@ -174,4 +174,39 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     await act(async () => { f.resultsSearch.focus(tab.id) })
     expect(document.activeElement).toBe(input)
   })
+
+  it('offers Cells, Columns and Both search modes and a clear search button that clears text and restores input focus', async () => {
+    const { resultsSearch, tab, container } = await setupToolbar()
+    const input = () => container.querySelector<HTMLInputElement>('.results-search input')!
+    const mode = (name: string) => container.querySelector<HTMLButtonElement>(`[role="group"][aria-label="Search in"] button[aria-label="${name}"]`)!
+    const clearButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
+
+    // Default mode is Cells; clear button is hidden while empty.
+    expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+    expect(input().placeholder).toBe('Search cells')
+    expect(input().getAttribute('aria-label')).toBe('Search results')
+    expect(clearButton()).toBeNull()
+
+    // Switch through Columns and Both: placeholder, aria-label and pressed state follow each mode.
+    await act(async () => { mode('Columns').click() })
+    expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false'])
+    expect(input().placeholder).toBe('Search column names')
+    expect(input().getAttribute('aria-label')).toBe('Search column names')
+
+    await act(async () => { mode('Both').click() })
+    expect([mode('Cells'), mode('Columns'), mode('Both')].map(btn => btn.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
+    expect(input().placeholder).toBe('Search cells & columns')
+    expect(input().getAttribute('aria-label')).toBe('Search cells and columns')
+
+    // Entering text reveals the clear button; clicking it clears the search and returns focus to the input.
+    await act(async () => { resultsSearch.setText(tab.id, 'id', true) })
+    expect(input().value).toBe('id')
+    expect(clearButton()).not.toBeNull()
+    expect(clearButton()!.title).toBe('Clear search (Escape)')
+    await act(async () => { clearButton()!.click() })
+    expect(input().value).toBe('')
+    expect(resultsSearch.of(tab.id).text).toBe('')
+    expect(clearButton()).toBeNull()
+    expect(document.activeElement).toBe(input())
+  })
 })

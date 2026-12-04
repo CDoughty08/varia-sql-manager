@@ -3,7 +3,7 @@ import { ResultsPortHost, toExactArrayBuffer, type FrameLike, type LiveStreamHan
 import { BackendError } from '../src/main/backend/errors'
 import type { StreamSink } from '../src/main/backend/connection'
 import type { QueryEvent, QueryMultiResult, ResultDescriptor, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsFindRowsParams, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsRowBytesParams, ResultsRowIdsParams, ResultsSearchParams, ResultsSearchResult, ResultsViewCloseParams, ResultsViewParams, ResultsViewResult } from '../src/shared/contracts'
-import { cancelReasons, type CancelReason } from '../src/shared/ipc/wire/protocol'
+import { cancelReasons, limits, type CancelReason } from '../src/shared/ipc/wire/protocol'
 import { buildPortRequestSchema, type PortMessage, type portRequestSchema } from '../src/shared/ipc/port-messages'
 import { buildLiveSchemas } from '../src/shared/live/schema'
 import type { LiveProbeSpec, LiveSourceSpec } from '../src/shared/live/catalog'
@@ -907,10 +907,14 @@ describe('ResultsPortHost', () => {
   it('forwards a search answer only when its matches are in order, inside the rows searched and on the side of the row asked', async () => {
     const { host, port, searches } = fixture()
     host.own([descriptor(7)])
-    const answer = { rows: 10, total: 3, first: 0, matchRows: [2, 2, 5], matchColumns: [0, 3, 1], complete: true, approximate: false }
+    const answer = { rows: 10, total: 3, first: 0, matchRows: [2, 2, 5], matchColumns: [0, 3, 1], complete: true, approximate: false, matchedColumns: [0, 1, 3] }
     const bad = [
       { ...answer, matchColumns: [0, 3] }, { ...answer, matchRows: [2, 5, 2] }, { ...answer, matchColumns: [3, 0, 1] }, { ...answer, matchRows: [2, 2, 10] },
-      { ...answer, matchRows: [1, 2, 5] }, { ...answer, first: 1 }, { ...answer, extra: 1 }, { ...answer, total: -1 }, { ...answer, matchColumns: [0, 3, 4096] }
+      { ...answer, matchRows: [1, 2, 5] }, { ...answer, first: 1 }, { ...answer, extra: 1 }, { ...answer, total: -1 }, { ...answer, matchColumns: [0, 3, 4096] },
+      { ...answer, matchedColumns: [3, 1, 0] }, { ...answer, matchedColumns: [0, 1, 1] }, { ...answer, matchedColumns: [0, 1] }, { ...answer, matchedColumns: [0, 1, 3, 4096] },
+      { ...answer, total: 2, matchRows: [2, 2], matchColumns: [0, 3], matchedColumns: [0, 1, 3] },
+      { ...answer, total: 2, matchRows: [2, 5], matchColumns: [0, 0], matchedColumns: [0, 1] },
+      { ...answer, total: 0, matchRows: [], matchColumns: [], matchedColumns: [0] }
     ]
     for (const [index] of [...bad, answer].entries()) port().send({ t: 'search', rid: index + 1, generation: 1, resultId: 7, text: 'a', fromRow: 2, maxMatches: 10 })
     port().send({ t: 'search', rid: 20, generation: 1, resultId: 7, text: 'a', fromRow: 5, maxMatches: 10, backward: true })
@@ -936,8 +940,10 @@ describe('ResultsPortHost', () => {
     await settle()
     port().send({ ...ask, rid: 4 })
     searches[2].resolve({ ...answer, matchColumns: [4, 1] })
+    port().send({ ...ask, rid: 5 })
+    searches[3].resolve({ ...answer, matchedColumns: [1, 3, 4] })
     await settle()
-    expect(codes(port()).at(-1)).toEqual([4, 'BACKEND_ERROR'])
+    expect(codes(port()).slice(-2)).toEqual([[4, 'BACKEND_ERROR'], [5, 'BACKEND_ERROR']])
   })
   it('profiles only owned results of the current generation, within the schema bounds, and relays an answer that matches the columns asked', async () => {
     const { host, port, profiles } = fixture()
@@ -1140,23 +1146,24 @@ describe('ResultsPortHost live subscriptions', () => {
     expect(test.lives.map(item => [item.generation, item.params, item.credit])).toEqual([[1, params, 64 * 1024]])
   })
 
-  it('counts up to 16 live streams apart from the 64 outstanding requests, and refuses a duplicate subscription', () => {
+  it('counts up to its live streams apart from the 64 outstanding requests, and refuses a duplicate subscription', () => {
     const { host, read, reads, live, lives, port } = fixture()
+    const streams = limits.live.portStreams
     host.own([descriptor(7)])
     for (let rid = 1; rid <= 64; rid++) read(rid, 7, { credit: 64 * 1024 })
-    for (let rid = 101; rid <= 117; rid++) live(rid)
+    for (let rid = 1001; rid <= 1001 + streams; rid++) live(rid)
     expect(reads).toHaveLength(64)
-    expect(lives).toHaveLength(16)
-    expect(host.liveCount).toBe(16)
-    expect(codes(port())).toEqual([[117, 'TOO_MANY_REQUESTS']])
+    expect(lives).toHaveLength(streams)
+    expect(host.liveCount).toBe(streams)
+    expect(codes(port())).toEqual([[1001 + streams, 'TOO_MANY_REQUESTS']])
     const repeat = lives[0].params.subscriptionId
     lives[1].resolve(ended())
     return settle().then(() => {
       live(118, { subscriptionId: repeat })
       expect(codes(port()).at(-1)).toEqual([118, 'DUPLICATE_REQUEST'])
       // The same rid as a running read or stream is refused too.
-      live(101)
-      expect(codes(port()).at(-1)).toEqual([101, 'INVALID_REQUEST'])
+      live(1001)
+      expect(codes(port()).at(-1)).toEqual([1001, 'INVALID_REQUEST'])
     })
   })
 

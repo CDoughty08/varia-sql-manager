@@ -485,6 +485,33 @@ internal static class MultiQueryBigQueryChecks
                 $"Fire-and-Forget creates no session and emits query.job(targetKey) + terminal targetState: status={phase1.Result.Outcome.Status}, jobs={jobEvents.Length}, states={stateEvents.Length}");
         }
 
+        // 1b. Multi-server BigQuery script populates Job.ChildTables on normal completion (doneOutcome) with global ResultIndex (index + 1).
+        {
+            bq.EmitChildDestinations = true;
+            bq.Scripts["SCRIPT multi children"] = [("SELECT", null), ("SELECT", null)];
+            var sharedQuota = new MultiQueryQuota(100, 8L << 20);
+            sharedQuota.TryAllocate(64, out var priorIndex, out _);
+            var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var events = new QueryEventSink(null);
+            var messages = new QueryMessages(events.Message);
+            var ctx = MakeContext("bq-script", connId, "fireAndForget", "SCRIPT multi children", budget, messages, events, quota: sharedQuota);
+            var phase1 = await runner.ExecutePhase1Async(ctx, CancellationToken.None);
+            bq.EmitChildDestinations = false;
+            var children = phase1.Result.Outcome.Job?.ChildTables;
+            check(priorIndex == 0 && phase1.Result.Outcome.Status == "succeeded" && phase1.Result.Outcome.Job?.Destination is null
+                && children is { Count: 2 } && children[0].ResultIndex == 2 && children[1].ResultIndex == 3
+                && children[0].Destination.Temporary && children[1].Destination.Temporary,
+                $"Multi-server BigQuery script exposes ChildTables on doneOutcome with global ResultIndex (2, 3): status={phase1.Result.Outcome.Status}, count={children?.Count}, indices={string.Join(",", children?.Select(c => c.ResultIndex) ?? [])}");
+
+            // Shared MultiQueryQuota enforces MaxChildTableBytes across all targets in a multi-server run.
+            var byteCapQuota = new MultiQueryQuota(100, 8L << 20);
+            var firstFit = byteCapQuota.TryReserveChildTableBytes(SqlService.MaxChildTableBytes - 100, SqlService.MaxChildTableBytes);
+            var secondOver = byteCapQuota.TryReserveChildTableBytes(200, SqlService.MaxChildTableBytes);
+            var secondFit = byteCapQuota.TryReserveChildTableBytes(100, SqlService.MaxChildTableBytes);
+            check(firstFit && !secondOver && secondFit,
+                $"MultiQueryQuota shares MaxChildTableBytes cap across targets: first={firstFit}, over={secondOver}, exact={secondFit}");
+        }
+
         // 2. DML transaction with ChildrenAsync(full: true) -> Open -> Phase 2 Commit + ephemeral session AbortAsync.
         {
             var budget = service.Results.BeginQuery(Guid.NewGuid().ToString());
@@ -2586,7 +2613,8 @@ internal static class MultiQueryBigQueryChecks
         bool preflightDryRun = false,
         int startLine = 1,
         int startColumn = 1,
-        string? residence = null) => new(
+        string? residence = null,
+        MultiQueryQuota? quota = null) => new(
         QueryId: Guid.NewGuid().ToString(),
         SessionId: Guid.NewGuid().ToString(),
         Mode: mode,
@@ -2605,7 +2633,7 @@ internal static class MultiQueryBigQueryChecks
         Residence: residence,
         WindowCacheMiB: null,
         JobKey: Guid.NewGuid().ToString(),
-        Quota: new MultiQueryQuota(100, 8L << 20),
+        Quota: quota ?? new MultiQueryQuota(100, 8L << 20),
         IsAbandoned: () => false,
         Budget: budget,
         Messages: messages,

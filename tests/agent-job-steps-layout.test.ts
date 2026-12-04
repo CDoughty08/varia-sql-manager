@@ -89,9 +89,8 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis', 'flex')).toBe('none')
     expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis', 'overflow')).toBe('visible')
     expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis', 'overflow-y')).toBeUndefined()
-    expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis-tree', 'max-height')).toBe('none')
-    expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-ssis-tree', 'overflow')).toBe('visible')
-    expect(atValueOf('step-edit (max-width: 440px)', '.agent-job-steps-fill .varia-split-main .agent-step-ssis-pick', 'grid-template-columns')).toBe('minmax(0, 1fr)')
+    // The SSIS package list is an overlay under its field, not a scroller in the step's flow.
+    expect(valueOf('.agent-ssis-pop', 'position')).toBe('absolute')
     expect(atValueOf('job-schedules-main (max-width: 440px)', '.agent-job-schedules-main .property-field-note, .agent-job-schedules-main .property-field-error', 'grid-column')).toBe('1')
     expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'max-height')).toBe('none')
     expect(valueOf('.document-frame[data-agent-several] .agent-several-columns', 'overflow')).toBe('visible')

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import {
-  customRange, jobHistoryActiveFilters, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
-  type JobHistoryAction, type JobHistoryDetails
+  customRange, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
+  type JobHistoryAction, type JobHistoryDetails, type JobHistoryHours
 } from '../../../shared/bigquery/history'
 import { liveProbes } from '../../../shared/live/catalog'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -37,9 +37,11 @@ const paneActions: readonly { readonly action: JobHistoryAction; readonly comman
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
  *  what applies. */
-function CommitField({ id, label, value, onCommit, type = 'text', placeholder, maxLength = 128, wide }: {
+function CommitField({ id, label, value, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
   readonly id: string; readonly label: string; readonly value: string; readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
-  readonly placeholder?: string; readonly maxLength?: number; readonly wide?: boolean
+  readonly placeholder?: string; readonly maxLength?: number
+  /** Wider than the default 14 characters: medium fits a short list such as its placeholder, wide a search. */
+  readonly size?: 'medium' | 'wide'
 }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
@@ -49,7 +51,7 @@ function CommitField({ id, label, value, onCommit, type = 'text', placeholder, m
   }
   return <span className="ssis-filter-field">
     <label htmlFor={id}>{label}</label>
-    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={wide ? 'bq-jobs-field-wide' : undefined}
+    <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
       onChange={event => setDraft(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -87,7 +89,7 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
             service.update(id, ({ hours: _hours, ...current }) => ({ ...current, custom }))
             return
           }
-          const hours = Number(event.target.value) as 1 | 24 | 168 | 720
+          const hours = Number(event.target.value) as JobHistoryHours
           service.update(id, ({ custom: _custom, ...current }) => ({ ...current, hours }))
         }}>
           {jobHistoryRanges.map(range => <option key={range.hours} value={range.hours}>{range.label}</option>)}
@@ -96,18 +98,18 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
       </span>
       {filters.custom && <>
         <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(filters.custom.from)} onCommit={text => {
-          const custom = filters.custom && customRange(new Date(text).getTime(), filters.custom.to, Date.now())
+          const custom = filters.custom && moveCustomRange(filters.custom, 'from', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
         <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(filters.custom.to)} onCommit={text => {
-          const custom = filters.custom && customRange(filters.custom.from, new Date(text).getTime(), Date.now())
+          const custom = filters.custom && moveCustomRange(filters.custom, 'to', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
       </>}
-      <CommitField id={`${id}-jobs-statements`} label="Statements" value={filters.statements.join(', ')} placeholder="SELECT, MERGE" maxLength={2048}
+      <CommitField id={`${id}-jobs-statements`} label="Statements" value={filters.statements.join(', ')} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
         onCommit={text => { const statements = parseStatements(text); service.update(id, current => ({ ...current, statements })) }} />
       <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; service.update(id, current => ({ ...current, varia })) }} />Started from Varia</label>
-      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} placeholder="Job ID, user, destination, SQL" wide onCommit={text => service.setText(id, text)} />
+      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
       {filters.jobs?.length ? <span className="bq-jobs-pinned">{filters.jobs.length === 1 ? `Job ${filters.jobs[0].jobId}` : `${filters.jobs.length} jobs`}
         <button type="button" aria-label="Show every job" onClick={() => service.update(id, ({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
       <button type="button" className="ssis-filter-clear" disabled={jobHistoryActiveFilters(filters) === 0} onClick={() => service.clearFilters(id)}><Icon name="clear-all" />Clear filters</button>
@@ -141,16 +143,25 @@ function pressedRow(container: Element, from: Element): number | undefined {
   return undefined
 }
 
-/** The status line: how many jobs, whether more exist, whether the list is still loading, the locations not read. */
+/** A local time as the grid's Created column shows it, to the minute: how far back a loading range has come. */
+const gridTime = (ms: number) => localText(ms).replace('T', ' ')
+
+/** The status line: how many jobs, whether the range holds more, how far a range still loading has come (with a meter), the
+ *  locations not read. */
 function StatusLine({ state }: { readonly state: JobHistoryState }) {
   const status = state.status
   if (!status) return null
-  const parts = [`${status.held.toLocaleString('en-US')} ${status.held === 1 ? 'job' : 'jobs'}`]
-  if (status.open) parts.push(`${status.open} running or pending`)
-  if (status.more) parts.push('more exist in this range: choose a narrower one')
-  if (status.loading) parts.push('still loading')
-  if (status.unreachable) parts.push(`not read from ${status.unreachable}`)
-  return <p className="bq-jobs-status" role="status">{parts.join(' · ')}</p>
+  const meter = status.loading && status.progress < 100
+  const text = jobHistoryStatusParts(status, gridTime).join(' · ')
+  return <div className="bq-jobs-status">
+    {meter && <span className="bq-jobs-meter" role="progressbar" aria-label="Range loaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.progress}
+      aria-valuetext={`${status.progress}% of the range`}><i style={{ width: `${status.progress}%` }} /></span>}
+    <p aria-hidden={!meter || undefined}>{text}</p>
+    {/* The line for screen readers (the visible one is hidden from them while this holds it): always live, so a change is heard,
+        and empty while the range loads (its counts change every sample; the meter reports progress), so the line is heard once
+        the range is whole. */}
+    <span className="visually-hidden" role="status">{meter ? '' : text}</span>
+  </div>
 }
 
 function SqlText({ sql }: { readonly sql: string }) {

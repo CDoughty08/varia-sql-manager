@@ -38,6 +38,9 @@ internal static class BigQueryJobHistoryChecks
         await PinnedClassifyAsync(check, key);
         await BudgetAndFollowAsync(check, key);
         await CapAndStallAsync(check, key);
+        await RangeAsync(check, key);
+        await FiltersAsync(check, key);
+        await SinceBoundAsync(check, key);
         await FailuresAsync(check, key);
         await DetailsAsync(check, key);
         await CancelAsync(check, key);
@@ -124,7 +127,8 @@ internal static class BigQueryJobHistoryChecks
         {
             ("no scope", new(null)), ("unknown scope", new("everyone")), ("hours off the list", new("mine", Hours: 2)),
             ("hours and a range", new("mine", Hours: 1, From: 1, To: 2)), ("from alone", new("mine", From: 1)), ("from after to", new("mine", From: 5, To: 5)),
-            ("past retention", new("mine", From: now - BigQueryJobHistory.RetentionMs - 10, To: now)), ("repeated state", new("mine", States: ["done", "done"])),
+            ("longer than 14 days", new("mine", From: now - BigQueryJobHistory.RangeMs - 10, To: now)), ("the old 30 days", new("mine", Hours: 720)),
+            ("repeated state", new("mine", States: ["done", "done"])),
             ("unknown state", new("mine", States: ["bogus"])), ("unknown type", new("mine", Types: ["script"])), ("lower-case statement", new("mine", Statements: ["select"])),
             ("no statements", new("mine", Statements: [])), ("varia false", new("mine", Varia: false)),
             ("too many pinned", new("mine", Pinned: [.. Enumerable.Range(0, 65).Select(index => new BigQueryJobReference("job_" + index))])),
@@ -135,8 +139,10 @@ internal static class BigQueryJobHistoryChecks
         var passed = refused.Where(item => !Refused(() => BigQueryJobHistory.Check(item.Args))).Select(item => item.Name).ToList();
         check(passed.Count == 0, "invalid args are INVALID_PARAMS: " + string.Join(", ", passed));
         check(good.SameListing(good with { Expand = null, Prices = false }) && !good.SameListing(good with { Scope = "all" }) && !good.SameListing(good with { Hours = 1 })
-            && good.SameListing(good with { States = ["failed", "running"] }) && !good.SameListing(good with { Pinned = [new("a")] }),
-            "expanded scripts and prices keep the listing; scope, range, filters and pinned jobs start a new one");
+            && good.SameListing(good with { States = ["done"], Types = null, Statements = ["MERGE"], Varia = null }) && !good.SameListing(good with { Pinned = [new("a")] })
+            && BigQueryJobHistory.Check(new BigQueryJobHistoryArgs("mine", Hours: 336)).Hours == 336
+            && BigQueryJobHistory.Check(new BigQueryJobHistoryArgs("mine", From: now - 100 * 86_400_000L, To: now - 86 * 86_400_000L)) is not null,
+            "filters, expanded scripts and prices keep the listing; scope, range and pinned jobs start a new one; 14 days is the longest range, anywhere in the retention");
         var id = Guid.NewGuid().ToString();
         check(BigQueryJobHistory.Check(new BigQueryJobArgs(id, "script_1", "US")).JobId == "script_1" && Refused(() => BigQueryJobHistory.Check(new BigQueryJobArgs("x", "script_1")))
             && Refused(() => BigQueryJobHistory.Check(new BigQueryJobArgs(id, "a;b"))) && Refused(() => BigQueryJobHistory.Check(new BigQueryJobArgs(id, "a", "bad location"))),
@@ -146,9 +152,6 @@ internal static class BigQueryJobHistoryChecks
         var (oldMin, oldMax) = BigQueryJobsSampler.Range(new("mine", From: 0, To: 10), now);
         check(min == now - 3_600_000 && max is null && oldMin == now - BigQueryJobHistory.RetentionMs && oldMax == oldMin && BigQueryJobsSampler.Range(new("mine"), now).Min == now - 86_400_000,
             "the range counts back from now (24 hours by default) and stays within BigQuery's retention");
-        check(BigQueryJobsSampler.ServerStates(new("mine", States: ["running"])) is ["pending", "running"] && BigQueryJobsSampler.ServerStates(new("mine", States: ["running", "done"])) is null
-            && BigQueryJobsSampler.ServerStates(new("mine")) is null,
-            "only an open-states filter narrows the listing, to both open states (a pending job starts running later); otherwise every state is listed so open jobs are followed to the end");
         var job = BigQueryJobHistory.Page(Parse(Timed("jobs-list", now)), 0).Items[0];
         check(BigQueryJobsSampler.Passes(new("mine", Types: ["query"], Statements: ["SELECT"], Varia: true), job) && !BigQueryJobsSampler.Passes(new("mine", Types: ["load"]), job)
             && !BigQueryJobsSampler.Passes(new("mine", Statements: ["INSERT"]), job) && !BigQueryJobsSampler.Passes(new("mine", Varia: true), job with { Varia = false }),
@@ -269,14 +272,15 @@ internal static class BigQueryJobHistoryChecks
         check(first.Errors.Count == 0 && Status(first, "held") is 7 && Status(first, "open") is 1 && Status(first, "loading") is 0 && Status(first, "more") is 0
             && (string?)Status(first, "unreachable") == "asia-east1" && Rows(first) == 7 && !sampler.IsIdle(BigQueryJobsSampler.Probe),
             $"the first sample holds the range's 7 top-level jobs from both pages, one open (errors {first.Errors.Count}, rows {Rows(first)})");
-        check(listings.Count == 2 && listings.All(query => query.Contains("projection=full", StringComparison.Ordinal) && query.Contains("maxResults=100", StringComparison.Ordinal)
-            && query.Contains("minCreationTime=", StringComparison.Ordinal) && !query.Contains("allUsers", StringComparison.Ordinal)) && listings[1].Contains("pageToken=jobs-page-2", StringComparison.Ordinal),
-            "My jobs lists with projection=full in pages of 100 over the range, without allUsers: " + string.Join(" | ", listings));
+        check(listings.Count == 2 && listings.All(query => query.Contains("projection=full", StringComparison.Ordinal) && query.Contains("maxResults=1000", StringComparison.Ordinal)
+            && query.Contains("minCreationTime=", StringComparison.Ordinal) && !query.Contains("allUsers", StringComparison.Ordinal) && query.Contains("fields=" + BigQueryJobHistory.ListFull, StringComparison.Ordinal))
+            && listings[1].Contains("pageToken=jobs-page-2", StringComparison.Ordinal),
+            "My jobs lists with projection=full, the query text and only the fields a row reads, in pages of 1,000 over the range, without allUsers: " + string.Join(" | ", listings));
 
-        // The running job finished: it is in no listing now, and jobs.get answers its final state.
+        // The running job finished: it is in no listing now, and jobs.get answers its final state, without its query text as asked.
         harness.Fake.On("GET", Jobs, BigQueryFake.Text("""{"kind":"bigquery#jobList"}"""))
             .On("GET", Jobs + "/varia_running", _ => new BigQueryFake.Reply(200, Timed("jobs-list", harness.Now).Replace("\"RUNNING\"", "\"DONE\"") is var text
-                ? JsonNode.Parse(text)!["jobs"]![0]!.ToJsonString() : ""));
+                && JsonNode.Parse(text)!["jobs"]![0]! is var done && done["configuration"]!["query"]!.AsObject().Remove("query") ? done.ToJsonString() : ""));
         var second = await SampleAsync(sampler);
         var next = harness.Listings().Skip(2).ToList();
         check(second.Errors.Count == 0 && Status(second, "held") is 7 && Status(second, "open") is 0 && harness.Gets("varia_running") == 1 && sampler.IsIdle(BigQueryJobsSampler.Probe)
@@ -285,6 +289,13 @@ internal static class BigQueryJobHistoryChecks
         check(next.Count == 2 && next.Any(query => query.Contains("stateFilter=pending", StringComparison.Ordinal) && query.Contains("stateFilter=running", StringComparison.Ordinal))
             && next.All(query => query.Contains("minCreationTime=", StringComparison.Ordinal)),
             "a refresh asks for jobs created since the newest held and for the open jobs: " + string.Join(" | ", next));
+        var get = Uri.UnescapeDataString(harness.Fake.To(Jobs + "/varia_running").Single().Uri.Query);
+        check(next.Where(query => query.Contains("stateFilter=", StringComparison.Ordinal)).All(query => query.Contains("fields=" + BigQueryJobHistory.ListLight, StringComparison.Ordinal))
+            && next.Where(query => !query.Contains("stateFilter=", StringComparison.Ordinal)).All(query => query.Contains("fields=" + BigQueryJobHistory.ListFull, StringComparison.Ordinal))
+            && get.Contains("fields=" + BigQueryJobHistory.GetLight, StringComparison.Ordinal) && !BigQueryJobHistory.ListLight.Contains("query(destinationTable,query)", StringComparison.Ordinal)
+            && BigQueryJobHistory.ListFull.Contains("query(destinationTable,query)", StringComparison.Ordinal) && !BigQueryJobHistory.GetLight.Contains("query(destinationTable,query)", StringComparison.Ordinal)
+            && sampler.HeldJob("varia_running") is { State: "done", Sql: "SELECT customer, SUM(total) FROM sales.orders GROUP BY customer" },
+            "the open jobs' listing and a finished job's jobs.get leave out the query text, and the job keeps the SQL already read: " + get);
         var third = await SampleAsync(sampler);
         check(third.Errors.Count == 0 && harness.Gets("varia_running") == 1 && harness.Listings().Count == 5 && sampler.IsIdle(BigQueryJobsSampler.Probe),
             "with nothing open a refresh asks only for new jobs and never reads a DONE job again");
@@ -364,9 +375,11 @@ internal static class BigQueryJobHistoryChecks
         check(tree.Errors.Count == 0 && Rows(tree) == 9 && children.Count == 1, $"an expanded script's two children show under it ({Rows(tree)} rows, {children.Count} child listings)");
         await SampleAsync(sampler);
         check(expanded.Listings().Count(query => query.Contains("parentJobId=", StringComparison.Ordinal)) == 1, "a finished script's children are not listed again");
+        var beforeCollapse = expanded.Listings().Count;
         sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, Prices: false));
         var collapsed = await SampleAsync(sampler);
-        check(Rows(collapsed) == 7 && Status(collapsed, "held") is 7, "collapsing the script drops its children without listing again");
+        check(Rows(collapsed) == 7 && Status(collapsed, "held") is 7 && expanded.Listings().Count == beforeCollapse,
+            $"collapsing the script drops its children at once, before any listing ({expanded.Listings().Count - beforeCollapse} listings)");
 
         // A script's children VPC Service Controls refuses are no empty list: the sample fails naming the perimeter.
         using var fencedTree = new Harness();
@@ -552,49 +565,10 @@ internal static class BigQueryJobHistoryChecks
             "another user's job whose jobs.get VPC Service Controls refuses fails the sample naming the perimeter: " + string.Join(" | ", fencedFinished.Errors.Select(error => error.Code + " " + error.Message)));
     }
 
-    /// <summary>With the cap reached, an open job the filters leave out is still followed, so one that finishes into them shows;
-    /// and samples the budget cuts before any answer lands fail with TIMEOUT after a few, rather than load for ever.</summary>
+    /// <summary>Samples the budget cuts before any answer lands fail with TIMEOUT after a few, rather than load for ever; the open
+    /// jobs' listing goes on from its page; and a late request keeps the page size.</summary>
     static async Task CapAndStallAsync(Action<bool, string> check, JsonObject key)
     {
-        using var harness = new Harness();
-        await harness.ConnectAsync(key);
-        var template = JsonNode.Parse(Timed("jobs-list", harness.Now))!["jobs"]!;
-        static long CreatedOf(JsonNode job) => long.Parse(job["statistics"]!["creationTime"]!.ToString(), System.Globalization.CultureInfo.InvariantCulture);
-        var all = new List<JsonNode>();
-        for (var n = 0; n <= BigQueryJobHistory.MaxJobs; n++)
-        {
-            var job = template[1]!.DeepClone();
-            job["id"] = "varia-alpha:US.done_" + n;
-            job["jobReference"]!["jobId"] = "done_" + n;
-            job["statistics"]!["creationTime"] = (harness.Now - n * 1000L).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            job["statistics"]!.AsObject().Remove("numChildJobs");
-            all.Add(job);
-        }
-        // A running job five minutes old: older than the refresh's window, newer than the thousandth job shown.
-        var running = template[0]!.DeepClone();
-        running["statistics"]!["creationTime"] = (harness.Now - 300_500).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var finished = false;
-        harness.Fake.On("GET", Jobs, request =>
-        {
-            var query = Uri.UnescapeDataString(request.Uri.Query);
-            var min = Regex.Match(query, "minCreationTime=(\\d+)") is { Success: true } match ? long.Parse(match.Groups[1].Value) : 0;
-            IEnumerable<JsonNode> listed = query.Contains("stateFilter=", StringComparison.Ordinal) ? finished ? [] : [running]
-                : [.. all, finished ? JsonNode.Parse(running.ToJsonString().Replace("\"RUNNING\"", "\"DONE\""))! : running];
-            var jobs = listed.Where(job => CreatedOf(job) >= min).OrderByDescending(CreatedOf).ToList();
-            var at = Regex.Match(query, "pageToken=c(\\d+)") is { Success: true } token ? int.Parse(token.Groups[1].Value) : 0;
-            var page = new JsonObject { ["kind"] = "bigquery#jobList", ["jobs"] = new JsonArray([.. jobs.Skip(at * 100).Take(100).Select(job => job.DeepClone())]) };
-            if (jobs.Count > (at + 1) * 100) page["nextPageToken"] = "c" + (at + 1);
-            return new BigQueryFake.Reply(200, page.ToJsonString());
-        }).On("GET", Jobs + "/varia_running", _ => new BigQueryFake.Reply(200, running.ToJsonString().Replace("\"RUNNING\"", "\"DONE\"")));
-        using var sampler = harness.Sampler(new("mine", Hours: 24, States: ["done"]));
-        var capped = await SampleAsync(sampler);
-        var followed = !sampler.IsIdle(BigQueryJobsSampler.Probe);
-        finished = true;
-        var after = await SampleAsync(sampler);
-        check(capped.Errors.Count == 0 && Status(capped, "held") is 1000 && Status(capped, "more") is 1 && followed
-            && after.Errors.Count == 0 && Status(after, "held") is 1000 && harness.Gets("varia_running") == 1 && sampler.IsIdle(BigQueryJobsSampler.Probe),
-            "with 1,000 jobs shown, a running job the state filter leaves out is still followed, and read once it finishes into the filter");
-
         using var stalled = new Harness();
         await stalled.ConnectAsync(key);
         stalled.Fake.Hang = request => request.Uri.AbsolutePath.EndsWith("/jobs", StringComparison.Ordinal);
@@ -603,7 +577,7 @@ internal static class BigQueryJobHistoryChecks
         for (var n = 0; n <= BigQueryJobsSampler.StallsBeforeTimeout; n++) cut.Add(await waiting.SampleAsync([Due(1000)], CancellationToken.None));
         var sizes = stalled.Listings().Select(query => int.Parse(Regex.Match(query, "maxResults=(\\d+)").Groups[1].Value)).ToList();
         check(cut[..^2].All(batch => batch.Errors.Count == 0 && Status(batch, "loading") is 1) && cut[^2].Errors is [{ Code: "TIMEOUT" }] && cut[^1].Errors is [{ Code: "TIMEOUT" }]
-            && sizes is [100, 25, 6, 1],
+            && sizes is [1000, 250, 62, 15],
             $"samples the budget cuts before any answer fail with TIMEOUT from the {BigQueryJobsSampler.StallsBeforeTimeout}rd on, each one after, so the back-off grows; each asks for a quarter of the jobs a page: {string.Join(",", sizes)}");
 
         // The open jobs' listing goes on from its page next time: a finished job is read once that listing is whole, and its
@@ -635,7 +609,7 @@ internal static class BigQueryJobHistoryChecks
             && open.Count(query => !query.Contains("pageToken=", StringComparison.Ordinal)) == 1 && open.Count(query => query.Contains("pageToken=o2", StringComparison.Ordinal)) == hangs + 1
             // A cut page that was its listing's first request that sample made no progress, though the refresh before it
             // answered: each such cut asks for a quarter of the jobs a page after.
-            && int.Parse(Regex.Match(open[^1], "maxResults=(\\d+)").Groups[1].Value) == 100 / (int)Math.Pow(4, Stuck(open)),
+            && int.Parse(Regex.Match(open[^1], "maxResults=(\\d+)").Groups[1].Value) == Enumerable.Range(0, Stuck(open)).Aggregate(1000, (size, _) => Math.Max(1, size / 4)),
             "the open jobs' listing goes on from its page in the next sample, and a job it left out is read once it is whole: " + string.Join(" | ", open));
 
         // A refresh listing slower than a quarter of the budget: the open jobs' listing sent after it had too little time for its
@@ -661,8 +635,249 @@ internal static class BigQueryJobHistoryChecks
         var nextSample = late.Listings().Skip(middle).ToList();
         check(cutLate.Errors.Count == 0 && Status(cutLate, "loading") is 1 && caughtUp.Errors.Count == 0 && Status(caughtUp, "open") is 0
             && nextSample.Count > 0 && nextSample[0].Contains("stateFilter=", StringComparison.Ordinal)
-            && lateListings.All(query => query.Contains("maxResults=100", StringComparison.Ordinal)),
+            && lateListings.All(query => query.Contains("maxResults=1000", StringComparison.Ordinal)),
             "a late request the budget cuts keeps the page size, and the open jobs' listing it cut goes first next time: " + string.Join(" | ", lateListings));
+    }
+
+    /// <summary>A project's jobs as a fake jobs.list serves them: newest first within the asked creation window, pages of maxResults
+    /// behind offset tokens, every tenth job failed. Notes when each answer is sent.</summary>
+    sealed class Busy
+    {
+        public List<JsonNode> Jobs { get; } = [];
+        /// <summary>When each answer was sent, by the tick count.</summary>
+        public List<long> Answered { get; } = [];
+        /// <summary>The most answers sent within <paramref name="ms"/> of each other: requests delayed longer than that before their
+        /// answer were waiting at once.</summary>
+        public int AnsweredWithin(long ms)
+        {
+            lock (Answered)
+            {
+                var sorted = Answered.Order().ToList();
+                var most = 0;
+                for (int first = 0, last = 0; last < sorted.Count; last++)
+                {
+                    while (sorted[last] - sorted[first] >= ms) first++;
+                    most = Math.Max(most, last - first + 1);
+                }
+                return most;
+            }
+        }
+        public static long CreatedOf(JsonNode job) => long.Parse(job["statistics"]!["creationTime"]!.ToString(), System.Globalization.CultureInfo.InvariantCulture);
+
+        public Busy(long now, int count, long everyMs, bool wide = false)
+        {
+            var template = JsonNode.Parse(Timed("jobs-list", now))!["jobs"]![1]!;
+            for (var n = 0; n < count; n++)
+            {
+                var job = template.DeepClone();
+                job["id"] = "varia-alpha:US.busy_" + n;
+                job["jobReference"]!["jobId"] = "busy_" + n;
+                job["statistics"]!["creationTime"] = (now - 1000 - n * everyMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                job["statistics"]!.AsObject().Remove("numChildJobs");
+                if (n % 10 == 0) job["status"]!["errorResult"] = new JsonObject { ["reason"] = "invalidQuery", ["message"] = wide ? "Syntax error: " + new string('e', 280) : "Syntax error" };
+                if (wide)
+                {
+                    // As wide as real rows get: a 200-character preview of longer SQL, a destination and the error above.
+                    job["configuration"]!["query"]!["query"] = $"SELECT region_{n}, SUM(amount) AS total FROM `varia-alpha.sales.orders` WHERE day >= '2026-11-01' GROUP BY 1 " + new string('x', 400);
+                    job["configuration"]!["query"]!["destinationTable"] = new JsonObject { ["projectId"] = "varia-alpha", ["datasetId"] = "_0123456789abcdef0123456789abcdef", ["tableId"] = "anon" + new string('a', 40) };
+                }
+                Jobs.Add(job);
+            }
+        }
+
+        public BigQueryFake.Reply Answer(BigQueryFake.Request request)
+        {
+            var query = Uri.UnescapeDataString(request.Uri.Query);
+            var (min, max, size) = (Bound(query, "minCreationTime") ?? 0, Bound(query, "maxCreationTime") ?? long.MaxValue, (int)(Bound(query, "maxResults") ?? 50));
+            List<JsonNode> jobs = query.Contains("stateFilter=", StringComparison.Ordinal) ? [] : [.. Jobs.Where(job => CreatedOf(job) >= min && CreatedOf(job) <= max)];
+            // A token names the offset it goes on from, as BigQuery's cursor does, so a smaller page after a larger one skips nothing.
+            var at = (int)(Bound(query, "pageToken=b") ?? 0);
+            var page = new JsonObject { ["kind"] = "bigquery#jobList", ["jobs"] = new JsonArray([.. jobs.Skip(at).Take(size).Select(job => job.DeepClone())]) };
+            if (jobs.Count > at + size) page["nextPageToken"] = "b" + (at + size);
+            lock (Answered) Answered.Add(Environment.TickCount64);
+            return new BigQueryFake.Reply(200, page.ToJsonString());
+        }
+    }
+
+    /// <summary>A number a listing's query string names (pageToken=b names the offset a fake page goes on from).</summary>
+    static long? Bound(string query, string name) => Regex.Match(query, name + "(?:=)?(\\d+)") is { Success: true } match ? long.Parse(match.Groups[1].Value) : null;
+
+    /// <summary>A 14-day range holding far more than the old 1,000 jobs loads whole, its oldest jobs included, in day slices read
+    /// several at once, while each sample writes what it holds and asks to be followed at once; a wider live range lists only the
+    /// part it adds; and past the safety bound the newest jobs stay and the status says so.</summary>
+    static async Task RangeAsync(Action<bool, string> check, JsonObject key)
+    {
+        using var harness = new Harness();
+        await harness.ConnectAsync(key);
+        // One job every 7 minutes for 14 days: 2,880 jobs, about 205 a day.
+        var busy = new Busy(harness.Now, 2880, 7 * 60_000L);
+        harness.Fake.On("GET", Jobs, busy.Answer);
+        // Pages 400 ms late and 1 s budgets: the 13 days take several samples, whatever the runner's speed.
+        harness.Fake.Delay = _ => 400;
+        using var sampler = harness.Sampler(new("mine", Hours: 24));
+        var day = await SampleAsync(sampler);
+        var dayHeld = Status(day, "held");
+        // The day's range started a day before its sample, by the clock (a starved runner gets here long after the fake's Now).
+        var dayStart = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L;
+        sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 336));
+        var before = harness.Listings().Count;
+        var batches = new List<LiveSampleBatch>();
+        do batches.Add(await sampler.SampleAsync([Due(1000)], CancellationToken.None));
+        while (Status(batches[^1], "loading") is 1 && batches.Count < 400);
+        var whole = batches[^1];
+        var added = harness.Listings().Skip(before).Where(query => !query.Contains("stateFilter=", StringComparison.Ordinal)).ToList();
+        var windows = added.Where(query => !query.Contains("pageToken=", StringComparison.Ordinal) && Bound(query, "maxCreationTime") is not null)
+            .Select(query => (Min: Bound(query, "minCreationTime")!.Value, Max: Bound(query, "maxCreationTime")!.Value)).Distinct().ToList();
+        var oldest = busy.Jobs.Min(Busy.CreatedOf);
+        var reached = Convert.ToInt64(Status(whole, "reached"), System.Globalization.CultureInfo.InvariantCulture);
+        check(whole.Errors.Count == 0 && Status(whole, "held") is 2880 && Rows(whole) == 2880 && Status(whole, "more") is 0 && Status(whole, "progress") is 100
+            && sampler.HeldJob("busy_2879") is not null && reached <= oldest,
+            $"a 14-day range with 2,880 jobs loads every one, back to its oldest (held {Status(whole, "held")}, rows {Rows(whole)}, {batches.Count} samples)");
+        // 13 day windows by their ends: the oldest is shorter by how far the clock moved since the day's sample, and its start moves
+        // on as the range slides, so it may be listed under more than one start.
+        var atOnce = busy.AnsweredWithin(300);
+        // Besides the day windows only the refresh lists, from the newest job held: the day already held is not listed again.
+        var open = added.Where(query => Bound(query, "maxCreationTime") is null && !query.Contains("pageToken=", StringComparison.Ordinal)).ToList();
+        check(open.All(query => Bound(query, "minCreationTime") >= harness.Now - 2 * BigQueryJobHistory.OverlapMs - 2000),
+            "widening lists no window without an end but the refresh's: " + string.Join(" | ", open.Take(3)));
+        check(dayHeld is > 0 and < 300 && windows.Select(window => window.Max).Distinct().Count() == 13 && windows.All(window => window.Max <= dayStart + 60_000 && window.Max - window.Min <= BigQueryJobHistory.SliceMs)
+            && atOnce >= 2,
+            $"widening Last 24 hours to Last 14 days keeps what it holds and lists only the 13 older days, in day slices up to {atOnce} at once: {windows.Count} windows");
+        check(batches.Count > 1 && batches.SkipLast(1).All(batch => Status(batch, "loading") is 1 && Rows(batch) > 0) && !sampler.Hurry(BigQueryJobsSampler.Probe),
+            "while the range loads each sample writes what it holds, and the next is asked for at once only until it is whole");
+
+        // Past the safety bound: the newest jobs stay and the status says more.
+        using var huge = new Harness();
+        await huge.ConnectAsync(key);
+        var flood = new Busy(huge.Now, BigQueryJobHistory.MaxJobs + 500, 2_000L, wide: true);
+        huge.Fake.On("GET", Jobs, flood.Answer);
+        using var flooded = huge.Sampler(new("mine", Hours: 336));
+        LiveSampleBatch last;
+        var count = 0;
+        do last = await SampleAsync(flooded);
+        while (Status(last, "loading") is 1 && ++count < 120);
+                check(last.Errors.Count == 0 && Status(last, "held") is BigQueryJobHistory.MaxJobs && Status(last, "more") is 1 && flooded.HeldJob("busy_0") is not null
+            && flooded.HeldJob("busy_" + (BigQueryJobHistory.MaxJobs + 499)) is null,
+            $"past {BigQueryJobHistory.MaxJobs:N0} jobs the newest stay and the status says more, within the live budget at real rows' width ({count} samples, {last.Errors.FirstOrDefault()?.Code})");
+
+        // Too many rows for the table to hold for a re-sort: the sampler writes them again from the jobs it holds, at once.
+        var oldestFirst = Due() with { Sort = [new LiveSortArgs("created", false)] };
+        var listedBefore = huge.Listings().Count;
+        var resorted = flooded.Resort([oldestFirst]);
+        check(resorted.Errors.Count == 0 && resorted.Samples is [{ Resorted: true, Tables: [var sorted] }] && sorted.Descriptor.RowsStored == BigQueryJobHistory.MaxJobs
+            && huge.Listings().Count == listedBefore,
+            $"a new sort of {BigQueryJobHistory.MaxJobs:N0} jobs is written at once from the jobs held, without listing ({resorted.Samples.Count} samples, {resorted.Errors.FirstOrDefault()?.Code})");
+
+        // Narrowed to the last hour, which the dropped jobs are all older than: the status no longer says the range holds more.
+        flooded.Apply(new BigQueryJobHistoryArgs("mine", Hours: 1));
+        // The range follows the clock, which has moved on from the fake's jobs: count the hour on either side of the sample.
+        var since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000L;
+        var hour = await SampleAsync(flooded);
+        var until = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000L;
+        var inHour = flood.Jobs.Count(job => Busy.CreatedOf(job) >= since);
+        check(hour.Errors.Count == 0 && Status(hour, "more") is 0 && Convert.ToInt32(Status(hour, "held"), System.Globalization.CultureInfo.InvariantCulture) is var held
+            && held <= inHour && held >= flood.Jobs.Count(job => Busy.CreatedOf(job) >= until),
+            $"narrowed past the jobs the safety bound dropped, the range is whole again ({Status(hour, "held")} held, {inHour} in the hour, more {Status(hour, "more")})");
+    }
+
+    /// <summary>A refresh that finds more new jobs than the view keeps stops once it reaches jobs older than those it keeps, rather
+    /// than read the rest of its window only to drop them.</summary>
+    static async Task SinceBoundAsync(Action<bool, string> check, JsonObject key)
+    {
+        using var harness = new Harness();
+        await harness.ConnectAsync(key);
+        // One job a second: the newest 40,000 appear only after the range has loaded the older 1,000.
+        var busy = new Busy(harness.Now, 41_000, 1_000L);
+        var later = busy.Jobs.Take(40_000).ToList();
+        busy.Jobs.RemoveRange(0, 40_000);
+        harness.Fake.On("GET", Jobs, busy.Answer);
+        using var sampler = harness.Sampler(new("mine", Hours: 336));
+        LiveSampleBatch batch;
+        var count = 0;
+        do batch = await SampleAsync(sampler);
+        while (Status(batch, "loading") is 1 && ++count < 20);
+        busy.Jobs.InsertRange(0, later);
+        var asked = harness.Listings().Count;
+        count = 0;
+        do batch = await SampleAsync(sampler);
+        while (Status(batch, "loading") is 1 && ++count < 120);
+        var pages = harness.Listings().Skip(asked).Count(query => !query.Contains("stateFilter=", StringComparison.Ordinal) && Bound(query, "maxCreationTime") is null);
+        check(batch.Errors.Count == 0 && Status(batch, "held") is BigQueryJobHistory.MaxJobs && Status(batch, "more") is 1 && Status(batch, "loading") is 0 && pages <= 37,
+            $"a refresh past the safety bound stops at the jobs it would drop: {pages} pages for 40,000 new jobs, {Status(batch, "held")} held");
+    }
+
+    /// <summary>Filters apply at once: new args stop the sample under way, which writes under them without waiting out its budget
+    /// and asks to be followed at once; the listing goes on from its page rather than from scratch; and a filter change on a
+    /// loaded range lists nothing again.</summary>
+    static async Task FiltersAsync(Action<bool, string> check, JsonObject key)
+    {
+        using var harness = new Harness();
+        await harness.ConnectAsync(key);
+        // Slow pages: a 30 s budget would read for most of it before writing.
+        var busy = new Busy(harness.Now, 20_000, 4_000L);
+        harness.Fake.On("GET", Jobs, busy.Answer);
+        harness.Fake.Delay = _ => 1500;
+        using var sampler = harness.Sampler(new("mine", Hours: 24));
+        await SampleAsync(sampler);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var asked = harness.Listings().Count;
+        var running = sampler.SampleAsync([Due(30_000)], CancellationToken.None);
+        // Once the sample under way has asked for a page, the filter changes.
+        while (harness.Listings().Count == asked && !running.IsCompleted) await Task.Delay(1);
+        sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["failed"]));
+        var filtered = await running;
+        var took = clock.ElapsedMilliseconds;
+        var held = Convert.ToInt32(Status(filtered, "held"), System.Globalization.CultureInfo.InvariantCulture);
+        var expected = busy.Jobs.Count(job => job["status"]!["errorResult"] is not null && sampler.HeldJob(job["jobReference"]!["jobId"]!.ToString()) is not null);
+        check(filtered.Errors.Count == 0 && took < 10_000 && held > 0 && held == expected && Rows(filtered) == held && sampler.Hurry(BigQueryJobsSampler.Probe),
+            $"new args stop the sample under way, which writes only the jobs that pass them at once ({took} ms, {held} failed jobs) and asks for the next at once");
+        var count = harness.Listings().Count;
+        await SampleAsync(sampler);
+        var after = harness.Listings().Skip(count).Where(query => !query.Contains("stateFilter=", StringComparison.Ordinal)).ToList();
+        check(after.Count > 0 && after[0].Contains("pageToken=b", StringComparison.Ordinal),
+            "the listing a filter change stopped goes on from its page: " + string.Join(" | ", after.Take(2)));
+
+        // A narrower range chosen while a sample lists: the rows written at once are already the new range's.
+        asked = harness.Listings().Count;
+        running = sampler.SampleAsync([Due(30_000)], CancellationToken.None);
+        while (harness.Listings().Count == asked && !running.IsCompleted) await Task.Delay(1);
+        var hourStart = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000L;
+        sampler.Apply(new BigQueryJobHistoryArgs("mine", Hours: 1));
+        var hourly = await running;
+        var inHour = busy.Jobs.Count(job => Busy.CreatedOf(job) >= hourStart - 5000);
+        var shown = Convert.ToInt32(Status(hourly, "held"), System.Globalization.CultureInfo.InvariantCulture);
+        check(hourly.Errors.Count == 0 && shown > 0 && shown <= inHour && Rows(hourly) == shown && busy.Jobs.Where(job => Busy.CreatedOf(job) < hourStart - 5000).All(job => sampler.HeldJob(job["jobReference"]!["jobId"]!.ToString()) is null),
+            $"Last hour chosen while a sample lists writes at once only the hour's jobs ({shown} written, {inHour} in the hour)");
+
+        // A loaded range: a filter change writes at once from what is held, and lists only new and open jobs.
+        using var loaded = new Harness();
+        await loaded.ConnectAsync(key);
+        var small = new Busy(loaded.Now, 300, 60_000L);
+        var failing = false;
+        loaded.Fake.On("GET", Jobs, request => failing ? BigQueryFake.Fixture("error-not-found", 404) : small.Answer(request));
+        using var whole = loaded.Sampler(new("mine", Hours: 24));
+        var all = await SampleAsync(whole);
+        var listed = loaded.Listings().Count;
+        whole.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["failed"]));
+        var narrowed = await SampleAsync(whole);
+        whole.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24));
+        var widened = await SampleAsync(whole);
+        var since = loaded.Listings().Skip(listed).ToList();
+        var refresh = await SampleAsync(whole);
+        var later = loaded.Listings().Skip(listed + since.Count).ToList();
+        check(Status(all, "held") is 300 && Status(narrowed, "held") is 30 && Rows(narrowed) == 30 && Status(widened, "held") is 300 && since.Count == 0 && whole.Hurry(BigQueryJobsSampler.Probe) is false
+            && refresh.Errors.Count == 0 && later.Count > 0 && later.All(query => Bound(query, "minCreationTime") >= loaded.Now - 2 * BigQueryJobHistory.OverlapMs - 2000),
+            "on a loaded range a filter, narrower or wider, writes at once from the jobs held before any listing, and the next sample lists only new ones: " + string.Join(" | ", later));
+
+        // After a failed sample a filter change still lists: the retry reaches BigQuery, so the back-off holds.
+        failing = true;
+        var broken = await SampleAsync(whole);
+        failing = false;
+        var beforeRetry = loaded.Listings().Count;
+        whole.Apply(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["done"]));
+        var retried = await SampleAsync(whole);
+        check(broken.Errors.Count > 0 && retried.Errors.Count == 0 && loaded.Listings().Count > beforeRetry && Status(retried, "held") is 270 && Rows(retried) == 270,
+            $"after a failed sample a filter change lists again rather than write from what is held ({loaded.Listings().Count - beforeRetry} listings)");
     }
 
     /// <summary>BigQuery's refusals reach the probe as their liveErrorCodes.</summary>
@@ -695,7 +910,7 @@ internal static class BigQueryJobHistoryChecks
         var second = await throttled.SampleAsync([Due(1000)], CancellationToken.None);
         var sizes = limited.Listings().Select(query => Regex.Match(query, "maxResults=(\\d+)").Groups[1].Value).Distinct().ToList();
         check(first.Samples.Count == 0 && first.Errors is [{ Code: "QUOTA" } quota] && quota.Message.Contains("rate limit", StringComparison.Ordinal)
-            && second.Errors is [{ Code: "QUOTA" }] && limited.Listings().Count > 2 && sizes is ["100"],
+            && second.Errors is [{ Code: "QUOTA" }] && limited.Listings().Count > 2 && sizes is ["1000"],
             $"a rate limit retried until the budget ran out is the probe's QUOTA error from the first sample, at the same page size: {string.Join(",", first.Errors.Select(item => item.Code))} {string.Join(",", sizes)}");
 
         // A QUOTA sample breaks a run of stalls: BigQuery answered it, so stall, stall, QUOTA, stall is one stall, not TIMEOUT.

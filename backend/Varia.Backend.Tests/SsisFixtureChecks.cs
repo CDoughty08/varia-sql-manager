@@ -85,15 +85,15 @@ internal static partial class SsisFixtureChecks
             && SsisManifest.BackupPath("/opt/mssql/bin/sqlservr", 16) is null && SsisManifest.BackupPath(null, 17) is null && SsisManifest.BackupPath("\"C:\\Tools\\sqlservr.exe\"", 17) is null,
             "with the default install folders the catalog backup's path follows the engine's service path (SSISDBBackup.bak on every version), and there is none for a Linux engine");
 
-        // The fake's procedures: the four stubs and the fake's own helpers, nothing that reaches the real catalog or the server.
+        // The fake's procedures: the stubs and the fake's own helpers, nothing that reaches the real catalog or the server.
         var procedures = File.ReadAllText(Path.Combine(folder, "procedures.sql"));
         var code = string.Join("\n", procedures.Split('\n').Select(line => line.Contains("--", StringComparison.Ordinal) ? line[..line.IndexOf("--", StringComparison.Ordinal)] : line));
         var names = Procedure().Matches(procedures).Select(match => match.Groups[1].Value).ToList();
         var stubs = names.Where(name => !name.StartsWith("varia_", StringComparison.Ordinal)).ToList();
-        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["create_execution", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution", "stop_operation"])
+        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["configure_catalog", "create_environment_reference", "create_execution", "delete_environment_reference", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution", "stop_operation"])
             && stubs.All(shape.Procedures.ContainsKey) && stubs.All(shape.SqlAuthRefused.Contains)
             && names.Where(name => name.StartsWith("varia_", StringComparison.Ordinal)).Order(StringComparer.Ordinal).SequenceEqual(["varia_fake_finish", "varia_fake_run", "varia_fake_seed"]),
-            "the fake stubs create_execution, set_execution_parameter_value, set_execution_property_override_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
+            "the fake stubs configure_catalog, create_environment_reference, create_execution, delete_environment_reference, set_execution_parameter_value, set_execution_property_override_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
         // Each stub refuses SQL Server authentication before it checks anything else, as the real procedure does; only the real
         // stop_operation checks for a null id (27100) first, before internal.prepare_stop refuses.
         string Body(string name)

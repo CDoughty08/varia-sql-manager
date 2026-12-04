@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search Objects — Cold Search & On disk UI Mock (Lane T-5)</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --panel: #252526; --border: #333; --fg: #d4d4d4; --muted: #9a9a9a;
+    --accent: #3794ff; --sel: #04395e; --hover: #2a2d2e; --mark-bg: rgba(234, 92, 0, 0.35);
+    --banner-bg: #352a16; --banner-fg: #f0d599;
+    font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  body { margin: 0; padding: 24px; background: #141414; color: var(--fg); display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; }
+  .card-title { padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-weight: 600; color: #fff; }
+  .status { padding: 6px 12px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .link { color: var(--accent); text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; }
+  ul { list-style: none; margin: 0; padding: 0 0 6px; }
+  .hit { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: 8px; padding: 4px 12px; align-items: center; }
+  .hit:hover { background: var(--hover); }
+  .hit.selected { background: var(--sel); color: #fff; }
+  .badge { font: 600 10px/1 monospace; padding: 2px 4px; border-radius: 3px; text-align: center; background: #2d4f6c; color: #9cdcfe; }
+  .badge.sp { background: #4a345c; color: #d8a6ff; }
+  .badge.col { background: #2e4a38; color: #9de3b3; }
+  .path { font-size: 11px; color: var(--muted); }
+  .line { grid-column: 2 / 4; font: 11px/1.35 Consolas, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  mark { background: var(--mark-bg); color: inherit; border-radius: 2px; }
+  .group-head { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 11px; }
+  .dot { width: 8px; height: 8px; border-radius: 99px; background: #3794ff; }
+  .dot.bq { background: #34a853; }
+  .group-name { font-weight: 600; color: var(--fg); }
+  .cold-head { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 5px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+  .cold-subhead { padding-left: 24px; border-top-style: dashed; }
+  .cold-title { font-weight: 600; color: var(--fg); }
+  .on-disk { margin: 6px 12px; font-size: 11px; color: var(--muted); }
+  .qi-banner { margin: 8px 12px; padding: 6px 8px; border-radius: 4px; background: var(--banner-bg); color: var(--banner-fg); font-size: 11px; }
+</style>
+</head>
+<body>
+  <section class="card">
+    <div class="card-title">1. Search Objects Tab — Hot hits + On disk group (after interaction)</div>
+    <div class="status">
+      <span>14 results · scanning on disk (6 of 12)…</span>
+      <button type="button" class="link">Stop</button>
+      <span>·</span>
+      <button type="button" class="link">Exact match on disk: dbo.GetInvoiceTotal</button>
+    </div>
+    <ul>
+      <li class="hit selected">
+        <span class="badge">T</span>
+        <span>dbo.<mark>Invoice</mark>Headers</span>
+        <span class="path">Sales › Tables</span>
+      </li>
+      <li class="hit">
+        <span class="badge sp">P</span>
+        <span>dbo.sp_Load<mark>Invoice</mark></span>
+        <span class="path">Sales › Stored Procedures</span>
+        <span class="line">42: SELECT h.InvoiceId FROM dbo.<mark>Invoice</mark>Headers h (+3 more)</span>
+      </li>
+      <li class="cold-head">
+        <span class="cold-title">On disk</span>
+        <span>2 results</span>
+        <span>Scanning 6 of 12…</span>
+      </li>
+      <li class="hit">
+        <span class="badge sp">P</span>
+        <span>dbo.Get<mark>Invoice</mark>Total</span>
+        <span class="path">Archive_2024 › Stored Procedures</span>
+      </li>
+      <li class="hit">
+        <span class="badge sp">P</span>
+        <span>dbo.RebuildLedger</span>
+        <span class="path">Archive_2024 › Stored Procedures</span>
+        <span class="line">118: INSERT INTO #tmp SELECT * FROM dbo.<mark>Invoice</mark>Lines</span>
+      </li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <div class="card-title">2. All Servers — Per-server On disk subgroups (scroll anchored)</div>
+    <div class="status">
+      <span>2 servers · 28 results · 42 ms · scanning on disk…</span>
+      <button type="button" class="link">Stop</button>
+    </div>
+    <div class="group-head">
+      <span class="dot"></span>
+      <span class="group-name">prod-sql-01</span>
+      <span class="path">19 results · scanning disk (4/8)…</span>
+    </div>
+    <ul>
+      <li class="hit"><span class="badge">T</span><span>dbo.<mark>Customer</mark>s</span><span class="path">Core › Tables</span></li>
+      <li class="cold-head cold-subhead"><span class="cold-title">On disk</span><span>1 result</span><span>Scanning 4 of 8…</span></li>
+      <li class="hit"><span class="badge col">C</span><span>dbo.Orders.<mark>Customer</mark>Id</span><span class="path">Archive › Columns</span></li>
+    </ul>
+    <div class="group-head">
+      <span class="dot bq"></span>
+      <span class="group-name">analytics-bq</span>
+      <span class="path">9 results</span>
+    </div>
+    <ul>
+      <li class="hit selected"><span class="badge">T</span><span><mark>customer</mark>_events</span><span class="path">analytics › raw › Tables</span></li>
+      <li class="cold-head cold-subhead"><span class="cold-title">On disk</span><span>1 result</span></li>
+      <li class="hit"><span class="badge col">C</span><span>events.<mark>customer</mark>_key</span><span class="path">analytics › archive › Columns · STRING</span></li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <div class="card-title">3. D15 Notes — Object Explorer Box & Ctrl+Q (never scan disk)</div>
+    <div class="status"><span>3 results · 14 databases</span></div>
+    <p class="on-disk">Some definitions are on disk. <button type="button" class="link">Search Objects</button> searches them.</p>
+    <ul>
+      <li class="hit"><span class="badge">T</span><span>dbo.<mark>Order</mark>s</span><span class="path">Sales › Tables</span></li>
+    </ul>
+    <div class="qi-banner">
+      Some objects are on disk. <button type="button" class="link" style="color:inherit;font-weight:600">Search Objects</button> searches them.
+    </div>
+  </section>
+</body>
+</html>

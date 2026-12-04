@@ -11,7 +11,7 @@ import { liveProbes } from '../src/shared/live/catalog'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { requestSchemas } from '../src/main/validation'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { deleteOutcome, logViewerText } from '../src/renderer/src/agent/LogViewerService'
+import { deleteOutcome, logViewerText, removedRunDetails, removedRunsText } from '../src/renderer/src/agent/LogViewerService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -23,9 +23,10 @@ const nightly = '11111111-1111-1111-1111-111111111111'
 const backup = '22222222-2222-2222-2222-222222222222'
 const uuid = '33333333-3333-4333-8333-333333333333'
 
-/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled) as a LiveTable stand-in. */
-function jobsTable(rows: string[][]): LiveTable {
-  const columns = 5
+/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled; cells left out are empty) as a LiveTable stand-in. */
+function jobsTable(given: string[][]): LiveTable {
+  const columns = liveProbes['agent.history.list'].tables![2].columns.length
+  const rows = given.map(row => Array.from({ length: columns }, (_, at) => row[at] ?? ''))
   return {
     handle: { getWindow: async (first: number, count: number) => { const slice = rows.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flat(), flags: new Uint8Array(slice.length * columns) } } },
     descriptor: { rowsAvailable: rows.length, columns: Array.from({ length: columns }, () => ({})) }
@@ -140,6 +141,36 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)).toMatchObject({ checked: [nightly], caps: { maxRows: 1000, perJob: 100 }, jobs: [{ id: backup, name: 'Backup', running: true }, { id: nightly, name: 'Nightly', running: false }] })
     expect(logViewer.get(id)).not.toHaveProperty('pendingJob')
     expect(handle().args.at(-1)).toEqual({ jobs: [nightly], days: 7 })
+  })
+  it('counts the removed last runs the runs grid lists, says what deletes history, and opens Agent Properties on History', async () => {
+    const { logViewer, tick, logViewerAgentProperties } = viewer()
+    const id = logViewer.open('c1', { jobs: [backup] })
+    tick(1, [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, { id: 'historyRemovedRuns', value: 2 }])
+    await settled()
+    const state = logViewer.get(id)!
+    expect(state.removed).toBe(2)
+    expect(removedRunsText(2, state.caps)).toEqual({
+      text: "2 runs have no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted their history, so only their start and outcome are known.",
+      title: 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.'
+    })
+    // Limits that are off (-1) cannot be what deleted them; unread limits are only pointed at.
+    expect(removedRunsText(1, { maxRows: -1 })).toEqual({
+      text: "1 run has no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted it, so only its start and outcome are known.",
+      title: "SQL Server Agent's history limits are off, so Delete History or a history purge deleted this history."
+    })
+    expect(removedRunsText(1).title).toBe("SQL Server Agent's history limits, Delete History or a history purge deleted this history. SQL Server Agent Properties › History shows the limits.")
+    expect(removedRunDetails(state.caps)).toBe("Only this run's start and outcome are left, stored as the job's last run. Its steps, duration and messages are no longer in msdb's job history.\n\n"
+      + 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.')
+    expect(logViewer.canOpenAgentProperties(id)).toBe(true)
+    logViewer.openAgentProperties(id)
+    expect(logViewerAgentProperties).toHaveBeenCalledWith('c1')
+    logViewerAgentProperties.mockImplementationOnce(() => { throw new Error('Object Explorer does not list SQL Server Agent for this server.') })
+    logViewer.openAgentProperties(id)
+    expect(logViewer.get(id)?.propertiesError).toBe('Object Explorer does not list SQL Server Agent for this server.')
+    // A sample without the status clears the count.
+    tick(2, [{ id: 'historyMaxRows', value: 1000 }])
+    await settled()
+    expect(logViewer.get(id)?.removed).toBeUndefined()
   })
   it('keeps how many checked jobs the history cap left unread, until a sample says none', async () => {
     const { logViewer, tick } = viewer()
@@ -283,5 +314,180 @@ describe('the Log File Viewer', () => {
     expect(logViewer.deleteUnavailable(id)).toBeDefined()
     await commands.execute('agent.deleteHistory', { tabId: id }, 'api')
     expect(logViewer.get(id)).not.toHaveProperty('confirm')
+  })
+
+  it('tracks step ownership across run switches, ignores stale ticks/clicks, preserves skipped on resorted ticks, and avoids redundant refresh on live views', async () => {
+    const { logViewer, handle, api } = viewer()
+    api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { elapsedMs: 1, message: 'Outcome message.' } })
+    const stepCols = liveProbes['agent.history.list'].tables![1].columns.map(col => col.id)
+    const stepsTable = (rows: Record<string, string>[]): LiveTable => {
+      const cells = rows.map(row => stepCols.map(col => row[col] ?? ''))
+      return {
+        handle: { getWindow: async (first: number, count: number) => { const slice = cells.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: stepCols.length, text: slice.flat(), flags: new Uint8Array(slice.length * stepCols.length) } } },
+        descriptor: { rowsAvailable: rows.length, columns: stepCols.map(() => ({})) }
+      } as unknown as LiveTable
+    }
+    const id = logViewer.open('c1')
+    const emptySteps = stepsTable([])
+    handle().tables.set('agent.history.list:1', emptySteps)
+    handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, status: [{ id: 'historySkippedJobs', value: 2 }] }] })
+    await settled()
+    expect(logViewer.get(id)?.skipped).toBe(2)
+
+    // Select Run A (Nightly:12) while table 1 is still empty: stepsWaiting is loading, and no redundant refresh is sent.
+    const runsListeners: (() => void)[] = []
+    const runsGrid = { snapshot: { activeKey: `${nightly}:12` } as Record<string, unknown>, subscribe(listener: () => void) { runsListeners.push(listener); return () => {} }, getSnapshot() { return this.snapshot } }
+    logViewer.attachRuns(id, runsGrid as never)
+    await settled()
+    expect(handle().refreshes).toBe(0)
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // Recompute tick (resorted: true) delivers Run A's steps: skipped is preserved, stepsFor and headStep populate.
+    const runASteps = stepsTable([
+      { stepInstance: '12', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:00:00', stepDuration: '00:04:18', stepJobId: nightly },
+      { stepInstance: '11', stepId: '1', stepName: 'Load', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:01:00', stepDuration: '00:03:18', stepJobId: nightly }
+    ])
+    handle().tables.set('agent.history.list:1', runASteps)
+    handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.skipped).toBe(2)
+    expect(logViewer.get(id)?.stepsFor).toBe(`${nightly}:12`)
+    expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 12, stepId: '0', outcome: 'Failed' })
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // Switch to Run B (Backup:5): stepsFor and headStep clear immediately, table 1 gridState resets scroll/selection while preserving widths/sized, and loading shows.
+    const stepGridState = logViewer.gridState(id, 1)
+    stepGridState.topRow = 7
+    stepGridState.widths = new Float64Array([140])
+    stepGridState.sized = true
+    api.agentHistoryMessage.mockClear()
+    runsGrid.snapshot = { activeKey: `${backup}:5` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.get(id)?.headStep).toBeUndefined()
+    expect(logViewer.gridState(id, 1).topRow).toBe(0)
+    expect(logViewer.gridState(id, 1).widths?.[0]).toBe(140)
+    expect(logViewer.gridState(id, 1).sized).toBe(true)
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: backup, instanceId: 5 }))
+
+    // An in-flight non-resorted tick carrying 0 rows (from before selection) does not flash empty; loading stays until recompute lands.
+    handle().tables.set('agent.history.list:1', emptySteps)
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // An in-flight tick carrying Run A's steps is ignored; attaching/clicking a stale step grid never queries Run B + Run A's instance.
+    handle().tables.set('agent.history.list:1', runASteps)
+    handle().deliver({ type: 'live.tick', seq: 4, sampledAt: 4, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    logViewer.attachSteps(id, { subscribe: () => () => {}, getSnapshot: () => ({ activeKey: '11', table: runASteps, selection: { active: { row: 1, col: 0 } } }) } as never)
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+
+    // Recompute tick delivers Run B's steps: stepsFor and headStep update to Run B.
+    const runBSteps = stepsTable([
+      { stepInstance: '5', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 13:00:00', stepDuration: '00:01:02', stepJobId: backup }
+    ])
+    handle().tables.set('agent.history.list:1', runBSteps)
+    handle().deliver({ type: 'live.tick', seq: 5, sampledAt: 5, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:5`)
+    expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 5, outcome: 'Succeeded' })
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // When an already-verified run's steps drop to 0 rows (e.g. Delete History purged it), headStep clears and the empty grid mounts (stepsWaiting stays undefined).
+    handle().tables.set('agent.history.list:1', emptySteps)
+    handle().deliver({ type: 'live.tick', seq: 6, sampledAt: 6, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:5`)
+    expect(logViewer.get(id)?.headStep).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // A transient RESULT_RELEASED from getWindow during a rapid run switch is ignored cleanly with no unhandled rejection.
+    const releasedSteps = {
+      handle: { getWindow: async () => { throw Object.assign(new Error('Result released.'), { code: 'RESULT_RELEASED' }) } },
+      descriptor: { rowsAvailable: 1, columns: stepCols.map(() => ({})) }
+    } as unknown as LiveTable
+    runsGrid.snapshot = { activeKey: `${nightly}:12` }
+    runsListeners.forEach(fn => fn())
+    handle().tables.set('agent.history.list:1', releasedSteps)
+    handle().deliver({ type: 'live.tick', seq: 7, sampledAt: 7, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // In-memory filter changes do not send refresh: true, while SQL-rereading filter changes (days) do so they bypass the load guard.
+    expect(handle().refreshes).toBe(0)
+    logViewer.setOutcome(id, 'failed')
+    expect(handle().refreshes).toBe(0)
+    logViewer.setDays(id, 30)
+    expect(handle().refreshes).toBe(1)
+
+    // A >rowCap run sorted so its key row falls past rowCap: accepted on a non-recompute SQL tick after a different-job switch,
+    // and after at most one in-flight tick on a same-job switch, so it never spins forever.
+    const truncatedSteps = (job: string, instance: string): LiveTable => {
+      const cells = [stepCols.map(col => ({ stepInstance: instance, stepId: '999', stepName: 'Late step', stepOutcome: 'Succeeded', stepJobId: job }[col] ?? ''))]
+      return {
+        handle: { getWindow: async () => ({ first: 0, count: 1, colStart: 0, colEnd: stepCols.length, text: cells.flat(), flags: new Uint8Array(stepCols.length) }) },
+        descriptor: { rowsAvailable: 1, truncated: true, columns: stepCols.map(() => ({})) }
+      } as unknown as LiveTable
+    }
+    runsGrid.snapshot = { activeKey: `${backup}:90` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1050'))
+    handle().deliver({ type: 'live.tick', seq: 8, sampledAt: 8, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:90`)
+    // Same-job switch skips at most 1 non-recompute truncated tick (in-flight old run), then accepts the next fresh tick.
+    runsGrid.snapshot = { activeKey: `${backup}:91` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1051'))
+    handle().deliver({ type: 'live.tick', seq: 9, sampledAt: 9, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1052'))
+    handle().deliver({ type: 'live.tick', seq: 10, sampledAt: 10, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:91`)
+
+    // Bounded emptySkipped: at most 1 non-recompute 0-row tick is skipped while stepsFor is unset, then the 2nd is accepted.
+    runsGrid.snapshot = { activeKey: `${backup}:92` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', stepsTable([]))
+    handle().deliver({ type: 'live.tick', seq: 11, sampledAt: 11, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    handle().tables.set('agent.history.list:1', stepsTable([]))
+    handle().deliver({ type: 'live.tick', seq: 12, sampledAt: 12, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:92`)
+
+    // Error log window changes: non-truncated windowed->windowed recomputes without refresh, while All->windowed (needs clock)
+    // and truncated error log window changes pass { refresh: true }.
+    logViewer.toggleLog(id, 0)
+    const errorHandle = logViewer.errorLogHandle(id) as unknown as FakeLiveHandle
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, 1)
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, undefined)
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, 7)
+    expect(errorHandle.refreshes).toBe(1)
+    errorHandle.tables.set('agent.errorLog.read:0', { descriptor: { rowsAvailable: 100, truncated: true, columns: [] } } as unknown as LiveTable)
+    logViewer.setDays(id, 1)
+    expect(errorHandle.refreshes).toBe(2)
+
+    // An ended view still calls refresh when filters change so it restarts with the new args.
+    const beforeEnded = handle().refreshes
+    handle().set({ status: 'ended', probes: {}, ended: { ended: 'failed', code: 'SQL_ERROR', message: 'boom' } as never })
+    logViewer.setOutcome(id, 'succeeded')
+    expect(handle().refreshes).toBe(beforeEnded + 1)
   })
 })

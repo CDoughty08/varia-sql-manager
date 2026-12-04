@@ -2,7 +2,7 @@ import type { VariaApi } from '../../../shared/contracts'
 import { belowSchema, folderSpecs, kindSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import type { ExplorerNodeRef, ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run.ts'
-import { objectSearchLimits, type BigQueryBulkIndex, type BigQueryIndexScope, type ObjectIndexProgress, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit, type ObjectSearchResult, type SearchScope, type SearchType, providerSearchKinds, searchTypeKinds } from '../../../shared/explorer/search.ts'
+import { objectSearchLimits, type BigQueryBulkIndex, type BigQueryIndexScope, type ObjectIndexProgress, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit, type ObjectSearchMoreResult, type ObjectSearchOnDiskKind, type ObjectSearchResult, type SearchScope, type SearchType, providerSearchKinds, searchTypeKinds } from '../../../shared/explorer/search.ts'
 import type { WorkbenchEvent } from '../core/types'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { onUnexpectedError } from '../core/errors'
@@ -60,6 +60,12 @@ export interface SearchQueryState {
 }
 /** A scope passed to `open`: a SQL Server database name (string for backwards compatibility), or an object naming one engine's scope. */
 export type SearchScopeTarget = string | { readonly database?: string; readonly project?: string; readonly dataset?: string }
+/** An exact name match found on disk after the user has interacted with the results list. */
+export interface ExactOnDiskLink {
+  readonly connectionId: string
+  readonly key: string
+  readonly label: string
+}
 /** One server's part of an All servers search: its answer, or why it has none. */
 export interface ServerAnswer {
   readonly connectionId: string
@@ -70,6 +76,12 @@ export interface ServerAnswer {
   /** Its answer to the search is still on its way: `result`, if any, is its answer to the same query before (a build's end or a
    *  server joining asks it again), kept so the list and the selection stay put until the new one lands. */
   readonly pending?: boolean
+  /** Index in `result.hits` where this server's On disk subgroup starts (undefined when no cold scan ran). */
+  readonly coldStart?: number
+  /** Whether a cold scan is currently streaming On disk hits for this server. */
+  readonly coldScanning?: boolean
+  readonly coldUnitsDone?: number
+  readonly coldUnitsTotal?: number
 }
 export interface SearchDocumentState extends SearchQueryState {
   readonly id: string
@@ -96,6 +108,18 @@ export interface SearchDocumentState extends SearchQueryState {
    *  forgets it, unless it answers the same query again (the build's end runs it again, or the user searches it again) and the
    *  hit is still there. */
   readonly current?: number
+  /** Single-server: index in `result.hits` where the On disk group starts (undefined when no cold scan ran). */
+  readonly coldStart?: number
+  /** Single-server (or any server in All servers): whether a cold scan is actively streaming. */
+  readonly coldScanning?: boolean
+  readonly coldUnitsDone?: number
+  readonly coldUnitsTotal?: number
+  /** Whether the user has interacted with the results of the current search (clicked, arrowed, scrolled, opened a menu). */
+  readonly interacted?: boolean
+  /** Exact name match discovered on disk after interaction: shown as a status link to jump to it. */
+  readonly exactOnDisk?: ExactOnDiskLink
+  /** Incremented whenever the user clicks a jump link so scrolling back works even when `current` did not change. */
+  readonly jumpSeq?: number
 }
 export interface ObjectSearchSnapshot {
   readonly indexes: Readonly<Record<string, IndexEntry>>
@@ -113,7 +137,7 @@ export interface RevealHost {
   readonly groupBySchema?: boolean
 }
 export interface ObjectSearchOptions extends CustomDocumentTargetOptions {
-  readonly api: Pick<VariaApi, 'explorerIndex' | 'explorerSearch' | 'explorerCancel' | 'onExplorerIndexProgress'> & Partial<Pick<VariaApi, 'bigQueryIndexEstimate' | 'explorerIndexStatus'>>
+  readonly api: Pick<VariaApi, 'explorerIndex' | 'explorerSearch' | 'explorerCancel' | 'onExplorerIndexProgress'> & Partial<Pick<VariaApi, 'bigQueryIndexEstimate' | 'explorerIndexStatus' | 'explorerSearchMore' | 'explorerSearchClose'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot'> & Partial<Pick<DocumentService, 'update' | 'subscribe'>>
   readonly connections: Pick<ConnectionService, 'getSnapshot' | 'subscribe' | 'get'>
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
@@ -130,7 +154,9 @@ export interface ObjectSearchOptions extends CustomDocumentTargetOptions {
 }
 /** A partial build: BigQuery's scoped re-read or full rebuild, or either engine's check (`stale`), which for SQL Server may name a
  *  database or every one (Object Explorer's Refresh) to check whatever its age. */
-export type BigQueryRefresh = { readonly scope: BigQueryIndexScope; readonly missingOnly?: true } | { readonly stale: true; readonly database?: string; readonly checkAll?: true } | { readonly full: true }
+/** `refresh`: a scoped read the user asked for (Ctrl+Shift+R, Object Explorer's Refresh), which may write again a dataset the saved
+ *  index flagged too large; automatic scoped reads (a project just starred, an open tab's scope) leave it out. */
+export type BigQueryRefresh = { readonly scope: BigQueryIndexScope; readonly missingOnly?: true; readonly refresh?: true } | { readonly stale: true; readonly database?: string; readonly checkAll?: true } | { readonly full: true }
 /** Outcome of `refreshBigQueryScopesOutcome`: distinguishes deliberate cancellation/disconnect from a real backend/index failure. */
 export type BigQueryScopeRefreshResult = { readonly ok: true } | { readonly ok: false; readonly cancelled?: true; readonly error?: string }
 
@@ -171,7 +197,7 @@ function serverChain(folder: FolderId): ExplorerNodeRef[] {
  * above it (address, then address.city).
  */
 function bigQueryRevealPaths(hit: ObjectSearchHit): RevealPath[] {
-  const object = hit.object, project = object.project!
+  const object = hit.object as ObjectRef, project = object.project!
   const steps: ExplorerNodeRef[] = [{ type: 'object', object: { kind: 'bqProject', name: project } }]
   if (object.kind === 'bqDataset' || object.dataset === undefined) return [[...steps, { type: 'object', object }]]
   const dataset: ObjectRef = { kind: 'bqDataset', project, name: object.dataset }
@@ -194,6 +220,37 @@ const parentFolders: { readonly [K in 'table' | 'view' | 'tableType' | 'procedur
   procedure: ['storedProcedures', 'systemStoredProcedures'], function: ['tableValuedFunctions', 'scalarValuedFunctions', 'aggregateFunctions', 'functions']
 }
 /**
+ * Where an SSIS Catalog hit is in Object Explorer: Integration Services Catalogs › SSISDB › folder › Projects/Environments ›
+ * project/environment › Packages › package. Parameters and environment variables reveal their owning package, project or environment.
+ */
+function ssisRevealPaths(hit: ObjectSearchHit): RevealPath[] {
+  const { object } = hit
+  const server: ObjectRef = { kind: 'server' }
+  const catalog: ObjectRef = { kind: 'ssisCatalog', name: 'SSISDB' }
+  const base: ExplorerNodeRef[] = [{ type: 'folder', owner: server, folder: 'integrationServicesCatalogs' }, { type: 'object', object: catalog }]
+  if (object.kind === 'ssisFolder' && object.name !== undefined)
+    return [[...base, { type: 'object', object: { kind: 'ssisFolder', name: object.name } }]]
+  if (!object.ssisFolder) return []
+  const folder: ObjectRef = { kind: 'ssisFolder', name: object.ssisFolder }
+  const inFolder: ExplorerNodeRef[] = [...base, { type: 'object', object: folder }]
+  if (object.kind === 'ssisProject' && object.name !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisProjects' }, { type: 'object', object: { kind: 'ssisProject', ssisFolder: object.ssisFolder, name: object.name } }]]
+  if (object.kind === 'ssisEnvironment' && object.name !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisEnvironments' }, { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: object.ssisFolder, name: object.name } }]]
+  if (object.kind === 'ssisEnvironmentVariable' && object.schema !== undefined)
+    return [[...inFolder, { type: 'folder', owner: folder, folder: 'ssisEnvironments' }, { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: object.ssisFolder, name: object.schema } }]]
+  if ((object.kind === 'ssisPackage' || object.kind === 'ssisParameter') && object.ssisProject !== undefined) {
+    const project: ObjectRef = { kind: 'ssisProject', ssisFolder: object.ssisFolder, name: object.ssisProject }
+    const toProject: ExplorerNodeRef[] = [...inFolder, { type: 'folder', owner: folder, folder: 'ssisProjects' }, { type: 'object', object: project }]
+    if (object.kind === 'ssisPackage' && object.name !== undefined)
+      return [[...toProject, { type: 'folder', owner: project, folder: 'ssisPackages' }, { type: 'object', object: { kind: 'ssisPackage', ssisFolder: object.ssisFolder, ssisProject: object.ssisProject, name: object.name } }]]
+    if (object.kind === 'ssisParameter' && object.schema !== undefined)
+      return [[...toProject, { type: 'folder', owner: project, folder: 'ssisPackages' }, { type: 'object', object: { kind: 'ssisPackage', ssisFolder: object.ssisFolder, ssisProject: object.ssisProject, name: object.schema } }]]
+    return [toProject]
+  }
+  return []
+}
+/**
  * Where a hit is in Object Explorer, from the server down. A server object is in its folder below the server (Security ›
  * Logins), or below the server singleton that owns the folder (SQL Server Agent › Jobs), and a database in its Databases folder. Anything else is in its database, under Databases (or System Databases,
  * tried first for master, model and msdb, and second for the rest: a distribution database is a system one too): the folders
@@ -204,15 +261,35 @@ const parentFolders: { readonly [K in 'table' | 'view' | 'tableType' | 'procedur
  */
 export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[] {
   const server: ObjectRef = { kind: 'server' }
+  if (hit.object.kind.startsWith('ssis')) return ssisRevealPaths(hit)
+  // Search-only Agent kinds reveal their owning tree node in Object Explorer.
+  if (hit.object.kind === 'agentJobStep') {
+    if (!hit.object.schema) return []
+    return [[...serverChain('agentJobs'), { type: 'object', object: { kind: 'agentJob', name: hit.object.schema } }]]
+  }
+  if (hit.object.kind === 'agentSchedule' || hit.object.kind === 'agentCategory') {
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'job') return [serverChain('agentJobs')]
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'alert') return [serverChain('agentAlerts')]
+    if (hit.object.kind === 'agentCategory' && hit.subtype === 'operator') return [serverChain('agentOperators')]
+    return [[{ type: 'object', object: { kind: 'agent' } }]]
+  }
   // A kind this build does not know (a newer backend's) has no place in this build's tree.
   if (!Object.hasOwn(kindSpecs, hit.object.kind)) return []
   if (hit.object.project !== undefined) return bigQueryRevealPaths(hit)
+  if (hit.object.kind === 'agentProxy') {
+    const proxy = hit.object as ObjectRef
+    return [
+      [...serverChain('agentUnassignedProxies'), { type: 'object', object: proxy }],
+      serverChain('agentProxies')
+    ]
+  }
   // Only a BigQuery dataset is listed in no folder.
   if (!hit.folder) return []
   const folder = hit.folder
-  const scope = kindSpecs[hit.object.kind].scope
-  if (scope === 'serverObject' || scope === 'database') return [[...serverChain(folder), { type: 'object', object: hit.object }]]
-  const name = hit.object.database ?? ''
+  const target = hit.object as ObjectRef
+  const scope = kindSpecs[target.kind].scope
+  if (scope === 'serverObject' || scope === 'database') return [[...serverChain(folder), { type: 'object', object: target }]]
+  const name = target.database ?? ''
   const database: ObjectRef = { kind: 'database', name }
   /** The folders down to `folder` below the database, or below the schema row when grouped and the folder moved there. */
   const listing = (folder: FolderId, schema: string | undefined): ExplorerNodeRef[] => {
@@ -220,7 +297,7 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
     const row: ObjectRef = { kind: 'schema', database: name, name: schema }
     return [{ type: 'object', object: row }, ...folderChain(row, folder)]
   }
-  const parent = hit.object.parent
+  const parent = target.parent
   const owner: ObjectRef | undefined = parent && { kind: parent.kind, database: name, schema: parent.schema, name: parent.name }
   // Below a parent: the parent's node, then the folders down to the hit's.
   const belowOwner: ExplorerNodeRef[] = owner ? [{ type: 'object', object: owner }, ...folderChain(owner, folder)] : []
@@ -228,14 +305,14 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
     ? [[...listing(hit.via.folder, hit.via.schema), { type: 'object', object: { kind: 'table', database: name, schema: hit.via.schema, name: hit.via.name } }, ...belowOwner]]
     : parent
       ? (hit.parentFolder ? [hit.parentFolder] : parentFolders[parent.kind]).map(folder => [...listing(folder, parent.schema), ...belowOwner])
-      : [listing(folder, hit.object.schema)]
-  const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: hit.object }])
+      : [listing(folder, target.schema)]
+  const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: target }])
   return systemDatabases.has(name.toLowerCase()) ? [...under('systemDatabases'), ...under('databases')] : [...under('databases'), ...under('systemDatabases')]
 }
-/** The hit's identity across answers: its object and the folder that lists it, as the list keys its rows. */
-export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder])
+/** The hit's identity across answers: its object, folder, and subtype (e.g. category class), as the list keys its rows. */
+export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder, hit.subtype ?? null])
 /** A hit's identity across servers: the same object may be on several. */
-export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder])
+export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder, hit.subtype ?? null])
 
 /** An All servers search's groups: each server's answer with where its hits start in the merged result. */
 export interface ServerGroup extends ServerAnswer { readonly start: number; readonly hits: readonly ObjectSearchHit[] }
@@ -258,6 +335,76 @@ export function hitServer(document: SearchDocumentState, index: number): string 
   if (!document.allServers) return document.connectionId
   return serverGroups(document).find(group => index >= group.start && index < group.start + group.hits.length)?.connectionId
 }
+/** Selects the broadest D15 on-disk note across multiple server results. */
+export function mergeOnDiskKind(kinds: readonly (ObjectSearchOnDiskKind | undefined)[]): ObjectSearchOnDiskKind | undefined {
+  if (kinds.includes('objects')) return 'objects'
+  if (kinds.includes('columns')) return 'columns'
+  if (kinds.includes('definitions')) return 'definitions'
+  return undefined
+}
+
+/**
+ * Applies one cold search batch (`explorer.search.more`) onto a server's existing search result:
+ * - Patches hot/earlier hits in place by internal `(unit, stamp, entry)` key without changing `total`
+ *   (patches whose key is not present — unsent rows or replaced reads — are dropped).
+ * - Appends cold hits into the On disk group (`>= coldStart`), deduplicating by `hitKey`.
+ * - Exact name matches on disk move to the top before user interaction (incrementing `coldStart`),
+ *   and land at the top of the On disk group with an `exactOnDisk` link after interaction.
+ */
+export function applyColdBatch(
+  existing: ObjectSearchResult,
+  existingColdStart: number | undefined,
+  batch: ObjectSearchMoreResult,
+  connectionId: string,
+  interacted: boolean
+): { readonly result: ObjectSearchResult; readonly coldStart: number; readonly exactOnDisk?: ExactOnDiskLink } {
+  const hits = [...existing.hits]
+  let coldStart = existingColdStart ?? hits.length
+  let exactOnDisk: ExactOnDiskLink | undefined
+
+  const seen = new Set(hits.map(hitKey))
+  let promotedAt = 0
+  let coldExactAt = 0
+  for (const hit of batch.hits) {
+    const key = hitKey(hit)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (hit.exact) {
+      if (!interacted) {
+        hits.splice(promotedAt, 0, hit)
+        promotedAt++
+        coldStart++
+      } else {
+        hits.splice(coldStart + coldExactAt, 0, hit)
+        coldExactAt++
+        exactOnDisk ??= { connectionId, key: serverHitKey(connectionId, hit), label: hit.label }
+      }
+    } else {
+      hits.push(hit)
+    }
+  }
+
+  for (const patch of batch.patches) {
+    const index = hits.findIndex(hit => hit.patchKey !== undefined
+      && hit.patchKey.unit === patch.key.unit
+      && hit.patchKey.stamp === patch.key.stamp
+      && hit.patchKey.entry === patch.key.entry)
+    if (index >= 0) hits[index] = { ...hits[index]!, definition: patch.definition }
+  }
+
+  return {
+    result: {
+      ...existing,
+      hits,
+      total: existing.total + batch.totalAdded,
+      partial: existing.partial || batch.partial,
+      elapsedMs: Math.max(existing.elapsedMs, batch.elapsedMs)
+    },
+    coldStart,
+    ...exactOnDisk ? { exactOnDisk } : {}
+  }
+}
+
 /**
  * One result from each server's answer, in their order: their hits one group after another, totals added up, partial when
  * any stopped early, as slow as the slowest, and a problem only when every server that answered had one (the query itself,
@@ -268,9 +415,12 @@ export function mergeAnswers(answers: readonly ServerAnswer[]): ObjectSearchResu
   if (!results.length) return undefined
   const asked = results.filter(result => !unasked.has(result))
   const problems = asked.flatMap(result => result.problem ? [result.problem] : [])
+  const onDisk = mergeOnDiskKind(results.map(result => result.onDisk))
   return {
     hits: results.flatMap(result => result.hits), total: results.reduce((sum, result) => sum + result.total, 0), partial: results.some(result => result.partial),
-    elapsedMs: Math.max(...results.map(result => result.elapsedMs)), index: results[0]!.index, ...asked.length && problems.length === asked.length ? { problem: problems[0]! } : {}
+    elapsedMs: Math.max(...results.map(result => result.elapsedMs)), index: results[0]!.index,
+    ...asked.length && problems.length === asked.length ? { problem: problems[0]! } : {},
+    ...onDisk ? { onDisk } : {}
   }
 }
 
@@ -305,6 +455,8 @@ interface Fanout {
   readonly previous: readonly ServerAnswer[]
   readonly done: Promise<void>
   readonly settle: () => void
+  /** Set by Stop so still-pending servers in this fanout do not start new cold scans when they land. */
+  stoppedCold?: boolean
 }
 const emptyQuery: SearchQueryState = { text: '', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all', types: [] }
 /** A connected server Search Objects indexes: SQL Server's catalogs, or BigQuery's projects through its REST API. */
@@ -320,6 +472,22 @@ const unasked = new WeakSet<ObjectSearchResult>()
 
 /** Normalized key for a BigQuery refresh scope (`project\0dataset` or `project`). */
 const scopeKeyOf = (scope: BigQueryIndexScope) => scope.dataset !== undefined ? `${scope.project}\u0000${scope.dataset}` : scope.project
+
+/** A live cold search being streamed from one server for one Search Objects tab. */
+interface ColdScanHandle {
+  readonly documentId: string
+  readonly connectionId: string
+  readonly searchId: string
+  readonly token: string
+  closed: boolean
+}
+
+/** Surface tag sent on explorer.search so only Search Objects tabs open live cold scans (<= 48 chars). */
+export function searchSurfaceOf(id: string): string {
+  if (id === quickSearchId) return 'quick'
+  if (id === explorerSearchId) return 'explorer'
+  return `tab:${id.slice(0, objectSearchLimits.surfaceChars - 4)}`
+}
 
 /**
  * Search Objects: builds each connected server's object index in the backend (explorer.index: names, and module definitions
@@ -338,6 +506,10 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   private readonly typing = new Map<string, unknown>()
   /** An All servers search on its way, by search. */
   private readonly fanouts = new Map<string, Fanout>()
+  /** Active cold scans streaming On disk hits, keyed by document id then connection id. */
+  private readonly coldScans = new Map<string, Map<string, ColdScanHandle>>()
+  /** Latest search token per document and connection, used to ignore stale cold batches without disrupting untouched servers. */
+  private readonly searchTokens = new Map<string, Map<string, string>>()
   private focusedList: string | undefined
   private readonly registrations: Disposable[] = []
   private known = new Set<string>()
@@ -387,8 +559,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.statusReads.delete(connectionId)
     const previous = this.getSnapshot().indexes[connectionId]
     const definitions = this.o.settings.get('objectExplorer.search.definitions')
-    // The limit every connection's index shares rides on each build, so a change in Options applies from the next one.
-    const memoryLimitMiB = this.o.settings.get('objectExplorer.search.memoryLimitMiB')
+    // Main pushes limit changes immediately via explorer.index.setMemoryLimit and stamps the current setting onto explorer.index.
     const allProjects = bigQuery ? this.o.settings.get('objectExplorer.search.bigQueryAccessibleProjects') : undefined
     const maxProjects = bigQuery && allProjects !== false ? this.o.settings.get('objectExplorer.search.bigQueryMaxProjects') : undefined
     const rawStarred = bigQuery ? this.o.starredProjects?.(connectionId) : undefined
@@ -422,8 +593,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         const locations = finalBulk.locations.filter(item => allowed.has(item.project))
         finalBulk = locations.length ? { ...finalBulk, locations } : undefined
       }
+      const liveMemoryLimitMiB = this.o.settings.get('objectExplorer.search.memoryLimitMiB')
       void this.o.api.explorerIndex({
-        connectionId, requestId, definitions, memoryLimitMiB,
+        connectionId, requestId, definitions, memoryLimitMiB: liveMemoryLimitMiB,
         ...allProjects !== undefined ? { allProjects } : {}, ...maxProjects !== undefined ? { maxProjects } : {}, ...currentStarred ? { starredProjects: currentStarred } : {},
         ...partial && (bigQuery || 'stale' in partial) ? partial : {}, ...finalBulk ? { bulk: finalBulk } : {}
       }).then(result => {
@@ -593,11 +765,11 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (!entry?.requestId && (entry?.error || !entry?.status || entry.status.state === 'none')) {
       this.build(connectionId)
       for (const scope of scopes) {
-        if (scope.project !== billing && this.refreshBigQuery(connectionId, { scope })) requestedScopes.add(scopeKeyOf(scope))
+        if (scope.project !== billing && this.refreshBigQuery(connectionId, { scope, refresh: true })) requestedScopes.add(scopeKeyOf(scope))
       }
     } else {
       for (const scope of scopes) {
-        if (this.refreshBigQuery(connectionId, { scope })) requestedScopes.add(scopeKeyOf(scope))
+        if (this.refreshBigQuery(connectionId, { scope, refresh: true })) requestedScopes.add(scopeKeyOf(scope))
       }
     }
     const active = this.getSnapshot().indexes[connectionId]
@@ -697,14 +869,14 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (live(connection) && !isBigQueryConnection(connection)) {
       // SQL Server: a check of the node's database (or of every database, on the server), whatever its age: a fingerprint each,
       // and only what changed is read again.
-      const database = object.kind === 'database' ? object.name : object.database
+      const database = object.kind === 'database' ? object.name : object.kind.startsWith('ssis') ? 'SSISDB' : object.kind.startsWith('agent') ? 'msdb' : object.database
       this.refreshBigQuery(connectionId, database ? { stale: true, database } : object.kind === 'server' ? { stale: true, checkAll: true } : { stale: true })
       return
     }
     if (object.kind === 'server') { this.refreshBigQuery(connectionId, { full: true }); return }
-    if (object.kind === 'bqProject' && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.name } })
-    else if (object.kind === 'bqDataset' && object.project && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.name } })
-    else if (object.project && object.dataset) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.dataset } })
+    if (object.kind === 'bqProject' && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.name }, refresh: true })
+    else if (object.kind === 'bqDataset' && object.project && object.name) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.name }, refresh: true })
+    else if (object.project && object.dataset) this.refreshBigQuery(connectionId, { scope: { project: object.project, dataset: object.dataset }, refresh: true })
   }
 
   /** Stops a running build: what it read so far stays searchable. */
@@ -730,9 +902,10 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   /**
    * Opens a Search Objects tab on the server (the first connected one when none is named), with `text` if given; `allServers`
    * searches every connected server instead, and the tab belongs to none of them. `scope` narrows a single-server tab to a SQL
-   * Server database or a BigQuery project (and optional dataset). `fuzzy` opens it with Fuzzy Match on.
+   * Server database or a BigQuery project (and optional dataset). `fuzzy` opens it with Fuzzy Match on; `query` widens open to
+   * carry a full query (scope, types, caseSensitive, wholeWord, regex, fuzzy) from Ctrl+Q or Object Explorer's box (D15).
    */
-  open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false): string | undefined {
+  open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false, query?: Partial<Pick<SearchQueryState, 'scope' | 'types' | 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy'>>): string | undefined {
     const connection = connectionId ? this.o.connections.get(connectionId) : this.o.connections.getSnapshot().find(live)
     if (!live(connection)) throw new Error('Connect to a server to search its objects.')
     const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, 'master')
@@ -742,7 +915,20 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       : scope.database !== undefined ? { database: scope.database }
       : scope.project !== undefined ? { project: scope.project, ...scope.dataset !== undefined ? { dataset: scope.dataset } : {} }
       : {}
-    this.putDocument({ id: document.id, connectionId: connection.id, ...emptyQuery, ...fuzzy ? { fuzzy } : {}, ...text ? { text } : {}, ...allServers ? { allServers: true } : scoped })
+    const initialQuery: SearchQueryState = {
+      ...emptyQuery,
+      ...fuzzy ? { fuzzy } : {},
+      ...query ? {
+        ...query.scope !== undefined ? { scope: query.scope } : {},
+        ...query.types !== undefined ? { types: [...query.types] } : {},
+        ...query.caseSensitive !== undefined ? { caseSensitive: query.caseSensitive } : {},
+        ...query.wholeWord !== undefined ? { wholeWord: query.wholeWord } : {},
+        ...query.regex !== undefined ? { regex: query.regex } : {},
+        ...query.fuzzy !== undefined ? { fuzzy: query.fuzzy } : {}
+      } : {},
+      ...text ? { text } : {}
+    }
+    this.putDocument({ id: document.id, connectionId: connection.id, ...initialQuery, ...allServers ? { allServers: true } : scoped })
     for (const id of allServers ? this.liveIds() : [connection.id]) this.ensureIndex(id)
     // Searching a scoped unstarred BigQuery project/dataset whose connection already has a ready/building index
     // asks the backend to read it only if missing or previously skipped (0 API calls when already covered by discovery).
@@ -855,7 +1041,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const document = this.getSnapshot().documents[id]
     if (!document?.allServers) return
     const collapsed = document.collapsed ?? [], collapsing = !collapsed.includes(connectionId)
-    const next: SearchDocumentState = { ...document, collapsed: collapsing ? [...collapsed, connectionId] : collapsed.filter(other => other !== connectionId) }
+    const next: SearchDocumentState = { ...document, interacted: true, collapsed: collapsing ? [...collapsed, connectionId] : collapsed.filter(other => other !== connectionId) }
     const current = document.current
     if (!collapsing || current === undefined || hitServer(document, current) !== connectionId) { this.putDocument(next); return }
     const shown = shownHits(next), after = shown.find(index => index > current), before = shown.filter(index => index < current).at(-1)
@@ -863,23 +1049,88 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.putDocument(moved === undefined ? rest : { ...rest, current: moved })
   }
 
-  /** Runs a tab's search now; a search still on its way is cancelled. Settles once it has answered. */
+  /** Records that the user has interacted with the results list (clicked, arrowed, scrolled, opened a menu): hits never move after this. */
+  markInteracted(id: string): void {
+    const document = this.getSnapshot().documents[id]
+    if (!document || document.interacted) return
+    this.putDocument({ ...document, interacted: true })
+  }
+
+  /** Selects a hit by its `serverHitKey`, expanding its server group if needed (used by the Exact match on disk status link). */
+  jumpToHitKey(id: string, key: string): void {
+    const document = this.getSnapshot().documents[id]
+    if (!document?.result) return
+    const at = document.result.hits.findIndex((hit, index) => serverHitKey(hitServer(document, index) ?? '', hit) === key)
+    if (at < 0) return
+    const server = hitServer(document, at)
+    const collapsed = document.allServers && server && document.collapsed?.includes(server)
+      ? document.collapsed.filter(other => other !== server)
+      : document.collapsed
+    this.putDocument({ ...document, interacted: true, current: at, jumpSeq: (document.jumpSeq ?? 0) + 1, ...collapsed !== undefined ? { collapsed } : {} })
+  }
+
+  /** Stops any active cold scan on `id`, closing its backend session(s) and keeping the hits found so far. */
+  stopColdSearch(id: string): void {
+    this.closeColdSearches(id)
+    const fanout = this.fanouts.get(id)
+    if (fanout) {
+      fanout.stoppedCold = true
+      for (const [connectionId, answer] of fanout.answers) {
+        if (answer?.coldScanning) {
+          fanout.answers.set(connectionId, { ...answer, coldScanning: false, ...answer.result ? { result: { ...answer.result, partial: true } } : {} })
+        }
+      }
+    }
+    const document = this.getSnapshot().documents[id]
+    if (!document || !document.coldScanning) return
+    if (document.allServers && document.servers) {
+      const servers = document.servers.map(answer => answer.coldScanning
+        ? { ...answer, coldScanning: false, ...answer.result ? { result: { ...answer.result, partial: true } } : {} }
+        : answer)
+      const merged = mergeAnswers(servers)
+      this.putDocument({ ...document, servers, coldScanning: false, ...merged ? { result: merged } : {} })
+    } else {
+      this.putDocument({ ...document, coldScanning: false, ...document.result ? { result: { ...document.result, partial: true } } : {} })
+    }
+  }
+
+  /** Runs a tab's search now; a search still on its way is cancelled. Settles once the hot phase has answered. */
   search(id: string): Promise<void> {
     const document = this.getSnapshot().documents[id]
     if (!document || this.disposed) return Promise.resolve()
     this.cancelSearch(document)
     const asked = this.query(document)
     const kept = { id, connectionId: document.connectionId, ...document.allServers ? { allServers: true as const, ...document.collapsed ? { collapsed: document.collapsed } : {} } : {} }
-    if (!asked.text.trim()) { this.putDocument({ ...this.query(document), ...kept }); return Promise.resolve() }
+    if (!asked.text.trim()) { this.searchTokens.delete(id); this.putDocument({ ...this.query(document), ...kept }); return Promise.resolve() }
     if (document.allServers) return this.searchAll(document, asked)
-    if (!this.searchable(document)) { this.putDocument({ ...document, requestId: undefined, error: 'The server is not connected.' }); return Promise.resolve() }
+    if (!this.searchable(document)) { this.putDocument({ ...document, requestId: undefined, coldScanning: false, error: 'The server is not connected.' }); return Promise.resolve() }
     const requestId = this.newId()
-    this.putDocument({ ...document, requestId, error: undefined })
-    return this.ask(document.connectionId, requestId, asked).then(result => {
+    this.searchTokens.delete(id)
+    this.setSearchToken(id, document.connectionId, requestId)
+    const { coldStart: _cs, coldScanning: _csc, coldUnitsDone: _cd, coldUnitsTotal: _ct, exactOnDisk: _eod, ...cleanDoc } = document
+    this.putDocument({ ...cleanDoc, requestId, interacted: false, error: undefined })
+    return this.ask(id, document.connectionId, requestId, asked).then(result => {
       const current = this.getSnapshot().documents[id]
-      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId || !this.searchable(current)) return
+      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId || !this.searchable(current)) {
+        if (result.ok && result.value.cold && !result.value.cold.done) this.closeColdId(document.connectionId, result.value.cold.searchId)
+        return
+      }
       const { requestId: _done, ...rest } = current
-      if (result.ok) { const next = { ...rest, result: result.value, asked, error: undefined }; this.putDocument({ ...next, current: keptHit(current, asked, next) }) }
+      if (result.ok) {
+        const isTab = id !== explorerSearchId && id !== quickSearchId
+        const rawCold = result.value.cold && !result.value.cold.done ? result.value.cold : undefined
+        const cold = isTab && !!this.o.api.explorerSearchMore ? rawCold : undefined
+        if (rawCold && !cold) this.closeColdId(document.connectionId, rawCold.searchId)
+        const next: SearchDocumentState = {
+          ...rest,
+          result: result.value,
+          asked,
+          error: undefined,
+          ...cold ? { coldStart: result.value.hits.length, coldScanning: true, coldUnitsDone: cold.unitsDone, coldUnitsTotal: cold.unitsTotal } : {}
+        }
+        this.putDocument({ ...next, current: keptHit(current, asked, next) })
+        if (cold) this.startColdSearch(id, document.connectionId, cold.searchId, requestId)
+      }
       else if (result.code !== 'CANCELLED') this.putDocument({ ...rest, error: result.error })
       else this.putDocument(rest)
     }, onUnexpectedError)
@@ -911,7 +1162,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   /** The hit selected in the list (clicked, reached with the arrows, or revealed): the next Enter in the box goes on from it. */
   pick(id: string, current: number): void {
     const document = this.getSnapshot().documents[id]
-    if (document?.result && current >= 0 && current < document.result.hits.length) this.putDocument({ ...document, current })
+    if (document?.result && current >= 0 && current < document.result.hits.length) this.putDocument({ ...document, interacted: true, current })
   }
   /**
    * Selects `hit` (on `connectionId`, which an All servers search needs, as the same object may be on several servers) wherever
@@ -961,6 +1212,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (!document) return
     this.targetBindings.forget(id)
     this.cancelSearch(document)
+    this.searchTokens.delete(id)
     const pending = this.typing.get(id)
     if (pending !== undefined) this.timers.clearTimeout(pending)
     this.typing.delete(id)
@@ -971,6 +1223,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const id of [...this.coldScans.keys()]) this.closeColdSearches(id)
+    this.searchTokens.clear()
     this.indexedStarred.clear()
     this.indexedScopes.clear()
     this.inFlightScope.clear()
@@ -996,14 +1250,14 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
 
   /** Sends one server's search: only the kinds its engine holds (none chosen for it answers no hits without asking), and only
    *  that engine's scope (database for SQL Server; project and optional dataset for BigQuery). */
-  private ask(connectionId: string, requestId: string, asked: SearchQueryState) {
+  private ask(id: string, connectionId: string, requestId: string, asked: SearchQueryState) {
     const connection = this.o.connections.get(connectionId)
     const bigQuery = !!connection && isBigQueryConnection(connection)
     const typed = searchTypeKinds(asked.types)
     const own = typed && providerSearchKinds(bigQuery ? 'bigquery' : 'sqlserver', typed)
     if (own && !own.length) return Promise.resolve({ ok: true as const, value: noHits(this.getSnapshot().indexes[connectionId]?.status) })
     const answer = this.o.api.explorerSearch({
-      connectionId, requestId, text: asked.text, caseSensitive: asked.caseSensitive, wholeWord: asked.wholeWord, regex: asked.regex, in: asked.scope, ...own ? { kinds: own } : {},
+      connectionId, requestId, surface: searchSurfaceOf(id), text: asked.text, caseSensitive: asked.caseSensitive, wholeWord: asked.wholeWord, regex: asked.regex, in: asked.scope, ...own ? { kinds: own } : {},
       ...asked.fuzzy && !asked.regex ? { match: 'fuzzy' as const } : {},
       ...!bigQuery && asked.database !== undefined ? { database: asked.database } : {},
       ...bigQuery && asked.project !== undefined ? { project: asked.project, ...asked.dataset !== undefined ? { dataset: asked.dataset } : {} } : {},
@@ -1052,14 +1306,15 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   private searchAll(document: SearchDocumentState, asked: SearchQueryState, only?: readonly string[]): Promise<void> {
     const id = document.id, servers = this.o.connections.getSnapshot().filter(live)
     if (!servers.length) {
-      // No server is left to answer: a cancelled search's pending marks go (keeping any answer they showed), so no group or
-      // picker entry still says it is searching.
-      const settled = document.servers?.flatMap(({ pending: _pending, ...answer }): ServerAnswer[] => answer.result || answer.error ? [answer] : [])
+      // No server is left to answer: a cancelled search's pending and coldScanning marks go (keeping any answer they showed), so no group or
+      // picker entry still says it is searching or scanning disk.
+      const settled = document.servers?.flatMap(({ pending: _pending, coldScanning: _cold, ...answer }): ServerAnswer[] => answer.result || answer.error ? [answer] : [])
       const { servers: _servers, landed: _landed, ...rest } = document
-      this.putDocument({ ...rest, ...settled?.length ? { servers: settled } : {}, requestId: undefined, error: 'No server is connected.' })
+      this.putDocument({ ...rest, ...settled?.length ? { servers: settled } : {}, requestId: undefined, coldScanning: false, error: 'No server is connected.' })
       return Promise.resolve()
     }
     const requestId = this.newId()
+    if (!only) this.searchTokens.delete(id)
     let settle = () => {}
     const done = new Promise<void>(resolve => { settle = resolve })
     const fanout: Fanout = {
@@ -1069,7 +1324,11 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     // Asking some servers again: every other server's answer to this query stands as it is.
     if (only) for (const answer of document.servers ?? []) if (!only.includes(answer.connectionId) && !answer.pending && servers.some(connection => connection.id === answer.connectionId)) fanout.answers.set(answer.connectionId, answer)
     this.fanouts.set(id, fanout)
-    this.putDocument({ ...document, requestId, error: undefined })
+    const stripExact = !only || (document.exactOnDisk !== undefined && only.includes(document.exactOnDisk.connectionId))
+    const { exactOnDisk: _eod, ...withoutExact } = document
+    const baseDoc = stripExact ? withoutExact : document
+    const cleanedServers = !only && baseDoc.servers ? baseDoc.servers.map(({ coldScanning: _cold, ...answer }) => answer) : baseDoc.servers
+    this.putDocument({ ...baseDoc, ...cleanedServers ? { servers: cleanedServers } : {}, requestId, ...only ? {} : { interacted: false, coldScanning: false }, error: undefined })
     for (const { connectionId } of fanout.order) if (!fanout.answers.has(connectionId)) this.askServer(id, fanout, connectionId)
     // A whole search keeps the last answers in view until a server answers; asking some again marks just those pending now.
     if (only || !fanout.requests.size) this.land(id, fanout)
@@ -1078,15 +1337,28 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
 
   /** Sends one server's part of an All servers search; its answer lands in its group. */
   private askServer(id: string, fanout: Fanout, connectionId: string): void {
+    this.closeColdSearch(id, connectionId)
     const requestId = this.newId()
+    this.setSearchToken(id, connectionId, requestId)
     fanout.requests.set(connectionId, requestId)
     fanout.answers.delete(connectionId)
-    void this.ask(connectionId, requestId, fanout.asked).then(result => {
-      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) return
+    void this.ask(id, connectionId, requestId, fanout.asked).then(result => {
+      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) {
+        if (result.ok && result.value.cold && !result.value.cold.done) this.closeColdId(connectionId, result.value.cold.searchId)
+        return
+      }
       fanout.requests.delete(connectionId)
       const label = fanout.order.find(server => server.connectionId === connectionId)?.label ?? connectionId
-      fanout.answers.set(connectionId, result.ok ? { connectionId, label, result: result.value } : result.code === 'CANCELLED' ? null : { connectionId, label, error: result.error })
+      const isTab = id !== explorerSearchId && id !== quickSearchId
+      const rawCold = result.ok && result.value.cold && !result.value.cold.done ? result.value.cold : undefined
+      const cold = isTab && !fanout.stoppedCold && !!this.o.api.explorerSearchMore ? rawCold : undefined
+      if (rawCold && !cold) this.closeColdId(connectionId, rawCold.searchId)
+      const landedResult = result.ok && rawCold && fanout.stoppedCold ? { ...result.value, partial: true } : result.ok ? result.value : undefined
+      fanout.answers.set(connectionId, result.ok
+        ? { connectionId, label, result: landedResult!, ...cold ? { coldStart: landedResult!.hits.length, coldScanning: true, coldUnitsDone: cold.unitsDone, coldUnitsTotal: cold.unitsTotal } : {} }
+        : result.code === 'CANCELLED' ? null : { connectionId, label, error: result.error })
       this.land(id, fanout)
+      if (cold) this.startColdSearch(id, connectionId, cold.searchId, requestId)
     }, onUnexpectedError)
   }
 
@@ -1108,8 +1380,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const searched = new Set(servers.map(answer => answer.connectionId))
     const left = fanout.previous.filter(answer => !searched.has(answer.connectionId) && !live(this.o.connections.get(answer.connectionId))).map(answer => answer.label)
     const finished = !fanout.requests.size
+    const coldScanning = servers.some(answer => answer.coldScanning)
     const { requestId: _request, landed: _landed, left: _left, result: _result, ...base } = current
-    const next: SearchDocumentState = { ...base, ...finished ? {} : { requestId: fanout.requestId, landed: fanout.requestId }, servers, asked: fanout.asked, error: undefined, ...left.length ? { left } : {} }
+    const next: SearchDocumentState = { ...base, ...finished ? {} : { requestId: fanout.requestId, landed: fanout.requestId }, servers, asked: fanout.asked, coldScanning, error: undefined, ...left.length ? { left } : {} }
     const merged = mergeAnswers(servers)
     const answered = merged ? { ...next, result: merged } : next
     this.putDocument({ ...answered, current: keptHit(current, fanout.asked, answered) })
@@ -1122,6 +1395,167 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.fanouts.delete(document.id)
     fanout?.settle()
     if (ids.length) void this.o.api.explorerCancel(ids).catch(onUnexpectedError)
+    this.closeColdSearches(document.id)
+  }
+
+  private setSearchToken(documentId: string, connectionId: string, token: string): void {
+    let byConn = this.searchTokens.get(documentId)
+    if (!byConn) { byConn = new Map(); this.searchTokens.set(documentId, byConn) }
+    byConn.set(connectionId, token)
+  }
+
+  private getSearchToken(documentId: string, connectionId: string): string | undefined {
+    return this.searchTokens.get(documentId)?.get(connectionId)
+  }
+
+  /** Starts sequentially streaming `explorer.search.more` batches for one server of a Search Objects tab. */
+  private startColdSearch(documentId: string, connectionId: string, searchId: string, token: string): void {
+    const more = this.o.api.explorerSearchMore
+    if (!more || this.disposed) return
+    this.closeColdSearch(documentId, connectionId)
+    let byConn = this.coldScans.get(documentId)
+    if (!byConn) { byConn = new Map(); this.coldScans.set(documentId, byConn) }
+    const handle: ColdScanHandle = { documentId, connectionId, searchId, token, closed: false }
+    byConn.set(connectionId, handle)
+    const step = () => {
+      if (this.disposed || handle.closed || this.coldScans.get(documentId)?.get(connectionId) !== handle) return
+      void more({ connectionId, searchId }).then(batch => {
+        if (this.disposed || handle.closed || this.coldScans.get(documentId)?.get(connectionId) !== handle) return
+        const doc = this.getSnapshot().documents[documentId]
+        if (!doc || this.getSearchToken(documentId, connectionId) !== token) {
+          this.closeColdSearch(documentId, connectionId)
+          return
+        }
+        if (!batch.ok) {
+          this.finishColdHandle(handle)
+          this.endColdState(documentId, connectionId, batch.code !== 'CANCELLED')
+          return
+        }
+        const done = batch.value.done
+        if (done) this.finishColdHandle(handle)
+        this.receiveColdBatch(documentId, connectionId, batch.value)
+        if (!done && !handle.closed) step()
+      }, error => {
+        onUnexpectedError(error)
+        if (this.coldScans.get(documentId)?.get(connectionId) === handle) {
+          this.finishColdHandle(handle)
+          this.endColdState(documentId, connectionId, true)
+        }
+      })
+    }
+    step()
+  }
+
+  /** Merges one cold batch into the document (and its All servers fanout if still landing), preserving `current` by `serverHitKey`. */
+  private receiveColdBatch(documentId: string, connectionId: string, batch: ObjectSearchMoreResult): void {
+    const doc = this.getSnapshot().documents[documentId]
+    if (!doc || this.disposed) return
+    const prevKey = selectedKey(doc)
+    const interacted = !!doc.interacted
+
+    if (doc.allServers && doc.servers) {
+      let exactLink = doc.exactOnDisk
+      const servers = doc.servers.map(answer => {
+        if (answer.connectionId !== connectionId || !answer.result) return answer
+        const applied = applyColdBatch(answer.result, answer.coldStart, batch, connectionId, interacted)
+        if (applied.exactOnDisk && !exactLink) exactLink = applied.exactOnDisk
+        const updated: ServerAnswer = {
+          ...answer,
+          result: applied.result,
+          coldStart: applied.coldStart,
+          coldScanning: !batch.done,
+          coldUnitsDone: batch.unitsDone,
+          coldUnitsTotal: batch.unitsTotal
+        }
+        const fanout = this.fanouts.get(documentId)
+        if (fanout && !fanout.requests.has(connectionId) && fanout.answers.has(connectionId)) fanout.answers.set(connectionId, updated)
+        return updated
+      })
+      const merged = mergeAnswers(servers)
+      const coldScanning = servers.some(answer => answer.coldScanning)
+      const next: SearchDocumentState = { ...doc, servers, coldScanning, ...merged ? { result: merged } : {}, ...exactLink ? { exactOnDisk: exactLink } : {} }
+      const current = prevKey !== undefined && next.result
+        ? (() => { const idx = next.result.hits.findIndex((hit, i) => serverHitKey(hitServer(next, i) ?? '', hit) === prevKey); return idx >= 0 ? idx : undefined })()
+        : next.current
+      this.putDocument({ ...next, current })
+      return
+    }
+
+    if (doc.connectionId !== connectionId || !doc.result) return
+    const applied = applyColdBatch(doc.result, doc.coldStart, batch, connectionId, interacted)
+    const exactLink = doc.exactOnDisk ?? applied.exactOnDisk
+    const next: SearchDocumentState = {
+      ...doc,
+      result: applied.result,
+      coldStart: applied.coldStart,
+      coldScanning: !batch.done,
+      coldUnitsDone: batch.unitsDone,
+      coldUnitsTotal: batch.unitsTotal,
+      ...exactLink ? { exactOnDisk: exactLink } : {}
+    }
+    const current = prevKey !== undefined
+      ? (() => { const idx = next.result!.hits.findIndex(hit => serverHitKey(connectionId, hit) === prevKey); return idx >= 0 ? idx : undefined })()
+      : next.current
+    this.putDocument({ ...next, current })
+  }
+
+  /** Clears cold scanning state on one server when its stream ends abnormally or is closed. */
+  private endColdState(documentId: string, connectionId: string, markPartial: boolean): void {
+    const fanout = this.fanouts.get(documentId)
+    if (fanout) {
+      const existing = fanout.answers.get(connectionId)
+      if (existing && existing.coldScanning) {
+        fanout.answers.set(connectionId, { ...existing, coldScanning: false, ...markPartial && existing.result ? { result: { ...existing.result, partial: true } } : {} })
+      }
+    }
+    const doc = this.getSnapshot().documents[documentId]
+    if (!doc || this.disposed) return
+    if (doc.allServers && doc.servers) {
+      const servers = doc.servers.map(answer => answer.connectionId === connectionId
+        ? { ...answer, coldScanning: false, ...markPartial && answer.result ? { result: { ...answer.result, partial: true } } : {} }
+        : answer)
+      const merged = mergeAnswers(servers)
+      this.putDocument({ ...doc, servers, coldScanning: servers.some(a => a.coldScanning), ...merged ? { result: merged } : {} })
+    } else if (doc.connectionId === connectionId && doc.coldScanning) {
+      this.putDocument({ ...doc, coldScanning: false, ...markPartial && doc.result ? { result: { ...doc.result, partial: true } } : {} })
+    }
+  }
+
+  private finishColdHandle(handle: ColdScanHandle): void {
+    handle.closed = true
+    const byConn = this.coldScans.get(handle.documentId)
+    if (byConn?.get(handle.connectionId) === handle) {
+      byConn.delete(handle.connectionId)
+      if (!byConn.size) this.coldScans.delete(handle.documentId)
+    }
+  }
+
+  private closeColdId(connectionId: string, searchId: string): void {
+    if (this.o.api.explorerSearchClose) {
+      void this.o.api.explorerSearchClose({ connectionId, searchId }).catch(onUnexpectedError)
+    }
+  }
+
+  private closeColdSearch(documentId: string, connectionId: string): void {
+    const handle = this.coldScans.get(documentId)?.get(connectionId)
+    if (!handle) return
+    this.finishColdHandle(handle)
+    this.closeColdId(handle.connectionId, handle.searchId)
+  }
+
+  private closeColdSearches(documentId: string): void {
+    const byConn = this.coldScans.get(documentId)
+    if (!byConn) return
+    for (const connectionId of [...byConn.keys()]) this.closeColdSearch(documentId, connectionId)
+  }
+
+  /** Closes every live cold scan on `connectionId` (called on `invalidated`, disconnect, or backend loss). */
+  closeColdSearchesFor(connectionId: string): void {
+    for (const [documentId, byConn] of [...this.coldScans.entries()]) {
+      if (!byConn.has(connectionId)) continue
+      this.closeColdSearch(documentId, connectionId)
+      this.endColdState(documentId, connectionId, false)
+    }
   }
 
   /**
@@ -1166,6 +1600,21 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (!entry?.status && !entry?.requestId) this.build(connectionId)
   }
 
+  /**
+   * explorer.index.changed (`invalidated`): the backend started the connection's index over (Clear Saved Search Indexes, a new
+   * key, a mode change), so a connection that had an index, or was building one, builds it again as on a first connect. One
+   * left unindexed (Options › Index objects when a server connects off, never built) stays so. Returns whether it rebuilds.
+   */
+  rebuildInvalidated(connectionId: string): boolean {
+    // Always close live cold scans on invalidated: the connection's store generation is gone even if no rebuild starts.
+    this.closeColdSearchesFor(connectionId)
+    const entry = this.getSnapshot().indexes[connectionId]
+    if (this.disposed || !live(this.o.connections.get(connectionId))) return false
+    if (!entry?.requestId && (!entry?.status || entry.status.state === 'none')) return false
+    this.build(connectionId)
+    return true
+  }
+
   /** Re-runs the searches of a connection's tabs once its build ends, so they see the whole index; an All servers tab asks only
    *  that server again, so N builds ending cost N requests, not N per connected server. */
   private refresh(connectionId: string, deferredProjects?: ReadonlySet<string>): void {
@@ -1194,9 +1643,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         const pending = this.typing.get(search.id)
         if (pending !== undefined) this.timers.clearTimeout(pending)
         this.typing.delete(search.id)
-        if (search.requestId) this.cancelSearch(search)
-        if (search.requestId || search.error !== 'The server is not connected.')
-          this.putDocument({ ...search, requestId: undefined, error: 'The server is not connected.' })
+        if (search.requestId || search.coldScanning) this.cancelSearch(search)
+        if (search.requestId || search.coldScanning || search.error !== 'The server is not connected.')
+          this.putDocument({ ...search, requestId: undefined, coldScanning: false, error: 'The server is not connected.' })
       } else if (connectionId !== search.connectionId) {
         this.cancelSearch(search)
         this.putDocument({ ...search, connectionId, requestId: undefined, error: undefined })
@@ -1221,11 +1670,18 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     for (const id of [...this.inFlightFull]) if (!ids.has(id)) this.inFlightFull.delete(id)
     if (gone.length) {
       const kept = { ...indexes }
-      // A disconnect closes a bulk build's estimate or cost prompt.
-      for (const id of gone) { const requestId = indexes[id]?.requestId; if (requestId) this.estimating.get(requestId)?.abort() }
+      // A disconnect closes a bulk build's estimate or cost prompt and any live cold scans on that connection.
+      for (const id of gone) {
+        this.closeColdSearchesFor(id)
+        const requestId = indexes[id]?.requestId
+        if (requestId) this.estimating.get(requestId)?.abort()
+      }
       for (const id of gone) delete kept[id]
       this.publish({ ...this.getSnapshot(), indexes: kept })
       for (const id of gone) this.settleBuildWaiters(id, false, undefined, true)
+    }
+    for (const [, byConn] of [...this.coldScans.entries()]) {
+      for (const connectionId of [...byConn.keys()]) if (!ids.has(connectionId)) this.closeColdSearchesFor(connectionId)
     }
     // A retained single-server tab keeps its filter and completed hits, but no old-handle reply may repopulate it.
     for (const document of Object.values(this.getSnapshot().documents)) {
@@ -1233,9 +1689,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       const pending = this.typing.get(document.id)
       if (pending !== undefined) this.timers.clearTimeout(pending)
       this.typing.delete(document.id)
-      if (document.requestId) this.cancelSearch(document)
-      if (document.requestId || document.error !== 'The server is not connected.')
-        this.putDocument({ ...document, requestId: undefined, error: 'The server is not connected.' })
+      if (document.requestId || document.coldScanning) this.cancelSearch(document)
+      if (document.requestId || document.coldScanning || document.error !== 'The server is not connected.')
+        this.putDocument({ ...document, requestId: undefined, coldScanning: false, error: 'The server is not connected.' })
     }
     for (const id of ids) if (!this.known.has(id) && this.o.settings.get('objectExplorer.search.indexOnConnect')) this.build(id)
     const joined = [...ids].filter(id => !this.known.has(id)), departed = [...this.known].some(id => !ids.has(id))

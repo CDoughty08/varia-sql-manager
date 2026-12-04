@@ -70,7 +70,7 @@ export interface TextFilter { readonly op: TextFilterOp; readonly value: string 
 /** Dates are `yyyy-mm-dd`; `value2` is present exactly for `between` and `notBetween`, and is not before `value`. */
 export interface DateFilter { readonly op: DateFilterOp; readonly value: string; readonly value2?: string }
 /** SSMS's Filter Settings: properties combine with AND, and only those `folderSpecs[folder].filter` allows. */
-export interface ExplorerFilter { readonly name?: TextFilter; readonly schema?: TextFilter; readonly owner?: TextFilter; readonly created?: DateFilter }
+export interface ExplorerFilter { readonly name?: TextFilter; readonly schema?: TextFilter; readonly owner?: TextFilter; readonly created?: DateFilter; readonly category?: TextFilter }
 
 export interface ExplorerChildrenParams {
   readonly connectionId: string

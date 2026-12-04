@@ -1,7 +1,7 @@
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { bigQueryPath } from '../../../shared/bigquery/names'
 import { bigQueryPreviewRows, isBigQueryPropertyKind, type BigQueryProperties, type BigQueryPropertyKind } from '../../../shared/bigquery/objects'
-import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, QueryResult, VariaApi } from '../../../shared/contracts'
 import type { NodeSubtype } from '../../../shared/explorer/catalog'
 import type { ObjectRef } from '../../../shared/explorer/refs'
 import { defaultScriptingOptions, type ScriptingOptions } from '../../../shared/scripting/options'
@@ -19,10 +19,49 @@ export type BigQueryDdlState =
   | { readonly status: 'ready'; readonly text: string; readonly warnings: readonly string[] }
   | { readonly status: 'error'; readonly message: string }
 
+/**
+ * Preview Rows' state. `ready.failure` is why a read that kept some rows stopped early; `error.code` is the backend's error code
+ * (PERMISSION_DENIED, NOT_FOUND, ROW_ACCESS, TIMEOUT...), so the pane can point at the Columns tab, which comes from free metadata.
+ */
 export type BigQueryPreviewState =
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly key: string; readonly rowsRead?: number }
-  | { readonly status: 'error'; readonly message: string }
+  | { readonly status: 'ready'; readonly key: string; readonly rowsRead?: number; readonly failure?: string }
+  | { readonly status: 'error'; readonly message: string; readonly code?: string }
+
+/**
+ * What a Preview Rows run's answer shows. The backend opens the result set from tables.get's schema before tabledata.list reads
+ * a row, so a refused read (no bigquery.tables.getData, row access policies) or a timeout still answers an empty, incomplete set
+ * beside its error: with no rows kept that is the error, said as BigQuery said it, never an empty grid behind the generic
+ * incomplete-result banner. So is a completed read the result memory or low memory stopped before its first row (said only
+ * in Messages, which these panes do not show). `keep` says whether the results entry stays.
+ */
+export function bigQueryPreviewOutcome(response: ApiResult<QueryResult>, key: string, unavailable: string): { readonly state: BigQueryPreviewState; readonly keep: boolean } {
+  if (!response.ok) return { state: { status: 'error', message: response.error, ...(response.code ? { code: response.code } : {}) }, keep: false }
+  const summary = response.value
+  const set = summary.resultSets[0]
+  const failed = summary.status !== 'completed'
+  const failure = failed ? summary.error?.message ?? summary.messages.find(entry => entry.kind === 'error')?.text ?? unavailable : undefined
+  if (set && !failed && set.rowsStored === 0 && memoryStops.has(set.truncated ?? '')) {
+    const note = summary.messages.find(entry => entry.text.startsWith('Preview Rows stopped early'))?.text ?? memoryStopMessage
+    return { state: { status: 'error', message: note, code: 'RESULT_MEMORY' }, keep: false }
+  }
+  if (set && (!failed || set.rowsStored > 0)) {
+    const stopped = failure === undefined ? {} : { failure: `Stopped after ${set.rowsStored.toLocaleString('en-US')} ${set.rowsStored === 1 ? 'row' : 'rows'}. ${failure}` }
+    return { state: { status: 'ready', key, rowsRead: set.rowsRead, ...stopped }, keep: true }
+  }
+  return { state: { status: 'error', message: failure ?? unavailable, ...(summary.error?.code ? { code: summary.error.code } : {}) }, keep: false }
+}
+
+/** Truncations that stop a read for memory, not for its row limit (TruncationReason). */
+const memoryStops: ReadonlySet<string> = new Set(['queryBudget', 'globalBudget', 'systemMemory'])
+const memoryStopMessage = 'Preview Rows stopped before its first row because result memory is full; close other query results to free memory.'
+
+/**
+ * Whether a Preview Rows error came from reading the table (not a cancel, a lost connection or an object with no rows to
+ * list): only then does its pane point at the Columns tab, whose schema came from metadata.
+ */
+export const bigQueryPreviewReadFailure = (state: BigQueryPreviewState | undefined): boolean =>
+  state?.status === 'error' && state.code !== undefined && !['CANCELLED', 'NOT_CONNECTED', 'BACKEND_LOST', 'BACKEND_UNAVAILABLE', 'INVALID_PARAMS', 'UNSUPPORTED_PROVIDER', 'SESSION_BUSY', 'DUPLICATE_QUERY'].includes(state.code)
 
 /** One Properties tab: the object it describes, its structured metadata, active tab, and optional on-demand DDL / Preview Rows state. */
 export interface BigQueryPropertiesView {
@@ -70,6 +109,10 @@ const previewTimeoutSeconds = 110
 const disconnectedMessage = 'The connection is no longer open.'
 const previewUnavailableMessage = 'Preview Rows is not available for this object.'
 const ddlUnavailableMessage = 'Loading table DDL is not available on this connection.'
+
+/** Anonymous query result temporary tables are `bqTable` objects in hidden `_`-prefixed datasets (non-table objects in user-created `_` datasets keep their own title and free definitions). */
+export const isAnonymousTempTable = (kind: BigQueryPropertyKind, dataset: string): boolean =>
+  kind === 'bqTable' && dataset.startsWith('_')
 
 /** Extracts the BigQuery properties identity from an ObjectRef, normalizing dataset refs (`dataset === name`). */
 export function bigQueryObjectIdentity(object: ObjectRef): { readonly kind: BigQueryPropertyKind; readonly project: string; readonly dataset: string; readonly name: string } | undefined {
@@ -129,37 +172,57 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     if (this.disposed || !this.canOpen(node) || node.ref.type !== 'object') return undefined
     const identity = bigQueryObjectIdentity(node.ref.object)
     if (!identity) return undefined
+    return this.openObject(node.connectionId, identity, tab, node.subtype)
+  }
+
+  /**
+   * Opens BigQuery Properties directly for an object identity (for example, a finished query job's temporary or named
+   * destination table from Messages) without requiring an Object Explorer tree node.
+   */
+  openObject(
+    connectionId: string,
+    identity: { readonly kind: BigQueryPropertyKind; readonly project: string; readonly dataset: string; readonly name: string },
+    tab?: BigQueryPropertiesTabId,
+    subtype?: NodeSubtype
+  ): string | undefined {
+    if (this.disposed || !connectionId || !isBigQueryPropertyKind(identity.kind) || !identity.project || !identity.dataset || !identity.name) return undefined
     const existing = Object.entries(this.getSnapshot().views).find(([, view]) =>
-      view.connectionId === node.connectionId && view.kind === identity.kind
+      view.connectionId === connectionId && view.kind === identity.kind
       && view.project === identity.project && view.dataset === identity.dataset && view.name === identity.name
     )
     if (existing) {
       const [existingId, existingView] = existing
       this.o.documents.activate?.(existingId)
       if (tab !== undefined) {
+        const existingAllowsDefinition = !isAnonymousTempTable(existingView.kind, existingView.dataset) && hasDefinitionTab(existingView.kind)
         const alwaysValid = tab === 'overview'
-          || (tab === 'definition' && hasDefinitionTab(existingView.kind))
+          || (tab === 'definition' && existingAllowsDefinition)
           || (tab === 'preview' && supportsPreviewTab(existingView.kind))
         const nextTab = existingView.value
-          ? (isBigQueryTabAvailable(tab, existingView.kind, existingView.value) ? tab : existingView.activeTab)
+          ? (tab === 'definition' && !existingAllowsDefinition ? existingView.activeTab : isBigQueryTabAvailable(tab, existingView.kind, existingView.value) ? tab : existingView.activeTab)
           : existingView.loading
-            ? ((tab === 'definition' && !hasDefinitionTab(existingView.kind)) || (tab === 'preview' && !supportsPreviewTab(existingView.kind)) ? existingView.activeTab : tab)
+            ? ((tab === 'definition' && !existingAllowsDefinition) || (tab === 'preview' && !supportsPreviewTab(existingView.kind)) ? existingView.activeTab : tab)
             : (alwaysValid ? tab : existingView.activeTab)
         this.selectTab(existingId, nextTab)
       }
       this.o.focus?.(existingId)
       return existingId
     }
+    const anonymousTemp = isAnonymousTempTable(identity.kind, identity.dataset)
+    const allowsDefinition = !anonymousTemp && hasDefinitionTab(identity.kind)
     const initialTab: BigQueryPropertiesTabId = tab !== undefined
-      && (tab !== 'definition' || hasDefinitionTab(identity.kind))
+      && (tab !== 'definition' || allowsDefinition)
       && (tab !== 'preview' || supportsPreviewTab(identity.kind))
       ? tab
       : 'overview'
-    const document = this.o.documents.openCustom('bigQueryProperties', identity.name, node.connectionId, identity.dataset)
+    const namePoints = [...identity.name]
+    const shortName = namePoints.length > 28 ? `${namePoints.slice(0, 27).join('')}…` : identity.name
+    const tabTitle = anonymousTemp ? `Temporary table · ${shortName}` : identity.name
+    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset.startsWith('_') ? '' : identity.dataset)
     this.set(document.id, {
-      connectionId: node.connectionId,
+      connectionId,
       kind: identity.kind,
-      ...(node.subtype === undefined ? {} : { subtype: node.subtype }),
+      ...(subtype === undefined ? {} : { subtype }),
       project: identity.project,
       dataset: identity.dataset,
       name: identity.name,
@@ -178,10 +241,10 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     return this.o.connections.getSnapshot().some(connection => connection.id === connectionId && isLiveConnection(connection))
   }
 
-  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. */
+  /** Whether on-demand billed CREATE DDL can be loaded for `id` right now. Anonymous `_`-prefixed temporary tables have no INFORMATION_SCHEMA.TABLES DDL. */
   canLoadDdl(id: string): boolean {
     const view = this.view(id)
-    return !this.disposed && !!view && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
+    return !this.disposed && !!view && !isAnonymousTempTable(view.kind, view.dataset) && hasDefinitionTab(view.kind) && !view.loading && !!view.value && view.value.definition === undefined && view.ddl?.status !== 'loading'
       && !!this.o.api.scriptObjects && !!this.o.billedGate && this.isLive(view.connectionId)
   }
 
@@ -192,7 +255,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   selectTab(id: string, tab: BigQueryPropertiesTabId): void {
     const view = this.view(id)
     if (!view || this.disposed) return
-    if (tab === 'definition' && !hasDefinitionTab(view.kind)) return
+    if (tab === 'definition' && (isAnonymousTempTable(view.kind, view.dataset) || !hasDefinitionTab(view.kind))) return
     if (tab === 'preview' && !supportsPreviewTab(view.kind)) return
     if (view.value && !isBigQueryTabAvailable(tab, view.kind, view.value)) return
     if (view.activeTab !== tab) this.set(id, { ...view, activeTab: tab })
@@ -249,7 +312,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const view = this.view(id)
     const scriptObjects = this.o.api.scriptObjects
     const gate = this.o.billedGate
-    if (this.disposed || !view || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
+    if (this.disposed || !view || isAnonymousTempTable(view.kind, view.dataset) || !hasDefinitionTab(view.kind) || view.loading || !view.value || view.value.definition !== undefined) return
     if (!scriptObjects || !gate) {
       this.set(id, { ...view, ddl: { status: 'error', message: ddlUnavailableMessage } })
       return
@@ -400,15 +463,9 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       return
     }
     const current = this.view(id)!
-    if (summary?.resultSets.length) {
-      this.set(id, { ...current, preview: { status: 'ready', key: run.key, rowsRead: summary.resultSets[0].rowsRead } })
-      return
-    }
-    this.releasePreview(id)
-    const message = !response.ok
-      ? response.error
-      : summary?.error?.message ?? summary?.messages.find(entry => entry.kind === 'error')?.text ?? previewUnavailableMessage
-    this.set(id, { ...current, preview: { status: 'error', message } })
+    const outcome = bigQueryPreviewOutcome(response, run.key, previewUnavailableMessage)
+    if (!outcome.keep) this.releasePreview(id)
+    this.set(id, { ...current, preview: outcome.state })
   }
 
   private finishDdl(id: string, flight: DdlFlight, state: BigQueryDdlState | undefined): void {

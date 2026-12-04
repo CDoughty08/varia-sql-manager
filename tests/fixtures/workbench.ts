@@ -78,6 +78,7 @@ import { actionsContribution } from '../../src/renderer/src/contributions/action
 import { designerContribution } from '../../src/renderer/src/contributions/designer'
 import { TableDesignerService } from '../../src/renderer/src/designer/TableDesignerService'
 import { SsisPropertiesService } from '../../src/renderer/src/ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../../src/renderer/src/ssis/CatalogPropertiesService'
 import { SsisPlacesService } from '../../src/renderer/src/ssis/SsisPlacesService'
 import { SsisExecutePackageService } from '../../src/renderer/src/ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../../src/renderer/src/ssis/SsisExplorerStatusService'
@@ -98,6 +99,7 @@ import { JobActivityService } from '../../src/renderer/src/agent/JobActivityServ
 import { LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
 import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } from '../../src/renderer/src/agent/AgentOverviewService'
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
+import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
@@ -146,6 +148,7 @@ export function backendApi(initial: BackendState = { status: 'starting', generat
   return {
     getBackendState: vi.fn<VariaApi['getBackendState']>(async () => { await Promise.resolve(); return { ok: true, value: current } }),
     onBackendState: vi.fn<VariaApi['onBackendState']>(callback => { listeners.add(callback); return () => { listeners.delete(callback) } }),
+    onIndexChanged: vi.fn<VariaApi['onIndexChanged']>(() => () => {}),
     restartBackend: vi.fn<VariaApi['restartBackend']>(async () => ({ ok: true, value: true })),
     push: (state: BackendState) => { current = state; listeners.forEach(listener => listener(state)) },
     listeners
@@ -465,6 +468,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
+  const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })
   const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
@@ -479,7 +483,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
@@ -489,7 +493,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled })
+  const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -576,7 +581,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   }
   // The menus over these services: resolution, enablement, and activation, without the DOM.
   const menuTargets = new MenuTargetService({ commandEnabled: () => true })
-  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: stepMenuProviders(jobDocuments), settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, targets: menuTargets })
+  const jobCategories = new JobCategoriesService({ api })
+  const followCategories = followJobCategories(explorer, connections, jobCategories)
+  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, targets: menuTargets })
   const sqlLanguage = { refreshCache: vi.fn(async (_id?: string) => true) }
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }
@@ -634,6 +641,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     ssisExecute,
     ssisExplorer,
@@ -696,6 +704,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisContribution(workbench),
     activityContribution(workbench),
     agentContribution(workbench),
+    jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),
@@ -720,6 +729,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     connectionPruning.dispose()
     disconnectPrompts.dispose()
     actionProgress.dispose()
+    followCategories.dispose()
     jobDocuments.dispose()
     alertDocuments.dispose()
     operatorDocuments.dispose()
@@ -754,6 +764,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns.dispose()
     designers.dispose()
     ssisProperties.dispose()
+    ssisCatalogProperties.dispose()
     activity.dispose()
     properties.dispose()
     tableProperties.dispose()
@@ -822,6 +833,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     longRuns,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     ssisPlaces,
     ssisExecute,
     ssisExplorer,
@@ -845,6 +857,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     logViewer,
     logViewerRecycled,
+    logViewerAgentProperties,
     overviewFixes,
     agentOverview,
     agentJobs,

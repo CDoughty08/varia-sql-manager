@@ -37,6 +37,7 @@ import type { EditorGroupHost, EditorGroupInfo, EditorMove } from '../services/e
 import { liveQuerySession } from '../services/queries'
 import TableDesigner from '../designer/TableDesigner'
 import SsisProperties from '../ssis/SsisProperties'
+import CatalogProperties from '../ssis/CatalogProperties'
 import DatabaseProperties from '../properties/DatabaseProperties'
 import TableProperties from '../properties/TableProperties'
 import NewDatabase from '../new-database/NewDatabase'
@@ -234,6 +235,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
     {kind === 'tableProperties' && <TableProperties documentId={id} />}
     {kind === 'newDatabase' && <NewDatabase documentId={id} />}
     {isSsisDocumentKind(kind) && <SsisProperties documentId={id} />}
+    {kind === 'ssisCatalogProperties' && <CatalogProperties documentId={id} />}
     {kind === 'activityMonitor' && <ActivityMonitor documentId={id} />}
     {kind === 'objectSearch' && <ObjectSearch documentId={id} />}
     {kind === 'peek' && <PeekTab documentId={id} />}
@@ -844,6 +846,7 @@ export class EditorAreaController implements EditorGroupHost {
       chooseFocusedTabs(root, id => { if (documents.getSnapshot().activeId !== id) api.getPanel(id)?.api.setActive() }),
       bindServerDrop(root, this.workbench.serverDrop, {
         insertHeld: event => this.workbench.gestures.matches('explorer.dropServerName', event),
+        addHeld: event => this.workbench.gestures.matches('explorer.dropServersAdd', event),
         activateGroupOf: element => api.groups.find(group => group.element.contains(element))?.api.setActive(),
         openInGroupOf: (element, run) => {
           const group = api.groups.find(item => item.element.contains(element))

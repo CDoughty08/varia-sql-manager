@@ -53,6 +53,7 @@ const slots = {
   yellow: ['Yellow connection preset; categorical color.', '#d8bf5e', '#8f6b00'],
   green: ['Green connection preset; categorical color.', '#6fbf8a', '#2e7d4f'],
   blue: ['Blue connection preset; categorical color.', '#6ea4ea', '#2563a8'],
+  teal: ['Teal categorical color; SSIS Catalog search badges.', '#38bdb2', '#0e7c74'],
   purple: ['Purple connection preset; categorical color.', '#ab95ea', '#7a4bbf'],
   neutral: ['The "no color" connection swatch.', '#8d939f', '#6b7280'],
   chart1: ['First chart series (blue). The five chart slots are one categorical set, checked for color-vision deficiencies and 3:1 on the editor and widget backgrounds; they color chart series only, never state.', '#3987e5', '#2a78d6'],

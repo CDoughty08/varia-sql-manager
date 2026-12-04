@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
-import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, shownSublabel, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
 import { onlineStatus, type RowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/shared/explorer/status'
 import { RowKind } from '../src/renderer/src/explorer/tree-model'
@@ -250,6 +250,15 @@ describe('Object Explorer row visuals', () => {
     expect(liveJob(job({ listedAt: 2000 }), { chips: [], live: true, words: '', enabled: false, enabledAt: 1000 }).status).toBeUndefined()
     // Without a status (Jobs folder's view not sampling) the row is as listed.
     expect(render(job())).not.toMatch(/oe-chips/)
+    // While its view waits for a live slot: the last read's chip, faded, and said as of when in the name and tooltips.
+    const since = new Date(2026, 10, 30, 14, 2, 7).getTime()
+    const waiting = render(job(), { status: { chips: running.chips, live: true, words: 'Running, step 2 of 4', enabled: true, waiting: { since } } })
+    expect(waiting).toContain('class="oe-chips waiting"')
+    expect(waiting).toContain('aria-label="Index maintenance, Running, step 2 of 4 (as of 14:02:07; live status is waiting for a free slot)"')
+    expect(waiting).toContain('As of 14:02:07; live status is waiting for a free slot.')
+    expect(waitingNote({})).toBe('live status is waiting for a free slot')
+    expect(waitingNote(undefined)).toBeUndefined()
+    expect(markup).not.toContain('waiting')
   })
   it('show a login\'s Disabled or Connect denied as a static chip beside its badge, and say it in words', () => {
     const login = (name: string, fields: Partial<TreeNode> = {}) => node({ kind: 'login', label: name, lower: name.toLowerCase(), ref: { type: 'object', object: { kind: 'login', name } }, icon: 'login', level: 4, hasChildren: false, subtype: 'sql', ...fields })

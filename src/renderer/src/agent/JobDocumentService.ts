@@ -41,6 +41,8 @@ import type { HistoryRunKey } from '../../../shared/agent/history.ts'
 import { parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
 import type { LanguageParseError } from '../../../shared/agent/parse.ts'
 import type { SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
+import { catalogDatabase } from '../../../shared/ssis/catalog.ts'
+import { withRecentSsisPackage, type SsisPackageEntry } from '../../../shared/agent/ssis-package-search.ts'
 import { decodeKeptState, encodeKeptState, keptAgentText, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
@@ -162,17 +164,18 @@ export interface JobReplace {
 export interface JobStepFile { readonly key: string; readonly running: boolean; readonly failure?: string }
 export interface JobStepParse { readonly key: string; readonly running: boolean; readonly errors?: readonly LanguageParseError[]; readonly truncated?: boolean; readonly failure?: string }
 export interface JobSsisPicker {
-  readonly folders?: readonly string[]
-  readonly projects: Readonly<Record<string, readonly string[]>>
-  /** Project describes by `folder\project`, and package describes by `folder\project\package`: browsing the tree never loses the selected
-   *  step's, and a late reply only fills its own entry. */
+  /** Every package the login may read in SSISDB (the packages view), which the picker searches. */
+  readonly index?: { readonly packages: readonly SsisPackageEntry[]; readonly truncated: boolean }
+  /** The packages read is under way, or why it failed: apart from the project and package reads' `loading` and `error`. */
+  readonly indexLoading?: true
+  readonly indexError?: string
+  /** Project describes by `folder\project`, and package describes by `folder\project\package`: a late reply only fills its own entry. */
   readonly projectModels: Readonly<Record<string, SsisProjectModel>>
   readonly packageModels: Readonly<Record<string, SsisPackageModel>>
-  /** The project the tree has open (`folder\project`); the selected step's when the user has opened none. */
-  readonly open?: string
   readonly loading?: string
   readonly error?: string
 }
+const noRecentSsis: readonly SsisPackageEntry[] = Object.freeze([])
 /** The shared schedules a job's Schedules section offers to attach, as one `agentSchedules` describe read them. */
 export interface SharedSchedules { readonly state: 'loading' | 'ready' | 'failed'; readonly model?: AgentSchedulesModel; readonly error?: string }
 export interface ScheduleJobsRead { readonly state: 'loading' | 'ready' | 'failed'; readonly jobs?: readonly AgentScheduleJob[] }
@@ -243,12 +246,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Bumped whenever the Schedules section's reads start over, so a read that answers after it is dropped. */
   private readonly scheduleGenerations = new Map<string, number>()
   private readonly previews = new Map<string, string>()
+  /** Packages picked per server (lowercased name) this app session, for the SSIS step picker's Recent. */
+  private readonly recentSsis = new Map<string, readonly SsisPackageEntry[]>()
+  /** Each document's latest package pick, so a slower earlier read does not report over it. */
+  private readonly ssisTurns = new Map<string, number>()
   private readonly previewTimers = new Map<string, unknown>()
   private readonly saving = new Map<string, Promise<boolean>>()
   private readonly views = new Map<string, { readonly jobId: string; readonly stop: () => void; readonly handle: LiveHandle }>()
   private readonly targetBindings: CustomDocumentTargets
   /** Create several's columns, built once per table from its template. */
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
+  /** A step name asked for before the job's first describe lands (Search Objects › Open Step in Job). */
+  private readonly pendingSteps = new Map<string, string>()
   private disposed = false
   /** The History section of each job document (AG-6d). */
   readonly history: JobHistoryService
@@ -306,13 +315,24 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
 
   /** A job's document: brought forward if open on this connection, otherwise a tab opens at once, loading. With `section` (the
-   *  Activity Monitor's job link opens History, AG-16) the document shows that section, scrolled to. */
-  openJob(connectionId: string, name: string, section?: AgentJobSection): string {
+   *  Activity Monitor's job link opens History, AG-16) the document shows that section, scrolled to. With `stepName` (Search
+   *  Objects), opens the Steps section and selects that step once loaded. */
+  openJob(connectionId: string, name: string, section?: AgentJobSection, stepName?: string): string {
     const connection = this.connection(connectionId)
     const existing = Object.values(this.getSnapshot().documents).find(state => state.target.kind === 'agentJob' && state.target.name === name && this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId))
     const id = existing ? existing.id : this.create(connection, { kind: 'agentJob', name })
     if (existing) this.options.documents.activate(id)
-    if (section) { const state = this.get(id); if (state) this.setFrame(id, revealSection(state.frame, jobSections, section)) }
+    const targetSection = section ?? (stepName ? 'steps' : undefined)
+    if (targetSection) { const state = this.get(id); if (state) this.setFrame(id, revealSection(state.frame, jobSections, targetSection)) }
+    if (stepName) {
+      const state = this.get(id)
+      const steps = state?.draft?.steps.steps
+      if (steps) {
+        this.pendingSteps.delete(id)
+        const found = steps.find(step => step.name === stepName) ?? steps.find(step => step.name.toLowerCase() === stepName.toLowerCase())
+        if (found) this.patch(id, { step: found.key })
+      } else this.pendingSteps.set(id, stepName)
+    } else this.pendingSteps.delete(id)
     return id
   }
   /** New Job: a tab with the start panel (Blank, or Copy an existing job); nothing is created until Save. */
@@ -654,53 +674,59 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   // --- The SSIS step's catalog picker ------------------------------------------------------------------------------
 
   private patchSsis(id: string, patch: Partial<JobSsisPicker>): void {
-    const ssis = this.get(id)?.ssis ?? { projects: {}, projectModels: {}, packageModels: {} }
+    const ssis = this.get(id)?.ssis ?? { projectModels: {}, packageModels: {} }
     const next = { ...ssis, ...patch } as JobSsisPicker & Record<string, unknown>
     for (const name of Object.keys(patch)) if (next[name] === undefined) delete next[name]
     this.patch(id, { ssis: next })
   }
-  /** SSISDB's folders, as Object Explorer lists them below the catalog. */
-  async loadSsisFolders(id: string): Promise<void> {
-    const connectionId = this.connectionOf(id), children = this.options.api.explorerChildren
-    if (!connectionId || !children || this.get(id)?.ssis?.folders) return
-    this.patchSsis(id, { loading: 'folders', error: undefined })
-    const result = await this.call(() => children({ connectionId, requestId: this.newId(), node: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } } }))
+  /** Every package in SSISDB, in one bounded read (the packages view), for the picker's search; `again` reads it afresh. */
+  async loadSsisIndex(id: string, again = false): Promise<void> {
+    const connectionId = this.connectionOf(id), describe = this.options.api.describeSsis
+    const ssis = this.get(id)?.ssis
+    if (!connectionId || !describe || ssis?.indexLoading || (ssis?.index && !again)) return
+    this.patchSsis(id, { indexLoading: true, indexError: undefined })
+    const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'packages', target: { kind: 'ssisCatalog', name: catalogDatabase } }))
     if (this.disposed || !this.get(id)) return
-    const failure = !result.ok ? result.error : result.value.error?.message
-    this.patchSsis(id, failure ? { loading: undefined, error: failure } : { loading: undefined, folders: result.ok ? result.value.nodes.map(node => node.label) : [] })
+    const model = result.ok && result.value.model?.view === 'packages' ? result.value.model : undefined
+    this.patchSsis(id, model ? { indexLoading: undefined, index: { packages: model.packages, truncated: model.truncated } }
+      : { indexLoading: undefined, indexError: !result.ok ? result.error : result.value.error?.message ?? 'SSISDB could not be read.' })
   }
-  async loadSsisProjects(id: string, folder: string): Promise<void> {
-    const connectionId = this.connectionOf(id), children = this.options.api.explorerChildren
-    if (!connectionId || !children || this.get(id)?.ssis?.projects[folder]) return
-    this.patchSsis(id, { loading: folder, error: undefined })
-    const result = await this.call(() => children({ connectionId, requestId: this.newId(), node: { type: 'folder', owner: { kind: 'ssisFolder', name: folder }, folder: 'ssisProjects' } }))
-    if (this.disposed || !this.get(id)) return
-    const failure = !result.ok ? result.error : result.value.error?.message
-    const projects = this.get(id)?.ssis?.projects ?? {}
-    this.patchSsis(id, failure ? { loading: undefined, error: failure } : { loading: undefined, projects: { ...projects, [folder]: result.ok ? result.value.nodes.map(node => node.label) : [] } })
+  /** The packages picked on this job's server in this app session, newest first (one empty list, so a memo over it holds). */
+  ssisRecent(id: string): readonly SsisPackageEntry[] {
+    const server = this.get(id)?.server
+    return (server === undefined ? undefined : this.recentSsis.get(server.toLowerCase())) ?? noRecentSsis
+  }
+  rememberSsisPackage(id: string, entry: SsisPackageEntry): void {
+    const server = this.get(id)?.server
+    if (server !== undefined) this.recentSsis.set(server.toLowerCase(), withRecentSsisPackage(this.ssisRecent(id), entry))
   }
   /** The project's describe (its packages, parameters and environment references) and the package's (its parameters). */
-  async loadSsisPackage(id: string, folder: string, project: string, packageName?: string, browse = false): Promise<void> {
+  async loadSsisPackage(id: string, folder: string, project: string, packageName?: string): Promise<void> {
     const connectionId = this.connectionOf(id), describe = this.options.api.describeSsis
     if (!connectionId || !describe) return
+    // Only the latest pick reports: an earlier package's late failure is not shown under the one picked since.
+    const turn = (this.ssisTurns.get(id) ?? 0) + 1
+    this.ssisTurns.set(id, turn)
+    const latest = () => !this.disposed && !!this.get(id) && this.ssisTurns.get(id) === turn
     const projectKey = `${folder}\\${project}`
-    if (browse) this.patchSsis(id, { open: projectKey })
     if (!this.get(id)?.ssis?.projectModels[projectKey]) {
       this.patchSsis(id, { loading: projectKey, error: undefined })
       const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'project', target: { kind: 'ssisProject', name: project, ssisFolder: folder } }))
-      if (this.disposed || !this.get(id)) return
       const model = result.ok && result.value.model?.view === 'project' ? result.value.model : undefined
-      if (!model) { this.patchSsis(id, { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The project could not be read.' }); return }
-      this.patchSsis(id, { loading: undefined, projectModels: { ...this.get(id)?.ssis?.projectModels, [projectKey]: model } })
+      if (this.disposed || !this.get(id)) return
+      if (model) this.patchSsis(id, { projectModels: { ...this.get(id)?.ssis?.projectModels, [projectKey]: model } })
+      // An earlier pick still reads its package (Copy changes and Create several load several at once); only its error is not shown.
+      if (!model) { if (latest()) this.patchSsis(id, { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The project could not be read.' }); return }
+      if (latest()) this.patchSsis(id, { loading: undefined })
     }
-    if (!packageName) return
-    const packageKey = `${projectKey}\\${packageName}`
-    if (this.get(id)?.ssis?.packageModels[packageKey]) return
+    const packageKey = packageName ? `${projectKey}\\${packageName}` : undefined
+    if (!packageKey || this.get(id)?.ssis?.packageModels[packageKey]) { if (latest()) this.patchSsis(id, { loading: undefined, error: undefined }); return }
     this.patchSsis(id, { loading: packageKey, error: undefined })
-    const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'package', target: { kind: 'ssisPackage', name: packageName, ssisFolder: folder, ssisProject: project } }))
+    const result = await this.call(() => describe({ connectionId, requestId: this.newId(), view: 'package', target: { kind: 'ssisPackage', name: packageName!, ssisFolder: folder, ssisProject: project } }))
     if (this.disposed || !this.get(id)) return
     const model = result.ok && result.value.model?.view === 'package' ? result.value.model : undefined
-    this.patchSsis(id, model ? { loading: undefined, packageModels: { ...this.get(id)?.ssis?.packageModels, [packageKey]: model } } : { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The package could not be read.' })
+    if (model) this.patchSsis(id, { packageModels: { ...this.get(id)?.ssis?.packageModels, [packageKey]: model } })
+    if (latest()) this.patchSsis(id, model ? { loading: undefined } : { loading: undefined, error: !result.ok ? result.error : result.value.error?.message ?? 'The package could not be read.' })
   }
 
   // --- Reading -------------------------------------------------------------------------------------------------------
@@ -729,17 +755,21 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const current = this.get(id)
     if (!current) return
     if (failure || !model) {
+      this.pendingSteps.delete(id)
       const shown = failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
       this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, error: notice ? { ...shown, message: `${jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
-    if (kept) { this.restoreOn(id, kept, model); return }
+    if (kept) { this.pendingSteps.delete(id); this.restoreOn(id, kept, model); return }
     const create = !model.job
     const like = create ? current.like : undefined
+    const wantedStep = this.pendingSteps.get(id)
+    if (wantedStep !== undefined) this.pendingSteps.delete(id)
+    const matchedStep = wantedStep === undefined ? undefined : model.steps.find(step => step.name === wantedStep) ?? model.steps.find(step => step.name.toLowerCase() === wantedStep.toLowerCase())
     this.patch(id, {
       phase: create ? 'choosing' : 'ready', model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
       notice, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
-      step: this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
+      step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
       ...this.restartScheduleReads(id), scheduleSelected: undefined,
       // A read starts the document over: a copy's source and its Replace and Compare go with the draft (AG-6e).
@@ -1099,6 +1129,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.pendingSteps.delete(id)
     this.restartScheduleReads(id)
     this.scheduleReads.delete(id)
     this.scheduleGenerations.delete(id)
@@ -1129,6 +1160,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.requests.clear()
     this.previews.clear()
     this.previewTimers.clear()
+    this.pendingSteps.clear()
     this.registration.dispose()
     this.unsubscribe.forEach(unsubscribe => unsubscribe())
     this.clearListeners()
@@ -1292,7 +1324,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const record = this.scheduleRecord(id, entry)
     // A copy's source schedule copied here takes the key Changes from source reads its Copy choice by (AG-6e).
     const sourced = entry.id !== undefined && !!this.get(id)?.source?.model.schedules?.some(item => item.id === entry.id) && !draft.schedules.some(item => item.key === copiedScheduleKey(entry.id!))
-    const copy: JobScheduleEntry = { key: sourced ? copiedScheduleKey(entry.id!) : `n:${this.newId()}`, fields: { ...entry.fields, name: jobScheduleText.copyName(record?.name ?? entry.fields.name) } }
+    // A name the user changed is theirs to keep; an unchanged one gets "(copy)".
+    const renamed = !!record && msdbTrim(entry.fields.name) !== record.name
+    const copy: JobScheduleEntry = { key: sourced ? copiedScheduleKey(entry.id!) : `n:${this.newId()}`, fields: { ...entry.fields, name: renamed ? entry.fields.name : jobScheduleText.copyName(record?.name ?? entry.fields.name) } }
     const rest = entry.attached ? draft.schedules.filter(item => item !== entry) : draft.schedules.map(item => item === entry ? { key: item.key, id: item.id, fields: record ? scheduleFieldsOf(record) : item.fields, remove: 'detach' as const } : item)
     this.setSchedules(id, [...rest, copy], copy.key)
   }

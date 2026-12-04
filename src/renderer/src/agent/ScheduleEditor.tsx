@@ -4,11 +4,13 @@
 // fields, and problems come from scheduleProblems.
 import { agentLimits, frequencyTypes, relativeDays, relativeIntervals, weekDays, type AgentPlatform } from '../../../shared/agent/catalog.ts'
 import {
-  endOfDay, formatDate, formatRun, formatTime, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, parseTime, sameTiming, schedulePresets, scheduleSentence, subday, withFrequency,
+  endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, subday, timeOf, withFrequency,
   type AgentMoment, type AgentScheduleFields, type ScheduleField, type ScheduleProblem
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
 import { Chip, ChipGroup } from '../kit/Chip'
+import DraftInput from '../kit/DraftInput'
+import TimeField from '../kit/TimeField'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Switch from '../kit/Switch'
@@ -131,11 +133,10 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
           </>}
           {fields.freqType === freq.once && <>
             <span>on</span>
-            <input className="property-input" type="date" aria-label="Date" value={formatDate(fields.activeStartDate)} disabled={disabled}
-              onChange={event => { const date = parseDate(event.target.value); if (date) set({ activeStartDate: date }) }} />
+            <DraftInput className="property-input" type="date" aria-label="Date" value={fields.activeStartDate} format={formatDate} parse={parseDate} disabled={disabled}
+              onCommit={date => set({ activeStartDate: date })} />
             <span>at</span>
-            <input className="property-input" type="time" step={1} aria-label="Time" value={formatTime(fields.activeStartTime)} disabled={disabled}
-              onChange={event => { const time = parseTime(event.target.value); if (time !== undefined) set({ activeStartTime: time }) }} />
+            <TimeField label="Time" value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
           </>}
         </span>
       </PropertyField>
@@ -145,8 +146,7 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
             segments={[{ value: 'once', label: 'Once at' }, { value: 'every', label: 'Every' }]}
             onChange={value => set(value === 'once' ? { freqSubdayType: subday.once, freqSubdayInterval: 0 } : { freqSubdayType: subday.hours, freqSubdayInterval: 1, activeStartTime: 0, activeEndTime: endOfDay })} />
           {fields.freqSubdayType === subday.once
-            ? <input className="property-input" type="time" step={1} aria-label="At" value={formatTime(fields.activeStartTime)} disabled={disabled}
-              onChange={event => { const time = parseTime(event.target.value); if (time !== undefined) set({ activeStartTime: time }) }} />
+            ? <TimeField label="At" value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
             : <>
               <input className="property-input agent-schedule-number" type="number" min={1} max={fields.freqSubdayType === subday.hours ? 24 : fields.freqSubdayType === subday.minutes ? 1_440 : 86_400}
                 aria-label={`Every how many ${unit?.label ?? 'units'}`} value={fields.freqSubdayInterval} disabled={disabled} onChange={event => set({ freqSubdayInterval: number(event.target.value, 1, 86_400) })} />
@@ -154,24 +154,22 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
                 {subdayUnits.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
               </select>
               <span>from</span>
-              <input className="property-input" type="time" step={1} aria-label="Starting at" value={formatTime(fields.activeStartTime)} disabled={disabled}
-                onChange={event => { const time = parseTime(event.target.value); if (time !== undefined) set({ activeStartTime: time }) }} />
+              <TimeField label="Starting at" value={secondsOf(fields.activeStartTime)} disabled={disabled} onChange={seconds => set({ activeStartTime: timeOf(seconds) })} />
               <span>to</span>
-              <input className="property-input" type="time" step={1} aria-label="Ending at" value={formatTime(fields.activeEndTime)} disabled={disabled}
-                onChange={event => { const time = parseTime(event.target.value); if (time !== undefined) set({ activeEndTime: time }) }} />
+              <TimeField label="Ending at" value={secondsOf(fields.activeEndTime)} disabled={disabled} onChange={seconds => set({ activeEndTime: timeOf(seconds) })} />
             </>}
         </span>
       </PropertyField>}
       {recurring && <PropertyField id={id('start')} label="Duration" changed={changed('activeStartDate', 'activeEndDate')} {...duration}>
         <span className="agent-schedule-row">
-          <input id={id('start')} className="property-input" type="date" aria-label="Start date" value={formatDate(fields.activeStartDate)} disabled={disabled}
-            onChange={event => { const date = parseDate(event.target.value); if (date) set({ activeStartDate: date }) }} />
+          <DraftInput id={id('start')} className="property-input" type="date" aria-label="Start date" value={fields.activeStartDate} format={formatDate} parse={parseDate} disabled={disabled}
+              onCommit={date => set({ activeStartDate: date })} />
           <span>to</span>
           {fields.activeEndDate === noEndDate
             ? <button type="button" disabled={disabled} onClick={() => set({ activeEndDate: Math.max(fields.activeStartDate, now.date) })}>No end date</button>
             : <>
-              <input className="property-input" type="date" aria-label="End date" value={formatDate(fields.activeEndDate)} disabled={disabled}
-                onChange={event => { const date = parseDate(event.target.value); if (date) set({ activeEndDate: date }) }} />
+              <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={formatDate} parse={parseDate} disabled={disabled}
+              onCommit={date => set({ activeEndDate: date })} />
               <button type="button" disabled={disabled} onClick={() => set({ activeEndDate: noEndDate })}>No end date</button>
             </>}
         </span>

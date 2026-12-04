@@ -6,6 +6,7 @@ using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Common;
 using Varia.Backend.Explorer;
+using Varia.Backend.Scripting;
 
 namespace Varia.Backend.Ssis;
 
@@ -67,7 +68,27 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
-                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteFields(action)) throw Invalid("Stop Operation takes only an operationId.");
+                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action) || action.Properties is not null)
+                    throw Invalid("Stop Operation takes only an operationId.");
+                break;
+            case "addReference":
+                Name(action.Folder, "folder");
+                Name(action.Project, "project");
+                Name(action.EnvironmentFolder, "environmentFolder");
+                Name(action.Environment, "environment");
+                if (action.Type is not ("R" or "A")) throw Invalid("type.");
+                // A relative reference is to an environment in the project's own folder; the catalog looks for it there.
+                if (action.Type == "R" && !string.Equals(action.EnvironmentFolder, action.Folder, StringComparison.Ordinal)) throw Invalid("A relative reference is to an environment in the project's own folder.");
+                if (action.ReferenceId is not null || action.Properties is not null || action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteOnlyFields(action))
+                    throw Invalid("Add Reference takes a folder, project, type, environmentFolder and environment.");
+                break;
+            case "removeReference":
+                Name(action.Folder, "folder");
+                Name(action.Project, "project");
+                if (action.ReferenceId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("referenceId.");
+                if (action.Properties is not null || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.OperationId is not null || action.Password is not null
+                    || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteOnlyFields(action))
+                    throw Invalid("Remove Reference takes a folder, project and referenceId.");
                 break;
             case "createCatalog":
                 // The password's length and characters only: SQL Server's own policy decides the rest, and nothing echoes it. A lone
@@ -75,7 +96,13 @@ internal sealed class SsisActionService : IDisposable
                 if (action.Password is not { Length: > 0 } password || password.Length > catalog.Limit("catalogPassword") || password.Contains('\0') || !SsisCreate.WellFormed(password))
                     throw Invalid("password.");
                 if (action.EnableClr is null || action.StartupProcedure is null) throw Invalid("Create Catalog needs enableClr and startupProcedure.");
-                if (action.OperationId is not null || HasExecuteFields(action)) throw Invalid("Create Catalog takes no other verb's fields.");
+                if (action.OperationId is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action)) throw Invalid("Create Catalog takes no other verb's fields.");
+                if (action.Properties is not null) throw Invalid("Create Catalog takes no properties.");
+                break;
+            case "configureCatalog":
+                ValidateProperties(action);
+                // Configure Catalog changes what Catalog Properties showed, so it always compares the describe's revision first.
+                if (args.Revision is null) throw Invalid("Configure Catalog needs the catalog describe's revision.");
                 break;
             case "executePackage":
                 ValidateExecutePackage(action);
@@ -86,6 +113,31 @@ internal sealed class SsisActionService : IDisposable
         if (args.Revision is { } revision && (!spec.Revision || revision.Length != catalog.Limit("revision") || !revision.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')))
             throw Invalid(spec.Revision ? "revision." : spec.Title + " takes no revision.");
         return spec;
+    }
+
+    /// <summary>Configure Catalog's members: only properties, at least one, each a writable catalogue property named once, its value
+    /// held to the property's editor (SsisCatalogProperty.Accepts).</summary>
+    private void ValidateProperties(SsisActionDto action)
+    {
+        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action))
+            throw Invalid("Configure Catalog takes only properties.");
+        var writable = catalog.CatalogProperties.Count(property => property.Writable);
+        if (action.Properties is not { Count: > 0 } properties || properties.Count > writable) throw Invalid("properties.");
+        if (properties.Select(item => item?.Name).Distinct(StringComparer.Ordinal).Count() != properties.Count) throw Invalid("each property may be named once.");
+        foreach (var item in properties)
+        {
+            if (item?.Name is not { } name || catalog.CatalogProperty(name) is not { Writable: true } property) throw Invalid("property " + (item?.Name is { Length: <= 64 } shown ? shown : "") + " cannot be set.");
+            if (item.Value is null || !property.Accepts(item.Value, catalog.LoggingLevels)) throw Invalid("the value of " + property.Name + ".");
+        }
+    }
+
+    private static bool HasReferenceMembers(SsisActionDto action) =>
+        action.Folder is not null || action.Project is not null || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.ReferenceId is not null;
+
+    /// <summary>A folder, project or environment name: sysname, no NUL (SQL Server would read it cut there).</summary>
+    private void Name(string? value, string member)
+    {
+        if (value is not { Length: > 0 } || value.Length > catalog.Limit("name") || value.Contains('\0')) throw Invalid(member + ".");
     }
 
     public async Task<SsisExecuteResult> ExecuteAsync(SsisExecuteArgs args, CancellationToken token)
@@ -230,6 +282,8 @@ internal sealed class SsisActionService : IDisposable
                         {
                             "stopOperation" => await StopOperationAsync(connection, args.Action.OperationId!.Value, spec, token),
                             "createCatalog" => await CreateCatalogAsync(connection, args.ConnectionId, args.Action, spec, progress, token),
+                            "configureCatalog" => await ConfigureCatalogAsync(connection, args.Action.Properties!, args.Revision!, spec, token),
+                            "addReference" or "removeReference" => await ReferenceAsync(connection, args.Action, spec, token),
                             "executePackage" => await ExecutePackageAsync(connection, args.Action, spec, token),
                             _ => throw new InvalidOperationException("Unknown SSIS verb.")
                         };
@@ -257,6 +311,9 @@ internal sealed class SsisActionService : IDisposable
     {
         "stopOperation" => "stop " + Subject(action.OperationId!.Value).ToLowerInvariant(),
         "createCatalog" => "create the SSIS Catalog",
+        "configureCatalog" => "change the SSIS Catalog's properties",
+        "addReference" => "add the environment reference",
+        "removeReference" => "remove the environment reference",
         "executePackage" => "execute the package",
         _ => action.Verb
     };
@@ -266,15 +323,16 @@ internal sealed class SsisActionService : IDisposable
         "Boolean", "Byte", "SByte", "Int16", "Int32", "Int64", "UInt32", "UInt64", "Single", "Double", "Decimal", "DateTime", "String"
     };
 
-    private static bool HasExecuteFields(SsisActionDto action) =>
-        action.Folder is not null || action.Project is not null || action.Package is not null || action.ReferenceId is not null || action.Use32bit is not null
+    private static bool HasExecuteOnlyFields(SsisActionDto action) =>
+        action.Package is not null || action.Use32bit is not null
         || action.RunInScaleOut is not null || action.UseAnyWorker is not null || action.RetryCount is not null || action.LoggingLevel is not null
         || action.CustomizedLoggingLevel is not null || action.DumpOnError is not null || action.DumpOnEvent is not null || action.DumpEventCode is not null
         || action.Parameters is not null || action.PropertyOverrides is not null;
 
     private void ValidateExecutePackage(SsisActionDto action)
     {
-        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null)
+        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null
+            || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.Properties is not null)
             throw Invalid("Execute Package takes no other verb's fields.");
         if (string.IsNullOrEmpty(action.Folder) || action.Folder.Length > catalog.Limit("name")) throw Invalid("folder.");
         if (string.IsNullOrEmpty(action.Project) || action.Project.Length > catalog.Limit("name")) throw Invalid("project.");
@@ -595,6 +653,151 @@ internal sealed class SsisActionService : IDisposable
         }
         return new(steps, 0, failure);
     }
+
+    // --- Configure Catalog --------------------------------------------------------------------------------------------------
+
+    /// <summary>What the catalog properties are now, in this connection, or null when there are more than one describe holds (no
+    /// revision covers them).</summary>
+    private async Task<List<SsisPropertyDto>?> CatalogPropertiesAsync(SqlConnection connection, CancellationToken token)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = SsisSql.CatalogPropertiesPreflight;
+        command.CommandTimeout = 0;
+        var rows = catalog.Limit("rows");
+        command.Parameters.Add(new SqlParameter("@take", SqlDbType.Int) { Value = rows + 1 });
+        command.Parameters.Add(new SqlParameter("@chars", SqlDbType.Int) { Value = catalog.Limit("value") });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var properties = new List<SsisPropertyDto>();
+        while (await reader.ReadAsync(token))
+        {
+            if (properties.Count == rows) return null;
+            properties.Add(new(reader.GetString(0), reader.IsDBNull(1) ? "" : SsisService.Bounded(reader.GetString(1))));
+        }
+        return properties;
+    }
+
+    /// <summary>The CONFLICT answer when the properties changed since the document read them.</summary>
+    internal const string CatalogConflict = "The catalog's properties changed since they were read (another session or SSMS changed them). Refresh to read them again; your changes are kept.";
+
+    /// <summary>catalog.configure_catalog once per property, in the request's order: the preflight first compares the revision the
+    /// document read with the properties now, so nothing another session changed is overwritten. Each call is its own Configure
+    /// catalog operation in the catalog; the first refusal skips the rest, and those before it stay done.</summary>
+    private async Task<SsisExecuteResult> ConfigureCatalogAsync(SqlConnection connection, List<SsisPropertyDto> properties, string revision, SsisActionSpec spec, CancellationToken token)
+    {
+        using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            preflight.CancelAfter(Options.PreflightBudget);
+            List<SsisPropertyDto>? now;
+            try { now = await CatalogPropertiesAsync(connection, preflight.Token); }
+            catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return new([], 0, Error("TIMEOUT", "Reading the catalog's properties took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
+            }
+            if (now is null || !string.Equals(SsisService.CatalogRevision(now), revision, StringComparison.Ordinal)) return new([], 0, Error("CONFLICT", CatalogConflict));
+        }
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        var writable = catalog.CatalogProperties.Where(property => property.Writable).Select(property => property.Name).ToList();
+        var plan = properties.Select(item => (spec.Steps[writable.IndexOf(item.Name)], (Func<Task>)(async () =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = template;
+            command.CommandTimeout = 0;
+            command.Parameters.Add(new SqlParameter("@property_name", SqlDbType.NVarChar, 255) { Value = item.Name });
+            command.Parameters.Add(new SqlParameter("@property_value", SqlDbType.NVarChar, 255) { Value = item.Value });
+            await command.ExecuteNonQueryAsync(token);
+        }))).ToList();
+        return await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "change the SSIS Catalog's properties",
+            " Properties set before it keep their new values.", token);
+    }
+
+    // --- Add and Remove Reference ----------------------------------------------------------------------------------------------
+
+    /// <summary>What the reference preflight found: the project's id, whether the environment exists, and whether the project already
+    /// holds the reference (by id for Remove, or the same type to the same environment for Add). Null when the project does not exist
+    /// or the login may not read it.</summary>
+    internal sealed record ReferenceFacts(long ProjectId, bool EnvironmentExists, bool Referenced);
+
+    private static async Task<ReferenceFacts?> ReferenceFactsAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = SsisSql.ReferencePreflight;
+        command.CommandTimeout = 0;
+        command.Parameters.Add(new SqlParameter("@folder", SqlDbType.NVarChar, 128) { Value = action.Folder });
+        command.Parameters.Add(new SqlParameter("@project", SqlDbType.NVarChar, 128) { Value = action.Project });
+        command.Parameters.Add(new SqlParameter("@environment_folder", SqlDbType.NVarChar, 128) { Value = (object?)action.EnvironmentFolder ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, 128) { Value = (object?)action.Environment ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@reference_type", SqlDbType.Char, 1) { Value = (object?)action.Type ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = (object?)action.ReferenceId ?? DBNull.Value });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) return null;
+        return new(reader.GetInt64(0), reader.GetBoolean(1), reader.GetBoolean(2));
+    }
+
+    /// <summary>The reference as the page names it: ".\Prod" for a relative one, "Shared\Prod" for an absolute one.</summary>
+    internal static string ReferenceName(string type, string? folder, string environment) => (type == "R" ? "." : ScriptingErrors.Display(folder ?? "")) + "\\" + ScriptingErrors.Display(environment);
+
+    /// <summary>Why an Add or Remove Reference cannot run as the catalog stands, or null when the catalog should be asked.</summary>
+    internal SsisError? ReferenceRefusal(SsisActionDto action, ReferenceFacts? facts)
+    {
+        var project = "Project " + ScriptingErrors.Display(action.Project ?? "") + " in folder " + ScriptingErrors.Display(action.Folder ?? "");
+        if (facts is null) return Error("NOT_FOUND", project + " does not exist, or you may not read it. Refresh Object Explorer.");
+        if (action.Verb == "removeReference")
+            return facts.Referenced ? null : Error("NOT_FOUND", "The reference no longer exists: another session removed it. The project was read again.");
+        var reference = ReferenceName(action.Type!, action.EnvironmentFolder, action.Environment!);
+        if (!facts.EnvironmentExists)
+            return Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(action.Environment!) + " does not exist in folder " + ScriptingErrors.Display(action.EnvironmentFolder!) + ", or you may not read it.");
+        if (facts.Referenced) return Error("ALREADY_REFERENCED", project + " already references " + reference + ".");
+        return null;
+    }
+
+    private async Task<SsisExecuteResult> ReferenceAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            preflight.CancelAfter(Options.PreflightBudget);
+            ReferenceFacts? facts;
+            try { facts = await ReferenceFactsAsync(connection, action, preflight.Token); }
+            catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return new([], 0, Error("TIMEOUT", "Checking the project took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
+            }
+            if (ReferenceRefusal(action, facts) is { } refused) return new([], 0, refused);
+        }
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = template;
+            command.CommandTimeout = 0;
+            if (action.Verb == "addReference")
+            {
+                command.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, 128) { Value = action.Folder });
+                command.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, 128) { Value = action.Project });
+                command.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, 128) { Value = action.Environment });
+                command.Parameters.Add(new SqlParameter("@reference_type", SqlDbType.Char, 1) { Value = action.Type });
+                // The catalog refuses a folder for a relative reference: it looks in the project's own.
+                command.Parameters.Add(new SqlParameter("@environment_folder_name", SqlDbType.NVarChar, 128) { Value = action.Type == "A" ? action.EnvironmentFolder : DBNull.Value });
+            }
+            else command.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Value = action.ReferenceId });
+            await command.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(ReferenceError(action, error.Number)), Doing(action), "", token);
+    }
+
+    /// <summary>The catalog's refusals after the preflight found the project, in the page's words: another session got there first
+    /// (27204, 27182, 27114), the project went or the login may not change it (27109, the catalog's "does not exist or you do not
+    /// have sufficient permissions"), or the login may not remove the reference (27194).</summary>
+    internal SsisError? ReferenceError(SsisActionDto action, int number) => number switch
+    {
+        27204 => Error("ALREADY_REFERENCED", "The project already references " + ReferenceName(action.Type ?? "A", action.EnvironmentFolder, action.Environment ?? "") + "."),
+        27182 => Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(action.Environment ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.EnvironmentFolder ?? "") + ", or you may not read it."),
+        27114 => Error("NOT_FOUND", "The reference no longer exists: another session removed it. The project was read again."),
+        27109 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " no longer exists in folder " + ScriptingErrors.Display(action.Folder ?? "")
+            + ", or you may not change it (changing its references needs Modify permission on it)."),
+        27194 => Error("PERMISSION_DENIED", "You need Modify permission on project " + ScriptingErrors.Display(action.Project ?? "") + " to change its references."),
+        _ => null
+    };
 
     // --- Create Catalog -----------------------------------------------------------------------------------------------------
 

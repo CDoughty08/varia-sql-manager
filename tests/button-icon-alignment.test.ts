@@ -142,9 +142,9 @@ describe('button-icon alignment CSS contract', () => {
     expect(valueOf('.agent-schedule-item', 'display')).toBe('flex')
     expect(valueOf('.agent-schedule-item', 'align-items')).toBe('flex-start')
     expect(valueOf('.agent-schedule-item', 'justify-content')).toBeUndefined()
-    expect(valueOf('.agent-step-tree-row', 'display')).toBe('flex')
-    expect(valueOf('.agent-step-tree-row', 'align-items')).toBe('center')
-    expect(valueOf('.agent-step-tree-row', 'justify-content')).toBeUndefined()
+    expect(valueOf('.agent-ssis-option', 'display')).toBe('flex')
+    expect(valueOf('.agent-ssis-option', 'align-items')).toBe('center')
+    expect(valueOf('.agent-ssis-option', 'justify-content')).toBeUndefined()
 
     const statusRule = '.agent-job-status button, .agent-stopped-status button'
     expect(valueOf(statusRule, 'display')).toBe('inline-flex')

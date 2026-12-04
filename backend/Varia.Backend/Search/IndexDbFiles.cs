@@ -138,6 +138,81 @@ internal static partial class IndexDbFiles
         return failed;
     }
 
+    /// <summary>The damaged copy: one file kept for diagnosis, outside the <c>index-&lt;n&gt;.db</c> pattern so nothing opens it.</summary>
+    public const string Damaged = "damaged-index.db";
+    private static readonly string[] DamagedFamily = [Damaged, Damaged + "-wal", Damaged + "-shm", Damaged + "-journal"];
+
+    /// <summary>Deletes the damaged copy and its sidecars, each link-checked; how many it could not delete.</summary>
+    public static int DeleteDamaged(string folder, Action<string>? delete = null)
+    {
+        var failed = 0;
+        foreach (var name in DamagedFamily)
+        {
+            var path = Path.Combine(folder, name);
+            try
+            {
+                if (!File.Exists(path) && !Dangling(path)) continue;
+                (delete ?? File.Delete)(path);
+            }
+            catch (Exception error) when (IsIo(error)) { failed++; }
+        }
+        return failed;
+    }
+
+    /// <summary>
+    /// Moves a damaged database and its <c>-wal</c> and <c>-shm</c> aside as the damaged copy, replacing an earlier one (whose
+    /// sidecars go first, so no old <c>-wal</c> sits beside the new copy). Every connection must be closed. A file that can't be
+    /// moved stays under its number, and is deleted with it; true when the database was moved.
+    /// </summary>
+    public static bool MoveDamaged(string folder, int number)
+    {
+        if (DeleteDamaged(folder) > 0 || !FamilyPlain(folder, number)) return false;
+        var database = Database(number);
+        try
+        {
+            if (!File.Exists(Path.Combine(folder, database))) return false;
+            File.Move(Path.Combine(folder, database), Path.Combine(folder, Damaged));
+        }
+        catch (Exception error) when (IsIo(error)) { return false; }
+        foreach (var sidecar in new[] { "-wal", "-shm" })
+        {
+            try
+            {
+                var from = Path.Combine(folder, database + sidecar);
+                if (File.Exists(from)) File.Move(from, Path.Combine(folder, Damaged + sidecar));
+            }
+            catch (Exception error) when (IsIo(error)) { /* Deleted with the number's family. */ }
+        }
+        return true;
+    }
+
+    /// <summary>Development builds' files from before the store (<c>.vidx</c> units and their temporary files, <c>RF*.TMP</c> left
+    /// by <c>File.Replace</c>), deleted once when a store first opens; each a regular file directly in the folder.</summary>
+    public static int DeleteLegacy(string folder)
+    {
+        var deleted = 0;
+        foreach (var path in Directory.EnumerateFiles(folder, "*", Listing))
+        {
+            var name = Path.GetFileName(path);
+            if (!LegacyUnit().IsMatch(name) && !LegacyTemporary().IsMatch(name) && !ReplaceTemporary().IsMatch(name)) continue;
+            if (!Plain(path)) continue;
+            try
+            {
+                File.Delete(path);
+                deleted++;
+            }
+            catch (Exception error) when (IsIo(error)) { }
+        }
+        return deleted;
+    }
+
+    [GeneratedRegex(@"^[0-9a-f]{32}-[0-9a-f]{32}\.vidx$", RegexOptions.CultureInvariant)]
+    private static partial Regex LegacyUnit();
+    [GeneratedRegex(@"^[0-9a-f]{32}-[0-9a-f]{32}\.vidx\.[0-9a-f]{16}\.tmp$", RegexOptions.CultureInvariant)]
+    private static partial Regex LegacyTemporary();
+    [GeneratedRegex(@"^RF[0-9A-Fa-f]{0,16}\.TMP$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ReplaceTemporary();
+
     internal static bool IsIo(Exception error) =>
         error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Security.SecurityException;
 }

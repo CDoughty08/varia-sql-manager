@@ -10,11 +10,12 @@ import { serverItems } from './query'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
-/** What Clear Saved Search Indexes reports: how much went, and what could not be deleted (a file another program holds). */
+/** What Clear Saved Search Indexes reports: how many saved units went and their bytes (`files` counts units in the store's
+ *  one database), and what could not be deleted (a file another program holds). */
 export function savedIndexesCleared({ files, bytes, kept }: IndexStoreCleared): string {
-  const count = (value: number) => `${value.toLocaleString('en-US')} ${value === 1 ? 'file' : 'files'}`
-  const removed = files === 0 ? 'There were no saved search indexes to clear.' : `Saved search indexes cleared: ${count(files)}, ${formatBytes(bytes)}.`
-  return kept > 0 ? `${removed} ${count(kept)} could not be deleted.` : removed
+  const count = (value: number, one: string, many: string) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`
+  const removed = files === 0 ? 'There were no saved search indexes to clear.' : `Saved search indexes cleared: ${count(files, 'unit', 'units')}, ${formatBytes(bytes)}.`
+  return kept > 0 ? `${removed} ${count(kept, 'file', 'files')} could not be deleted.` : removed
 }
 
 /**
@@ -98,7 +99,9 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
     }),
     commands.register('explorer.clearSavedIndexes', {
       run: async () => {
+        // Main asks first (clearSavedIndexesPrompt): null is the user's Cancel, which says nothing.
         const cleared = unwrap(await api.clearSavedSearchIndexes())
+        if (!cleared) return
         // Done is news, not a warning; a file left behind is.
         if (cleared.kept > 0) commands.reportWarning(savedIndexesCleared(cleared))
         else workbench.notifications.notify({ severity: 'info', message: savedIndexesCleared(cleared) })
