@@ -495,6 +495,7 @@ class Handle implements LiveHandle {
   private readonly trackHistory = new Map<string, { seq: number; keys: readonly string[] }[]>()
   private args: LiveArgs | undefined
   private refreshOnArgs = false
+  private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
   readonly background: boolean
   /** A background view without a slot: dormant until LiveService gives it one. */
@@ -732,12 +733,20 @@ class Handle implements LiveHandle {
       const runtime = this.runtime.get(sample.probe)
       if (!runtime) continue
       // A re-sort only reorders the newest rows: the probe was not sampled, so its time, cost and error stay.
+      // An in-memory recompute that stores tables successfully clears a prior BUDGET error on those tables.
       if (!sample.resorted) {
         runtime.lastSampleAt = tick.sampledAt
         runtime.since = now
         runtime.costMs = sample.costMs
         runtime.effectiveIntervalMs = sample.effectiveIntervalMs
         runtime.error = undefined
+      } else if (runtime.error?.code === 'BUDGET' && sample.tables?.length) {
+        if (!runtime.error.tables?.length) runtime.error = undefined
+        else {
+          const delivered = new Set(sample.tables.map(table => table.table))
+          const remaining = runtime.error.tables.filter(table => !delivered.has(table))
+          runtime.error = remaining.length ? { ...runtime.error, tables: remaining } : undefined
+        }
       }
       const ring = this.rings.get(sample.probe)
       if (ring && sample.metrics) ring.push(tick.sampledAt, sample.metrics, sample.gap === 'reset' ? ringGap | ringReset : sample.gap ? ringGap : 0)
@@ -1019,13 +1028,14 @@ class Handle implements LiveHandle {
         if (!ready) return
         const wanted = this.desired()
         const patch = this.patchFor(record.sent, wanted)
+        const refreshSeq = this.refreshArgsSeq
         const wantRefresh = this.refreshOnArgs && !!patch?.args && !this.pausedNow()
         const merged = wantRefresh ? { ...patch, refresh: true as const } : patch
         const tracks = [...this.tracks].filter(([key, track]) => record.tracked.get(key) !== track.seq).slice(0, limits.live.probes)
         const update: LivePatch | undefined = tracks.length ? { ...merged, track: tracks.map(([, track]) => ({ probe: track.probe, table: track.table, seq: track.seq, keys: [...track.keys], ...track.linger !== undefined ? { linger: track.linger } : {} })) } : merged
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
-          this.refreshOnArgs = false
+          if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1036,7 +1046,7 @@ class Handle implements LiveHandle {
         const result = await record.live.update(update)
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
-        if (patch?.args) this.refreshOnArgs = false
+        if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
         this.accepted(record, result.value)
@@ -1111,7 +1121,7 @@ class Handle implements LiveHandle {
   setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void {
     if (this.disposed) return
     this.args = args
-    if (options?.refresh) this.refreshOnArgs = true
+    if (options?.refresh) { this.refreshOnArgs = true; this.refreshArgsSeq++ }
     this.queueSync()
   }
 

@@ -150,7 +150,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly reads = new Map<string, number>()
   private readonly stepChecks = new Map<string, number>()
   private readonly waitingStepTables = new Map<string, LiveTable | undefined>()
-  private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string }>()
+  private readonly sameJobSwitch = new Map<string, boolean>()
+  private readonly truncatedSkipped = new Map<string, number>()
+  private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
@@ -327,6 +329,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined } : {}
       })
       this.stepChecks.set(state.id, (this.stepChecks.get(state.id) ?? 0) + 1)
+      this.sameJobSwitch.delete(state.id)
+      this.truncatedSkipped.delete(state.id)
       if (!moved && connectionId && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
       else this.waitingStepTables.delete(state.id)
       if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
@@ -401,8 +405,15 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         delete stepGridState.keys
         delete stepGridState.keysIn
       }
-      if (next.run) this.waitingStepTables.set(id, this.handles.get(id)?.table(agentHistoryProbe, 1))
-      else this.waitingStepTables.delete(id)
+      if (next.run) {
+        this.waitingStepTables.set(id, this.handles.get(id)?.table(agentHistoryProbe, 1))
+        this.sameJobSwitch.set(id, !!before.run && before.run.job === next.run.job)
+        this.truncatedSkipped.delete(id)
+      } else {
+        this.waitingStepTables.delete(id)
+        this.sameJobSwitch.delete(id)
+        this.truncatedSkipped.delete(id)
+      }
     }
     this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined } : {} })
     this.syncErrorLog(id)
@@ -478,6 +489,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       // so an in-flight pre-selection empty tick never flashes "No step rows for this run." while waiting on the new run.
       if (freshTable && (recomputed || state.stepsFor === wantedKey)) {
         this.waitingStepTables.delete(id)
+        this.sameJobSwitch.delete(id)
+        this.truncatedSkipped.delete(id)
         const current = this.get(id)
         if (current?.run && historyRunKeyText(current.run) === wantedKey && (current.stepsFor !== wantedKey || current.headStep !== undefined || current.selectedStep !== undefined)) {
           this.patch(id, { stepsFor: wantedKey, headStep: undefined, selectedStep: undefined })
@@ -515,14 +528,24 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     }
     if (matched) {
       this.waitingStepTables.delete(id)
+      this.sameJobSwitch.delete(id)
+      this.truncatedSkipped.delete(id)
       const headChanged = JSON.stringify(current.headStep) !== JSON.stringify(matched)
       if (current.stepsFor !== wantedKey || headChanged) this.patch(id, { stepsFor: wantedKey, headStep: matched })
       return
     }
     // A >rowCap run sorted so its key row falls past rowCap: accept it when freshly delivered for this job rather than spinning forever.
-    if (table.descriptor.truncated && allSameJob && freshTable && (recomputed || current.stepsFor === wantedKey)) {
-      this.waitingStepTables.delete(id)
-      if (current.stepsFor !== wantedKey || current.headStep !== undefined) this.patch(id, { stepsFor: wantedKey, headStep: undefined })
+    // On a same-job switch, skip at most one non-recompute truncated tick in case a prior SQL read was in flight before setArgs.
+    if (table.descriptor.truncated && allSameJob && freshTable) {
+      const allow = recomputed || current.stepsFor === wantedKey || !this.sameJobSwitch.get(id) || (this.truncatedSkipped.get(id) ?? 0) >= 1
+      if (allow) {
+        this.waitingStepTables.delete(id)
+        this.sameJobSwitch.delete(id)
+        this.truncatedSkipped.delete(id)
+        if (current.stepsFor !== wantedKey || current.headStep !== undefined) this.patch(id, { stepsFor: wantedKey, headStep: undefined })
+        return
+      }
+      this.truncatedSkipped.set(id, (this.truncatedSkipped.get(id) ?? 0) + 1)
       return
     }
     if (current.stepsFor === wantedKey) this.patch(id, { stepsFor: undefined, headStep: undefined, selectedStep: undefined })
@@ -722,13 +745,15 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!args) { if (entry) this.closeErrorLog(id); return }
     const text = JSON.stringify(args)
     const sqlKey = JSON.stringify({ logs: args.logs, text: args.text })
+    const hadDays = args.days !== undefined
     if (entry) {
       if (entry.args === text) return
-      const sqlChanged = entry.sqlKey !== sqlKey
+      const sqlChanged = entry.sqlKey !== sqlKey || (!entry.hadDays && hadDays) || !!entry.handle.table(agentErrorLogProbe, 0)?.descriptor.truncated
       entry.args = text
       entry.sqlKey = sqlKey
+      entry.hadDays = hadDays
       // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
-      // Log-list or search-text changes read SQL (carry refresh in the same update while live); window-only changes recompute in memory.
+      // Log-list, search-text, All->windowed (needs server clock), or truncated reads need SQL (carry refresh while live); other window changes recompute in memory.
       entry.handle.setArgs(args, sqlChanged && this.live(id) ? { refresh: true } : undefined)
       if (this.live(id)) {
         const status = entry.handle.getSnapshot().status
@@ -741,7 +766,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const handle = this.options.live.open({
       connectionId: state.connectionId, source: agentErrorLogSource, args, probes: [{ probe: agentErrorLogProbe, intervalMs: errorLogSpec.intervalMs.default }]
     }, { ...owner, connectionId })
-    this.errorHandles.set(id, { handle, args: text, sqlKey })
+    this.errorHandles.set(id, { handle, args: text, sqlKey, hadDays })
   }
   private closeErrorLog(id: string): void {
     this.attachEntries(id, undefined)
@@ -869,6 +894,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.reads.delete(id)
     this.stepChecks.delete(id)
     this.waitingStepTables.delete(id)
+    this.sameJobSwitch.delete(id)
+    this.truncatedSkipped.delete(id)
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)

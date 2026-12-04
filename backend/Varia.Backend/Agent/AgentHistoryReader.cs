@@ -117,6 +117,17 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     private bool CanRecompute(AgentHistoryLiveArgs next) => last is { Runs: not null } && ReadKey(next) == last.Key;
 
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var next = (AgentHistoryLiveArgs)value;
+        lock (gate)
+        {
+            var canRecompute = CanRecompute(next);
+            current = next;
+            return canRecompute ? new([ListProbe], []) : new([], null);
+        }
+    }
+
     public IReadOnlyCollection<string> Recomputes(object value)
     {
         lock (gate) return CanRecompute((AgentHistoryLiveArgs)value) ? [ListProbe] : [];
@@ -138,7 +149,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         lock (gate) { last = null; emitted = null; caps = null; }
     }
 
-    public void OnRecomputeBudget(string probe, IReadOnlyCollection<int> tables)
+    public void OnTableBudget(string probe, IReadOnlyCollection<int> tables)
     {
         // A table that hit the result budget was not stored: force the next recompute to emit every filter-dependent table again.
         if (probe == ListProbe && tables.Count > 0) lock (gate) emitted = null;

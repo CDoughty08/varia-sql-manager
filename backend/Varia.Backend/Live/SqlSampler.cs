@@ -323,7 +323,11 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
                 var (snapshots, appends, full) = Store(item, read.Tables);
                 samples.Add(new LiveSample(id, cost, item.EffectiveIntervalMs, elapsed, gap, item.Skipped, metrics, snapshots.Count > 0 ? snapshots : null, appends.Count > 0 ? appends : null,
                     read.Status is { Count: > 0 } status ? status : null));
-                if (full.Count > 0) errors.Add(LiveErrors.Create(id, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [.. full] });
+                if (full.Count > 0)
+                {
+                    if (byReader) sourceReader!.OnTableBudget(id, full);
+                    errors.Add(LiveErrors.Create(id, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [.. full] });
+                }
                 foreach (var partial in read.Errors)
                 {
                     errors.Add(partial);
@@ -684,6 +688,7 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
     public void Idle() => Drop(healthy: true);
 
     public void Apply(object args) => sourceReader?.Apply(args);
+    public LiveArgsPlan ApplyArgs(object args) => sourceReader is null ? new([], []) : sourceReader.ApplyArgs(args);
     public IReadOnlyCollection<string>? Rereads(object args) => sourceReader is null ? [] : sourceReader.Rereads(args);
     public IReadOnlyCollection<string> Recomputes(object args) => sourceReader is null ? [] : sourceReader.Recomputes(args);
     public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true)
@@ -691,6 +696,7 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
         if (sourceReader is null) return new([], []);
         var samples = new List<LiveSample>();
         var errors = new List<LiveProbeError>();
+        List<string>? unrecomputed = null;
         if (beginTick) tables.BeginTick();
         foreach (var (item, alsoResort) in probes)
         {
@@ -704,8 +710,12 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
                 var (snapshots, _, budget) = Store(item, read.Tables);
                 written.AddRange(snapshots);
                 full.AddRange(budget);
-                if (budget.Count > 0) sourceReader.OnRecomputeBudget(spec.Id, budget);
+                if (budget.Count > 0) sourceReader.OnTableBudget(spec.Id, budget);
                 foreach (var table in read.Tables) writtenIndexes.Add(table.Table);
+            }
+            else
+            {
+                (unrecomputed ??= []).Add(spec.Id);
             }
             if (alsoResort)
             {
@@ -716,7 +726,7 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
             if (written.Count > 0) samples.Add(new LiveSample(spec.Id, 0, item.EffectiveIntervalMs, Tables: written, Resorted: true));
             if (full.Count > 0) errors.Add(LiveErrors.Create(spec.Id, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [.. full.Distinct()] });
         }
-        return new(samples, errors);
+        return new(samples, errors, Unrecomputed: unrecomputed);
     }
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => tables.Resort(probes);
     public uint[] Keep() => tables.Keep(limits.Kept);

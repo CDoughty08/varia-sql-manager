@@ -104,6 +104,24 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     private static bool SameFilters(AgentJobColumnFilterDto[]? left, AgentJobColumnFilterDto[]? right) =>
         JsonSerializer.Serialize(left ?? []) == JsonSerializer.Serialize(right ?? []);
 
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var next = (AgentJobsLiveArgs)value;
+        var rereads = new List<string>();
+        IReadOnlyCollection<string> recomputes;
+        lock (gate)
+        {
+            var expandChanged = !SameExpand(next.Expand, current.Expand);
+            var filtersChanged = !SameFilters(next.Filters, current.Filters);
+            var canRecompute = lastList is not null && !expandChanged && filtersChanged;
+            recomputes = canRecompute ? [ListProbe] : [];
+            if (expandChanged || (filtersChanged && lastList is null)) rereads.Add(ListProbe);
+            if (!SameWatch(next.Watch, current.Watch)) rereads.Add(WatchedProbe);
+            current = next;
+        }
+        return new(recomputes, rereads);
+    }
+
     public IReadOnlyCollection<string> Recomputes(object value)
     {
         var next = (AgentJobsLiveArgs)value;

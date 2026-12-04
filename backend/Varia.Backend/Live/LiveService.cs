@@ -97,9 +97,10 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
 /// and the interval in force.</summary>
 internal sealed record LiveDue(LiveProbeState Probe, string? Gap, int? Skipped, long? ElapsedMs, LiveSortArgs[]? Sort, IReadOnlyDictionary<int, LiveTrackArgs> Tracks,
     int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null);
-/// <summary>One tick's samples and errors; Spid when the source opened a new session for it, and Cursors where its append
-/// tables settled (the resume token follows them).</summary>
-internal sealed record LiveSampleBatch(List<LiveSample> Samples, List<LiveProbeError> Errors, int? Spid = null, IReadOnlyList<LiveCursor>? Cursors = null);
+/// <summary>One tick's samples and errors; Spid when the source opened a new session for it, Cursors where its append
+/// tables settled (the resume token follows them), and Unrecomputed for probes whose in-memory Recompute found no cache
+/// (e.g. after Reset) so the scheduler falls back to a SQL reread.</summary>
+internal sealed record LiveSampleBatch(List<LiveSample> Samples, List<LiveProbeError> Errors, int? Spid = null, IReadOnlyList<LiveCursor>? Cursors = null, IReadOnlyList<string>? Unrecomputed = null);
 /// <summary>The opened frame's facts: each probe's state, and for a SQL source its band, session and isolation.</summary>
 internal sealed record LiveOpening(IReadOnlyList<LiveOpenedProbe> Probes, int? Band = null, int? Spid = null, string? Isolation = null);
 
@@ -128,6 +129,14 @@ internal interface ILiveSampler : IDisposable
     LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true) => new([], []);
     /// <summary>New args from live.update, already validated for the source.</summary>
     void Apply(object args);
+    /// <summary>Atomically classifies <paramref name="args"/> into in-memory recomputes vs. SQL rereads and commits them.</summary>
+    LiveArgsPlan ApplyArgs(object args)
+    {
+        var recomputes = Recomputes(args);
+        var rereads = Rereads(args);
+        Apply(args);
+        return new(recomputes, rereads);
+    }
     /// <summary>Before Apply: the probes whose rows the args change from those in force, which read again at once; null for every
     /// probe. A source whose args only change what is written, or only some probes' rows, names fewer, so no costly probe runs
     /// early for nothing.</summary>
@@ -733,15 +742,13 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
             foreach (var track in args.Track ?? []) subscription.Probes.Find(probe => probe.Spec.Id == track.Probe)!.Tracks[track.Table] = track;
             if (sourceArgs is not null)
             {
-                var recomputes = subscription.Sampler.Recomputes(sourceArgs);
-                var rereads = subscription.Sampler.Rereads(sourceArgs);
-                subscription.Sampler.Apply(sourceArgs);
+                var plan = subscription.Sampler.ApplyArgs(sourceArgs);
                 // Args that only change what is built from cached rows rebuild at once without SQL; probes whose SQL read changes
                 // read again as a view or filter change does, so their rows match without waiting out an interval.
                 foreach (var probe in subscription.Probes)
                 {
-                    if (recomputes.Contains(probe.Spec.Id)) probe.Recompute = true;
-                    else if (rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; subscription.Reread(probe, now); }
+                    if (plan.Recomputes.Contains(probe.Spec.Id)) probe.Recompute = true;
+                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; subscription.Reread(probe, now); }
                 }
             }
             if (args.Paused is { } all) subscription.SetPaused(all, now);
@@ -829,7 +836,17 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 var batch = due.Count == 0 ? new LiveSampleBatch([], []) : subscription.Complete(due, await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false), Now);
                 if (recomputes.Count > 0)
                 {
-                    var rebuilt = subscription.Resorted(subscription.Sampler.Recompute(recomputes, beginTick: due.Count == 0), Now);
+                    var rawRebuilt = subscription.Sampler.Recompute(recomputes, beginTick: due.Count == 0);
+                    if (rawRebuilt.Unrecomputed is { Count: > 0 } missed)
+                    {
+                        lock (subscription.Gate)
+                        {
+                            var now = Now;
+                            foreach (var id in missed)
+                                if (subscription.Probes.Find(probe => probe.Spec.Id == id) is { } probe) subscription.Reread(probe, now);
+                        }
+                    }
+                    var rebuilt = subscription.Resorted(rawRebuilt, Now);
                     batch = batch with { Samples = [.. batch.Samples, .. rebuilt.Samples], Errors = [.. batch.Errors, .. rebuilt.Errors.Take(Math.Max(0, Limits.Errors - batch.Errors.Count))] };
                 }
                 if (resorts.Count > 0)

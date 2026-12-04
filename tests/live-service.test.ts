@@ -426,6 +426,43 @@ describe('LiveService', () => {
     handle.setArgs({ days: 14, outcome: 'succeeded' })
     await settle()
     expect(fake.updates.at(-1)).toEqual({ args: { days: 14, outcome: 'succeeded' } })
+    // A newer setArgs(..., { refresh: true }) arriving while an older plain setArgs is in flight keeps its refresh flag.
+    fake.hold = true
+    handle.setArgs({ days: 14, outcome: 'failed' })
+    await settle()
+    expect(fake.updates.at(-1)).toEqual({ args: { days: 14, outcome: 'failed' } })
+    handle.setArgs({ days: 30, outcome: 'failed' }, { refresh: true })
+    fake.hold = false
+    fake.held.shift()!()
+    await settle()
+    expect(fake.updates.at(-1)).toEqual({ args: { days: 30, outcome: 'failed' }, refresh: true })
+  })
+
+  it('clears a prior BUDGET error when an in-memory recompute delivers that table, while keeping non-BUDGET errors', async () => {
+    makeService()
+    const handle = service.open(spec(['debug.synthetic.table']), owner().value)
+    const fake = client.last
+    deliver(fake, opened(fake))
+    deliver(fake, {
+      type: 'live.tick', seq: ++seq, sampledAt: Date.now(),
+      samples: [], errors: [{ probe: 'debug.synthetic.table', code: 'BUDGET', message: 'Memory budget reached.', retryInMs: 1000, terminal: false, tables: [0] }]
+    })
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].error?.code).toBe('BUDGET')
+    deliver(fake, {
+      type: 'live.tick', seq: ++seq, sampledAt: Date.now(),
+      samples: [{ probe: 'debug.synthetic.table', costMs: 0, effectiveIntervalMs: 1000, resorted: true, tables: [{ table: 0, descriptor: descriptor(), revision: seq }] }]
+    } as unknown as LiveTick)
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].error).toBeUndefined()
+    // Non-BUDGET errors are untouched by a resorted/recompute tick.
+    deliver(fake, {
+      type: 'live.tick', seq: ++seq, sampledAt: Date.now(),
+      samples: [], errors: [{ probe: 'debug.synthetic.table', code: 'TIMEOUT', message: 'Timed out.', retryInMs: 1000, terminal: false, tables: [0] }]
+    })
+    deliver(fake, {
+      type: 'live.tick', seq: ++seq, sampledAt: Date.now(),
+      samples: [{ probe: 'debug.synthetic.table', costMs: 0, effectiveIntervalMs: 1000, resorted: true, tables: [{ table: 0, descriptor: descriptor(), revision: seq }] }]
+    } as unknown as LiveTick)
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].error?.code).toBe('TIMEOUT')
   })
 
   it('sends one update at a time, so a resume never overtakes the pause before it', async () => {

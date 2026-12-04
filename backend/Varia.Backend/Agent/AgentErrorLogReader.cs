@@ -85,6 +85,17 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
         return null;
     }
 
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var next = (AgentErrorLogLiveArgs)value;
+        lock (gate)
+        {
+            var canRecompute = CanRecompute(next);
+            current = next;
+            return canRecompute ? new([ReadProbe], []) : new([], null);
+        }
+    }
+
     public IReadOnlyCollection<string> Recomputes(object value)
     {
         lock (gate) return CanRecompute((AgentErrorLogLiveArgs)value) ? [ReadProbe] : [];

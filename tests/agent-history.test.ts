@@ -396,9 +396,54 @@ describe('the Log File Viewer', () => {
     logViewer.setDays(id, 30)
     expect(handle().refreshes).toBe(1)
 
+    // A >rowCap run sorted so its key row falls past rowCap: accepted on a non-recompute SQL tick after a different-job switch,
+    // and after at most one in-flight tick on a same-job switch, so it never spins forever.
+    const truncatedSteps = (job: string, instance: string): LiveTable => {
+      const cells = [stepCols.map(col => ({ stepInstance: instance, stepId: '999', stepName: 'Late step', stepOutcome: 'Succeeded', stepJobId: job }[col] ?? ''))]
+      return {
+        handle: { getWindow: async () => ({ first: 0, count: 1, colStart: 0, colEnd: stepCols.length, text: cells.flat(), flags: new Uint8Array(stepCols.length) }) },
+        descriptor: { rowsAvailable: 1, truncated: true, columns: stepCols.map(() => ({})) }
+      } as unknown as LiveTable
+    }
+    runsGrid.snapshot = { activeKey: `${backup}:90` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1050'))
+    handle().deliver({ type: 'live.tick', seq: 8, sampledAt: 8, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:90`)
+    // Same-job switch skips at most 1 non-recompute truncated tick (in-flight old run), then accepts the next fresh tick.
+    runsGrid.snapshot = { activeKey: `${backup}:91` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1051'))
+    handle().deliver({ type: 'live.tick', seq: 9, sampledAt: 9, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    handle().tables.set('agent.history.list:1', truncatedSteps(backup, '1052'))
+    handle().deliver({ type: 'live.tick', seq: 10, sampledAt: 10, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:91`)
+
+    // Error log window changes: non-truncated windowed->windowed recomputes without refresh, while All->windowed (needs clock)
+    // and truncated error log window changes pass { refresh: true }.
+    logViewer.toggleLog(id, 0)
+    const errorHandle = logViewer.errorLogHandle(id) as unknown as FakeLiveHandle
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, 1)
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, undefined)
+    expect(errorHandle.refreshes).toBe(0)
+    logViewer.setDays(id, 7)
+    expect(errorHandle.refreshes).toBe(1)
+    errorHandle.tables.set('agent.errorLog.read:0', { descriptor: { rowsAvailable: 100, truncated: true, columns: [] } } as unknown as LiveTable)
+    logViewer.setDays(id, 1)
+    expect(errorHandle.refreshes).toBe(2)
+
     // An ended view still calls refresh when filters change so it restarts with the new args.
+    const beforeEnded = handle().refreshes
     handle().set({ status: 'ended', probes: {}, ended: { ended: 'failed', code: 'SQL_ERROR', message: 'boom' } as never })
     logViewer.setOutcome(id, 'succeeded')
-    expect(handle().refreshes).toBe(2)
+    expect(handle().refreshes).toBe(beforeEnded + 1)
   })
 })

@@ -334,19 +334,21 @@ internal static class AgentHistoryChecks
         recReader.Apply(pickBackup);
         var switchedSteps = recReader.Recompute(Due());
         var filterFailed = new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5));
-        recReader.Apply(filterFailed);
+        var filterPlan = recReader.ApplyArgs(filterFailed);
         var filtered = recReader.Recompute(Due());
-        // If table 0 hit BUDGET on that recompute, OnRecomputeBudget clears emitted so the next Recompute re-emits table 0.
-        recReader.OnRecomputeBudget(AgentHistoryReader.ListProbe, [0]);
+        // If table 0 hit BUDGET on that recompute, OnTableBudget clears emitted so the next Recompute re-emits table 0.
+        recReader.OnTableBudget(AgentHistoryReader.ListProbe, [0]);
         var afterBudget = recReader.Recompute(Due());
         var changeWindow = new AgentHistoryLiveArgs(Days: 7);
+        var windowPlan = recReader.ApplyArgs(changeWindow);
         check(recRan.Count == 0
+            && filterPlan.Recomputes.SequenceEqual([AgentHistoryReader.ListProbe]) && filterPlan.Rereads?.Count == 0
             && onlySteps is { Tables: [{ Table: 1, Rows.Count: 3 }], Status: null }
             && switchedSteps is { Tables: [{ Table: 1, Rows.Count: 2 }] } && switchedSteps.Tables[0].Rows.All(row => string.Equals(row.Cells[10].Text, Backup.ToString("D"), StringComparison.OrdinalIgnoreCase))
             && filtered is { Tables: [{ Table: 0, Rows.Count: 1 }, { Table: 1, Rows.Count: 3 }] }
             && afterBudget is { Tables: [{ Table: 0, Rows.Count: 1 }, { Table: 1, Rows.Count: 3 }, { Table: 3 }] }
-            && recReader.Recomputes(changeWindow).Count == 0 && recReader.Rereads(changeWindow) is null,
-            "Recompute emits only table 1 when only the selected run changed, emits tables 0 and 1 when in-memory filters change or after a table-0 BUDGET, runs zero SQL, and leaves job/window changes to SQL reread");
+            && windowPlan.Recomputes.Count == 0 && windowPlan.Rereads is null,
+            "ApplyArgs atomically classifies and commits args; Recompute emits only table 1 when only the selected run changed, emits tables 0 and 1 when in-memory filters change or after a table-0 BUDGET, runs zero SQL, and leaves job/window changes to SQL reread");
 
         // In-flight race: a run selected while ReadServerAsync is still running is built directly into the completing sample.
         AgentHistoryReader? racing = null;
