@@ -249,11 +249,11 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editor.foreground` | VS Code | `$syntaxIdentifier` | `#d9dce3` | `#1c1f26` | Default editor text. |
 | `editor.lineHighlightBackground` | VS Code | `$text/4` | `#1e2025` | `#f6f6f6` | Highlight of the current line. Made opaque over `editor.background`. |
 | `editor.selectionBackground` | VS Code | `$textSelection` | `#2f3b66` | `#c8d2fa` | Selected text in the editor. |
-| `editor.selectionHighlightBackground` | VS Code | `$accent/9` | `#8f9cff17` | `#4453d017` | Other occurrences of the selected text in the editor. |
-| `editor.selectionHighlightBorder` | VS Code | `$accent/50` | `#8f9cff80` | `#4453d080` | Outline of other occurrences of the selected text in the editor. |
+| `editor.selectionHighlightBackground` | VS Code | `$selection/95` | `#21273bf2` | `#e7ebfcf2` | Other occurrences of the selected text in the editor. |
+| `editor.selectionHighlightBorder` | VS Code | `$accent/0` | `#8f9cff00` | `#4453d000` | Outline of other occurrences of the selected text in the editor; none by default. |
 | `editorOverviewRuler.selectionHighlightForeground` | VS Code | `$accent/70` | `#8f9cffb3` | `#4453d0b3` | Overview ruler marks for other occurrences of the selected text. |
-| `editor.wordHighlightBackground` | VS Code | Dark `$accent/7`, Light `$accent/6` | `#8f9cff12` | `#4453d00f` | Other occurrences of the symbol at the caret. |
-| `editor.wordHighlightBorder` | VS Code | `$accent/35` | `#8f9cff59` | `#4453d059` | Outline of other occurrences of the symbol at the caret. |
+| `editor.wordHighlightBackground` | VS Code | Dark `$hover/80`, Light `$hover/65` | `#262a32cc` | `#dfe2e7a6` | Other occurrences of the symbol at the caret. |
+| `editor.wordHighlightBorder` | VS Code | `$accent/0` | `#8f9cff00` | `#4453d000` | Outline of other occurrences of the symbol at the caret; none by default. |
 | `editorLineNumber.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | Line numbers. Made opaque over `editor.background`. |
 | `editorLineNumber.activeForeground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Line number of the current line. |
 | `editorWhitespace.foreground` | VS Code | `$textMuted/50` | `#9298a480` | `#5c637080` | Whitespace glyphs when View White Space is on. |

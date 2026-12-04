@@ -64,8 +64,8 @@ documentTabs.activeBackground #16181d #ffffff|documentTabs.activeForeground #d9d
 documentTabs.border #262a31 #e3e6eb|documentTabs.closeForeground #9298a4 #5c6370|documentTabs.iconForeground #a3a9b5 #4d5461
 documentTabs.modifiedIndicator #9298a4 #5c6370|breadcrumb.foreground #9298a4 #5c6370|breadcrumb.separatorForeground #9298a4 #5c6370
 editor.background #16181d #ffffff|editor.foreground #d9dce3 #1c1f26|editor.lineHighlightBackground #1e2025 #f6f6f6
-editor.selectionBackground #2f3b66 #c8d2fa|editor.selectionHighlightBackground #8f9cff17 #4453d017|editor.selectionHighlightBorder #8f9cff80 #4453d080
-editorOverviewRuler.selectionHighlightForeground #8f9cffb3 #4453d0b3|editor.wordHighlightBackground #8f9cff12 #4453d00f|editor.wordHighlightBorder #8f9cff59 #4453d059
+editor.selectionBackground #2f3b66 #c8d2fa|editor.selectionHighlightBackground #21273bf2 #e7ebfcf2|editor.selectionHighlightBorder #8f9cff00 #4453d000
+editorOverviewRuler.selectionHighlightForeground #8f9cffb3 #4453d0b3|editor.wordHighlightBackground #262a32cc #dfe2e7a6|editor.wordHighlightBorder #8f9cff00 #4453d000
 editorLineNumber.foreground #9298a4 #5c6370|editorLineNumber.activeForeground #bcc1cb #3a404b
 editorWhitespace.foreground #9298a480 #5c637080|editorBookmark.foreground #8f9cff #4453d0|editorBracketHighlight.foreground1 #dcc06a #7a5c00
 editorBracketHighlight.foreground2 #cd9ff0 #8338b4|editorBracketHighlight.foreground3 #74b4ef #1d68ad
