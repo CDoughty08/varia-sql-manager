@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-3a-2, the cache core (docs/index-tiering-plan.md, Tiers, Evicting and loading parts): immutable leased sibling tiers evicted in
+/// The cache core (docs/search-index.md, Tiers, Evicting and loading parts): immutable leased sibling tiers evicted in
 /// place and never through a put, texts and charges given back only when the last lease ends, split lookups, stubs with the
 /// per-provider kind mask, strict least-recently-used eviction across connections through the admission queue behind the internal
 /// flag, the names cap enforced in the background, a lowered limit evicting at once, parts with no saved copy never dropped, units

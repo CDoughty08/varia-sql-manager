@@ -11,7 +11,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Lane T-4 offline checks (docs/index-tiering-plan.md, Reload by tier, BigQuery and SQL Server):
+/// Tiered reload offline checks (docs/search-index.md, Startup):
 /// <list type="number">
 /// <item>SQL Server startup reload loads Names only (leaving Children, Definitions, and Listing cold), then cold search
 /// (T-5) and on-demand editor lookup/part load (T-3c) serve cold parts cleanly;</item>

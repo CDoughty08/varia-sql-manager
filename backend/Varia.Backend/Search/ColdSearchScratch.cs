@@ -5,7 +5,7 @@ using System.Text;
 namespace Varia.Backend.Search;
 
 /// <summary>
-/// Global pool of at most <see cref="MaxSlots"/> concurrent cold scan slots across all connections (docs/index-tiering-plan.md,
+/// Global pool of at most <see cref="MaxSlots"/> concurrent cold scan slots across all connections (docs/search-index.md,
 /// Searching cold parts). Each slot owns an 8 MiB scratch budget (<see cref="ColdSearchSlot"/>), taken per ~100 ms slice and
 /// returned at slice end so an idle live search holds no scratch. Slots are granted strictly in arrival order (FIFO) so an All
 /// servers search interleaves fairly and never starves servers past the second.

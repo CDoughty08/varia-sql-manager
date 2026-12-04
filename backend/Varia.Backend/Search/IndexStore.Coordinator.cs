@@ -327,7 +327,7 @@ internal sealed partial class IndexStore
     /// <summary>
     /// Clears the unit slot's <c>droppedAt</c> when a full pass (pass 2 or 4 h pass, <see cref="DatabaseIndex.ClearsDroppedAt"/>)
     /// whose <see cref="DatabaseIndex.BuiltByNumber"/> is strictly above <c>droppedAt</c> commits, refuses as the current version,
-    /// or is put with no store (docs/index-tiering-plan.md, Dropped details). Just before clearing, raises the own <c>droppedAt</c>
+    /// or is put with no store (docs/search-index.md, Dropped details). Just before clearing, raises the own <c>droppedAt</c>
     /// of every other held copy not built by a pass numbered above it so the value never bounces between connections.
     /// Returns the <c>droppedAt</c> value to write into the slot/row (0 unless the clearing copy's own <c>droppedAt</c> is at or
     /// above its <c>BuiltByNumber</c>).

@@ -9,7 +9,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Lane T-2 ("Building inside the limit", docs/index-tiering-plan.md):
+/// Building inside the limit (docs/search-index.md):
 /// 512 MiB minimum (D10), <c>explorer.index.setMemoryLimit</c> (main-only control method), shares table and names-cap formula,
 /// reader share lending / largest-reader outgrowing / single service-wide read-alone slot (D4), write-queue bound and bounded
 /// <c>pendingPass2</c> with batched pass-1 flushes (D14), cut-unit <c>NeededBytes</c> due-mark gating, and K22 uncharged build

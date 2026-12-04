@@ -148,7 +148,7 @@ internal sealed partial class ObjectSearchService
     /// startup path so tests can simulate a concurrent generation replacement between header listing and block fetch.</summary>
     internal Action<IndexStoreScope>? BeforeStartupNamesFetchForChecks { get; set; }
 
-    /// <summary>Pre-listed SQL Server startup plan for one full build (two-step tiered reload, docs/index-tiering-plan.md, Startup):
+    /// <summary>Pre-listed SQL Server startup plan for one full build (two-step tiered reload, docs/search-index.md, Startup):
     /// holds the listed <see cref="SavedUnit"/>s, which databases fit the Names cap (<c>LoadNames</c>) versus staying stub-only,
     /// fetches over-cap <c>unit_names</c> lazily in bounded chunks of <see cref="OverCapBatchSize"/> as databases verify (never
     /// buffering an entire over-cap scope in uncharged RAM upfront), and owns all startup <see cref="IndexStore.NamesHold"/>

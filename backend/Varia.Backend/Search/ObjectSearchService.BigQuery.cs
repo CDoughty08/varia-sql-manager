@@ -727,7 +727,7 @@ internal sealed partial class ObjectSearchService
                 DatabaseIndex? creditUnitRef = null;
                 var holdsDetails = false;
                 // Strictly BEFORE entering coordinator: load any cold parts via admission (no hold-and-wait on admission while
-                // holding a build-allowance share, docs/index-tiering-plan.md, Building inside the limit).
+                // holding a build-allowance share, docs/search-index.md, Building inside the limit).
                 var pinnedHeld = state.Index.GetAndPin(key);
                 try
                 {
@@ -2245,7 +2245,7 @@ internal sealed partial class ObjectSearchService
     private ObjectIndexSkip? Hold(State state, CancellationTokenSource owner, string project, string dataset, IReadOnlyList<BigQueryEntry> entries, bool definitions, bool discovered,
         CancellationToken token, BigQuerySaved saved, IReadOnlyList<int>? details, DatabaseIndex? old, IndexBuildLease? lease = null, bool willPass2 = false)
     {
-        // Pre-read merge of held copy & pending details + ChangeStamp capture for race guard (docs/index-tiering-plan.md, Hold).
+        // Pre-read merge of held copy & pending details + ChangeStamp capture for race guard (docs/search-index.md, Hold).
         entries = MergePendingIntoHoldEntries(state, project, dataset, entries, definitions, old, saved.BuiltBy, out var mergeStamp, out var mergedRef);
         var holdsDetails = old is { Detailed: true, FullyHot: true };
         var namesFloor = BigQueryNamesFloor;

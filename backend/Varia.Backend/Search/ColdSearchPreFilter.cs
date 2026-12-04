@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace Varia.Backend.Search;
 
 /// <summary>
-/// Fast UTF-8 byte pre-filter run before UTF-16 transcoding during cold on-disk scans (docs/index-tiering-plan.md,
+/// Fast UTF-8 byte pre-filter run before UTF-16 transcoding during cold on-disk scans (docs/search-index.md,
 /// Searching cold parts: A byte pre-filter before UTF-16). Always conservative ("maybe"): never drops a block that
 /// <see cref="SearchMatcher"/> could match.
 /// <para>

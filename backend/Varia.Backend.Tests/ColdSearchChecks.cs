@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Lane T-5: cold search over encrypted SQLite blocks (docs/index-tiering-plan.md, Searching cold parts).
+/// Cold search over encrypted SQLite blocks (docs/search-index.md, Searching cold parts).
 /// Covers IPC lanes/validation, UTF-8 byte pre-filter equivalence (including dotted names, wildcards, raw UTF-16,
 /// fuzzy, literal-free regexes, and non-ASCII case partners), boundedInput from scratch, hot-lease release,
 /// stub skips, pinned-generation replacement, no-hit-twice dedup &amp; patching (hot+cold, cold+cold, computed columns),

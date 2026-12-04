@@ -4,7 +4,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-3a-2 lookup leases and stub-only reads (docs/index-tiering-plan.md, Tiers: Tiers are immutable and leased, Every unit keeps a
+/// Lookup leases and stub-only reads (docs/search-index.md, Tiers: Tiers are immutable and leased, Every unit keeps a
 /// stub, Lookups are split by tier, Stubs count as datasets): searches over units with evicted tiers, search leases keeping evicted
 /// tier texts alive until the hot phase finishes, BigQuery lookups over stub-only and children-cold datasets (Datasets, ProjectState,
 /// JumpObjects, Wave3Pending, HasAnyHeldObject, TierHasAnyObject, Object without Children), SQL lookups over children-cold and

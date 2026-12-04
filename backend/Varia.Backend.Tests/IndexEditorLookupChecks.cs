@@ -7,7 +7,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-3c, editor lookups while a part loads (docs/index-tiering-plan.md, Editor lookups while a part loads):
+/// Editor lookups while a part loads (docs/search-index.md, Editor lookups while a part loads):
 /// slotless Lookup lane pinning, bounded cold-part waiting (coalescing, 1 distinct load per connection, 8 backend waiters,
 /// timeout returning loading instead of partial, cancellation demoting load to background), jump with details never loading,
 /// 2-part BigQuery list and 3-part SQL Server with details loading Children, SQL Server pre-pass outside binding.Serial and

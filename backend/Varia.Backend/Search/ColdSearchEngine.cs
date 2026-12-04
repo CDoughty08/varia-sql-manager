@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 namespace Varia.Backend.Search;
 
 /// <summary>
-/// Manages live on-disk cold searches for <see cref="ObjectSearchService"/> (docs/index-tiering-plan.md, Searching cold parts).
+/// Manages live on-disk cold searches for <see cref="ObjectSearchService"/> (docs/search-index.md, Searching cold parts).
 /// Live searches exist only for <c>tab:</c> surfaces, are keyed by <c>(connectionId, surface)</c>, capped at 4 per connection
 /// (closing oldest), share at most 2 global cold scan slots (each with 8 MiB scratch, granted in arrival order per ~100 ms
 /// slice), and end on scan deadline, 10 s idle timer (running only between <c>explorer.search.more</c> calls), explicit
