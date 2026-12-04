@@ -278,8 +278,8 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 - **Session defaults.** A session's `SET @@dataset_project_id` and `SET @@dataset_id` last for the session. BigQuery then
   refuses any job whose default dataset is in another project than the session's, so a query sent with the tab's Dataset
   box goes without it while the session's project differs (Messages says so), as does a script that assigns
-  `@@dataset_project_id` itself (as a SET target, or in the string an `EXECUTE IMMEDIATE` runs: its literal, or any string in
-  the script when it runs a variable or an expression; reading it in an expression does not count); the dry run follows the
+  `@@dataset_project_id` itself (as a SET target, or in the string an `EXECUTE IMMEDIATE` runs: its literal, or anywhere in
+  the script, comments included, when it runs a variable or an expression; reading it in an expression does not count); the dry run follows the
   same rule. After a query whose text names either variable (outside strings and comments, or in an `EXECUTE IMMEDIATE`
   string as above), the run reads both back in the session (`SELECT @@dataset_project_id, @@dataset_id`,
   free) before it releases the session, and Messages says what changed. The session's `@@dataset_id` takes precedence
@@ -296,7 +296,7 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped run can set the defaults
   without Varia reading them. Reset after a stopped run first waits for the stopped job to finish, as the next Execute
   would.
-- **Fresh each run.** A tab in this mode sends `noSession` with each Execute: the job runs with no session id and creates
+- **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
   runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the
   tab's session first, asking as a location switch does about a running query, a held job or an open transaction
