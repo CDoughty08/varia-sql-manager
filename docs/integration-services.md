@@ -1,10 +1,40 @@
 # Integration Services (SSIS Catalog)
 
 Object Explorer shows the SSIS Catalog (`SSISDB`) read-only: its folders, projects, packages and environments. Properties
-on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a read-only
-document tab, which `ssis.describe` reads. Varia changes it in two ways so far: Create Catalog (Integration Services
-Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does, and Stop Operation (`ssis.execute`), which the
-backend runs and the Operations view (S3) offers.
+on any of them (and Enter or a double-click on a package or environment, as in SSMS) opens its properties as a document
+tab, which `ssis.describe` reads. [Search Objects](object-search.md) indexes `SSISDB` folders, projects, packages,
+environments, project/package parameters and environment variables (never querying or storing sensitive values), with dedicated
+**SSIS Packages** and **SSIS Catalog** filter chips, double-click/Enter opening their Properties tab, and a live details pane
+showing properties, parameters, variables, references and recent package runs. Varia changes it in four ways so far: Create Catalog (Integration Services
+Catalogs › Create Catalog…, S9a), which creates `SSISDB` as SSMS 22 does; Stop Operation (`ssis.execute`), which the
+backend runs and the Operations view (S3) offers; Project Properties' References section (Project references, below),
+which adds and removes a project's environment references; and the catalog's own properties, below.
+
+## Catalog Properties
+
+SSISDB › Properties opens Catalog Properties as a document tab, one per connection, as SSMS's Catalog Properties dialog:
+- **General** (read-only): the encryption algorithm and the server operation encryption level, which the catalog changes only
+  in single-user mode, plus the schema version and build.
+- **Operation Log**: Clean logs periodically, Retention period (days) (1 to 3,650) and the server-wide default logging level.
+- **Project Versions**: Periodically remove old versions and Maximum number of versions per project (1 to 9,999).
+- **Execution** (SQL Server 2017 and later): the default execution mode, Server or Scale Out.
+
+The logging level list includes the catalog's customized logging levels. Choosing one sets the level to Custom with it, as
+SSMS does. Values out of range are marked before Apply, and the Script drawer shows the `catalog.configure_catalog` calls
+Apply makes. Apply sends only the changed properties, one call each; each call is a Configure catalog operation in the catalog. As in
+Database Properties, the header offers Refresh, Discard Changes and Apply, and only Stop while Apply runs. Stop cancels the
+call in progress; the properties set before it keep their new values. If the catalog refuses a property, the properties
+before it keep their new values, the rest are skipped, and the fields keep those edits over a fresh read.
+
+If another session changed the properties since they were read, Apply changes nothing. When Apply's outcome is unknown (the
+connection or backend went while it ran, or the read after it failed), some properties may already have their new values.
+Either way Apply waits for a Refresh, which reads the catalog again and keeps the edits not yet applied on top of it. Save
+(Ctrl+S) applies too, and says why when it cannot.
+
+The properties are read-only for a login that is not ssis_admin or sysadmin (the catalog shows such a login no properties)
+and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does. The SSIS Server
+Maintenance Job in SQL Server Agent does the cleanup these settings control. The values each property takes are listed
+under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
@@ -17,16 +47,21 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run.
-- **A package's runs** (the package node's Executions, the package crumb): a run strip of the last runs (bar height is the
-  duration, failed runs in the error colour, the usual time dashed) and every run in a core grid filling the page, newest first (ID, Status,
-  Started, Duration, Errors, Warnings, Caller); Last execution, a strip bar, or opening a row goes to that run. `ssis.packageRuns` reads it.
+- **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
+  grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
+  a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's Last Execution, a SQL Server Agent job's SSIS execution link): one screen,
   SSMS's Overview, All Messages and Execution Performance reports in one place. The header shows the status, started, duration
   (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run. Below it: a
-  callout with where a failed run failed, which tasks never ran and its first error (Show errors keeps only the errors); this run
-  against the package's recent runs beside the task timeline (each task's bar against the run, its usual end dashed, its time
-  and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the failed ones and the chosen
-  one show, and Show all lists the rest), where choosing a task shows only its messages. Then Messages or Details:
+  callout with where a failed run failed, which tasks never ran (the first three, then how many more) and its first error
+  (Show errors keeps only the errors); this run
+  against the package's 29 runs before it (the run history, with a line saying how this run compares with the median, the success
+  rate and the failures, and All runs to go to the package's runs) and the task timeline (each task's bar against the run, its
+  usual end dashed, its time and how far it is from usual; a task in a loop says how many times it ran; the first 8 tasks, the
+  failed ones and the chosen one show, and Show all lists the rest), where choosing a task shows only its messages. Each of the
+  two takes the document's whole width, the run history over the tasks (a package can run a hundred tasks with long names; a
+  name longer than almost half the width ends in an ellipsis), and has a chevron that folds it to one line (the comparison, or
+  where the run failed), remembered for every run page. Then Messages or Details:
   - **Messages**: chips for the SSIS events the run logged, in the order a run logs them (All, Problems, then PreValidate,
     PostValidate, PreExecute, Information, Warning, Error, TaskFailed and the rest, each with its count), and the messages in a
     core grid filling the rest of the page, newest first, with the grid's column filters, sort, Copy and Save Results As.
@@ -35,14 +70,68 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
-  No grid scrolls inside another scroll: the page itself never scrolls, and each grid (and the message, and a long task list)
-  scrolls on its own.
+  The run history and the task timeline take the height they need and the messages (or details) fill the rest. When that
+  leaves the messages less than 320 px (a short document, a long task list, Show all), the page scrolls as one, rather than
+  the summary scrolling on its own or the grid shrinking out of use. The package page's grid fills the rest of its page the
+  same way, scrolling as one when the grid would be under 240 px.
+
+### Run history
+
+The package page and the run page chart a package's runs the same way: one bar per run, oldest on the left, its height the
+run's duration on a round scale (the value axis on the left, start days or, when every run started the same day, times
+under it). Succeeded runs are in the accent colour, failed and unexpectedly ended runs in the error colour, canceled and
+never-started runs grey, and a running run hatched to the server's clock; a run of a few seconds still shows as a short bar.
+A dashed line is the median of the succeeded (and completed) runs (between two middle runs, their mean; on a run page the
+header's usual duration), and a shaded band their middle half (25th to 75th percentile), so a slow run stands out without reading
+numbers; a dot above a bar marks a run with warnings (past 120 runs, where bars lose their gaps, the dots are left out).
+The legend names each colour and mark. On a run page this run is outlined and labelled This run, so even a run of seconds
+against a median of minutes is easy to find (when the bars reach the right end, the median's label moves to the left, clear of it), and measured against the
+others (it is left out of the median).
+
+Hovering or focusing a bar shows its card: ID, status, start, duration against the median, errors, warnings (every operation
+message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
+message counts do not) and caller. It
+sits over the bar, or under the chart when the page has no room above. A click or Enter opens that run in the document
+(Back returns). The bars are one tab stop: Left and Right move between them, Home and End go to the oldest and newest.
+
+The package page adds tiles over the chart, for the runs it shows (the header's facts count every run read): success rate
+(succeeded among the finished runs; a created run that never started is not finished), failed (and the last
+failure's day), median, P90 (9 in 10 succeeded runs finished within it), trend (the median of the newest 10 succeeded runs
+against the 10 before them; it needs at least 15 succeeded runs, and warns past +10%) and the succeeded streak. Its **Runs** control shows
+the newest 20, 50 or 100 runs or all the page read; the choice is the
+[`integrationServices.runHistoryRuns`](settings.md) setting. The chart is plain buttons rather than a live chart: it draws
+from the page's read and polls nothing.
 
 `ssis.execution` reads a run on the SSIS read pool, bounded (the newest 5,000 messages of the chosen events and task, each cut at
 4,000 characters, said when it happens). A purged execution (the catalog's retention cleanup), a server without the catalog,
 and a login that may not open or read it are said in the page, with Back, not thrown. Its live checks
 (`SsisExecutionLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`) run against the fake catalog; the reference part below lists its
 reads and the event chips.
+
+## Project references
+
+Project Properties' References section changes which environments a project references, in the document itself rather than
+in a dialog of its own (SSMS's Configure › References). Above the list, a summary says how many of the project's parameters
+are bound to an environment variable and names any that no reference supplies (a run with no reference holding that variable
+fails). The list shows each reference's environment, its folder (`.` for the project's own, as SSMS shows it), its variable
+count, the bound parameters it supplies and its validation status.
+
+- **Add reference** (the toolbar button, or Add Reference… on the list's menu) opens a panel below the toolbar with SSMS's
+  Browse Environments tree: "Local folder (Finance)" with the project's folder's environments, then SSISDB with every folder
+  and its environments, and a filter box (Up and Down move, Enter adds, Escape closes). Picking under Local folder adds a
+  reference that follows the project if it moves to another folder (relative); picking under a folder of SSISDB adds one to
+  that folder (absolute). Before you add it, the panel says which bound parameters the environment would supply; an
+  environment the project references already cannot be picked.
+- **Remove** (with a reference selected, or Remove Reference… on its row's menu) asks in place, with Cancel focused, and
+  names the bound parameters no other reference would supply afterwards; a SQL Server Agent job step that names the
+  reference stops working too.
+
+Each change runs through `ssis.execute` (Add Reference and Remove Reference, below), then the project is read again; the
+outcome stays above the list until you dismiss it. On a box server SSISDB refuses SQL Server logins, so with one the
+section is read-only and says why. The toolbar, the list's menu and the palette (Integration Services: Add Reference, Remove
+Reference) are the ways in; there are no keys for them yet.
+
+## What the SSIS work builds on
 
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test
 fixtures that stand in for a catalog where there is none; its last part, generated from `src/shared/ssis/catalog.ts`,
@@ -56,7 +145,7 @@ Everything is in `tests/fixtures/ssisdb/`:
 | --- | --- | --- |
 | `manifest.json` | The catalog's shape per SQL Server band: every `catalog` view's columns, every `catalog` procedure's and function's parameters, the `internal` tables' identities, indexes and foreign keys, the procedures that refuse SQL Server authentication, SSISDB's SSIS-to-SQL type map, the catalog's error texts, and, for the record only, where it was read, the database settings and the catalog properties | Rewritten by the .NET checks with `VARIA_TEST_SQL_SCRATCH=1 VARIA_TEST_SSIS=1 VARIA_UPDATE_SSIS_MANIFEST=1` (from `SSISDB` when it exists, otherwise from the catalog backup); never by hand |
 | `schema.sql` | The fake catalog's tables, one per catalog view, with the view's columns, types and nullability, identities where the view reads its internal table's identity, and that table's indexes | Generated from the newest manifest entry: `npx vitest run tests/ssisdb-fixtures.test.ts -u` |
-| `procedures.sql` | The fake's procedures: stubs of `create_execution`, `set_execution_parameter_value`, `start_execution` and `stop_operation` with the real signatures, refusals and error numbers, and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
+| `procedures.sql` | The fake's procedures: stubs of `configure_catalog`, `create_execution`, `set_execution_parameter_value`, `start_execution`, `stop_operation`, `create_environment_reference` and `delete_environment_reference` with the real signatures, refusals and error numbers (`configure_catalog` raises 27101 for every refused value, the only one of its numbers the manifest records), and the fake's own `varia_fake_seed`, `varia_fake_run` and `varia_fake_finish` | By hand; the checks below keep it honest |
 | `probe.sql` | The read-only probe for a person to run against a real catalog (`sqlcmd -S <server> -E -C -v CatalogDatabase=SSISDB -i tests/fixtures/ssisdb/probe.sql`). It changes nothing, and unlike Varia's own SQL it uses metadata built-ins | By hand |
 
 The fake catalog is a marked scratch database, `VariaScratch_…_ssis`, that the .NET checks create from `schema.sql` and
@@ -333,9 +422,10 @@ change to a role's members; a sysadmin's are not evaluated.
 | --- | --- | --- |
 | `catalog` | `ssisCatalog` | The connection's profile (band, engine, host platform, authentication, RCSI, features, roles), the folders the login may read, and `catalog_properties` for ssis_admin and sysadmin |
 | `folder` | `ssisFolder` | Id, name, description, creator, created time, and its project and environment counts |
-| `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20) and its environment references |
+| `project` | `ssisProject` | Its row (deployment, version LSN, validation), its packages, its parameters (object type 20), its environment references, every environment the login may read (for Add reference), the parameters of the project and its packages bound to an environment variable, and which environments hold a variable of those names |
 | `package` | `ssisPackage` | Its row (format, version, entry point, validation) and its parameters (object type 30) |
 | `environment` | `ssisEnvironment` | Its row and its variables; a sensitive variable's value is never read |
+| `packages` | `ssisCatalog` | Every package the login may read, as folder, project, name and entry point, in path order (the Agent SSIS step's package picker) |
 
 | Feature | Found when the catalog has |
 | --- | --- |
@@ -367,16 +457,18 @@ change to a role's members; a sysadmin's are not evaluated.
 | `NOT_STARTED` | No |
 | `NOT_RUNNING` | Yes |
 | `CANCELLED` | Yes |
+| `CONFLICT` | No |
 | `CATALOG_EXISTS` | No |
 | `CLR_REQUIRED` | No |
 | `CONFIGURATION_PENDING` | No |
+| `ALREADY_REFERENCED` | No |
 | `SQL_ERROR` | Yes |
 
 ### Verbs and documents
 
 Each verb is one command (the palette shows it under Integration Services), on Object Explorer's menu for the kinds that offer it,
 and enabled by its context key, which the selected node sets. A verb marked as the default action runs on Enter and a double-click,
-as in SSMS. None of them changes the catalog yet. docs/commands.md lists the commands with their keys and menus.
+as in SSMS. None of them changes the catalog; Project Properties' References section does (below). docs/commands.md lists the commands with their keys and menus.
 
 | Verb | Command | Menu item | Offered on | Opens | Default action | Context key |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -385,7 +477,7 @@ as in SSMS. None of them changes the catalog yet. docs/commands.md lists the com
 | `packageProperties` | `ssis.packageProperties` | Properties | Package | Package Properties | Yes | `ssisVerbPackageProperties` |
 | `environmentProperties` | `ssis.environmentProperties` | Properties | Environment | Environment Properties | Yes | `ssisVerbEnvironmentProperties` |
 
-A properties document is a read-only document tab named as SSMS names the dialog ("Folder Properties - Finance"), with one
+A properties document is a document tab named as SSMS names the dialog ("Folder Properties - Finance"), read-only but for Project Properties' References, with one
 section per page. Opening an object that has a tab shows that tab and reads it again, and Refresh (F5 in the document,
 `ssis.refreshProperties`) reads it again while the last model stays on screen. A sensitive value always shows as `********`.
 Each list (packages, parameters, references, variables) is a results grid: cell and row selection, Copy and Copy with
@@ -399,7 +491,7 @@ Headers, header sort, column resize and Save Results As, with the results grid's
 | `ssisEnvironment` | Environment Properties | `environment` | General, Variables |
 
 Validation statuses shown in words: `N` Not validated; any other code shows as the catalog stores it.
-Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`.
+Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`.
 
 ### Writes (`ssis.execute`)
 
@@ -415,7 +507,10 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | Verb | Title | Runs in | Steps | Calls | Takes a revision | On a box server |
 | --- | --- | --- | --- | --- | --- | --- |
 | `stopOperation` | Stop Operation | The catalog's database | Stop the operation | `catalog.stop_operation` | No | Windows authentication only |
+| `configureCatalog` | Configure Catalog | The catalog's database | Set Clean logs periodically; Set Retention period (days); Set Server-wide default logging level; Set Customized logging level; Set Periodically remove old versions; Set Maximum number of versions per project; Set Server-wide default execution mode | `catalog.configure_catalog` | Yes | Windows authentication only |
 | `createCatalog` | Create Catalog | `master` | Enable CLR integration; Restore the catalog database; Create the master key; Register the Integration Services assembly and startup procedure; Create the maintenance job | — | No | Any authentication |
+| `addReference` | Add Reference | The catalog's database | Add the environment reference | `catalog.create_environment_reference` | No | Windows authentication only |
+| `removeReference` | Remove Reference | The catalog's database | Remove the environment reference | `catalog.delete_environment_reference` | No | Windows authentication only |
 
 Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
 answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
@@ -427,6 +522,43 @@ the catalog's own refusal if that second look fails. A lost connection before th
 its outcome is unknown. The catalog records its stop operation as Running before its own transaction, and a cancelled statement
 never reaches its error path, so Stop during `catalog.stop_operation` (waiting on a lock) rolls the stop back but may leave that
 Stop operation Running until SQL Server restarts and the catalog's startup procedure ends it; the `CANCELLED` reply says so.
+
+#### Configure Catalog
+
+Catalog Properties (SSISDB › Properties) reads the catalog describe and sends only the properties that changed. Configure Catalog's
+preflight reads `catalog.catalog_properties` again and compares them with the describe's revision: when another session changed one
+since, it answers `CONFLICT` and changes nothing. Then it calls `catalog.configure_catalog` once per property, in the catalogue's order
+(each call is its own Configure catalog operation, type 1000); the first refusal skips the rest, and those before it keep their new
+values. Only ssis_admin and sysadmin may run it (27140, `PERMISSION_DENIED`). A customized logging level is set through
+`SERVER_CUSTOMIZED_LOGGING_LEVEL` alone, which also sets `SERVER_LOGGING_LEVEL` to 100. Values are held to these editors in zod and C#:
+
+| Property | Shown as | Section | Edited as |
+| --- | --- | --- | --- |
+| `ENCRYPTION_ALGORITHM` | Encryption algorithm name | General | Read-only (single-user mode only) |
+| `SERVER_OPERATION_ENCRYPTION_LEVEL` | Operation encryption level | General | Read-only (single-user mode only) |
+| `SCHEMA_VERSION` | Schema version | General | Read-only |
+| `SCHEMA_BUILD` | Schema build | General | Read-only |
+| `OPERATION_CLEANUP_ENABLED` | Clean logs periodically | Operation Log | `TRUE` or `FALSE` |
+| `RETENTION_WINDOW` | Retention period (days) | Operation Log | Whole number, 1 to 3,650 |
+| `SERVER_LOGGING_LEVEL` | Server-wide default logging level | Operation Log | 0, 1, 2, 3, 4, 100 |
+| `SERVER_CUSTOMIZED_LOGGING_LEVEL` | In the logging level's list | Operation Log | A customized logging level's name |
+| `VERSION_CLEANUP_ENABLED` | Periodically remove old versions | Project Versions | `TRUE` or `FALSE` |
+| `MAX_PROJECT_VERSIONS` | Maximum number of versions per project | Project Versions | Whole number, 1 to 9,999 |
+| `DEFAULT_EXECUTION_MODE` | Server-wide default execution mode | Execution | 0 (Server), 1 (Scale Out) |
+
+A property a catalog has that this list does not name shows read-only under General; one it lacks (`DEFAULT_EXECUTION_MODE`
+before SQL Server 2017) shows no row.
+
+Add Reference and Remove Reference come from Project Properties' References section. A relative reference (`R`) passes no environment
+folder, so the catalog looks in the project's own folder; an absolute one (`A`) names it, and the request must name the project's
+folder for a relative one. Their preflight reads, in one statement, the project, whether the environment exists in that folder, and
+whether the project holds the reference already (the same type and environment, and folder for an absolute one; for Remove, the
+reference id): a missing project, environment or reference answers `NOT_FOUND`, a reference the project holds `ALREADY_REFERENCED`.
+The catalog's own refusals map the same way when the catalog changes between the preflight and the call (27204 `ALREADY_REFERENCED`;
+27182, 27114 and 27109 (the project gone, or no MODIFY on it) `NOT_FOUND`; 27194 `PERMISSION_DENIED`). The project's answer reads the
+referenced environments' variables first, so a truncated answer still says what each reference supplies. Neither changes a parameter's binding:
+SSISDB keeps a parameter bound to its variable name whatever references the project holds, and a run fails when the reference it
+uses has no variable of that name.
 
 #### Create Catalog
 
@@ -549,8 +681,9 @@ one batch on the SSIS read pool, under the read gates, the read prologue and the
 - the newest messages of the chosen types, and of one task when `source` names it (`message_source_name`), from `catalog.event_messages`, newest first: at most 5,000, and fewer past the answer's size estimate, which set `truncated`;
 - the task timeline: each of `catalog.executables`, its `catalog.executable_statistics` rows summed (a task in a loop runs more than once), in the order they started, at most 1,000;
 - the parameter values the run used (`catalog.execution_parameter_values`, at most 1,000); a sensitive one's value is never read;
-- this run and the package's 15 runs before it (the run strip), and the package's next run (Newer run);
-- each task's usual duration: the median of its successful runs in the package's last 16 succeeded runs (status 7) before this one.
+- this run and the package's 29 runs before it (the run history), each with its caller and its error and warning message counts (one pass over
+  its `catalog.operation_messages`), and the package's next run (Newer run);
+- each task's usual duration: the median of its successful runs in the package's last 30 succeeded runs (status 7) before this one.
 
 A message, path, task name or parameter value keeps 4,000 characters (read one past, so a longer one ends in "…"). The type filter is one
 bit parameter per message type, from the catalogue, so the text is constant; Unknown (`-1`) also keeps every type the catalogue does not name.
@@ -708,7 +841,8 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `packageName` | 260 | UTF-16 code units in a package name (`catalog.packages.name` is nvarchar(260)) |
 | `description` | 1,024 | Characters in a description |
 | `value` | 4,000 | Characters of a parameter, variable or catalog property value; a longer one ends in "…" |
-| `rows` | 2,048 | Rows one describe list holds (packages, parameters, references, variables, properties); more set `truncated` |
+| `rows` | 2,048 | Rows one describe list holds (packages, parameters, references, variables, properties, and a project's environments, bindings and binding variables); more set `truncated` |
+| `packageIndexRows` | 5,000 | Packages the `packages` view lists across the whole catalog (the Agent SSIS step's picker); more set `truncated` |
 | `describeBytes` | 4,000,000 | Estimated bytes of one describe answer; rows past it set `truncated` |
 | `revision` | 64 | Characters in a revision (a SHA-256 in hex) |
 | `messageChars` | 2,048 | Characters in an error message |
@@ -743,5 +877,5 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `executionMessageChars` | 4,000 | Characters of one message, execution path, task name or parameter value an execution read keeps; a longer one ends in "…" |
 | `executionTasks` | 1,000 | Executables one execution read holds for the task timeline; more set `tasksTruncated` |
 | `executionParameters` | 1,000 | Parameter values one execution read holds |
-| `executionRuns` | 16 | Runs in the run strip (this one and those before it), and the succeeded runs the usual durations come from |
+| `executionRuns` | 30 | Runs in a run page's run history (this one and those before it), and the succeeded runs the usual durations come from |
 | `packageRuns` | 1,000 | Runs the package step lists (`ssis.packageRuns`); more set `truncated` |

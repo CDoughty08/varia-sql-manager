@@ -3,7 +3,8 @@ import type { ErrorDetails, VariaApi } from '../../../shared/contracts'
 import { displayText, refKey, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { catalogDatabase, isSsisDocumentKind, ssisDocumentName, ssisDocumentSpecs, ssisLimits, type SsisDocumentKind } from '../../../shared/ssis/catalog.ts'
-import type { SsisEnvironmentModel, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
+import type { SsisAction, SsisEnvironmentModel, SsisExecuteResult, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
+import { alreadyReferenced, referenceName, referenceTree, sameChoice, type ReferenceChoice } from './references'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -41,11 +42,35 @@ export interface SsisPropertiesState {
   /** Each list's grid view (scroll, widths, selection, sort), by list: the document's own, kept across tab switches and
    *  Refresh, and gone with its tab. Mutated by the grids, never part of a snapshot comparison. */
   readonly lists: Map<string, GridViewState>
+  /** Project Properties' References editor; idle for the other documents. */
+  readonly references: ReferencesEditor
 }
 export interface SsisPropertiesSnapshot { readonly documents: Readonly<Record<string, SsisPropertiesState>> }
 
+/**
+ * Project Properties' References editor (inline, no modal): the Add reference panel and its choice, the Remove question for a
+ * reference, the reference the list's active row shows, the write on its way, and what the last write said. Each change is one
+ * write (ssis.execute addReference or removeReference), applied at once as SSMS's Configure applies it, then the project is
+ * read again.
+ */
+export interface ReferencesEditor {
+  readonly adding: boolean
+  readonly filter: string
+  readonly choice?: ReferenceChoice
+  /** The reference Remove asks about. */
+  readonly removing?: number
+  /** The list's active row, as its reference's id. */
+  readonly selected?: number
+  readonly writing?: { readonly requestId: string; readonly text: string }
+  readonly notice?: { readonly tone: 'success' | 'error'; readonly text: string; readonly code?: string }
+}
+export const idleReferences: ReferencesEditor = { adding: false, filter: '' }
+/** Why the References section cannot change anything on this connection, or undefined when it can: SSISDB on a box server
+ *  refuses a SQL Server login (error 27123); Azure SQL Database (5) and Managed Instance (8) host an Azure-SSIS catalog instead. */
+export const referencesReadOnlyReason = 'Changing references needs Windows authentication on this server (SSISDB refuses SQL Server logins, error 27123).'
+
 export interface SsisPropertiesServiceOptions extends CustomDocumentTargetOptions {
-  readonly api: Pick<VariaApi, 'describeSsis' | 'cancelSsis'>
+  readonly api: Pick<VariaApi, 'describeSsis' | 'cancelSsis' | 'executeSsis'>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'update'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   /** Focuses a document's first control (the app's DOM); tests leave it out. */
@@ -110,7 +135,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     this.targetBindings.bind(document.id, connection.id)
     this.put({
       id: document.id, kind, target, connectionId: connection.id, server: connection.server, serverLabel: connection.displayName || connection.server, loading: false, gone: false,
-      disconnected: false, frame: initialFrameState(ssisDocumentSpecs[kind].sections), lists: new Map()
+      disconnected: false, frame: initialFrameState(ssisDocumentSpecs[kind].sections), lists: new Map(), references: idleReferences
     })
     void this.describe(document.id)
     return document.id
@@ -149,6 +174,89 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
       ? result.value.error ?? { code: 'BACKEND_ERROR', message: 'The SSIS Catalog sent no properties.', retryable: true }
       : { code: result.code ?? 'BACKEND_ERROR', message: result.error, retryable: result.code !== undefined && retryableCodes.has(result.code), ...result.details ? { details: result.details } : {} }
     this.patch(id, { loading: false, error, gone: goneCodes.has(error.code) })
+  }
+
+  // --- References (Project Properties) -----------------------------------------------------------------------------------
+
+  /** Why this document's References cannot change the catalog now (undefined when they can): SQL Server authentication on a box server. */
+  referencesReadOnly(id: string | undefined): string | undefined {
+    const state = this.get(id), connection = state && this.live(state.connectionId)
+    if (!connection) return undefined
+    const principal = connection.authentication?.principal
+    return principal?.provider === 'sqlserver' && principal.authentication === 'sql' && connection.engineEdition !== 5 && connection.engineEdition !== 8 ? referencesReadOnlyReason : undefined
+  }
+  /** Whether a reference write can start: a connected project document with a model, no read or write on its way, and a login SSISDB lets write. */
+  canEditReferences(id: string | undefined): boolean {
+    const state = this.get(id)
+    return !!state && state.model?.view === 'project' && !state.loading && !state.references.writing && !state.gone && !state.disconnected && this.canRefresh(id) && !this.referencesReadOnly(id)
+  }
+  private editReferences(id: string, change: (editor: ReferencesEditor) => ReferencesEditor): void {
+    const state = this.get(id)
+    if (state) this.patch(id, { references: change(state.references) })
+  }
+  /** Add reference: opens the panel (and closes the Remove question). */
+  openAddReference(id: string): void { if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, removing: undefined, filter: '', choice: undefined, notice: undefined })) }
+  /** Cancel, Escape: closes the Add panel and the Remove question. */
+  closeReferencePanels(id: string): void { this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '' })) }
+  /** A filter that hides the chosen environment drops the choice, so Add never adds what the list no longer shows. */
+  setReferenceFilter(id: string, filter: string): void {
+    const model = this.get(id)?.model
+    this.editReferences(id, editor => {
+      const shown = model?.view === 'project' && editor.choice && referenceTree(model, filter).some(group => group.items.some(item => sameChoice(item.choice, editor.choice)))
+      return { ...editor, filter, choice: shown ? editor.choice : undefined }
+    })
+  }
+  chooseReference(id: string, choice: ReferenceChoice | undefined): void { this.editReferences(id, editor => ({ ...editor, choice })) }
+  selectReference(id: string, referenceId: number | undefined): void { if (this.get(id)?.references.selected !== referenceId) this.editReferences(id, editor => ({ ...editor, selected: referenceId })) }
+  dismissReferenceNotice(id: string): void { this.editReferences(id, editor => ({ ...editor, notice: undefined })) }
+  /** Remove: asks first, in the section, about the selected reference (or the one named). */
+  askRemoveReference(id: string, referenceId?: number): void {
+    const state = this.get(id), model = state?.model
+    const target = referenceId ?? state?.references.selected
+    if (!this.canEditReferences(id) || model?.view !== 'project' || !model.references.some(reference => reference.id === target)) return
+    this.editReferences(id, editor => ({ ...editor, adding: false, choice: undefined, removing: target, selected: target, notice: undefined }))
+  }
+  /** Whether Remove applies: a reference is selected and a write can start. */
+  canRemoveReference(id: string | undefined): boolean {
+    const state = this.get(id), model = state?.model
+    return this.canEditReferences(id) && model?.view === 'project' && model.references.some(reference => reference.id === state!.references.selected)
+  }
+  /** Add reference's confirm: one write, then the project is read again. */
+  async confirmAddReference(id: string): Promise<void> {
+    const state = this.get(id), model = state?.model, choice = state?.references.choice
+    if (!state || model?.view !== 'project' || !choice || !this.canEditReferences(id) || alreadyReferenced(model, choice)) return
+    await this.writeReference(id, { verb: 'addReference', folder: model.folder, project: model.name, type: choice.type, environmentFolder: choice.folder, environment: choice.environment },
+      `Add the reference to ${referenceName(choice)}`)
+  }
+  /** Remove's confirm. */
+  async confirmRemoveReference(id: string): Promise<void> {
+    const state = this.get(id), model = state?.model
+    const reference = model?.view === 'project' ? model.references.find(item => item.id === state!.references.removing) : undefined
+    if (!state || model?.view !== 'project' || !reference || !this.canEditReferences(id)) return
+    await this.writeReference(id, { verb: 'removeReference', folder: model.folder, project: model.name, referenceId: reference.id }, `Remove the reference to ${referenceName(reference)}`)
+  }
+  private async writeReference(id: string, action: SsisAction, text: string): Promise<void> {
+    const state = this.get(id)!
+    const requestId = this.newId()
+    this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '', notice: undefined, writing: { requestId, text } }))
+    let result: Awaited<ReturnType<VariaApi['executeSsis']>>
+    try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action }) }
+    catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+    // A closed document drops the answer; the write itself was the server's to finish.
+    if (this.disposed || this.get(id)?.references.writing?.requestId !== requestId) return
+    const failed = result.ok ? result.value.error : { code: result.code ?? 'BACKEND_ERROR', message: result.error }
+    const done: SsisExecuteResult | undefined = result.ok && !result.value.error ? result.value : undefined
+    this.editReferences(id, editor => ({
+      ...editor, writing: undefined,
+      notice: done ? { tone: 'success', text: `${text}: done.` } : { tone: 'error', text: failed?.message ?? 'The SSIS Catalog sent no answer.', ...failed?.code ? { code: failed.code } : {} }
+    }))
+    // Done or not, the list shows what the catalog holds now: a read that started during the write may have missed it, so it gives
+    // way to a new one.
+    const now = this.get(id)
+    if (!now || now.gone || !this.live(now.connectionId)) return
+    const prior = now.loading ? this.requests.get(id) : undefined
+    if (prior) this.cancel([prior])
+    void this.describe(id)
   }
 
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }

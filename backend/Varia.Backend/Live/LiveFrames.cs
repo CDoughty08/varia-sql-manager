@@ -23,7 +23,7 @@ internal sealed record LiveSample(string Probe, int CostMs, int EffectiveInterva
     bool? Resorted = null);
 /// <summary>A probe's failure as a value: Message is a complete sentence, never SQL text, names or values.</summary>
 internal sealed record LiveProbeError(string Probe, string Code, string Message, int? Number, int RetryInMs, bool Terminal, int[]? Tables = null, int[]? Series = null);
-internal sealed record LiveTickEvent(string Type, long Seq, long SampledAt, int? Spid, string? Resume, IReadOnlyList<LiveSample> Samples, IReadOnlyList<LiveProbeError>? Errors);
+internal sealed record LiveTickEvent(string Type, long Seq, long SampledAt, int? Spid, string? Resume, IReadOnlyList<LiveSample> Samples, IReadOnlyList<LiveProbeError>? Errors, int? Shared = null);
 /// <summary>The final RESPONSE: Ended is cancelled, disconnected, sourceEnded (Kept stays readable), failed (Code and
 /// Message) or shutdown.</summary>
 internal sealed record LiveEnd(string Ended, string? Code, string? Message, uint[]? Kept, string? Resume, long Ticks, long ElapsedMs);

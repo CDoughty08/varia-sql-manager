@@ -50,6 +50,7 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
     private readonly AgentCatalog catalog = catalog ?? AgentCatalog.Current;
     private readonly Lock gate = new();
     private AgentErrorLogLiveArgs current = args ?? new();
+    private Read? last;
     private bool managedInstance;
 
     /// <summary>The reader the probe runs its statements through (offline checks give one with a TestRun).</summary>
@@ -57,6 +58,14 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
 
     /// <summary>The args in force (the checks read them).</summary>
     internal AgentErrorLogLiveArgs Current { get { lock (gate) return current; } }
+
+    private sealed record Read(string Key, List<Entry> Entries, bool Truncated, DateTime? ServerNow);
+
+    private static string ReadKey(AgentErrorLogLiveArgs args) =>
+        (args.Logs is null ? "" : string.Join(",", args.Logs.Order())) + "|" + (args.Text ?? "");
+
+    private bool CanRecompute(AgentErrorLogLiveArgs next) =>
+        last is { Truncated: false } && ReadKey(next) == last.Key && (next.Days is null || last.ServerNow is not null);
 
     public async Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token)
     {
@@ -76,15 +85,53 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
         return null;
     }
 
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var next = (AgentErrorLogLiveArgs)value;
+        lock (gate)
+        {
+            var canRecompute = CanRecompute(next);
+            current = next;
+            return canRecompute ? new([ReadProbe], []) : new([], null);
+        }
+    }
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        lock (gate) return CanRecompute((AgentErrorLogLiveArgs)value) ? [ReadProbe] : [];
+    }
+
+    public IReadOnlyCollection<string>? Rereads(object value)
+    {
+        lock (gate) return CanRecompute((AgentErrorLogLiveArgs)value) ? [] : null;
+    }
+
     public void Apply(object value)
     {
         lock (gate) current = (AgentErrorLogLiveArgs)value;
     }
 
-    public void Reset() { }
+    public void Reset()
+    {
+        lock (gate) last = null;
+    }
 
     /// <summary>Whether this server reads its Agent log through sp_readmierrorlog (offline checks set it).</summary>
     internal bool ManagedInstance { get => managedInstance; init => managedInstance = value; }
+
+    public LiveReaderSample? Recompute(LiveDue item)
+    {
+        if (item.Probe.Spec.Id != ReadProbe) return null;
+        Read? cached;
+        AgentErrorLogLiveArgs now;
+        lock (gate)
+        {
+            if (!CanRecompute(current)) return null;
+            cached = last!;
+            now = current;
+        }
+        return Build(cached, now, includeStatus: false);
+    }
 
     public async Task<LiveReaderSample> ReadAsync(SqlConnection connection, string prologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token)
     {
@@ -99,6 +146,7 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
     {
         var cap = (int)catalog.Limit("logRows");
         var statement = managedInstance ? AgentSql.ErrorLogMi : AgentSql.ErrorLog;
+        DateTime? serverNow = null;
         DateTime? since = null;
         if (now.Days is { } days)
         {
@@ -106,17 +154,21 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
             if (!clock.TryGetValue(AgentSql.ServerClock.Id, out var time)) return Failed(refused[0]);
             if (time.Rows.Count == 0 || time.Value(time.Rows[0], "server_now") is not DateTime stamp)
                 return Failed(new AgentReadError(AgentSql.ServerClock.Id, "SQL_ERROR", 0, "The server's clock could not be read for the window."));
+            serverNow = stamp;
             since = stamp.AddDays(-days);
         }
         var rows = new List<Entry>();
+        var allEntries = new List<Entry>();
         var truncated = false;
+        var allRead = true;
         foreach (var log in (now.Logs ?? []).Order())
         {
-            if (rows.Count >= cap) { truncated = true; break; }
+            if (rows.Count >= cap) { truncated = true; allRead = false; allEntries.Clear(); break; }
             var (results, refused) = await Reader.ReadAsync(connection, prologue, [statement],
                 (_, parameter) => parameter.Name switch { "@log" => log, "@search1" => now.Text, _ => null }, token).ConfigureAwait(false);
             if (!results.TryGetValue(statement.Id, out var result)) return Failed(refused[0]);
             truncated |= result.Truncated;
+            if (result.Truncated) { allRead = false; allEntries.Clear(); }
             // A row's key stays with it as Agent writes more lines: its place is counted from the log's oldest row read (xp_readerrorlog
             // reads newest first, sp_readmierrorlog oldest first). A newest-first read that was cut has no oldest row, so its rows are
             // keyed by their time and their place among the rows of that same time, counted from the oldest.
@@ -135,14 +187,39 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
             {
                 var row = result.Rows[index];
                 var when = result.Value(row, "LogDate") as DateTime?;
-                if (since is { } start && when is { } at && at < start) continue;
-                rows.Add(new(log, index + 1, keys[index], when, Int(result.Value(row, "ErrorLevel")), Message(result.Value(row, "Text") as string)));
+                var outside = since is { } start && when is { } at && at < start;
+                if (allRead && allEntries.Count >= cap) { allRead = false; allEntries.Clear(); }
+                if (outside && !allRead) continue;
+                var entry = new Entry(log, index + 1, keys[index], when, Int(result.Value(row, "ErrorLevel")), Message(result.Value(row, "Text") as string));
+                if (allRead) allEntries.Add(entry);
+                if (!outside) rows.Add(entry);
             }
         }
+        var cacheable = allRead && !truncated && allEntries.Count <= cap;
+        var cached = cacheable ? new Read(ReadKey(now), allEntries, Truncated: false, serverNow) : null;
+        AgentErrorLogLiveArgs buildFor;
+        lock (gate)
+        {
+            last = cached;
+            buildFor = cached is not null && ReadKey(current) == cached.Key && (current.Days is null || cached.ServerNow is not null) ? current : now;
+        }
+        return cached is not null ? Build(cached, buildFor, includeStatus: true) : BuildRows(rows, truncated, includeStatus: true);
+    }
+
+    private LiveReaderSample Build(Read read, AgentErrorLogLiveArgs now, bool includeStatus)
+    {
+        var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
+        var filtered = since is null ? read.Entries : read.Entries.Where(entry => entry.When is not { } at || at >= since).ToList();
+        return BuildRows(filtered, read.Truncated, includeStatus);
+    }
+
+    private LiveReaderSample BuildRows(List<Entry> rows, bool truncated, bool includeStatus)
+    {
+        var cap = (int)catalog.Limit("logRows");
         // Newest first across logs; within a second, a log's own order (newest first, or oldest first on Managed Instance).
         var ordered = rows.OrderByDescending(row => row.When ?? DateTime.MinValue).ThenBy(row => row.Archive).ThenBy(row => managedInstance ? -row.Place : row.Place).ToList();
         if (ordered.Count > cap) { truncated = true; ordered = managedInstance ? ordered.TakeLast(cap).ToList() : ordered.Take(cap).ToList(); }
-        var status = managedInstance ? new List<LiveStatus> { new("errorLogOldestFirst", 1L) } : [];
+        var status = includeStatus && managedInstance ? new List<LiveStatus> { new("errorLogOldestFirst", 1L) } : null;
         return new(null, [new(0, [.. ordered.Select(Row)], truncated ? 1 : 0)], [], Status: status);
     }
 

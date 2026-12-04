@@ -8,6 +8,8 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { StaleBadge } from '../kit/LivePill'
+import { explorerLiveWords, useExplorerLiveHealth } from './explorer-live'
+import { rowOwner } from './tree-model'
 import SearchPanel from '../search/SearchPanel'
 import { explorerSearchId } from '../search/ObjectSearchService'
 import ExplorerErrorBoundary, { FaultProbe, focusLost } from './ExplorerErrorBoundary'
@@ -123,16 +125,27 @@ function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: 
  * a refresh failed and kept the old rows), and how many servers are connected.
  */
 function ExplorerFooter({ servers, live }: { readonly servers: number; readonly live: number }) {
-  const { explorer } = useWorkbench()
+  const { explorer, live: liveData } = useWorkbench()
   const { selected } = useServiceSnapshot(explorer)
   const fresh = explorer.listingFreshness(selected)
-  return <div className="explorer-footer">
+  // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).
+  let root = selected === undefined ? undefined : explorer.node(rowOwner(selected))
+  while (root && root.parent !== 0) root = explorer.node(root.parent)
+  root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
+  const health = useExplorerLiveHealth(liveData, root?.connectionId)
+  const footer = useRef<HTMLDivElement>(null)
+  const words = health ? explorerLiveWords(health, root?.label, (footer.current?.clientWidth ?? 400) < 300) : undefined
+  return <div className="explorer-footer" ref={footer}>
     {fresh && <span className="explorer-freshness">
       <bdi className="explorer-freshness-scope">{displayText(fresh.label)}</bdi>
       <span aria-hidden="true">·</span>
       <StaleBadge updatedAt={fresh.updatedAt} {...(fresh.staleSince !== undefined ? { stale: { since: fresh.staleSince } } : {})} />
     </span>}
-    <span className="explorer-servers">{live ? `${live} connected server${live === 1 ? '' : 's'}` : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>
+    {words
+      ? <span className="explorer-live live-pill" data-state={health?.state === 'waiting' ? 'waiting' : 'slowed'} title={words.title} role="status">
+        {health?.state === 'waiting' ? <span className="stale-badge" data-stale=""><Icon name="warning" /><span>{words.label}</span></span> : <><span className="live-dot" aria-hidden="true" /><span>{words.label}</span></>}
+      </span>
+      : <span className="explorer-servers">{live ? `${live} connected server${live === 1 ? '' : 's'}` : servers ? 'No connected servers' : 'Windows & SQL authentication'}</span>}
   </div>
 }
 

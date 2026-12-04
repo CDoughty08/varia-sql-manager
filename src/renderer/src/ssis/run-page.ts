@@ -1,9 +1,9 @@
 // What the Integration Services document's package and run pages draw, as pure data its view and tests share: the core grids'
-// tables (messages, runs, parameters), the run's details, the run strip's bars and the task timeline's rows. Display text only;
+// tables (messages, runs, parameters), the run's details, the run history's bars and summary and the task timeline's rows. Display text only;
 // Copy and Save write the tables as shown.
 import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
-import { parameterObjectTypes } from '../../../shared/ssis/catalog.ts'
+import { parameterObjectTypes, succeededStatus } from '../../../shared/ssis/catalog.ts'
 import { durationText, executionRunning, executionSeconds, messageColumns, secondsBetween, statusLabel, usualSeconds } from '../../../shared/ssis/execution.ts'
 import type { SsisExecutionMessage, SsisExecutionModel, SsisExecutionOverview, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import { ssisTime } from './properties-view'
@@ -28,6 +28,14 @@ export function runsTable(runs: readonly SsisPackageRun[]): LocalTableData {
 
 /** Task rows the run page's timeline shows before Show all (failed tasks and the chosen one always show). */
 export const timelineRows = 8
+/** The most task names the run's callout lists before "and N more" (a looping package can skip a hundred). */
+export const calloutNames = 3
+
+/** Names for a sentence: the first `max`, then how many more. */
+export function nameList(names: readonly string[], max = calloutNames): string {
+  if (names.length <= max) return names.join(', ')
+  return `${names.slice(0, max).join(', ')} and ${(names.length - max).toLocaleString('en-US')} more`
+}
 
 /** Where a parameter's value came from, in SSMS's words. */
 export const parameterSource = (parameter: SsisExecutionParameter): string =>
@@ -56,22 +64,118 @@ export function overviewRows(overview: SsisExecutionOverview, usual?: number): r
   ]
 }
 
-/** One bar of the run strip, oldest first: its height against the longest run, and whether it is this run. */
-export interface RunBar { readonly id: number; readonly height: number; readonly failed: boolean; readonly running: boolean; readonly current: boolean; readonly label: string }
-/** The run strip: the package's recent runs (this one and those before it), oldest first, and the usual duration's line. */
-export function runStrip(runs: readonly SsisPackageRun[], current: number, now?: string): { readonly bars: readonly RunBar[]; readonly usual?: number; readonly usualAt?: number } {
+/** How a run ended, as its bar's colour says (and its label, so not by colour alone): created runs read as canceled ones. */
+export type RunOutcome = 'succeeded' | 'failed' | 'canceled' | 'running'
+export const runOutcome = (status: number): RunOutcome =>
+  status === succeededStatus || status === 9 ? 'succeeded' : status === 4 || status === 6 ? 'failed' : executionRunning(status) && status !== 1 ? 'running' : 'canceled'
+/** One bar of the run history, oldest first: its height against the scale's top, and whether it is this run. */
+export interface RunBar {
+  readonly id: number
+  readonly height: number
+  readonly outcome: RunOutcome
+  readonly current: boolean
+  readonly status: number
+  /** Start to end, or to the server's clock while it runs; undefined for a run that never started. */
+  readonly seconds?: number
+  readonly started?: string
+  readonly errors?: number
+  readonly warnings?: number
+  readonly caller?: string
+  /** Against the median, as a fraction (0.25 is a quarter longer); only for a succeeded or running run with a median. */
+  readonly delta?: number
+  readonly label: string
+}
+/** A label under the bars: the bar it sits under and its text. */
+export interface RunAxisLabel { readonly index: number; readonly text: string }
+/** The run history: the bars, the scale, the usual durations (of the succeeded runs, this run left out) and the summary. */
+export interface RunHistory {
+  readonly bars: readonly RunBar[]
+  /** The value axis' top in seconds, a round duration above the longest run. */
+  readonly top: number
+  /** The median of the succeeded runs: the usual duration and the dashed line. */
+  readonly median?: number
+  /** The middle half of the succeeded runs (25th to 75th percentile): the band. */
+  readonly band?: readonly [number, number]
+  readonly p90?: number
+  readonly finished: number
+  readonly succeeded: number
+  readonly failed: number
+  /** Succeeded among the finished runs, 0 to 1. */
+  readonly rate?: number
+  /** The median of the newest succeeded runs against the ones before them, as a fraction; undefined with too few of either. */
+  readonly trend?: number
+  /** Finished runs that succeeded in a row, newest first. */
+  readonly streak: number
+  readonly lastFailed?: { readonly id: number; readonly started?: string }
+  readonly axis: readonly RunAxisLabel[]
+}
+/** catalog.executions.status of a run created and not started. */
+const createdStatus = 1
+/** The runs on each side of the trend's comparison, and the fewest of each it is drawn from. */
+export const trendRuns = 10
+export const trendMinimum = 5
+/** The value axis' round tops, in seconds; past a day, whole days. */
+const durationSteps = [10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400]
+export const durationCeiling = (seconds: number): number => durationSteps.find(step => step >= seconds) ?? Math.ceil(seconds / 86_400) * 86_400
+/** A percentile of sorted values, interpolated between the two nearest. */
+export function percentile(sorted: readonly number[], fraction: number): number | undefined {
+  if (sorted.length === 0) return undefined
+  const at = (sorted.length - 1) * fraction, low = Math.floor(at), high = Math.min(low + 1, sorted.length - 1)
+  return Math.round(sorted[low] + (sorted[high] - sorted[low]) * (at - low))
+}
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** A start's day ("Nov 29") or, when every run started the same day, its time ("02:01"), in the catalog's own offset. */
+const axisText = (iso: string, sameDay: boolean): string => sameDay ? iso.slice(11, 16) : `${months[Number(iso.slice(5, 7)) - 1] ?? iso.slice(5, 7)} ${Number(iso.slice(8, 10))}`
+/** Labels under the bars: at most this many, evenly spaced. */
+export const runAxisLabels = 6
+
+/**
+ * The run history the package page and the run page draw: the package's runs (newest first, as read) as bars oldest first,
+ * the usual durations of the succeeded ones (`current`, this run, left out, so it is measured against the others), and the
+ * summary tiles' numbers. `now` is the server's clock, for a run still running.
+ */
+export function runHistory(runs: readonly SsisPackageRun[], current?: number, now?: string): RunHistory {
   const seconds = (run: SsisPackageRun) => secondsBetween(run.started, run.ended ?? (executionRunning(run.status) ? now : undefined))
-  const usual = usualSeconds(runs, current)
-  const top = Math.max(1, usual ?? 0, ...runs.map(run => seconds(run) ?? 0))
-  const bars = runs.slice().reverse().map(run => {
-    const length = seconds(run)
+  const usual = runs.filter(run => run.id !== current && runOutcome(run.status) === 'succeeded').map(seconds).filter((value): value is number => value !== undefined)
+  const sorted = usual.slice().sort((a, b) => a - b)
+  const median = usualSeconds(runs, current)
+  const band = sorted.length >= 4 ? [percentile(sorted, 0.25)!, percentile(sorted, 0.75)!] as const : undefined
+  const top = durationCeiling(Math.max(1, ...runs.map(run => seconds(run) ?? 0), band?.[1] ?? 0, median ?? 0))
+  const oldestFirst = runs.slice().reverse()
+  const bars = oldestFirst.map((run): RunBar => {
+    const length = seconds(run), outcome = runOutcome(run.status)
+    const delta = median && length !== undefined && (outcome === 'succeeded' || outcome === 'running') ? length / median - 1 : undefined
     return {
-      id: run.id, height: (length ?? 0) / top, failed: run.status === 4 || run.status === 6, running: executionRunning(run.status), current: run.id === current,
-      label: `Execution ${run.id}: ${statusLabel(run.status)}${length === undefined ? '' : `, ${durationText(length)}`}${run.started ? `, started ${ssisTime(run.started)}` : ''}`
+      id: run.id, height: (length ?? 0) / top, outcome, current: run.id === current, status: run.status,
+      ...length !== undefined ? { seconds: length } : {}, ...run.started ? { started: run.started } : {}, ...run.errors !== undefined ? { errors: run.errors } : {},
+      ...run.warnings !== undefined ? { warnings: run.warnings } : {}, ...run.caller !== undefined ? { caller: run.caller } : {}, ...delta !== undefined ? { delta } : {},
+      label: `Execution ${run.id}${run.id === current ? ' (this run)' : ''}: ${statusLabel(run.status)}${length === undefined ? '' : `, ${durationText(length)}`}${run.started ? `, started ${ssisTime(run.started)}` : ''}`
     }
   })
-  return { bars, ...usual !== undefined ? { usual, usualAt: usual / top } : {} }
+  // A created run that never started (status 1, often abandoned) is not finished: it neither lowers the rate nor ends the streak.
+  const finished = runs.filter(run => runOutcome(run.status) !== 'running' && run.status !== createdStatus)
+  const succeeded = finished.filter(run => runOutcome(run.status) === 'succeeded').length
+  const failed = finished.filter(run => runOutcome(run.status) === 'failed').length
+  const succeededTimes = runs.filter(run => runOutcome(run.status) === 'succeeded').map(seconds).filter((value): value is number => value !== undefined)
+  const newer = succeededTimes.slice(0, trendRuns).sort((a, b) => a - b), older = succeededTimes.slice(trendRuns, trendRuns * 2).sort((a, b) => a - b)
+  const trend = newer.length >= trendMinimum && older.length >= trendMinimum && percentile(older, 0.5)! > 0 ? percentile(newer, 0.5)! / percentile(older, 0.5)! - 1 : undefined
+  const streak = finished.findIndex(run => runOutcome(run.status) !== 'succeeded')
+  const lastFailed = finished.find(run => runOutcome(run.status) === 'failed')
+  const starts = oldestFirst.map(run => run.started ?? run.created)
+  const known = starts.filter((start): start is string => !!start)
+  const sameDay = known.length > 0 && known.every(start => start.slice(0, 10) === known[0].slice(0, 10))
+  const every = Math.max(1, Math.ceil(oldestFirst.length / runAxisLabels))
+  const axis = starts.flatMap((start, index) => index % every === 0 && start ? [{ index, text: axisText(start, sameDay) }] : [])
+  return {
+    bars, top, ...median !== undefined ? { median } : {}, ...band ? { band } : {}, ...sorted.length >= 2 ? { p90: percentile(sorted, 0.9)! } : {},
+    finished: finished.length, succeeded, failed, ...finished.length ? { rate: succeeded / finished.length } : {}, ...trend !== undefined ? { trend } : {},
+    streak: streak < 0 ? finished.length : streak, ...lastFailed ? { lastFailed: { id: lastFailed.id, ...(lastFailed.started ?? lastFailed.created) ? { started: lastFailed.started ?? lastFailed.created } : {} } } : {}, axis
+  }
 }
+/** "+18%", "−7%" or "0%": a fraction against the median. */
+export const deltaText = (fraction: number): string => { const percent = Math.round(fraction * 100); return percent > 0 ? `+${percent}%` : percent < 0 ? `−${-percent}%` : '0%' }
+/** "93.3%": a share to one decimal place, without a trailing ".0". */
+export const shareText = (fraction: number): string => `${Number((fraction * 100).toFixed(1))}%`
 
 /** One row of the task timeline: where its bar starts and how wide it is (fractions of the run), where the usual end falls,
  *  and its duration against its usual one. A task the run never reached has no bar. */

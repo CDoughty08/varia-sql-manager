@@ -27,7 +27,7 @@ internal static class TsqlCompletionService
 
     internal static IEqualityComparer<string> CollationComparer(LookupDatabase? db) =>
         db?.CaseSensitive == true ? StringComparer.Ordinal
-        : db?.Held?.DottedI == true ? TurkishCaseComparer.Instance
+        : db?.DottedI == true ? TurkishCaseComparer.Instance
         : StringComparer.OrdinalIgnoreCase;
 
     internal static bool IsConfirmedTableVariable(LocalTable tv, IndexLookup? lookup, string? activeDb)
@@ -44,9 +44,121 @@ internal static class TsqlCompletionService
         string? Markers = null,
         string? ForeignKeyTarget = null);
 
-    internal static LanguageCompletionResult Complete(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default)
+    /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring any index gate or lease.</summary>
+    internal static HashSet<string> TouchedDatabases(TsqlCompletionContext ctx) =>
+        new(TouchedTiers(ctx).Keys, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Names the databases <paramref name="ctx"/> touches and which tier each needs: <see cref="IndexLedgerTier.Names"/>
+    /// for object/schema lists and type confirmations, or <see cref="IndexLedgerTier.Names"/> | <see cref="IndexLedgerTier.Children"/>
+    /// for columns, parameters, JOIN ON foreign keys, and <c>SELECT *</c> expansion. Cross-database fuzzy FROM jump never loads
+    /// other databases, so only explicitly named / active databases appear here.</summary>
+    internal static Dictionary<string, IndexLedgerTier> TouchedTiers(TsqlCompletionContext ctx)
     {
-        var ctx = TsqlScopeReader.ReadCompletion(request.Text, request.Position, defaultDatabase, cancellationToken);
+        var tiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
+        if (ctx.Site is TsqlSiteKind.None or TsqlSiteKind.StatementStart or TsqlSiteKind.UseDatabase or TsqlSiteKind.DatePart or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable)
+            return tiers;
+
+        void Add(string? db, IndexLedgerTier tier)
+        {
+            if (string.IsNullOrEmpty(db)) return;
+            tiers[db] = tiers.TryGetValue(db, out var existing) ? existing | tier : tier;
+        }
+        void AddSource(TsqlSourceRef? src, IndexLedgerTier tier)
+        {
+            if (src is null) return;
+            if (src.ObjectRef is not null) Add(src.ObjectRef.Database ?? ctx.ActiveDatabase, tier);
+            if (src.StarSources is not null)
+                foreach (var star in src.StarSources) AddSource(star, tier);
+        }
+        void AddLocalTableSources(IndexLedgerTier tier)
+        {
+            foreach (var tv in ctx.TableVariables.Values)
+            {
+                if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, tier);
+                if (tv.SelectIntoSources is not null)
+                    foreach (var src in tv.SelectIntoSources) AddSource(src, tier);
+            }
+            foreach (var temp in ctx.TempTables.Values)
+            {
+                if (temp.TableTypeRef is not null) Add(temp.TableTypeRef.Database ?? ctx.ActiveDatabase, tier);
+                if (temp.SelectIntoSources is not null)
+                    foreach (var src in temp.SelectIntoSources) AddSource(src, tier);
+            }
+        }
+
+        const IndexLedgerTier namesAndChildren = IndexLedgerTier.Names | IndexLedgerTier.Children;
+        switch (ctx.Site)
+        {
+            case TsqlSiteKind.CastType:
+                Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+                break;
+
+            case TsqlSiteKind.LocalVariable:
+                foreach (var tv in ctx.TableVariables.Values)
+                    if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, IndexLedgerTier.Names);
+                break;
+
+            case TsqlSiteKind.Object:
+                Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+                foreach (var tv in ctx.TableVariables.Values)
+                    if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, IndexLedgerTier.Names);
+                break;
+
+            case TsqlSiteKind.Member:
+                if (ctx.MemberIsObjectPosition)
+                {
+                    if (ctx.QualifierParts.Count == 1)
+                    {
+                        Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+                        Add(ctx.QualifierParts[0], IndexLedgerTier.Names);
+                    }
+                    else if (ctx.QualifierParts.Count >= 2)
+                    {
+                        Add(ctx.QualifierParts[0], IndexLedgerTier.Names);
+                    }
+                }
+                else
+                {
+                    Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+                    foreach (var src in ctx.Sources) AddSource(src, namesAndChildren);
+                    foreach (var src in ctx.OuterSources) AddSource(src, namesAndChildren);
+                    foreach (var cte in ctx.Ctes)
+                        foreach (var star in cte.StarSources) AddSource(star, namesAndChildren);
+                    AddLocalTableSources(namesAndChildren);
+                }
+                break;
+
+            case TsqlSiteKind.InsertColumnList:
+                AddSource(ctx.InsertTarget, namesAndChildren);
+                break;
+
+            case TsqlSiteKind.JoinCondition:
+                AddSource(ctx.JoinRightSource, namesAndChildren);
+                foreach (var src in ctx.JoinLeftSources) AddSource(src, namesAndChildren);
+                foreach (var src in ctx.Sources) AddSource(src, namesAndChildren);
+                foreach (var src in ctx.OuterSources) AddSource(src, namesAndChildren);
+                foreach (var cte in ctx.Ctes)
+                    foreach (var star in cte.StarSources) AddSource(star, namesAndChildren);
+                AddLocalTableSources(namesAndChildren);
+                break;
+
+            case TsqlSiteKind.Expression:
+                foreach (var src in ctx.Sources) AddSource(src, namesAndChildren);
+                foreach (var src in ctx.OuterSources) AddSource(src, namesAndChildren);
+                foreach (var cte in ctx.Ctes)
+                    foreach (var star in cte.StarSources) AddSource(star, namesAndChildren);
+                AddLocalTableSources(namesAndChildren);
+                break;
+        }
+        return tiers;
+    }
+
+    internal static LanguageCompletionResult Complete(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        Complete(TsqlScopeReader.ReadCompletion(request.Text, request.Position, defaultDatabase, cancellationToken), lookup, cancellationToken);
+
+    internal static LanguageCompletionResult Complete(TsqlCompletionContext ctx, IndexLookup? lookup, CancellationToken cancellationToken = default)
+    {
         if (ctx.Site == TsqlSiteKind.None) return new([], false);
 
         var candidates = new List<Candidate>();
@@ -241,10 +353,9 @@ internal static class TsqlCompletionService
         }
         if (lookup is null || string.IsNullOrEmpty(activeDb)) return;
         var db = lookup.Database(activeDb);
-        if (db.State == LookupState.Building) incomplete = true;
-        if (db.Held is null) return;
-        var table = db.Held.Table;
-        for (var at = 0; at < table.Count; at++)
+        if (db.State == LookupState.Building || db.NamesCold) incomplete = true;
+        if (lookup.LeasedNamesTable(db) is not { } table) return;
+        for (var at = 0; at < table.NamesCount; at++)
         {
             if (table.Parent(at) >= 0) continue;
             var kind = table.Kind(at);
@@ -386,7 +497,7 @@ internal static class TsqlCompletionService
         var activeDb = ctx.ActiveDatabase;
         var hasActiveDb = !string.IsNullOrEmpty(activeDb);
         var activeResolved = hasActiveDb ? lookup.Database(activeDb!) : null;
-        if (activeResolved?.State == LookupState.Building) incomplete = true;
+        if (activeResolved is { State: LookupState.Building } or { NamesCold: true }) incomplete = true;
 
         // 4. Current DB schemas + objects in a single O(N) pass (avoiding O(schemas * N) scans).
         if (activeResolved is { State: not LookupState.Absent })
@@ -399,10 +510,9 @@ internal static class TsqlCompletionService
                 add(bracketed, 9, isSystem ? "System schema" : "Schema", null, bracketed, schema, $"{(isSystem ? "55" : "40")}:{schema}", priority: isSystem ? 55 : 40);
             }
 
-            if (activeResolved.Held is { } read)
+            if (activeResolved.Held is { } read && lookup.LeasedNamesTable(activeResolved) is { } table)
             {
-                var table = read.Table;
-                for (var at = 0; at < table.Count; at++)
+                for (var at = 0; at < table.NamesCount; at++)
                 {
                     if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                     if (table.Parent(at) >= 0) continue;
@@ -438,6 +548,8 @@ internal static class TsqlCompletionService
             incomplete = true;
     }
 
+    private readonly record struct JumpCandidate(string Database, string Schema, string Name, string Kind, int Rank, DatabaseIndex Read);
+
     private static void EmitCrossDatabaseJump(
         IndexLookup lookup,
         IReadOnlyList<string> allDatabases,
@@ -448,34 +560,47 @@ internal static class TsqlCompletionService
         ref bool incomplete,
         CancellationToken cancellationToken)
     {
-        var otherDbs = new List<LookupDatabase>();
+        var otherDbs = new List<DatabaseIndex>();
         foreach (var dbName in allDatabases)
         {
             if (activeDb is not null && string.Equals(dbName, activeDb, StringComparison.OrdinalIgnoreCase)) continue;
-            var db = lookup.Database(dbName);
-            if (db.Held is not null) otherDbs.Add(db);
+            var read = lookup.TryGetHeld(dbName);
+            if (read is null) continue;
+            // Cross-database fuzzy FROM jump searches only databases with hot Names (no load or wait, and never pins or marks unmatched/cold DBs used).
+            if (!read.IsHot(IndexLedgerTier.Names))
+            {
+                incomplete = true;
+                continue;
+            }
+            otherDbs.Add(read);
         }
         if (otherDbs.Count == 0) return;
 
         // Per-DB top-level object budget prevents one huge database from starving smaller databases.
         var perDbTopBudget = Math.Max(500, MaxJumpTopLevelScan / otherDbs.Count);
         var totalTopScanned = 0;
-        var topK = new List<(LookupObject Obj, int Rank)>(MaxJumpHits + 1);
+        var topK = new List<JumpCandidate>(MaxJumpHits + 1);
 
-        static int CompareHit((LookupObject Obj, int Rank) a, (LookupObject Obj, int Rank) b)
+        static int CompareHit(JumpCandidate a, JumpCandidate b)
         {
             var cmp = a.Rank.CompareTo(b.Rank);
             if (cmp != 0) return cmp;
-            cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Obj.Name, b.Obj.Name);
+            cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
             if (cmp != 0) return cmp;
-            return StringComparer.OrdinalIgnoreCase.Compare(a.Obj.Database, b.Obj.Database);
+            return StringComparer.OrdinalIgnoreCase.Compare(a.Database, b.Database);
         }
 
-        foreach (var db in otherDbs)
+        foreach (var read in otherDbs)
         {
-            var table = db.Held!.Table;
+            using var lease = lookup.TryLeaseHotNames(read);
+            if (lease is null)
+            {
+                incomplete = true;
+                continue;
+            }
+            var table = lease.Table;
             var dbTopScanned = 0;
-            for (var at = 0; at < table.Count; at++)
+            for (var at = 0; at < table.NamesCount; at++)
             {
                 if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                 if (table.Parent(at) >= 0) continue;
@@ -489,7 +614,7 @@ internal static class TsqlCompletionService
                 var rank = MatchRank(name, name, prefix);
                 if (rank > 3) continue;
 
-                var candidate = (new LookupObject(db.Database, table, at, db.Held), rank);
+                var candidate = new JumpCandidate(read.Database, schema, name, kind, rank, read);
                 if (topK.Count < MaxJumpHits)
                 {
                     topK.Add(candidate);
@@ -508,8 +633,12 @@ internal static class TsqlCompletionService
         if (topK.Count > 1 && topK.Count < MaxJumpHits) topK.Sort(CompareHit);
         foreach (var hit in topK)
         {
-            EmitCatalogObject(
-                hit.Obj,
+            lookup.MarkJumpHitUsed(hit.Read);
+            EmitCatalogObjectParts(
+                hit.Database,
+                hit.Schema,
+                hit.Name,
+                hit.Kind,
                 qualifySchema: true,
                 qualifyDatabase: true,
                 detailSuffix: null,
@@ -817,7 +946,7 @@ internal static class TsqlCompletionService
 
         var db = lookup is not null && !string.IsNullOrEmpty(ctx.ActiveDatabase) ? lookup.Database(ctx.ActiveDatabase) : null;
         var caseSensitive = db?.CaseSensitive == true;
-        var dottedI = !caseSensitive && db?.Held?.DottedI == true;
+        var dottedI = !caseSensitive && db?.DottedI == true;
 
         bool MatchName(string a, string b) => caseSensitive
             ? string.Equals(a, b, StringComparison.Ordinal)
@@ -864,14 +993,27 @@ internal static class TsqlCompletionService
         string? detailSuffix,
         AddItem add,
         int priority,
+        string sortPrefix) =>
+        EmitCatalogObjectParts(obj.Database, obj.Schema, obj.Name, obj.Kind, qualifySchema, qualifyDatabase, detailSuffix, add, priority, sortPrefix);
+
+    private static void EmitCatalogObjectParts(
+        string database,
+        string? schema,
+        string name,
+        string kind,
+        bool qualifySchema,
+        bool qualifyDatabase,
+        string? detailSuffix,
+        AddItem add,
+        int priority,
         string sortPrefix)
     {
         var label = qualifyDatabase
-            ? TsqlCatalog.FormatObjectPath(obj.Database, obj.Schema ?? "dbo", obj.Name)
+            ? TsqlCatalog.FormatObjectPath(database, schema ?? "dbo", name)
             : qualifySchema
-                ? TsqlCatalog.FormatObjectPath(null, obj.Schema, obj.Name)
-                : TsqlCatalog.Bracket(obj.Name);
-        var lspKind = obj.Kind switch
+                ? TsqlCatalog.FormatObjectPath(null, schema, name)
+                : TsqlCatalog.Bracket(name);
+        var lspKind = kind switch
         {
             "table" => 7,
             "view" => 8,
@@ -882,7 +1024,7 @@ internal static class TsqlCompletionService
             "tableType" => 22,
             _ => 7
         };
-        var kindLabel = obj.Kind switch
+        var kindLabel = kind switch
         {
             "table" => "Table",
             "view" => "View",
@@ -891,10 +1033,10 @@ internal static class TsqlCompletionService
             "synonym" => "Synonym",
             "sequence" => "Sequence",
             "tableType" => "Table type",
-            _ => obj.Kind
+            _ => kind
         };
         var detail = detailSuffix is not null ? $"{kindLabel} · {detailSuffix}" : kindLabel;
-        add(label, lspKind, detail, null, label, obj.Name, $"{sortPrefix}:{obj.Name}", priority: priority);
+        add(label, lspKind, detail, null, label, name, $"{sortPrefix}:{name}", priority: priority);
     }
 
     private static string? Bounded(string? text, int limit) =>

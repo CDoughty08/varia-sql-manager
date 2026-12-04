@@ -168,7 +168,13 @@ function Widget({ view }: { view: QuickInputView }) {
     </div>
     <div className={`quick-input-progress${view.busy ? ' busy' : ''}`} />
     {/* Always rendered: a live region that enters the accessibility tree with its text is often not announced. */}
-    <div className={`quick-input-message${view.message?.severity === 'error' ? ' error' : ''}`} aria-live="polite">{view.message && <span key={messageKey(view.message)}>{view.message.text}</span>}</div>
+    <div className={`quick-input-message${view.message?.severity === 'error' ? ' error' : ''}`} aria-live="polite">{view.message && <span key={messageKey(view.message)}>
+      {view.message.text}
+      {view.message.action && <>
+        <button type="button" className="quick-input-message-link" onClick={() => view.message?.action?.run()}>{view.message.action.label}</button>
+        {view.message.action.suffix}
+      </>}
+    </span>}</div>
     <div ref={list} id="quick-input-list" className="quick-input-list" role="listbox" aria-label={view.ariaLabel} aria-busy={view.loading || undefined}
       onScroll={event => setScrollTop(event.currentTarget.scrollTop)}>
       {windowed ? <div role="presentation" style={{ position: 'relative', height: rows.length * rowHeight }}>{rendered}</div> : rendered}

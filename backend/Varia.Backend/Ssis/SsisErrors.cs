@@ -11,7 +11,8 @@ internal static class SsisErrors
     {
         // A lock timeout, or a deadlock the read (DEADLOCK_PRIORITY LOW) lost: the catalog's own writes and cleanup win.
         ["BLOCKED"] = [1222, 1205],
-        ["PERMISSION_DENIED"] = [229, 230, 262, 297, 300],
+        // 27140: a catalog procedure that only ssis_admin or sysadmin may run (configure_catalog).
+        ["PERMISSION_DENIED"] = [229, 230, 262, 297, 300, 27140],
         ["NO_DB_ACCESS"] = [4060, 916],
         // The database is offline, restoring, recovering, in transition, or single-user in use (Object Explorer's own list).
         ["DATABASE_UNAVAILABLE"] = [922, 924, 926, 927, 942, 945, 952, 976, 978],

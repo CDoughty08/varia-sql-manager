@@ -29,6 +29,8 @@ export interface QueryEditorUse {
   readonly inEditorPane?: boolean
   /** An attribute set on that widget host, so its owner can tell a press on the editor's widgets from one outside it. */
   readonly widgetHostAttribute?: string
+  /** Whether Ctrl/⌘+click opens a definition Peek tab (default true; false for non-SQL viewers like Cell Preview). */
+  readonly definitionLinks?: boolean
 }
 
 /** Safe query-editor defaults before Tools › Options (also keeps partial test doubles on the SSMS defaults). */
@@ -115,7 +117,9 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   // Object Explorer rows dropped on the editor insert their names, where it takes text.
   const drop = readOnly ? undefined : bindExplorerDrop(instance)
   if (use.contextKey) instance.createContextKey(use.contextKey, true)
-  const definition = bindDefinitionPointer(workbench, instance, !use.contextKey)
+  const definition = use.definitionLinks === false
+    ? (() => { instance.getContribution<Disposable>(monacoDefinitionLink)?.dispose(); return { dispose() {} } })()
+    : bindDefinitionPointer(workbench, instance, !use.contextKey)
   // An open Peek card (or Alt+F12 looking one up here) makes Escape in this editor close it. Not in Peek's own editor: it is
   // inside the card, whose Esc closes it and puts focus back where the peek came from.
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined

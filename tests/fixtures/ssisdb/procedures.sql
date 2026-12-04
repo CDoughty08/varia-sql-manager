@@ -249,6 +249,63 @@ BEGIN
 END
 GO
 
+-- As the real one (SQL Server 2025): SQL Server logins refused (27123) first; then each writable property's values, the
+-- level Custom (100) only once a customized level is set, a customized level that exists (setting it sets the level to 100),
+-- and the encryption properties refused (single-user mode only). Every refusal raises 27101, the only one of its numbers
+-- manifest.json records (the real one raises 27162, 27237 or 27241 for the last three, and 27140 to a caller that is not
+-- ssis_admin or sysadmin, which the fake does not check). Each call is a Configure catalog operation (1000): Succeeded (7),
+-- or Failed (4) when refused.
+CREATE PROCEDURE [catalog].[configure_catalog]
+    @property_name nvarchar(255),
+    @property_value nvarchar(255)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @property_name IS NULL OR @property_value IS NULL
+    BEGIN
+        RAISERROR(27101, 16, 1, N'property_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[operations] ([operation_type], [created_time], [object_type], [object_id], [object_name], [status], [start_time], [caller_sid], [caller_name])
+    VALUES (1000, SYSDATETIMEOFFSET(), NULL, NULL, NULL, 2, SYSDATETIMEOFFSET(), SUSER_SID(), SUSER_SNAME());
+    DECLARE @operation_id bigint = SCOPE_IDENTITY(), @number int = TRY_CONVERT(int, @property_value), @refused bit = 0;
+    SET @property_name = UPPER(@property_name);
+    IF @property_name IN (N'ENCRYPTION_ALGORITHM', N'SERVER_OPERATION_ENCRYPTION_LEVEL') SET @refused = 1;
+    ELSE IF @property_name = N'RETENTION_WINDOW' AND (@number IS NULL OR @number < 1 OR @number > 3650) SET @refused = 1;
+    ELSE IF @property_name = N'MAX_PROJECT_VERSIONS' AND (@number IS NULL OR @number < 1 OR @number > 9999) SET @refused = 1;
+    ELSE IF @property_name IN (N'OPERATION_CLEANUP_ENABLED', N'VERSION_CLEANUP_ENABLED') AND UPPER(@property_value) NOT IN (N'TRUE', N'FALSE') SET @refused = 1;
+    ELSE IF @property_name = N'DEFAULT_EXECUTION_MODE' AND @property_value NOT IN (N'0', N'1') SET @refused = 1;
+    ELSE IF @property_name = N'SERVER_LOGGING_LEVEL' AND (@number IS NULL OR @number NOT IN (0, 1, 2, 3, 4, 100)) SET @refused = 1;
+    ELSE IF @property_name = N'SERVER_LOGGING_LEVEL' AND @number = 100
+        AND NOT EXISTS (SELECT 1 FROM [catalog].[customized_logging_levels] AS l JOIN [catalog].[catalog_properties] AS p ON p.[property_name] = N'SERVER_CUSTOMIZED_LOGGING_LEVEL' AND p.[property_value] = l.[name]) SET @refused = 1;
+    ELSE IF @property_name = N'SERVER_CUSTOMIZED_LOGGING_LEVEL' AND NOT EXISTS (SELECT 1 FROM [catalog].[customized_logging_levels] WHERE [name] = @property_value) SET @refused = 1;
+    ELSE IF @property_name NOT IN (N'RETENTION_WINDOW', N'MAX_PROJECT_VERSIONS', N'OPERATION_CLEANUP_ENABLED', N'VERSION_CLEANUP_ENABLED', N'DEFAULT_EXECUTION_MODE', N'SERVER_LOGGING_LEVEL', N'SERVER_CUSTOMIZED_LOGGING_LEVEL') SET @refused = 1;
+    IF @refused = 1
+    BEGIN
+        UPDATE [catalog].[operations] SET [status] = 4, [end_time] = SYSDATETIMEOFFSET() WHERE [operation_id] = @operation_id;
+        RAISERROR(27101, 16, 16, N'property_value') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @property_name IN (N'OPERATION_CLEANUP_ENABLED', N'VERSION_CLEANUP_ENABLED') SET @property_value = UPPER(@property_value);
+    BEGIN TRANSACTION;
+    UPDATE [catalog].[catalog_properties] SET [property_value] = @property_value WHERE [property_name] = @property_name;
+    IF @@ROWCOUNT = 0 INSERT [catalog].[catalog_properties] ([property_name], [property_value]) VALUES (@property_name, @property_value);
+    IF @property_name = N'SERVER_CUSTOMIZED_LOGGING_LEVEL'
+    BEGIN
+        UPDATE [catalog].[catalog_properties] SET [property_value] = N'100' WHERE [property_name] = N'SERVER_LOGGING_LEVEL';
+        IF @@ROWCOUNT = 0 INSERT [catalog].[catalog_properties] ([property_name], [property_value]) VALUES (N'SERVER_LOGGING_LEVEL', N'100');
+    END
+    COMMIT TRANSACTION;
+    UPDATE [catalog].[operations] SET [status] = 7, [end_time] = SYSDATETIMEOFFSET() WHERE [operation_id] = @operation_id;
+    RETURN 0;
+END
+GO
+
 -- Ends an operation as ISServerExec would: a final status (3 Canceled, 4 Failed, 6 Ended unexpectedly, 7 Succeeded,
 -- 9 Completed) and its end time.
 CREATE PROCEDURE [catalog].[varia_fake_finish]
@@ -349,6 +406,108 @@ BEGIN
         SET @written += 1;
         SET @index += @threads;
     END
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123, then the null and value checks (27138, 27101), then in one serializable transaction the project
+-- (27109), the environment in the folder the reference names, the project's own for a relative one (27182), and a reference of
+-- the same type to the same environment (27204). A relative reference stores no folder.
+CREATE PROCEDURE [catalog].[create_environment_reference]
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @reference_type char(1),
+    @environment_folder_name nvarchar(128) = NULL,
+    @reference_id bigint OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @project_name IS NULL OR @environment_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type NOT IN ('R', 'A')
+    BEGIN
+        RAISERROR(27101, 16, 10, N'reference_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type = 'A' AND @environment_folder_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_type = 'R' AND @environment_folder_name IS NOT NULL
+    BEGIN
+        RAISERROR(27101, 16, 10, N'environment_folder_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @project_id bigint, @environment_id bigint;
+    SELECT @project_id = p.[project_id] FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.[folder_id] = p.[folder_id]
+    WHERE p.[name] = @project_name AND f.[name] = @folder_name;
+    IF @project_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27109, 16, 1, @project_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    SELECT @environment_id = e.[environment_id] FROM [catalog].[environments] AS e JOIN [catalog].[folders] AS f ON f.[folder_id] = e.[folder_id]
+    WHERE e.[name] = @environment_name AND f.[name] = CASE WHEN @reference_type = 'A' THEN @environment_folder_name ELSE @folder_name END;
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environment_references] WHERE [project_id] = @project_id AND [reference_type] = @reference_type AND [environment_name] = @environment_name
+        AND (@reference_type = 'R' OR [environment_folder_name] = @environment_folder_name))
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27204, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environment_references] ([project_id], [reference_type], [environment_folder_name], [environment_name], [validation_status], [last_validation_time])
+    VALUES (@project_id, @reference_type, CASE WHEN @reference_type = 'A' THEN @environment_folder_name END, @environment_name, 'N', NULL);
+    SET @reference_id = SCOPE_IDENTITY();
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123, the null check (27138), then in one serializable transaction the reference (27114) and its row.
+CREATE PROCEDURE [catalog].[delete_environment_reference]
+    @reference_id bigint
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @reference_id IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 6) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM [catalog].[environment_references] WHERE [reference_id] = @reference_id)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27114, 16, 1, @reference_id) WITH NOWAIT;
+        RETURN 1;
+    END
+    DELETE [catalog].[environment_references] WHERE [reference_id] = @reference_id;
+    COMMIT TRANSACTION;
     RETURN 0;
 END
 GO

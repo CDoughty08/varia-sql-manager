@@ -53,8 +53,23 @@ internal static class SearchReloadLiveChecks
             }
             async Task<List<string>> Names(string text) =>
                 [.. service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, false, false, false, "all", Database: database), CancellationToken.None).Hits.Select(hit => hit.Object.Kind + ":" + hit.Label)];
+            async Task<List<string>> SearchWithColdAsync(string text)
+            {
+                var initial = service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), text, false, false, false, "all", Database: database, Surface: "tab:rl"), CancellationToken.None);
+                var hits = initial.Hits.Select(hit => hit.Object.Kind + ":" + hit.Label).ToList();
+                var cold = initial.Cold;
+                while (cold is { Done: false })
+                {
+                    var more = await service.Search.SearchMoreAsync(new(connectionId, cold.SearchId), CancellationToken.None);
+                    foreach (var hit in more.Hits) hits.Add(hit.Object.Kind + ":" + hit.Label);
+                    if (more.Done) break;
+                }
+                if (cold is not null) service.Search.SearchClose(new(connectionId, cold.SearchId));
+                return hits;
+            }
             var scope = service.Search.ScopeOf(connectionId, ((IObjectSearchHost)service).Profile(connectionId))!;
-            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? File.ReadAllBytes(Path.Combine(storeFolder, unit.Name)) : [];
+            // The unit's generation and sealed header: the same while it is not saved again.
+            byte[] FileBytes() => service.Search.Store.Find(scope, IndexUnitKind.Database, database) is { } unit ? IndexStoreFolder.Row(storeFolder, unit.Name) : [];
 
             service.Search.Forget(connectionId);
             await service.Search.Store.Idle();
@@ -73,9 +88,11 @@ internal static class SearchReloadLiveChecks
             var unchangedMs = watch.ElapsedMilliseconds;
             var after = service.Search.SqlReloads;
             check(outcomes.GetValueOrDefault(database) == "unchanged" && after.Unchanged > counts.Unchanged && before.Length > 0 && before.AsSpan().SequenceEqual(FileBytes())
-                && service.Search.IndexOf(connectionId)?.Get(database) is { SaveWhenHeld: false } held && held.Sync.Span.SequenceEqual(savedUnit!.Sync),
-                "an unchanged database is held from its file, read no further and not saved again (" + outcomes.GetValueOrDefault(database) + ", " + unchangedMs + " ms for the session)");
-            check(await Names(marker + "_keep") is ["procedure:rl.usp_keep"], "and what it holds is searchable");
+                && service.Search.IndexOf(connectionId)?.Get(database) is { SaveWhenHeld: false } held && held.Sync.Span.SequenceEqual(savedUnit!.Sync)
+                && held.IsHot(IndexLedgerTier.Names) && !held.IsHot(IndexLedgerTier.Definitions) && !held.IsHot(IndexLedgerTier.Listing),
+                "an unchanged database is held from its file (Names hot, Definitions/Listing cold), read no further and not saved again (" + outcomes.GetValueOrDefault(database) + ", " + unchangedMs + " ms for the session)");
+            check(await Names("usp_keep") is ["procedure:rl.usp_keep"] && await SearchWithColdAsync(marker + "_keep") is ["procedure:rl.usp_keep"],
+                "and what it holds is searchable (object name hot, cold definition via cold search)");
 
             // A rename alone (its date changes too, but the row's checksum is what tells it apart either way).
             await Run("EXEC sp_rename N'rl.Old_Name', N'New_Name';", "rename a table");
@@ -102,7 +119,7 @@ internal static class SearchReloadLiveChecks
                 "a new table is found, a dropped procedure is gone, and an added column is under its table");
             // The merged read was saved in place, and the next session finds it unchanged.
             await Session();
-            check(outcomes.GetValueOrDefault(database) == "unchanged" && await Names(marker + "_two") is ["view:rl.vw_orders"],
+            check(outcomes.GetValueOrDefault(database) == "unchanged" && await SearchWithColdAsync(marker + "_two") is ["view:rl.vw_orders"],
                 "the read merged from a selective re-read was saved, and a session after it finds it unchanged (" + outcomes.GetValueOrDefault(database) + ")");
 
             // A statistic created on a table changes no date, but the table's row checksum.
@@ -143,6 +160,7 @@ internal static class SearchReloadLiveChecks
             await Session();
 
             // Saved with its definitions left out for memory: an unchanged fingerprint does not keep it so once there is room.
+            service.Search.Forget(connectionId);
             await service.Search.Store.ClearAsync();
             await service.Search.Store.Idle();
             var reserve = service.Search.Limits.NamesReserveBytes;

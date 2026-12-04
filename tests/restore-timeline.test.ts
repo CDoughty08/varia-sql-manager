@@ -94,6 +94,25 @@ describe('the Backup Timeline sub-dialog', () => {
     expect(slider.getAttribute('aria-valuetext')).toBe('2026-10-25 11:00:00')
     expect(ends()).toEqual(['2026-10-24 11:00:00', '2026-10-25 11:00:00'])
   })
+  it('takes a date year typed digit by digit, and edits the time within the point\'s day', () => {
+    const { dialog, radio, slider } = mount({ stopAt: '2026-10-29T21:05:43' })
+    act(() => { radio('Specific date and time').querySelector('input')!.click() })
+    const date = dialog.querySelector<HTMLInputElement>('input[type="date"]')!
+    // Each digit of the year comes in as the element's own text (0002, 0020, 0202, 2025): only a whole year moves the point.
+    for (const text of ['0002-10-29', '0020-10-29', '0202-10-29', '2025-10-29']) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(date, text)
+        date.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(date.value).toBe(text)
+      expect(slider.getAttribute('aria-valuetext')).toBe(text === '2025-10-29' ? '2025-10-29 21:05:43' : '2026-10-29 21:05:43')
+    }
+    const minutes = dialog.querySelector<HTMLInputElement>('[role="group"][aria-label="Time"] [aria-label="Minutes"]')!
+    act(() => { minutes.focus() })
+    act(() => { minutes.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
+    // The point moved to 2025 (no backup reaches it there), never to 1902 or another day.
+    expect(slider.getAttribute('aria-valuetext')).toBe('2025-10-29 21:06:43')
+  })
   it('allows the planner\'s points without Manual Selection', () => {
     const { radio, ok, slider } = mount({})
     act(() => { radio('Specific date and time').querySelector('input')!.click() })

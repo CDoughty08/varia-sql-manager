@@ -73,6 +73,7 @@ internal static class EditorLookup
     public static void Validate(LanguageLookupArgs args)
     {
         if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
+        if (args.RequestId is not null && !Guid.TryParseExact(args.RequestId, "D", out _)) throw Invalid("requestId.");
         if (args.Requests is not { Count: > 0 and <= EditorLookupLimits.Requests }) throw Invalid("requests.");
         foreach (var request in args.Requests)
         {
@@ -100,10 +101,139 @@ internal static class EditorLookup
     private static int ReserveBytes(LanguageLookupPath request) =>
         request.Path.Count * (5 + EditorLookupLimits.SegmentChars * 3) + 640;
 
+    /// <summary>SQL Server databases whose lookup arrays <paramref name="args"/> may touch (three-part object summary paths),
+    /// so the caller can reserve <see cref="TableLookup.BytesFor(int, int, int)"/> up front before taking any gate or lease.</summary>
+    public static HashSet<string> TouchedSqlDatabases(LanguageLookupArgs args)
+    {
+        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (args.Requests is null) return touched;
+        foreach (var request in args.Requests)
+            if (request is { Mode: not "jump", Path.Count: >= 3 } && !string.IsNullOrEmpty(request.Path[0]))
+                touched.Add(request.Path[0]);
+        return touched;
+    }
+
+    /// <summary>BigQuery <c>(project, dataset)</c> units whose lookup arrays <paramref name="args"/> may touch (exact two-part
+    /// object lookups and three-part object/column lookups), for up-front <see cref="TableLookup.BytesFor(int, int, int)"/> reservation.</summary>
+    public static HashSet<(string Project, string Dataset)> TouchedBigQueryDatasets(LanguageLookupArgs args)
+    {
+        var touched = new HashSet<(string Project, string Dataset)>();
+        if (args.Requests is null) return touched;
+        foreach (var request in args.Requests)
+        {
+            if (request is null || request.Mode == "jump") continue;
+            if ((request.Path.Count == 2 && request.Exact == true) || request.Path.Count >= 3)
+                touched.Add((request.Path[0], request.Path[1]));
+        }
+        return touched;
+    }
+
+    /// <summary>BigQuery units in <paramref name="args"/> that currently have cold tiers needed to answer the request.
+    /// Jumps never load or wait (they read hot tiers only); two-part lists with <c>details</c> need Children; three-part
+    /// lookups need Names and (for tables/views or <c>details</c>) Children.</summary>
+    public static Dictionary<string, IndexLedgerTier> RequiredBigQueryColdTiers(BigQueryLookup lookup, LanguageLookupArgs args)
+    {
+        var cold = new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal);
+        if (args.Requests is null) return cold;
+        using var _ = lookup.LeaseScope();
+        void Add(DatabaseIndex read, IndexLedgerTier tiers)
+        {
+            if (tiers == IndexLedgerTier.None) return;
+            cold[read.Key] = cold.TryGetValue(read.Key, out var existing) ? existing | tiers : tiers;
+        }
+        foreach (var request in args.Requests)
+        {
+            if (request is null || request.Mode == "jump" || request.Path.Count < 2) continue;
+            var ds = lookup.Dataset(request.Path[0], request.Path[1]);
+            if (ds.Held is not { } read) continue;
+            ds = lookup.LeaseDataset(ds, IndexLedgerTier.Names);
+            var namesCold = lookup.LeasedColdTiers(read, IndexLedgerTier.Names) != IndexLedgerTier.None;
+            if (request.Path.Count == 2)
+            {
+                var needed = request.Details == true ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
+                if (!namesCold && request.Details == true && request.Exact == true && !string.IsNullOrEmpty(request.Prefix)
+                    && lookup.HasPendingOverlay(ds.Project, ds.Dataset))
+                {
+                    var entry = lookup.Object(ds, request.Prefix);
+                    var facts = entry is { } e ? lookup.FactsOf(e) : null;
+                    if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Prefix, entry, facts) is not null)
+                        needed = IndexLedgerTier.Names;
+                }
+                Add(read, lookup.LeasedColdTiers(read, needed));
+            }
+            else
+            {
+                if (namesCold)
+                {
+                    var needed = read.ChildrenLeftOut ? IndexLedgerTier.Names : IndexLedgerTier.Names | IndexLedgerTier.Children;
+                    Add(read, lookup.LeasedColdTiers(read, needed));
+                }
+                else
+                {
+                    var entry = lookup.Object(ds, request.Path[2]);
+                    if (lookup.HasPendingOverlay(ds.Project, ds.Dataset))
+                    {
+                        var facts = entry is { } e ? lookup.FactsOf(e) : null;
+                        if (lookup.OverlayFor(ds.Project, ds.Dataset, entry?.Name ?? request.Path[2], entry, facts) is not null)
+                            continue;
+                    }
+                    if (entry is { } found && (request.Details == true || found.Kind is not ("bqRoutine" or "bqModel")))
+                        Add(read, lookup.LeasedColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children));
+                }
+            }
+        }
+        return cold;
+    }
+
+    /// <summary>SQL Server databases in <paramref name="args"/> that currently have cold tiers needed to answer the request.
+    /// One- and two-part paths need Names; three-part paths with <c>details</c> (SQL preview drawers) also need Children.</summary>
+    public static Dictionary<string, IndexLedgerTier> RequiredSqlColdTiers(IndexLookup? lookup, LanguageLookupArgs args)
+    {
+        var cold = new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal);
+        if (lookup is null || args.Requests is null) return cold;
+        using var _ = lookup.LeaseScope();
+        void Add(DatabaseIndex read, IndexLedgerTier tiers)
+        {
+            if (tiers == IndexLedgerTier.None) return;
+            cold[read.Key] = cold.TryGetValue(read.Key, out var existing) ? existing | tiers : tiers;
+        }
+        foreach (var request in args.Requests)
+        {
+            if (request is null || request.Mode == "jump" || request.Path.Count == 0) continue;
+            var db = lookup.Database(request.Path[0]);
+            if (db.Held is not { } read) continue;
+            if (request.Path.Count < 3)
+            {
+                Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Names));
+            }
+            else
+            {
+                var (_, stubOnly) = read.SnapshotTable();
+                if (stubOnly)
+                {
+                    var needed = request.Details == true && !read.ChildrenLeftOut
+                        ? IndexLedgerTier.Names | IndexLedgerTier.Children
+                        : IndexLedgerTier.Names;
+                    Add(read, ObjectSearchService.ColdTiers(read, needed));
+                }
+                else if (request.Details == true && !read.ChildrenLeftOut)
+                {
+                    var schema = request.Path[1];
+                    var exists = schema == "*"
+                        ? lookup.Objects(db.Database, "*", request.Path[2]).Value.Count > 0 || lookup.Objects(db.Database, null, request.Path[2]).Value.Count > 0
+                        : lookup.Objects(db.Database, schema, request.Path[2]).Value.Count > 0;
+                    if (exists) Add(read, ObjectSearchService.ColdTiers(read, IndexLedgerTier.Children));
+                }
+            }
+        }
+        return cold;
+    }
+
     /// <summary>Answers every request from one snapshot of a BigQuery connection's index.</summary>
-    public static LanguageLookupResult Answer(BigQueryLookup lookup, LanguageLookupArgs args)
+    public static LanguageLookupResult Answer(BigQueryLookup lookup, LanguageLookupArgs args, IReadOnlySet<string>? loadingUnits = null)
     {
         Validate(args);
+        using var _ = lookup.LeaseScope();
         var left = EditorLookupLimits.TotalItems;
         var bytesLeft = EditorLookupLimits.TotalBytes - 64;
         var reserveForLater = 0;
@@ -112,17 +242,18 @@ internal static class EditorLookup
         for (var i = 0; i < args.Requests.Count; i++)
         {
             if (i > 0) reserveForLater -= ReserveBytes(args.Requests[i]);
-            answers.Add(One(lookup, args.Requests[i], ref left, ref bytesLeft, reserveForLater));
+            answers.Add(One(lookup, args.Requests[i], ref left, ref bytesLeft, reserveForLater, loadingUnits));
         }
         return new(lookup.Index, answers);
     }
 
     /// <summary>Answers every request from one snapshot of a SQL Server connection's Search Objects index (in-process RAM read).</summary>
-    public static LanguageLookupResult Answer(IndexLookup? lookup, LanguageLookupArgs args)
+    public static LanguageLookupResult Answer(IndexLookup? lookup, LanguageLookupArgs args, IReadOnlySet<string>? loadingUnits = null)
     {
         Validate(args);
         if (lookup is null)
             return new("none", [.. args.Requests.Select(request => new LanguageLookupAnswer("absent", [.. request.Path], [], false))]);
+        using var _ = lookup.LeaseScope();
         var left = EditorLookupLimits.TotalItems;
         var bytesLeft = EditorLookupLimits.TotalBytes - 64;
         var reserveForLater = 0;
@@ -131,7 +262,7 @@ internal static class EditorLookup
         for (var i = 0; i < args.Requests.Count; i++)
         {
             if (i > 0) reserveForLater -= ReserveBytes(args.Requests[i]);
-            answers.Add(OneSql(lookup, args.Requests[i], ref left, ref bytesLeft, reserveForLater));
+            answers.Add(OneSql(lookup, args.Requests[i], ref left, ref bytesLeft, reserveForLater, loadingUnits));
         }
         return new(lookup.IndexState, answers);
     }
@@ -139,12 +270,15 @@ internal static class EditorLookup
     private const int SqlSummaryDetailChars = 512;
     private static string ClipDetail(string text) => text.Length <= SqlSummaryDetailChars ? text : text[..(SqlSummaryDetailChars - 1)] + "…";
 
-    private static LanguageLookupAnswer OneSql(IndexLookup lookup, LanguageLookupPath request, ref int left, ref int bytesLeft, int reserveForLater)
+    private static LanguageLookupAnswer OneSql(IndexLookup lookup, LanguageLookupPath request, ref int left, ref int bytesLeft, int reserveForLater, IReadOnlySet<string>? loadingUnits)
     {
         var path = request.Path;
         var prefix = request.Prefix ?? "";
         var exact = request.Exact == true;
         var limit = Math.Min(request.Limit ?? EditorLookupLimits.DefaultItems, left);
+        bool IsLoading(LookupDatabase db, bool needChildren) =>
+            db.Held is { } read && loadingUnits is not null && loadingUnits.Contains(read.Key)
+            && (db.NamesCold || (needChildren && db.ChildrenCold));
         bool Keeps(string name) => exact ? string.Equals(name, prefix, StringComparison.OrdinalIgnoreCase) : name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         (List<LanguageLookupItem> Items, bool Truncated) Take(IEnumerable<LanguageLookupItem> items, ref int remaining, ref int remainingBytes, int overheadBytes)
         {
@@ -188,7 +322,7 @@ internal static class EditorLookup
                 }
                 var schemas = lookup.Schemas(db.Database).Where(Keeps);
                 var (items, truncated) = Take(schemas.Select(schema => new LanguageLookupItem(schema, "schema")), ref left, ref bytesLeft, AnswerOverheadBytes(resolvedPath, db.Skip?.Code));
-                return new(State(db.State), resolvedPath, items, truncated, Skip: db.Skip?.Code);
+                return new(IsLoading(db, needChildren: false) ? "loading" : State(db.State), resolvedPath, items, truncated, Skip: db.Skip?.Code);
             }
             case 2:
             {
@@ -202,19 +336,19 @@ internal static class EditorLookup
                 var objects = lookup.ObjectsInSchema(db.Database, path[1]).Where(entry => Keeps(entry.Name));
                 var (items, truncated) = Take(objects.Select(entry => new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype,
                     Partial: db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut) ? true : null)), ref left, ref bytesLeft, AnswerOverheadBytes(resolvedPath, db.Skip?.Code));
-                return new(State(db.State), resolvedPath, items, truncated, Skip: db.Skip?.Code);
+                return new(IsLoading(db, needChildren: false) ? "loading" : State(db.State), resolvedPath, items, truncated, Skip: db.Skip?.Code);
             }
             default:
             {
-                var db = lookup.Database(path[0]);
                 var summary = path[1] == "*"
                     ? lookup.ObjectSummary(path[0], "*", path[2]) ?? lookup.ObjectSummary(path[0], null, path[2])
                     : lookup.ObjectSummary(path[0], path[1], path[2]);
                 if (summary is null)
                 {
+                    var db = lookup.Database(path[0]);
                     var earlyPath = new List<string> { db.Database, path[1] };
                     bytesLeft = Math.Max(0, bytesLeft - AnswerOverheadBytes(earlyPath, db.Skip?.Code));
-                    return new(State(db.State), earlyPath, [], false, Skip: db.Skip?.Code);
+                    return new(IsLoading(db, needChildren: false) ? "loading" : State(db.State), earlyPath, [], false, Skip: db.Skip?.Code);
                 }
                 var entry = summary.Object;
                 var resolvedSchema = entry.Schema is { Length: > 0 } s ? s : path[1];
@@ -223,16 +357,17 @@ internal static class EditorLookup
                 var signature = SqlSignature(summary);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed,
                     Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At));
+                var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);
                 if (ObjectBytes(shown) > availableForObject)
                 {
                     bytesLeft = Math.Max(0, bytesLeft - baseOverhead);
-                    return new(State(summary.Database.State), resolvedPath, [], true, null, summary.Database.Skip?.Code);
+                    return new(answerState, resolvedPath, [], true, null, summary.Database.Skip?.Code);
                 }
                 var (items, truncated) = Take(SqlSummaryItems(summary).Where(item => string.IsNullOrEmpty(prefix) || Keeps(item.Name)),
                     ref left, ref bytesLeft, baseOverhead + ObjectBytes(shown));
-                return new(State(summary.Database.State), resolvedPath, items, truncated, shown, summary.Database.Skip?.Code);
+                return new(answerState, resolvedPath, items, truncated, shown, summary.Database.Skip?.Code);
             }
         }
     }
@@ -344,12 +479,15 @@ internal static class EditorLookup
         LookupState.Ready => "ready", LookupState.Partial => "partial", LookupState.Building => "building", LookupState.Skipped => "skipped", _ => "absent"
     };
 
-    private static LanguageLookupAnswer One(BigQueryLookup lookup, LanguageLookupPath request, ref int left, ref int bytesLeft, int reserveForLater)
+    private static LanguageLookupAnswer One(BigQueryLookup lookup, LanguageLookupPath request, ref int left, ref int bytesLeft, int reserveForLater, IReadOnlySet<string>? loadingUnits)
     {
         var path = request.Path;
         var prefix = request.Prefix ?? "";
         var exact = request.Exact == true;
         var limit = Math.Min(request.Limit ?? EditorLookupLimits.DefaultItems, left);
+        bool IsLoading(BigQueryLookupDataset dataset, IndexLedgerTier needed) =>
+            dataset.Held is { } read && loadingUnits is not null && loadingUnits.Contains(read.Key)
+            && lookup.LeasedColdTiers(read, needed) != IndexLedgerTier.None;
         bool Keeps(string name) => exact ? string.Equals(name, prefix, StringComparison.OrdinalIgnoreCase) : name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         // Names that tell case apart keep the one an exact request resolves to: the exact spelling, else the only one that differs in case.
         static IEnumerable<string> Resolved(IEnumerable<string> names, string name)
@@ -386,20 +524,35 @@ internal static class EditorLookup
             }
             var details = request.Details == true;
             var hits = lookup.JumpObjects(prefix.Trim(), request.Dataset, jumpLimit, out var jumpTruncated);
+            var anyColdDetails = false;
             var (items, truncated) = Take(hits.Select(hit =>
             {
                 var entry = hit.Entry;
-                var facts = BigQueryLookup.Facts(entry);
+                var facts = lookup.FactsOf(entry);
                 var ds = lookup.Dataset(hit.Project, hit.Dataset);
+                var overlay = lookup.OverlayFor(hit.Project, hit.Dataset, entry.Name, entry, facts);
+                if (overlay is not null)
+                {
+                    var d = overlay.Detail;
+                    return new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
+                        Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
+                        Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
+                        Partial: d.ColumnsCut ? true : null,
+                        Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                        Partitioning: d.Partitioning, Clustering: d.Clustering,
+                        Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset);
+                }
+                var childCold = entry.Table.ChildrenCold;
+                if (details && childCold) anyColdDetails = true;
                 return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                    Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
+                    Description: details && !childCold ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
                     Tier: hit.Tier, NamesOnly: hit.NamesOnly ? true : null,
-                    Partial: !IsDetailed(lookup, ds, entry, facts) || facts?.ColumnsCut == true ? true : null,
+                    Partial: !IsDetailed(lookup, ds, entry, facts) || facts?.ColumnsCut == true || (details && childCold) ? true : null,
                     Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
                     Partitioning: facts?.Partitioning, Clustering: facts?.Clustering,
                     Recent: hit.Recent ? true : null, Project: hit.Project, Dataset: hit.Dataset);
             }), ref left, ref bytesLeft, AnswerOverheadBytes([], null));
-            return new(lookup.Index == "none" ? "absent" : "ready", [], items, truncated || jumpTruncated);
+            return new(lookup.Index == "none" ? "absent" : anyColdDetails ? "partial" : "ready", [], items, truncated || jumpTruncated);
         }
         switch (path.Count)
         {
@@ -429,40 +582,153 @@ internal static class EditorLookup
             }
             case 2:
             {
-                var dataset = lookup.Dataset(path[0], path[1]);
-                var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
-                IEnumerable<LookupObject> objects;
-                if (exact) objects = lookup.Object(dataset, prefix) is { } one ? [one] : [];
-                else objects = lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal);
                 var details = request.Details == true;
-                var (items, truncated) = Take(objects.Select(entry =>
+                var needed = details ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names;
+                var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), needed);
+                var namesCold = dataset.Held is { } heldRead && lookup.LeasedColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
+                var resolved = dataset.State == LookupState.Absent && lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
+                var objectList = namesCold
+                    ? new List<LookupObject>()
+                    : exact
+                        ? (lookup.Object(dataset, prefix) is { } one ? [one] : new List<LookupObject>())
+                        : lookup.Objects(dataset).Where(entry => Keeps(entry.Name)).OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase).ThenBy(entry => entry.Name, StringComparer.Ordinal).ToList();
+                var seenNames = new HashSet<string>(objectList.Select(e => e.Name), StringComparer.Ordinal);
+                var exactOverlayHit = false;
+                var mapped = new List<LanguageLookupItem>(objectList.Count);
+                foreach (var entry in objectList)
                 {
-                    var facts = BigQueryLookup.Facts(entry);
-                    return new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
-                        Description: details ? BigQueryLookup.Description(entry) : null, Shards: BigQueryLookup.Shards(entry),
-                        Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
-                        Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
-                        Partitioning: facts?.Partitioning, Clustering: facts?.Clustering);
-                }), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
-                return new(State(dataset.State), resolved, items, truncated, Skip: dataset.Skip?.Code);
+                    var facts = lookup.FactsOf(entry);
+                    var overlay = lookup.OverlayFor(dataset.Project, dataset.Dataset, entry.Name, entry, facts);
+                    if (overlay is not null)
+                    {
+                        if (exact) exactOverlayHit = true;
+                        var d = overlay.Detail;
+                        mapped.Add(new LanguageLookupItem(entry.Name, overlay.Kind, overlay.Subtype ?? entry.Subtype, Detail: d.Signature,
+                            Description: details ? d.Description : null, Shards: lookup.ShardsOf(entry),
+                            Partial: d.ColumnsCut ? true : null,
+                            Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                            Partitioning: d.Partitioning, Clustering: d.Clustering));
+                    }
+                    else
+                    {
+                        mapped.Add(new LanguageLookupItem(entry.Name, entry.Kind, entry.Subtype, Detail: facts?.Signature,
+                            Description: details ? lookup.DescriptionOf(entry) : null, Shards: lookup.ShardsOf(entry),
+                            Partial: !IsDetailed(lookup, dataset, entry, facts) || facts?.ColumnsCut == true ? true : null,
+                            Rows: SafeCount(facts?.Rows), Bytes: SafeCount(facts?.Bytes),
+                            Partitioning: facts?.Partitioning, Clustering: facts?.Clustering));
+                    }
+                }
+                IEnumerable<LanguageLookupItem> unlisted;
+                if (namesCold)
+                {
+                    // Do not expose unlisted overlay objects before Names loads to compare Created/DetailFetch against held entries.
+                    unlisted = [];
+                }
+                else if (exact)
+                {
+                    if (objectList.Count > 0)
+                    {
+                        unlisted = [];
+                    }
+                    else
+                    {
+                        PendingBigQueryObject? exactMatch = null;
+                        PendingBigQueryObject? ciMatch = null;
+                        var ciMatches = 0;
+                        foreach (var item in lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames))
+                        {
+                            if (string.Equals(item.Name, prefix, StringComparison.Ordinal)) { exactMatch = item; break; }
+                            if (string.Equals(item.Name, prefix, StringComparison.OrdinalIgnoreCase)) { ciMatch = item; ciMatches++; }
+                        }
+                        var chosen = exactMatch ?? (ciMatches == 1 ? ciMatch : null);
+                        if (chosen is { } c)
+                        {
+                            exactOverlayHit = true;
+                            unlisted = [new LanguageLookupItem(c.Name, c.Kind, c.Subtype, Detail: c.Detail.Signature,
+                                Description: details ? c.Detail.Description : null,
+                                Partial: c.Detail.ColumnsCut ? true : null,
+                                Rows: SafeCount(c.Detail.Rows), Bytes: SafeCount(c.Detail.Bytes),
+                                Partitioning: c.Detail.Partitioning, Clustering: c.Detail.Clustering)];
+                        }
+                        else
+                        {
+                            unlisted = [];
+                        }
+                    }
+                }
+                else
+                {
+                    unlisted = lookup.UnlistedOverlayObjects(dataset.Project, dataset.Dataset, seenNames)
+                        .Where(item => Keeps(item.Name))
+                        .Select(item =>
+                        {
+                            var d = item.Detail;
+                            return new LanguageLookupItem(item.Name, item.Kind, item.Subtype, Detail: d.Signature,
+                                Description: details ? d.Description : null,
+                                Partial: d.ColumnsCut ? true : null,
+                                Rows: SafeCount(d.Rows), Bytes: SafeCount(d.Bytes),
+                                Partitioning: d.Partitioning, Clustering: d.Clustering);
+                        });
+                }
+                var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
+                var case2State = !namesCold && exactOverlayHit
+                    ? State(lookup.DatasetStateWithoutChildrenCold(dataset))
+                    : IsLoading(dataset, needed) ? "loading" : State(dataset.State);
+                return new(case2State, resolved, items, truncated, Skip: dataset.Skip?.Code);
             }
             default:
             {
-                var dataset = lookup.Dataset(path[0], path[1]);
-                var owner = lookup.Object(dataset, path[2]);
-                if (owner is not { } entry)
+                var dataset = lookup.LeaseDataset(lookup.Dataset(path[0], path[1]), IndexLedgerTier.Names | IndexLedgerTier.Children);
+                var namesCold = dataset.Held is { } heldRead && lookup.LeasedColdTiers(heldRead, IndexLedgerTier.Names) != IndexLedgerTier.None;
+                var owner = namesCold ? null : lookup.Object(dataset, path[2]);
+                var heldFacts = owner is { } heldEntry ? lookup.FactsOf(heldEntry) : null;
+                // On a stub-only dataset (Names cold), wait for Names before comparing overlay Created/DetailFetch against held facts.
+                var overlay = namesCold ? null : lookup.OverlayFor(dataset.Project, dataset.Dataset, owner?.Name ?? path[2], owner, heldFacts);
+                if (owner is null && overlay is null)
                 {
                     var earlyPath = lookup.Project(path[0]) is null ? [.. path] : new List<string> { dataset.Project, dataset.Dataset };
                     bytesLeft = Math.Max(0, bytesLeft - AnswerOverheadBytes(earlyPath, dataset.Skip?.Code));
+                    if (IsLoading(dataset, IndexLedgerTier.Names))
+                        return new("loading", earlyPath, [], false, Skip: dataset.Skip?.Code);
                     // A dataset populated only by individual JIT-hydrated objects has no full listing, so any other object is absent.
                     var missingState = lookup.IsHydratedOnly(dataset.Project, dataset.Dataset) ? LookupState.Absent : dataset.State;
                     return new(State(missingState), earlyPath, [], false, Skip: dataset.Skip?.Code);
                 }
-                var facts = BigQueryLookup.Facts(entry);
+                var details = request.Details == true;
+                if (overlay is not null)
+                {
+                    var d = overlay.Detail;
+                    var resolvedName = owner?.Name ?? overlay.Name;
+                    var overlayMod = d.Modified is { } modMs ? DateTimeOffset.FromUnixTimeMilliseconds(modMs).UtcDateTime
+                        : (owner is { } owm ? owm.Table.Modified(owm.At) : null);
+                    var shownOverlay = new LanguageLookupObject(resolvedName, overlay.Kind, overlay.Subtype ?? owner?.Subtype, Detailed: true,
+                        SafeCount(d.Rows), SafeCount(d.Bytes), d.Partitioning, d.Clustering, d.Signature,
+                        owner is { } ow ? lookup.ShardsOf(ow) : null, d.ColumnsCut ? true : null,
+                        overlayMod, d.Description);
+                    var resolvedOverlayPath = new List<string> { dataset.Project, dataset.Dataset, resolvedName };
+                    var overlayState = State(lookup.DatasetStateWithoutChildrenCold(dataset));
+                    var overlayOverhead = AnswerOverheadBytes(resolvedOverlayPath, dataset.Skip?.Code);
+                    var availOverlay = Math.Max(0, bytesLeft - reserveForLater - overlayOverhead);
+                    if (ObjectBytes(shownOverlay) > availOverlay)
+                    {
+                        bytesLeft = Math.Max(0, bytesLeft - overlayOverhead);
+                        return new(overlayState, resolvedOverlayPath, [], true, null, dataset.Skip?.Code);
+                    }
+                    var overlayCols = d.Columns.Where(c => Keeps(c.Path))
+                        .Select(c => new LanguageLookupItem(c.Path, "bqColumn", Type: c.Type, Nullable: c.Nullable,
+                            Description: details ? c.Description : null));
+                    var (overlayItems, overlayTruncated) = Take(overlayCols, ref left, ref bytesLeft, overlayOverhead + ObjectBytes(shownOverlay));
+                    return new(overlayState, resolvedOverlayPath, overlayItems, overlayTruncated, shownOverlay, dataset.Skip?.Code);
+                }
+                var entry = owner!.Value;
+                var facts = heldFacts;
                 var detailed = IsDetailed(lookup, dataset, entry, facts);
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed, SafeCount(facts?.Rows), SafeCount(facts?.Bytes), facts?.Partitioning, facts?.Clustering,
-                    facts?.Signature, BigQueryLookup.Shards(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), BigQueryLookup.Description(entry));
-                var details = request.Details == true;
+                    facts?.Signature, lookup.ShardsOf(entry), facts?.ColumnsCut == true ? true : null, entry.Table.Modified(entry.At), lookup.DescriptionOf(entry));
+                var needChildren = details || entry.Kind is not ("bqRoutine" or "bqModel");
+                var answerState = IsLoading(dataset, needChildren ? IndexLedgerTier.Names | IndexLedgerTier.Children : IndexLedgerTier.Names)
+                    ? "loading"
+                    : State(dataset.State);
                 var columns = lookup.Columns(entry).Where(column => Keeps(column.Name));
                 var resolvedPath = new List<string> { dataset.Project, dataset.Dataset, entry.Name };
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, dataset.Skip?.Code);
@@ -470,19 +736,20 @@ internal static class EditorLookup
                 if (ObjectBytes(shown) > availableForObject)
                 {
                     bytesLeft = Math.Max(0, bytesLeft - baseOverhead);
-                    return new(State(dataset.State), resolvedPath, [], true, null, dataset.Skip?.Code);
+                    return new(answerState, resolvedPath, [], true, null, dataset.Skip?.Code);
                 }
                 var (items, truncated) = Take(columns.Select(column => new LanguageLookupItem(column.Name, "bqColumn", column.Entry.Subtype, column.Type?.TypeName,
-                    column.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null, Description: details ? BigQueryLookup.Description(column) : null)),
+                    column.Type is { } type ? (type.Flags & TypedFlags.Nullable) != 0 : null, Description: details ? lookup.DescriptionOf(column) : null)),
                     ref left, ref bytesLeft, baseOverhead + ObjectBytes(shown));
-                return new(State(dataset.State), resolvedPath, items, truncated, shown, dataset.Skip?.Code);
+                return new(answerState, resolvedPath, items, truncated, shown, dataset.Skip?.Code);
             }
         }
     }
 
     // Columns the budget left out make the object's details incomplete, whatever its facts say.
     // A model has no columns for the second pass to read: outside a project read by name only, it is as detailed as it gets.
-    // Columns left out take a table's detail; a routine's signature and a model's facts have no children and stay.
+    // Columns left out (or evicted) take a table's detail; a routine's signature and a model's facts have no children and stay.
     private static bool IsDetailed(BigQueryLookup lookup, BigQueryLookupDataset dataset, LookupObject entry, BigQueryObjectFacts? facts) =>
-        (facts?.Detailed == true || entry.Kind == "bqModel" && !lookup.NamesOnly(dataset.Project)) && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true);
+        (facts?.Detailed == true || entry.Kind == "bqModel" && !lookup.NamesOnly(dataset.Project))
+            && (entry.Kind is "bqRoutine" or "bqModel" || dataset.Held?.ChildrenLeftOut != true && !entry.Table.ChildrenCold && entry.Table.Count > 0);
 }

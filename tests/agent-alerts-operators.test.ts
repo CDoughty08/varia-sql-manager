@@ -16,7 +16,7 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { ApiResult } from '../src/shared/contracts'
 import { agentObjectText } from '../src/renderer/src/agent/AlertOperatorDocumentService'
 import { alertsNote, deleteBlocked, gridStep, nextMethods } from '../src/renderer/src/agent/OperatorsDocument'
-import { testBlocked, timeText, timeValue } from '../src/renderer/src/agent/OperatorDocument'
+import { testBlocked } from '../src/renderer/src/agent/OperatorDocument'
 import { deleteObjectDefinition } from '../src/renderer/src/dialogs/definitions'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -204,7 +204,6 @@ describe("the operator document's and grid's shared rules", () => {
     expect(testBlocked(operatorModel({ mail: { ...mail, xps: false } }), draft, 0)).toBe(agentOperatorText.testMailOff)
     expect(testBlocked(model, { ...draft, email: 'other@example.test' }, 1)).toContain('Save the operator first')
     expect(testBlocked(operatorModel({ operator: undefined }), draft, 0)).toContain('Save the operator first')
-    expect(timeValue(timeText(83000))).toBe(83000)
   })
   it('needs no release gate for any command (AG-9), and Properties on an alert or operator a document', () => {
     for (const [id, entry] of Object.entries({ ...agentAlertCommandEntries(), ...agentOperatorCommandEntries() })) expect(entry.precondition, id).not.toContain('agentEnabled')

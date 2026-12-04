@@ -68,6 +68,7 @@ internal static partial class IndexFileChecks
         {
             if (kind == IndexUnitKind.Server) Connection.PutServer(unit);
             else if (kind == IndexUnitKind.Agent) Connection.PutAgent(unit);
+            else if (kind == IndexUnitKind.Ssis) Connection.PutSsis(unit);
             else Connection.Put(unit);
         }
 
@@ -208,6 +209,23 @@ internal static partial class IndexFileChecks
         return await new DatabaseReader("msdb", world.Limits, world.Pool).ReadAgentAsync(reader, true, CancellationToken.None) ?? throw new InvalidOperationException("The checks' Agent objects did not fit.");
     }
 
+    internal static async Task<DatabaseIndex> Ssis(World world)
+    {
+        var dto = new DateTimeOffset(At, TimeSpan.Zero);
+        var reader = new DataTableReader([
+            Rows([("id", typeof(long)), ("name", typeof(string)), ("created", typeof(DateTimeOffset)), ("desc", typeof(string))], [1L, "Finance", dto, "Finance ETL"]),
+            Rows([("id", typeof(long)), ("folder", typeof(string)), ("name", typeof(string)), ("deployed", typeof(DateTimeOffset)), ("desc", typeof(string))], [10L, "Finance", "BillingETL", dto, "Billing"]),
+            Rows([("project_id", typeof(long)), ("name", typeof(string)), ("entry", typeof(bool)), ("desc", typeof(string))], [10L, "LoadSales.dtsx", true, "Load sales"]),
+            Rows([("id", typeof(long)), ("folder", typeof(string)), ("name", typeof(string)), ("created", typeof(DateTimeOffset)), ("desc", typeof(string))], [20L, "Finance", "Prod_Env", dto, "Prod"]),
+            Rows([("project_id", typeof(long)), ("obj_type", typeof(short)), ("obj_name", typeof(string)), ("param", typeof(string)), ("type", typeof(string)), ("sens", typeof(bool)), ("def", typeof(string)), ("des", typeof(string)), ("ref", typeof(string)), ("desc", typeof(string))],
+                [10L, (short)20, "BillingETL", "BatchDays", "Int32", false, "7", "7", null, "Window"],
+                [10L, (short)30, "LoadSales.dtsx", "Secret", "String", true, null, null, null, "Token"]),
+            Rows([("env_id", typeof(long)), ("name", typeof(string)), ("type", typeof(string)), ("sens", typeof(bool)), ("val", typeof(string)), ("desc", typeof(string))],
+                [20L, "Conn", "String", false, "Server=dw", "Warehouse"])
+        ]);
+        return await new DatabaseReader("SSISDB", world.Limits, world.Pool).ReadSsisAsync(reader, definitions: true, CancellationToken.None) ?? throw new InvalidOperationException("The checks' SSIS objects did not fit.");
+    }
+
     /// <summary>The resource database's objects as its reader leaves them: views, a function and a procedure with typed columns
     /// and parameters, and their definitions (one long).</summary>
     internal static Task<ObjectTable> ResourceObjects(World world, bool definitions = true)
@@ -318,6 +336,7 @@ internal static partial class IndexFileChecks
         ("a database read without children", IndexUnitKind.Database, world => Database(world, children: false)),
         ("a server's objects", IndexUnitKind.Server, Server),
         ("SQL Server Agent's objects", IndexUnitKind.Agent, Agent),
+        ("SSIS Catalog objects", IndexUnitKind.Ssis, Ssis),
         ("a BigQuery dataset", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries()))),
         ("a BigQuery dataset read without columns", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries(), children: false))),
         ("a BigQuery dataset read without definitions", IndexUnitKind.Dataset, world => Task.FromResult(Dataset(world, DatasetEntries(), definitions: false))),
@@ -392,7 +411,9 @@ internal static partial class IndexFileChecks
         foreach (var item in Queries)
         {
             var query = new SearchQuery(item.Text, item.Case, item.Word, item.Regex, item.Names, item.Definitions, item.Kinds?.ToHashSet(), database, item.Limit, item.Fuzzy);
-            var matcher = SearchMatcher.Create(query.Text, query.CaseSensitive, query.WholeWord, query.Regex, world.Limits.MatchTimeout).Matcher!;
+            // A comparison of what each search answers, not of its speed: like the search budget below, the regex timeout is generous,
+            // since a starved runner timed the product's own out.
+            var matcher = SearchMatcher.Create(query.Text, query.CaseSensitive, query.WholeWord, query.Regex, TimeSpan.FromMinutes(1)).Matcher!;
             var result = IndexSearch.Run(world.Connection, query, matcher, new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(5) }, Ready, CancellationToken.None);
             text.Append(item.Text).Append(" => ").Append(result.Total).Append(result.Partial ? " partial " : " ").Append(JsonSerializer.Serialize(result.Hits, Json)).Append('\n');
         }
@@ -652,6 +673,7 @@ internal static partial class IndexFileChecks
                 $"{name} loaded beside its read holds the pool's own texts: no text twice, one more reference each, and only its records charged again");
             if (kind == IndexUnitKind.Server) second.PutServer(loaded);
             else if (kind == IndexUnitKind.Agent) second.PutAgent(loaded);
+            else if (kind == IndexUnitKind.Ssis) second.PutSsis(loaded);
             else second.Put(loaded);
             // Dropped in either order, the other keeps every text.
             world.Connection.Dispose();

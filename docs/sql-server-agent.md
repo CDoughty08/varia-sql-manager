@@ -4,7 +4,7 @@ SQL Server Agent ships in 0.10.0 ([docs/agent-plan.md](agent-plan.md), UI in
 [docs/agent-ui-rethink.md](agent-ui-rethink.md)), on for every SQL Server connection to a server that runs Agent, with no setting or environment variable
 (Express, Azure SQL Database and BigQuery connections have no Agent node). Object Explorer shows the SQL Server Agent node, a job's New Job…, View History,
 Start Job at Step…, Stop Job, Enable, Disable, Rename, Delete and Properties, and the Agent node's Start, Stop, Restart and
-Properties; Search Objects finds jobs, alerts and operators, Script As scripts jobs, alerts, operators and proxies, Job
+Properties; Search Objects finds jobs, job steps (and command text), schedules, alerts, operators, proxies and categories (opening their documents directly on double-click/Enter and showing rich live properties, grids and step commands in the details pane), Script As scripts jobs, alerts, operators and proxies, Job
 Activity Monitor follows the jobs live, the Log File Viewer reads and deletes job history and reads Agent's error logs, the
 job document edits a job's General (including Targets), Steps, Schedules, Notifications & Alerts, and History tabs or
 creates a job and shows its History live, the Schedules document manages the shared schedules, the alert and operator documents and the Operators and
@@ -87,7 +87,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
   Disabled, and pressing one filters to those jobs; a single grouped toolbar holds the filter box (matching the
   job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
-  (Change owner…, Attach schedule…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
+  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
@@ -114,6 +114,26 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job and Disable Job as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
+- **Job categories** (`src/shared/agent/categories.ts`, `src/renderer/src/agent/job-categories.ts`). The `agentJobCategories`
+  describe (`AgentSql.JobCategoryCounts`) lists every job category from `msdb.dbo.syscategories` with how many jobs the login may
+  see in each (`sysjobs_view` filters by role; SQLAgentUserRole may read both). Job Activity Monitor's toolbar has a
+  **Category** button after Clear filters that opens the Category column's funnel (the same filter as Alt+Down on that column)
+  and shows the category filtered on. **Change category…** (More actions ▾, the row menu, or the palette's Change Job
+  Category…) opens a form below the bulk bar for the selected jobs: a category picker with each category's job count and a
+  preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
+  job already in the chosen category shows "Already in this category" and gets no request; the others get one
+  `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
+  under the write lint), with one result line per job as for Change owner. Unlike the other bulk verbs (`startJobs`), Change
+  category takes every job selected, up to the list's own cap (`listRows`); past `startJobs` the bar says only Change category
+  takes them, and the preview scrolls. In Object Explorer, **Change Category…** on a job row opens the same form in Job
+  Activity Monitor for that job; several jobs change from the monitor. The Jobs folder's filter has a Category property (Equals,
+  Contains, Does not contain on `syscategories.name`), and its menu's **Filter by category ›** lists All categories and each
+  category with its job count, the filtered one checked; choosing one sets the folder's Category filter (Equals) and keeps
+  its other filter properties, and All categories removes it. A Contains or Does not contain filter from Filter Settings
+  checks no item. The categories are read once as a connection's Jobs folder first shows in the tree (an open menu is not
+  resolved again), again when the folder is selected or the menu opens and the last read is stale, and after a Change
+  category run, which also reloads a listed Jobs folder. A failed read keeps the last categories and says why. On macOS, whose native context menus cannot list items when they open, the folder's menu
+  has **Filter by Category…**, a picker with the same choices.
 - **Agent overview** (AG-15; `agent.overview`, docs/live.md; the rules in `src/shared/agent/overview.ts`, `AgentOverviewService`
   and `AgentOverview.tsx` in the renderer). Agent Overview on the Agent node's menu, or the palette's SQL Server Agent: Agent
   Overview (Ctrl+Q finds it as a command), opens one document per connection ("Agent Overview - server"). Its header shows
@@ -188,8 +208,20 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   system's ANSI code page) up to one step's 100,000 characters, and returns only its text, never its path
   (`openAgentStepScript`, the page names only the step type); the text replaces the command, with CRLF line endings if the file has any (LF otherwise), as one edit Undo takes back, and a
   refused file (too long, holding NUL bytes, a folder) says why under the command; SSIS on one scroll, with
-  the package picked inline from SSISDB's folders, projects and packages (or SQL Server and file system sources), its
-  parameters, environment, 32-bit runtime and logging; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
+  the package in one Package field (a combobox, `SsisPackagePicker`) that holds its `\SSISDB\Folder\Project\Package` path,
+  its parameters, environment, 32-bit runtime and logging. The field searches every package in SSISDB, read once per tab in one
+  bounded `ssis.describe` read (the `packages` view: the first 5,000 by folder, project and name; past that a note says the list is
+  cut and a pasted path is taken as written); the list's Refresh button reads it again. Every word typed (split on spaces and
+  backslashes) must appear in the folder, project or package name, so a word that names a folder or project keeps all its
+  packages. Results list packages with their folder › project, ranked by how much of the query is in the package name (a prefix
+  counts most), then the shorter path; Tree shows only the matching branches, opened. The list draws at most 300 rows and says
+  how many more there are. Matches are marked, and a cut name shows its full path on hover. An empty field lists the packages
+  picked on the server this session (Recent), then every folder, closed but opened to the current package; Browse or Alt+↓
+  shows the folders while typing. A search's first package is ready for Enter; ↑/↓ move, and ←/→ fold the folder or project
+  the keys moved to (until then they move the caret). Click or Enter writes the package into the field; Enter on an unedited or empty
+  field, Esc or leaving the field keeps the current one. Enter on a full path uses the listed package it names (names compared
+  without case), or else takes the path as written, unless the keys moved to a row. A package that is not an entry point is tagged and can still be
+  picked, and the field says when the current package is not in SSISDB; Analysis Services Command and Query with the Server they run on. On success and On failure choose next step, quit with success, quit
   with failure or go to a named step (on the last step, Go to the next step makes Agent fail the job, "JobManager tried to run a
   non-existent step", even when the step succeeds, though msdb accepts it: so Add step gives a step added last Quit reporting success, the
   new step it follows goes to the next step if it still quits reporting success, a step read from the job keeps its action, and the list shows
@@ -307,13 +339,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
 - **Schedules** (`src/shared/agent/schedule.ts` for the encoding, sentences, presets, runs and free-slot check;
   `src/shared/actions/agent-schedule.ts` for the saves). The job document's **Schedules** section lists the job's schedules beside a persisted resizable splitter (`agent.job.schedules`), each
   with its short "when" and whether other jobs share it, and edits the selected one in place with SSMS's own fields (Occurs,
-  Daily frequency, Duration; an ending time of 00:00 is 23:59:59, as msdb stores it; past SSMS's own limits, such as every 365 days, which msdb accepts, the editor warns instead of refusing, and a job's schedule as read is checked only once it is changed), preset chips that only fill those fields ("Every day at…", "Weekdays at…", "Weekly on…", "Every N
+  Daily frequency, Duration; times are [time fields](#time-fields) on a 12-hour clock and dates the platform's date field (`src/renderer/src/kit/DraftInput.tsx` never writes into it while it is typed in); an ending time of 00:00 is 23:59:59, as msdb stores it; past SSMS's own limits, such as every 365 days, which msdb accepts, the editor warns instead of refusing, and a job's schedule as read is checked only once it is changed), preset chips that only fill those fields ("Every day at…", "Weekdays at…", "Weekly on…", "Every N
   minutes", "Monthly on day…", and under More… agent start, CPU idle and one time; Managed Instance offers no CPU idle and refuses a schedule set to it, and an idle schedule warns where Agent has no idle CPU condition), SSMS's sentence, the next five runs in server
   time (the describe reads the server's clock; disabled, agent-start and idle schedules say why they have none) and, for
   sysadmin, a **free-slot check**: this schedule's next runs, each lasting the job's usual duration (the median of its last 10
   successful runs from `sp_help_jobhistory`, or a minute when it has none; a run is at least a second, so two starting together clash), against the runs of every other enabled job's
-  schedules lasting theirs. A schedule shared with other jobs names them and says a change moves them too, with **Copy for this
-  job only** (detach the shared one as read, add a copy that keeps the edits); one the login neither owns nor may change
+  schedules lasting theirs. A schedule shared with other jobs names them in an **Also used by** card and says a change moves them too, with **Copy for this
+  job only** (detach the shared one as read, add a copy that keeps the edits); once its name, Enabled or timing is changed, a warning banner
+  takes the card's place, naming the other jobs (and counting those the login cannot see) with the same Copy, which keeps a changed name
+  (an unchanged one gets "(copy)"); for a rename alone it says the other jobs take the new name, not that their runs change; one the login neither owns nor may change
   (below sysadmin) is read-only with Copy, and one msdb hides from the login (another login's, below SQLAgentReaderRole) can be neither removed nor copied, since `sp_detach_schedule` could not find it. **Add** searches the shared schedules the login can see (any owner's: msdb's `sp_attach_schedule` asks only for the job's owner) by name or by when they run ("night", "every
   15 minutes", "sunday"); a match shows a preview (sentence, owner, next runs, the jobs that use it) with Attach, and New
   schedule starts from SSMS's defaults, named from the search. **Remove** marks the job's schedule removed with Undo and a
@@ -351,11 +385,18 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   usual time, since status colours are never a series; a sparkline has no crosshair, so each run's start, outcome and duration
   are read in the runs list beside it.
 - **Schedules document** (Manage Schedules on the Jobs folder's menu and the palette; New › Schedule… on the Agent node). One
-  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
+  document per connection replaces SSMS's Manage Schedules dialog inside a `DocumentFrame` header with connection breadcrumbs, a shared-count pill, a `Grid | Timeline` switch, `Refresh`, and primary `New schedule`: a Calm Pro grid of the shared schedules (name, when, inline `Switch` Enabled toggle, tabular Jobs count, **Used by** with a **Shared** tag where more than one job uses it (the Jobs count, or the schedule's own jobs read when that lists more), the first job's name and how many more (or the count, below sysadmin, until the schedule is selected and its jobs read), all of them in its tooltip and hidden text for screen readers, monospace **Next Run**, owner) with All, Unused and Disabled views and a filter that matches schedule names, job names (sysadmin, whose read has the links) and when schedules run, and
   beside a persisted resizable splitter the selected schedule's editor (with a leading tinted summary bar, aligned form rows, and side-by-side **Next 5 runs** and **Jobs using it** cards), Detach and Attach a
   job (only jobs the login owns, or any for sysadmin, as msdb allows, on any schedule the login can see; another login's schedule takes only these job changes), and Save. Edits are kept per schedule until saved, each guarded by the schedule as its edit began, so neither Refresh nor
   the read after another save lets it pass over someone else's change; a STALE save reads again and shows their change with the
-  user's on top, for the user to save again. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
+  user's on top, for the user to save again. A change to the name, Enabled or timing of a schedule more than one job will use (the
+  draft's attaches and detaches applied, and below sysadmin the jobs the login cannot see counted from the Jobs count) shows a warning
+  banner naming those jobs (a rename alone says they take the new name), each a link that opens it, and Save reads "Save · changes n jobs". Its **Save as new schedule** moves the edits
+  to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the shared one to its settings as read, keeping any
+  job attaches and detaches; the new schedule starts with no jobs, so attach the ones that should use it before Create (and detach them
+  from the shared one). With another new schedule unsaved, it goes to that one first instead. Below sysadmin, Attach waits while the
+  schedule's own jobs are read (a failed read offers Read again, and Attach, since msdb refuses a job that already uses it), and the warning
+  says which jobs are still being read or could not be listed. Closing the tab with unsaved ones asks Save / Don't Save; Save (and File › Save) saves each changed schedule in turn and stops at the first refused. Only a save under way stops the close. The grid's **Enabled** switch saves at once. Below sysadmin it is
   offered on a schedule another login owns only to a member of msdb's SQLAgentOperatorRole (read once through `agent.profile`),
   whose `enable` and `disable` send `sp_update_schedule` only the schedule and `@enabled`, as msdb allows that role; the
   schedule's other settings stay read-only to it. New schedule and Duplicate edit a draft that
@@ -402,7 +443,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   with E-mail, Pager and Net send toggles, an "Add an operator" pick and an inline New operator created in the same save) and
   **Options** (the delay between responses, the error text in e-mail, pager or net send, an additional message) and **Activity** timestamps. The header shows
   the history: when it last fired and how often. A WMI alert's When is read-only; its Then and Options can change. The **operator document** uses three inspector tabs: **General** (name, enabled,
-  e-mail, pager and net send addresses, Send test e-mail, and **Activity** timestamps), **Pager duty** (the days and each day kind's hours) and **Notifications** (the
+  e-mail, pager and net send addresses, Send test e-mail, and **Activity** timestamps), **Pager duty** (the days and each day kind's hours, as [time fields](#time-fields) without seconds: an edited time is saved in whole minutes, and undoing an edit keeps the stored time as it was) and **Notifications** (the
   alerts that notify it, each a method toggle, and the jobs that notify it, read-only). Save sends only what changed as one batch
   in one transaction (`AgentSql.ObjectBatch`): an existing object's opens with its identity guard (name and id; 50010 `NOT_FOUND`
   when the object was replaced), every call checks its return code, and a refusal names the call that failed with the document's
@@ -459,8 +500,18 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   their start, so a run Agent never finished stays Unknown in any window; a run that started before the read (one longer than
   about a day) has its outcome row outside it, so its later steps read Unknown too, with a message that says so and that a wider
   window reads it; steps of a run that spans a daylight-saving fall-back
-  can read as an Unknown run, as msdb stores local times. A single-row filter bar (`Window` segmented control, `Outcome` select, `Message contains`, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; only the
-  sources and the window read msdb again. Selecting a run shows its steps in a persisted resizable split beside the selected row's message in
+  can read as an Unknown run, as msdb stores local times. SQL Server Agent deletes the oldest history rows past Maximum job history log
+  size or Maximum rows per job whenever any job writes history, and history purges delete rows too, but neither touches the job's last run
+  (`sysjobservers`, which Job Activity Monitor shows). So on a server with many jobs a run from today can be gone from msdb. The runs grid
+  lists such a **removed last run** as a row whose outcome is tagged `· history deleted`, with the start and outcome `sp_help_job` reports,
+  blank duration and steps, and a message that says its history is gone: for a checked local job whose last run falls in the window, whose
+  history the read holds back to it, and with no job outcome row of that start. It passes the outcome filter by that outcome and the text by
+  the job's name or "history deleted", never a step filter; selecting it shows Message details explaining it instead of steps. A warning line
+  under the filters counts the ones the grid shows, with **Agent Properties…** (the limits in its tooltip), which opens SQL Server Agent
+  Properties on History. Delete History leaves each job's last run too, so a job whose history it deleted shows its last run this way. A cut every-job read, a checked job's last run older than its oldest row of a cut read, a
+  window whose server clock was not read, and multi-server jobs (whose history lives on their targets) list none, and the job document's
+  History lists none. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) and run selection recompute immediately in backend memory without SQL or waiting on the probe's minimum sampling interval (with only table 1 rebuilt when only the selected run changes); the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
+  sources and the window read msdb again. Selecting a run shows a loading state while its verified step rows arrive (so switching runs never leaves the previous run's steps visible or clickable) and then lists its steps in a persisted resizable split beside the selected row's message in
   **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
   with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's
   `sp_help_jobhistory` rows). **Delete History…** deletes the checked jobs' history, all of it or only rows older than a number
@@ -475,7 +526,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
   lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
   checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
-  logs, with the window and Message contains filters shared with the runs: the window reads the server's clock, and the text is
+  logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
   `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
   says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
   details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
@@ -532,8 +583,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   `SQLAgentOperatorRole`, SMO names a step's proxy only if msdb shows that proxy to the login, so a job with a step of
   another subsystem than T-SQL that names no proxy is scripted with a warning to check its steps. A job name that two jobs share (a
   multi-server job from a master server and a local job) is refused as ambiguous. A cloud database has no Agent to script.
-  As for every kind Script As can write, Search Objects' details pane shows a selected job's, alert's or operator's CREATE
-  script.
+  As for every kind Script As can write, Search Objects' details pane shows a selected job's, alert's, operator's or proxy's CREATE
+  script alongside its live properties, steps, schedules, notifications or references.
 
 ## UI layout and contracts
 
@@ -553,6 +604,17 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
 | `agent.schedules.detail` | Schedules › Detail inspector | Right | 472 px | 360 px | 660 px | 340 px |
 | `agent.operators.side` | Operators Matrix › Selected operator | Right | 264 px | 220 px | 400 px | 380 px |
 
+- <a id="time-fields"></a>**Time fields.** Schedule times, pager duty hours and the Restore Backup Timeline's Time use
+  `src/renderer/src/kit/TimeField.tsx` (rules in `time-field.ts`): hours, minutes, seconds and AM/PM as one field on a 12-hour
+  clock (msdb's values and Varia's sentences stay 24-hour). Each part is a spin button with one tab stop for the field. Digits
+  build a part (3 then 0 is 30) and the caret moves on once a part is complete or no further digit fits (a 7 in the minutes, a 2
+  in the hours); Up/Down step (minutes and seconds wrap without carrying, hours run through the day so 11 AM steps to 12 PM),
+  Home/End go to a part's ends (1 and 12 for the hour), Left/Right, `:`, `.` and Space move between parts, Backspace drops the last
+  digit typed (the part goes back to its value before them) or clears the part to type again (a screen reader hears it as blank), Escape undoes the digits being typed, A and P set AM and PM, and a pasted time (14:30, 2:30 PM, 2:30:05 pm) fills the field. The clock button or Alt+Down opens
+  a picker of Hour, Min, Sec and AM/PM columns: a click or Up/Down sets the time at once (each column wraps on itself, so in the
+  picker 11 steps down to 12 on the same AM or PM; Home/End go to 1 and 12 as in the field), Left/Right change column, Set or Enter (also from a part of the field)
+  keeps it, Cancel or Escape (also from a part of the field) puts the time back (the one it opened on, or one set from outside while it was open), and a press elsewhere keeps it. A click on the field's padding or separators focuses the nearest part. The picker stays inside the window. It has no Now: Varia knows
+  the server's clock only as of its last read. The parts are real inputs, so the workbench's keys treat them as text entry.
 - **Theme, focus, and selector invariants.** Zero literal `px`/`pt`/`em`/`rem` font sizes (`tests/theme-metrics.test.ts` + `src/shared/theme/metrics.ts`); token color/background pairs registered in `src/shared/theme/contrast-pairs.ts` (`tests/theme-contrast.test.ts`); `transition: none` on button/row state rules; Agent tab focus fallback includes `.inspector-tab[tabindex="0"]` (`src/renderer/src/core/workbench.ts`); and smoke selectors live only in `scripts/fixtures/ui.mjs` (`tests/smoke-selectors.test.ts`).
 
 ## Parity with SSMS
@@ -692,6 +754,9 @@ Escape closing its form), Attach schedule on three jobs with one already on the 
 `tests/agent-job-bulk.test.ts` covers the two forms' requests, the skipped and unsent jobs, a refusal failing one line, a
 login below sysadmin and a read that fails or answers after its form closed; `AgentActionChecks.ChangeOwner` covers the
 backend's validation and write.
+`tests/agent-job-categories.test.ts` covers Change category's request, plan and preview form, Filter by category's items
+and filter rules and the categories read; `AgentActionChecks.ChangeCategory` covers the backend's validation, write and
+read, and `ExplorerChecks` the Jobs folder's Category filter fragment.
 
 `AgentJobDocumentChecks` checks the job document's planner offline: the save lint and its near misses, each save's batch, the
 validation, the error mapping onto fields and the script's shape, and the steps' planner shapes (renumbered, New Job's, the

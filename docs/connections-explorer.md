@@ -57,6 +57,15 @@ When you narrow Object Explorer, the panel menu stays beside the title and the t
   on that server, or the document is not a query (Activity Monitor, Table Designer, Properties and the like keep the
   server they were opened for).
 - Dropped on a tab strip's empty space, the server opens a new query in that editor group.
+- Dragging a server that is part of Object Explorer's multi-selection drags the whole selection. On a single-server
+  query it replaces the query's server with the selected ones, making it a multi-server query; on a tab strip's empty
+  space it opens a new multi-server query; on a multi-server query it adds them ([Multi-server
+  queries](multi-server-query.md#managing-targets-on-a-query-tab)).
+- Holding Shift keeps a single-server query's own server and adds the dragged ones beside it instead, one server or
+  several (Add Servers to Query in [Mouse gestures](gestures.md)). The card says which a drop will do, and changes as
+  Shift is pressed.
+- A query that becomes multi-server ends its session first, as Change Connection does, and its single-server results
+  are closed (Messages says so); a multi-server run replaces them.
 - On a drop, a chip with the server's name flies into the tab; once the query has moved, a wash in the server's color
   passes behind the tab while its details cross-fade, and its top edge takes the server's color. The animation is off
   only when motion is reduced.

@@ -149,6 +149,8 @@
   {"id":"query.estimateSessionPlan","label":"Display Estimated Plan in Query Session","registerAccelerator":false,"type":"normal","click":[["command","query.estimateSessionPlan"]]}
   {"id":"query.includeClientStatistics","label":"Include Client Statistics","registerAccelerator":false,"type":"checkbox","click":[["command","query.includeClientStatistics"]],"checkedAfterClick":false}
   {"id":"query.resetClientStatistics","label":"Reset Client Statistics","registerAccelerator":false,"type":"normal","click":[["command","query.resetClientStatistics"]]}
+  {"type":"separator"}
+  {"id":"query.askBeforeCostlyQueries","label":"Ask Before Costly Queries in This Tab","registerAccelerator":false,"type":"checkbox","click":[["command","query.askBeforeCostlyQueries"]],"checkedAfterClick":false}
 {"id":"menu.tools","label":"Tools"}
   {"accelerator":"Cmd+,","id":"preferences.options","label":"Options…","registerAccelerator":false,"type":"normal","click":[["command","preferences.options"]]}
 {"id":"menu.window","label":"Window","role":"window"}

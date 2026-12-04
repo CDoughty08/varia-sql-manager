@@ -198,8 +198,9 @@ internal static class IndexFile
                 bigQuery ? limits.BigQueryDetailsFloor(options.Discovered, options.Credit is { Detailed: true }) : 0);
             var reader = new IndexFileContainer.PayloadReader(new IndexFileContainer.ChunkReader(stream, seal, headerBytes, token));
             var unit = IndexFileUnit.Load(reader, header, account, options.Children, held, token);
+            var (pooledTexts, pooledNamesCount) = account.PartitionPooled();
             var index = new DatabaseIndex(unit.Name, unit.Table, account.Taken + account.Credited, unit.Modules, unit.Cut, account.Credited,
-                account.Credited > 0 ? account.Credit : null, pooled: true, readAt: header.ReadAt)
+                account.Credited > 0 ? account.Credit : null, pooled: true, readAt: header.ReadAt, pooledOverride: pooledTexts, pooledNamesCount: pooledNamesCount)
             {
                 Dataset = unit.Dataset, Facts = unit.Facts, LeftOut = unit.LeftOut, ChildrenLeftOut = unit.ChildrenLeftOut, DefinitionsLeftOut = unit.DefinitionsLeftOut,
                 Detailed = unit.Detailed, FailedPart = unit.FailedPart, CaseSensitive = unit.CaseSensitive, DottedI = unit.DottedI, NameBytes = account.NameBytes, Loaded = true

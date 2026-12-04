@@ -7,7 +7,7 @@ Theme files (format 1) override palette slots, color keys, and SQL token colors.
 key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that name. In CSS, a key is available as
 `var(--varia-editor-background)`: `--varia-` followed by the key with dots replaced by hyphens.
 
-## Palette slots (67)
+## Palette slots (68)
 
 | Slot | Drives | Varia Dark | Varia Light |
 | --- | --- | --- | --- |
@@ -58,6 +58,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `yellow` | Yellow connection preset; categorical color. | `#d8bf5e` | `#8f6b00` |
 | `green` | Green connection preset; categorical color. | `#6fbf8a` | `#2e7d4f` |
 | `blue` | Blue connection preset; categorical color. | `#6ea4ea` | `#2563a8` |
+| `teal` | Teal categorical color; SSIS Catalog search badges. | `#38bdb2` | `#0e7c74` |
 | `purple` | Purple connection preset; categorical color. | `#ab95ea` | `#7a4bbf` |
 | `neutral` | The "no color" connection swatch. | `#8d939f` | `#6b7280` |
 | `chart1` | First chart series (blue). The five chart slots are one categorical set, checked for color-vision deficiencies and 3:1 on the editor and widget backgrounds; they color chart series only, never state. | `#3987e5` | `#2a78d6` |
@@ -79,7 +80,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (301)
+## Color keys (304)
 
 ### Base
 
@@ -191,6 +192,9 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `searchKind.keyBackground` | Varia | `$neutral` | `#8d939f` | `#6b7280` | Kind badge of keys, constraints, indexes and statistics in Search Objects results. |
 | `searchKind.securityBackground` | Varia | `$yellow` | `#d8bf5e` | `#8f6b00` | Kind badge of logins, users, roles and other security objects in Search Objects results. |
 | `searchKind.databaseBackground` | Varia | `$iconFolder` | `#bfa878` | `#7d6532` | Kind badge of databases and schemas in Search Objects results. |
+| `searchKind.agentBackground` | Varia | `$orange` | `#e09358` | `#b45309` | Kind badge of SQL Server Agent jobs, steps, alerts, operators, proxies and categories in Search Objects results. |
+| `searchKind.scheduleBackground` | Varia | `$yellow` | `#d8bf5e` | `#8f6b00` | Kind badge of SQL Server Agent schedules in Search Objects results. |
+| `searchKind.ssisBackground` | Varia | `$teal` | `#38bdb2` | `#0e7c74` | Kind badge of SSIS Catalog folders, projects, packages, environments, parameters and variables in Search Objects results. |
 | `searchKind.otherBackground` | Varia | `$neutral` | `#8d939f` | `#6b7280` | Kind badge of every other kind in Search Objects results. |
 
 ### Dock and docking compass

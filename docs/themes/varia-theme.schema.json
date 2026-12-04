@@ -290,6 +290,11 @@
           "description": "Blue connection preset; categorical color. Varia Dark #6ea4ea · Varia Light #2563a8",
           "markdownDescription": "Blue connection preset; categorical color. Varia Dark `#6ea4ea` · Varia Light `#2563a8`"
         },
+        "teal": {
+          "$ref": "#/definitions/value",
+          "description": "Teal categorical color; SSIS Catalog search badges. Varia Dark #38bdb2 · Varia Light #0e7c74",
+          "markdownDescription": "Teal categorical color; SSIS Catalog search badges. Varia Dark `#38bdb2` · Varia Light `#0e7c74`"
+        },
         "purple": {
           "$ref": "#/definitions/value",
           "description": "Purple connection preset; categorical color. Varia Dark #ab95ea · Varia Light #7a4bbf",
@@ -855,6 +860,21 @@
           "$ref": "#/definitions/value",
           "description": "(Varia) Kind badge of databases and schemas in Search Objects results. Default $iconFolder (Dark #bfa878, Light #7d6532).",
           "markdownDescription": "(Varia) Kind badge of databases and schemas in Search Objects results. Default `$iconFolder` (Dark `#bfa878`, Light `#7d6532`)."
+        },
+        "searchKind.agentBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Kind badge of SQL Server Agent jobs, steps, alerts, operators, proxies and categories in Search Objects results. Default $orange (Dark #e09358, Light #b45309).",
+          "markdownDescription": "(Varia) Kind badge of SQL Server Agent jobs, steps, alerts, operators, proxies and categories in Search Objects results. Default `$orange` (Dark `#e09358`, Light `#b45309`)."
+        },
+        "searchKind.scheduleBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Kind badge of SQL Server Agent schedules in Search Objects results. Default $yellow (Dark #d8bf5e, Light #8f6b00).",
+          "markdownDescription": "(Varia) Kind badge of SQL Server Agent schedules in Search Objects results. Default `$yellow` (Dark `#d8bf5e`, Light `#8f6b00`)."
+        },
+        "searchKind.ssisBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Kind badge of SSIS Catalog folders, projects, packages, environments, parameters and variables in Search Objects results. Default $teal (Dark #38bdb2, Light #0e7c74).",
+          "markdownDescription": "(Varia) Kind badge of SSIS Catalog folders, projects, packages, environments, parameters and variables in Search Objects results. Default `$teal` (Dark `#38bdb2`, Light `#0e7c74`)."
         },
         "searchKind.otherBackground": {
           "$ref": "#/definitions/value",

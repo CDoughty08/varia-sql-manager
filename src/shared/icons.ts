@@ -15,7 +15,7 @@ export const svgIcons = {
   varia: { path: 'M13.5 4c0 .97-2.46 1.75-5.5 1.75S2.5 4.97 2.5 4 4.96 2.25 8 2.25s5.5.78 5.5 1.75ZM2.5 4v8c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75V4M5.5 7.5 8 11.5l2.5-4', use: 'The brand mark in the title bar.' },
   server: { path: 'M3.5 2.5h9a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1ZM3.5 9.5h9a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1ZM4.5 4.5h1M4.5 11.5h1', use: 'Servers: Object Explorer\'s server nodes, saved and discovered connections.' },
   database: { path: 'M13.5 4c0 .97-2.46 1.75-5.5 1.75S2.5 4.97 2.5 4 4.96 2.25 8 2.25s5.5.78 5.5 1.75ZM2.5 4v8c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75V4M2.5 8c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75', use: 'Databases, and query documents.' },
-  table: { path: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM2.5 6.5h11M2.5 10.5h11M6.5 6.5v7', use: 'Tables and table types, the table designer.' },
+  table: { path: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM2.5 6.5h11M2.5 10.5h11M6.5 6.5v7', use: 'Tables and table types, the table designer, and Both mode in the results toolbar search box.' },
   view: { path: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM2.5 5.5h11M4.5 9.5c1-1.33 2.17-2 3.5-2s2.5.67 3.5 2c-1 1.33-2.17 2-3.5 2s-2.5-.67-3.5-2ZM8 9.5h.01', use: 'Views.' },
   procedure: { path: 'M4.5 1.5h5l3 3v9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM9.5 1.5v3h3M6.5 7.5v4.5l3.5-2.25Z', use: 'Stored procedures.' },
   key: { path: 'M7 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM7 7.5h6.5M11.5 7.5v2M13.5 7.5v1.5', use: 'Keys: primary-key columns, credentials, asymmetric, symmetric and column keys.' },
@@ -49,7 +49,11 @@ export const svgIcons = {
   'step-cmdexec': { path: 'M1.5 2.5h13v11h-13ZM1.5 5.5h13M4 8l1.5 1.5L4 11', use: 'SQL Server Agent: an operating system (CmdExec) job step in the Steps Flow view (a command window).' },
   'step-analysis': { path: 'M2.5 13.5h11M4.5 11.5v-3M7.5 11.5v-6M10.5 11.5v-4', use: 'SQL Server Agent: an Analysis Services job step in the Steps Flow view (bars).' },
   'step-other': { path: 'M3.5 2.5h9v11h-9ZM5.5 5.5h5M5.5 7.5h5M5.5 9.5h3', use: 'SQL Server Agent: a replication or other job step in the Steps Flow view (a page of lines).' },
-  'agent-schedule': { path: 'M2.5 3.5h11v10h-11ZM2.5 6.5h11M5.5 2v3M10.5 2v3M4.5 9.5h2M7 9.5h2M9.5 9.5h2M4.5 11.5h2M7 11.5h2', use: 'SQL Server Agent: schedules (a calendar page).' }
+  'dock-left': { path: 'M2.5 3.5h11v9h-11ZM6.5 3.5v9M3.5 6.5h2M3.5 8.5h2M3.5 10.5h2', use: 'Dock a side panel on the left: a window with its left strip marked (the column profile\'s Move to Left).' },
+  'dock-right': { path: 'M2.5 3.5h11v9h-11ZM9.5 3.5v9M10.5 6.5h2M10.5 8.5h2M10.5 10.5h2', use: 'Dock a side panel on the right: a window with its right strip marked (the column profile\'s Move to Right).' },
+  'agent-schedule': { path: 'M2.5 3.5h11v10h-11ZM2.5 6.5h11M5.5 2v3M10.5 2v3M4.5 9.5h2M7 9.5h2M9.5 9.5h2M4.5 11.5h2M7 11.5h2', use: 'SQL Server Agent: schedules (a calendar page).' },
+  'search-cells': { path: 'M2.5 2.5h4v4h-4ZM9.5 2.5h4v4h-4ZM2.5 9.5h4v4h-4ZM9.5 9.5h4v4h-4Z', use: 'Cells mode in the results toolbar search box.' },
+  'search-columns': { path: 'M2.5 2.5h4v11h-4ZM9.5 2.5h4v11h-4ZM2.5 5.5h4M9.5 5.5h4', use: 'Columns mode in the results toolbar search box.' }
 } as const satisfies Record<string, { readonly path: string; readonly use: string }>
 export type SvgIconId = keyof typeof svgIcons
 /** The stroke width of Varia's icons, in px at the 16 px grid. */
@@ -57,7 +61,7 @@ export const iconStroke = 1
 
 /** The codicons Varia draws; tests/icons.test.ts checks each exists in the bundled font. */
 export const codiconIcons = [
-  'add', 'archive', 'arrow-down', 'arrow-left', 'arrow-right', 'arrow-small-down', 'arrow-swap', 'arrow-up', 'beaker', 'bell', 'book', 'bookmark', 'case-sensitive', 'check', 'chevron-down', 'chevron-left', 'chevron-right',
+  'add', 'archive', 'arrow-down', 'arrow-left', 'arrow-right', 'arrow-small-down', 'arrow-swap', 'arrow-up', 'beaker', 'bell', 'bell-slash', 'book', 'bookmark', 'case-sensitive', 'check', 'chevron-down', 'chevron-left', 'chevron-right',
   'chevron-up', 'circle-filled', 'circle-outline', 'circle-slash', 'circuit-board', 'clear-all', 'clippy', 'close', 'close-all', 'cloud', 'cloud-download', 'code',
   'collapse-all', 'comment', 'copy', 'debug-disconnect', 'debug-pause', 'debug-restart', 'debug-stop', 'device-camera', 'discard', 'edit', 'ellipsis',
   'error', 'export', 'eye', 'file', 'file-code', 'filter', 'filter-filled', 'folder', 'folder-library', 'folder-opened', 'git-compare', 'go-to-file', 'graph',

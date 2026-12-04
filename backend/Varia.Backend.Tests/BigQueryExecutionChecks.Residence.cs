@@ -327,7 +327,10 @@ internal static partial class BigQueryExecutionChecks
                 $"seeded rows read from the cache, charged to the global budget as the window cache: {next} {rows.Count} {cached}");
             check(bytes.Length == 10 && bytes.All(value => value > 0) && uncached.Length == 0, "rowBytes answers only as far as the cached rows go");
             // Read-ahead from the seeded read may have started block 1's fetch; rowBytes itself never fetches.
-            await WaitUntilAsync(() => remote.CachedBlocks() is var ahead && ahead.Contains(1) && ahead.Contains(2), 15_000);
+            // Wait for the read-ahead to end, not only to cache its blocks: a fetch still under way when a starved runner gets here
+            // would count as one rowBytes began.
+            check(await WaitUntilAsync(() => remote.CachedBlocks() is var ahead && ahead.Contains(1) && ahead.Contains(2) && remote.FetchingBlocks() == 0, 60_000),
+                "the seeded read's read-ahead caches blocks 1 and 2 and ends");
             var before = remote.Fetches;
             var listed = remote.ListedBlocks();
             remote.RowBytes(50_000, 100);

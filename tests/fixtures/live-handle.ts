@@ -30,7 +30,7 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
     set: next => { snapshot = { ...snapshot, ...next }; for (const listener of [...listeners]) listener() },
     deliver: tick => { for (const listener of [...ticks]) listener({ subscriptionId: snapshot.subscriptionId ?? 'sub', tick }) },
     setProbe: (probe, patch) => { handle.probes.push({ probe, patch }) },
-    setArgs: args => { handle.args.push(args) },
+    setArgs: (args, options) => { handle.args.push(args); if (options?.refresh) handle.refreshes++ },
     setUserPaused: paused => { handle.paused.push(paused); handle.set(paused ? { status: 'paused', pausedBy: 'user' } : { status: 'live', pausedBy: undefined }) },
     refresh: () => { handle.refreshes++ },
     probeOptions: () => undefined,
@@ -47,5 +47,6 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
 /** `LiveService.open` for a service under test: every handle it made, newest last. */
 export function fakeLive() {
   const handles: FakeLiveHandle[] = []
-  return { handles, open: vi.fn((spec: LiveSpec, owner: LiveOwner) => { const handle = fakeLiveHandle(spec, owner); handles.push(handle); return handle as LiveHandle }) }
+  // getSnapshot, subscribe and get: what Object Explorer's footer reads (explorer-live.ts), with no views of its own.
+  return { handles, getSnapshot: () => ({ handles: [] }), subscribe: () => () => {}, get: () => undefined, open: vi.fn((spec: LiveSpec, owner: LiveOwner) => { const handle = fakeLiveHandle(spec, owner); handles.push(handle); return handle as LiveHandle }) }
 }

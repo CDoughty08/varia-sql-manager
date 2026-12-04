@@ -221,9 +221,9 @@ internal static class IndexTierChecks
         var sql = IndexTiers.KindsOf(IndexProvider.SqlServer);
         var bq = IndexTiers.KindsOf(IndexProvider.BigQuery);
         // Each provider numbers its own kinds within one 64-bit mask. Adding a kind past 64 fails here first.
-        check(sql.Count == 52 && bq.Count == 12 && sql.Count <= IndexTiers.MaskBits && bq.Count <= IndexTiers.MaskBits && sql.Distinct().Count() == sql.Count && bq.Distinct().Count() == bq.Count,
-            $"SQL Server numbers 52 kinds and BigQuery 12 (8 kinds and 4 subtype variants), each within a 64-bit mask: {sql.Count} and {bq.Count}");
-        check(IndexTiers.KindBit(IndexProvider.SqlServer, "table", null) == 0 && IndexTiers.KindBit(IndexProvider.SqlServer, "agentOperator", null) == 51
+        check(sql.Count == 62 && bq.Count == 12 && sql.Count <= IndexTiers.MaskBits && bq.Count <= IndexTiers.MaskBits && sql.Distinct().Count() == sql.Count && bq.Distinct().Count() == bq.Count,
+            $"SQL Server numbers 62 kinds and BigQuery 12 (8 kinds and 4 subtype variants), each within a 64-bit mask: {sql.Count} and {bq.Count}");
+        check(IndexTiers.KindBit(IndexProvider.SqlServer, "table", null) == 0 && IndexTiers.KindBit(IndexProvider.SqlServer, "ssisEnvironmentVariable", null) == 61
             && IndexTiers.KindBit(IndexProvider.BigQuery, "bqTable", null) == 1 && IndexTiers.KindBit(IndexProvider.BigQuery, "bqTable", "snapshot") == 8
             && IndexTiers.KindBit(IndexProvider.BigQuery, "bqRoutine", "tableValued") == 11 && IndexTiers.KindBit(IndexProvider.BigQuery, "bqRoutine", "scalar") == 5
             && IndexTiers.KindBit(IndexProvider.BigQuery, "table", null) == -1 && IndexTiers.KindBit(IndexProvider.SqlServer, "bqTable", null) == -1,

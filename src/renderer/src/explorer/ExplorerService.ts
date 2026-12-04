@@ -969,6 +969,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const facts = menu.agent ?? this.agentFacts(connectionId)
     return { ...menu, agent: { ...facts, ...(sample?.state !== undefined ? { state: sample.state } : {}), ...(sample?.startup !== undefined ? { startup: sample.startup } : {}), ...(!facts.clustered && sample?.clustered ? { clustered: true } : {}) } }
   }
+  /** The SQL Server Agent job a job row stands for (Change Category…), with the identity and category its listing read; undefined for any other row. */
+  listedJob(nodeId: number | undefined): { readonly id: string; readonly name: string; readonly category?: string } | undefined {
+    const node = nodeId === undefined ? undefined : this.nodes.get(rowOwner(nodeId))
+    if (!node || !this.attached(node) || node.kind !== 'agentJob' || node.ref.type !== 'object' || node.ref.object.name === undefined || !node.jobId) return undefined
+    return { id: node.jobId.toLowerCase(), name: node.ref.object.name, ...node.jobCategory !== undefined ? { category: node.jobCategory } : {} }
+  }
   /** A row's node (a synthetic row's owner) as a context menu's target, with its id; undefined for a removed node. */
   menuNode(rowId: number | undefined): ExplorerMenuNode | undefined {
     const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
@@ -998,10 +1004,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
    * server it is on as the connection's profile reports it. It has no row, so commands that need one (Refresh, Rename,
    * Properties) are not offered on it.
    */
-  objectNode(connectionId: string, object: ObjectRef, label: string, subtype?: ExplorerTarget['subtype']): ObjectMenuNode {
+  objectNode(connectionId: string, object: ObjectRef, label: string, subtype?: ExplorerTarget['subtype'], status?: ExplorerTarget['status']): ObjectMenuNode {
     const connection = this.connectionOf(connectionId)
     return {
-      connectionId, ref: { type: 'object', object }, kind: object.kind, label, ...(subtype ? { subtype } : {}),
+      connectionId, ref: { type: 'object', object }, kind: object.kind, label, ...(subtype ? { subtype } : {}), ...(status ? { status } : {}),
       engine: serverEngineOf(connection?.engineEdition), linux: !!connection?.linux, ...(connection?.options.provider === 'bigquery' ? { provider: 'bigquery' as const } : {}),
       lost: !connection || !connectionAvailable(connection)
     }
@@ -1927,6 +1933,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (node.status !== wire.status) { node.status = wire.status; changed = true }
     if (!!node.connectDenied !== !!wire.connectDenied) { node.connectDenied = wire.connectDenied || undefined; changed = true }
     if (node.jobId !== wire.jobId) { node.jobId = wire.jobId; changed = true }
+    if (node.jobCategory !== wire.jobCategory) { node.jobCategory = wire.jobCategory; changed = true }
     if (node.created !== wire.created) { node.created = wire.created; changed = true }
     if (node.kind === 'bqProject' && node.ref.type === 'object' && node.ref.object.name) {
       const role = this.bigQueryProjectRoleOf(node.connectionId, node.ref.object.name)
@@ -2063,6 +2070,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.status = wire.status
     if (wire.connectDenied) node.connectDenied = true
     node.jobId = wire.jobId
+    node.jobCategory = wire.jobCategory
     node.created = wire.created
     if (node.kind === 'bqProject' && ref.type === 'object' && ref.object.name) {
       node.bigQueryProjectRole = this.bigQueryProjectRoleOf(parent.connectionId, ref.object.name)

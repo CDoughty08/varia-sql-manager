@@ -6,7 +6,7 @@ import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { CommandHistory } from '../quickinput/history'
 import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPickItem, QuickPickOptions } from '../quickinput/QuickInputService'
-import { hitIcon } from '../search/hit-actions'
+import { hitIcon, hitKindSpec, openHit } from '../search/hit-actions'
 import { quickSearchId, serverGroups, serverHitKey } from '../search/ObjectSearchService'
 import { queryConnectionPresentation } from '../query-connection'
 
@@ -25,12 +25,17 @@ const recentLimit = 10
 const keepsQuickInput: ReadonlySet<CommandId> = new Set(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'edit.undo', 'edit.redo', 'edit.selectAll', 'edit.delete'])
 type Picker = Omit<QuickPickOptions<QuickPickItem>, 'value' | 'prefix' | 'anchor' | 'onDidChangeValue' | 'onDidHide'>
 /** A found object's row: its name as Search Objects shows it (a BigQuery one without its dataset) with the match marked, and its
- *  server and database (or project and dataset). */
+ *  server and database (or project and dataset, SSISDB hierarchy, or SQL Server Agent context). */
 export function objectRow(hit: ObjectSearchHit, server: string): { label: string; description: string; ranges?: [number, number][] } {
-  const shown = searchHitLabel(hit), where = hit.object.project === undefined ? [hit.object.database] : [hit.object.project, hit.object.dataset]
+  const shown = searchHitLabel(hit)
+  const { object } = hit
+  const where = object.project !== undefined ? [object.project, object.dataset]
+    : object.kind.startsWith('ssis') ? ['SSISDB', object.ssisFolder, object.ssisProject, object.schema]
+    : object.kind.startsWith('agent') ? ['SQL Server Agent', ...(object.kind === 'agentJobStep' && object.schema ? ['Jobs', object.schema] : [hitKindSpec(object.kind).title])]
+    : [object.database]
   return { label: shown.text, description: [server, ...where].filter(Boolean).join(' › '), ...shown.range ? { ranges: [[shown.range[0], shown.range[0] + shown.range[1]]] } : {} }
 }
-export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments'>>
+export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties'>>
 /** What no prefix searches: open queries (Go to Query), or open queries, commands and the servers' objects (Search). */
 type Scope = 'queries' | 'search'
 /** The groups Search lists, in this order. */
@@ -114,11 +119,14 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       // its way, or Enter would reveal an object the text no longer names.
       const current = document.asked?.text === document.text
       const hits = new Map<string, { connectionId: string; hit: ObjectSearchHit }>(), items: QuickPickAnswerItem[] = [], groups = current ? serverGroups(document) : []
+      const seen = new Map<string, number>()
       for (const group of groups) for (const hit of group.hits) {
         // The row is the object on its server, wherever it is in the list: a server that answers later moves the rows, and
-        // the active one stays on its object.
-        const id = 'object:' + serverHitKey(group.connectionId, hit)
-        if (hits.has(id)) continue
+        // the active one stays on its object. Same-named schedules on one server get a stable occurrence suffix.
+        const base = 'object:' + serverHitKey(group.connectionId, hit)
+        const occurrence = seen.get(base) ?? 0
+        seen.set(base, occurrence + 1)
+        const id = occurrence === 0 ? base : `${base}#${occurrence}`
         hits.set(id, { connectionId: group.connectionId, hit })
         items.push({ id, ...objectRow(hit, group.label), icon: hitIcon(hit), group: searchGroups.objects })
       }
@@ -128,12 +136,26 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       const failed = groups.find(group => group.error)
       // Search never builds an index: a server without one says so, with the command that builds it.
       const bare = groups.filter(group => group.result?.index.state === 'none' && !snapshot.indexes[group.connectionId]?.requestId)
+      const onDisk = current ? document.result?.onDisk : undefined
       const message: QuickInputMessage | undefined = document.error ? { text: document.error, severity: 'error' }
         : failed ? { text: `${failed.label}: ${failed.error}`, severity: 'error' }
         : bare.length ? { text: `${bare.length === 1 ? `${bare[0]!.label} has` : `${count(bare.length)} servers have`} no search index: Rebuild Search Index builds it`, severity: 'info' }
-        : indexing ? { text: 'Indexing objects: more may be found when it finishes', severity: 'info' } : undefined
+        : indexing ? { text: 'Indexing objects: more may be found when it finishes', severity: 'info' }
+        : onDisk ? {
+          text: `Some ${onDisk} are on disk. `,
+          severity: 'info',
+          action: {
+            label: 'Search Objects',
+            suffix: ' searches them.',
+            run: () => {
+              quickInput.hide('accept')
+              openSearchObjects(found.text, { scope: 'names', fuzzy: true })
+            }
+          }
+        }
+        : undefined
       // The same message is the same object, so the live region says it once, not with every key and every answer.
-      if (message && !(said && said.text === message.text && said.severity === message.severity)) said = message
+      if (message && !(said && said.text === message.text && said.severity === message.severity && said.action?.label === message.action?.label)) said = message
       quickInput.setAnswer({ items, busy: !(current && !document.requestId) && !document.error, ...message && said ? { message: said } : {} })
     }
     const unsubscribe = objectSearch.subscribe(push)
@@ -142,22 +164,21 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     objectSearch.quickSearch(text)
     return { search: value => { latest = value; objectSearch.quickSearch(value) }, dispose: () => { unsubscribe(); unfollow(); objectSearch.endQuickSearch() } }
   }
-  /** Reveal in Object Explorer, as a Search Objects hit's: the tree loads and expands its way to the object, and takes focus as F8 gives it. */
+  /** Opens an Agent or SSIS hit's document directly, or reveals a database/BigQuery object in Object Explorer (taking focus as F8 gives it). */
   const revealObject = (connectionId: string, hit: ObjectSearchHit) => {
-    const { objectSearch, explorer, jobDocuments } = workbench
-    // A job opens its document (AG-6a).
-    if (hit.object.kind === 'agentJob' && hit.object.name !== undefined && jobDocuments) {
-      try { jobDocuments.openJob(connectionId, hit.object.name) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'The job could not be opened.') }
+    const { objectSearch, explorer } = workbench
+    if (!objectSearch || !explorer) return
+    if (hit.object.kind.startsWith('agent') || hit.object.kind.startsWith('ssis')) {
+      openHit({ ...workbench, objectSearch, explorer }, connectionId, hit, false)
       return
     }
-    if (!objectSearch || !explorer) return
     void commands.execute('window.explorer', undefined, 'palette')
     void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError)
   }
-  const openSearchObjects = (text: string) => {
+  const openSearchObjects = (text: string, query?: { readonly scope?: 'names' | 'all' | 'definitions'; readonly fuzzy?: boolean }) => {
     const live = connections.live()
     // With Fuzzy Match, as the rows were found, so the tab has every hit they were the first of.
-    try { workbench.objectSearch?.open(live.length > 1 ? undefined : live[0]?.id, text, live.length > 1, undefined, true) }
+    try { workbench.objectSearch?.open(live.length > 1 ? undefined : live[0]?.id, text, live.length > 1, undefined, true, query) }
     catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
   // Each row's id says which list it is from.

@@ -4,8 +4,7 @@ name: Release builds
 # and most macOS-heavy work in CI: about 21 runner-minutes, 13 of them on the 5 macOS slots, for each push. It used to run on
 # every pull request push, where it caught nothing CI did not, and its jobs queued every run behind the 20-job limit
 # (docs/ci.md). It runs on every main push, on tags and by hand, and
-# on pull requests only when they change what packaging reads. Intel macOS, twice as slow as arm64 on a scarcer runner,
-# packages for tags and manual runs, and once a week on main alone, so an x64-only break shows before a tag it would block.
+# on pull requests only when they change what packaging reads. macOS packages for Apple silicon only.
 # GitHub matches a pull request's paths against its first 3,000 changed files only, so a larger pull request (a big stacked
 # branch, or a merge of main) can skip Release builds silently: run them by hand (workflow_dispatch) when it touches packaging.
 on:
@@ -35,8 +34,6 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-  schedule:
-    - cron: '23 6 * * 1'
   workflow_dispatch:
 
 concurrency:
@@ -50,8 +47,6 @@ permissions:
 jobs:
   build:
     name: Package ${{ matrix.rid }}
-    # Every main push packages these; the weekly run is for Intel alone.
-    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -83,23 +78,10 @@ jobs:
       executable: ${{ matrix.executable }}
       asset: ${{ matrix.asset }}
 
-  build-intel:
-    name: Package osx-x64
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    uses: ./.github/workflows/package.yml
-    with:
-      runner: macos-15
-      rid: osx-x64
-      target: --mac dmg zip --x64
-      executable: dist/mac/Varia SQL Manager.app/Contents/MacOS/Varia SQL Manager
-      asset: |
-        dist/*.dmg
-        dist/*.zip
-
   release:
-    # Publish only after both package jobs succeed; cancellation or skipped packages must never publish partial assets.
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' && needs.build-intel.result == 'success' }}
-    needs: [build, build-intel]
+    # Publish only after every package job succeeds; cancellation or skipped packages must never publish partial assets.
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}
+    needs: [build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -273,8 +273,8 @@ internal static class AgentLiveChecks
             check(userAccess == "1,0,0,0,1" && operatorAccess == "1,0,1,1,1" && noneAccess == "1,0,0,0,0",
                 "the Agent node's access step reads a SQLAgentUserRole login as User, a SQLAgentOperatorRole login as Operator (with the roles it nests in), and a login in no role as none: "
                 + userAccess + " | " + operatorAccess + " | " + noneAccess);
-            check(user == "jobs" && promoted.Status == "completed" && operatorCodes == "jobs,named" && dropped.Status == "completed" && none == "",
-                "Search Objects' Agent batch reads only what each role may: a SQLAgentUserRole login its jobs' set alone, a SQLAgentOperatorRole login alerts and operators too, "
+            check(user == "jobs,schedules,categories" && promoted.Status == "completed" && operatorCodes == "jobs,schedules,alerts,operators,categories" && dropped.Status == "completed" && none == "",
+                "Search Objects' Agent batch reads only what each role may: a SQLAgentUserRole login its jobs, schedules and categories, a SQLAgentOperatorRole login alerts and operators too, "
                 + "and a login in no Agent role no set and no error: " + user + " | " + operatorCodes + " | " + none + " " + promoted.Error + dropped.Error);
         }
         finally { await sql("IF USER_ID(" + Quote(login) + ") IS NOT NULL DROP USER " + Bracket(login) + ";", "msdb"); }
@@ -301,9 +301,17 @@ internal static class AgentLiveChecks
             finally { await Run("REVERT;"); }
         }
 
-        // The result sets the batch sends as the login: "jobs" for the jobs' set, "named" for the alerts and operators', or the error.
+        // The result sets the batch sends as the login, named by their schema, or the error.
         async Task<string> SearchCodes()
         {
+            static string SetName(SqlDataReader reader) => reader.FieldCount switch
+            {
+                14 => "schedules",
+                6 => "operators",
+                7 => reader.GetName(3) == "severity" ? "alerts" : "jobs",
+                5 => reader.GetName(2) switch { "step_name" => "steps", "category_id" => "categories", _ => "proxies" },
+                _ => "unknown(" + reader.FieldCount + ")"
+            };
             var sets = new List<string>();
             await Run("EXECUTE AS LOGIN = " + Quote(login) + ";");
             try
@@ -312,7 +320,7 @@ internal static class AgentLiveChecks
                 command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = Varia.Backend.Search.ObjectSearchSql.Agent });
                 await using var read = await command.ExecuteReaderAsync();
                 do
-                    if (read.FieldCount > 0) sets.Add(read.FieldCount == 3 ? "jobs" : "named");
+                    if (read.FieldCount > 0) sets.Add(SetName(read));
                 while (await read.NextResultAsync());
             }
             catch (SqlException error) { sets.Add("error " + error.Number); }

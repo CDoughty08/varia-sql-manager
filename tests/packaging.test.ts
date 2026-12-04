@@ -101,7 +101,7 @@ describe('Packaging (issue #163)', () => {
     // Only a RID-specific publish: Debug and Release builds, the checks and the benchmarks stay IL.
     expect(project).toContain(`<PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>`)
     const rids = [...release.matchAll(/^ +rid: ([\w-]+)$/gm)].map(match => match[1]).sort()
-    expect(rids).toEqual(['linux-x64', 'osx-arm64', 'osx-x64', 'win-x64'])
+    expect(rids).toEqual(['linux-x64', 'osx-arm64', 'win-x64'])
     expect(/<RuntimeIdentifiers>([^<]+)<\/RuntimeIdentifiers>/.exec(project)?.[1].split(';').sort()).toEqual(rids)
     const lock = JSON.parse(await readFile('backend/Varia.Backend/packages.lock.json', 'utf8'))
     for (const rid of rids) expect(Object.keys(lock.dependencies), rid).toContain(`net11.0/${rid}`)

@@ -74,7 +74,7 @@ jobs:
         env:
           TARGET_ARGS: ${{ inputs.target }}
           TARGET_RID: ${{ inputs.rid }}
-          FULL_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && '1' || '0' }}
+          FULL_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
         run: |
           if [ "$FULL_RELEASE" = "1" ]; then
             npm run package -- $TARGET_ARGS
@@ -82,15 +82,13 @@ jobs:
             npm run package -- $TARGET_ARGS --config.compression=store
           elif [ "$TARGET_RID" = "osx-arm64" ]; then
             npm run package -- --mac dir --arm64
-          elif [ "$TARGET_RID" = "osx-x64" ]; then
-            npm run package -- --mac dir --x64
           else
             npm run package -- $TARGET_ARGS
           fi
       - name: Check release assets
         shell: pwsh
         env:
-          FULL_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && '1' || '0' }}
+          FULL_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && '1' || '0' }}
         run: |
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $full = $env:FULL_RELEASE -eq '1'
@@ -98,13 +96,12 @@ jobs:
             'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe") }
             'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage") }
             'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip") } else { @("${{ inputs.executable }}") } }
-            'osx-x64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-x64.dmg", "dist/Varia-SQL-Manager-$version-mac-x64.zip") } else { @("${{ inputs.executable }}") } }
           }
           foreach ($file in $expected) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release asset: $file" } }
       # The packaged names must be ones the update manifest recognises, or this platform's copies could never update.
-      # Non-tag macOS --dir builds produce no DMG/ZIP installers to manifest; tags, manual runs and weekly runs verify them.
+      # Non-tag macOS --dir builds produce no DMG/ZIP installers to manifest; tags and manual runs verify them.
       - name: Check update manifest
-        if: runner.os != 'macOS' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        if: runner.os != 'macOS' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: node scripts/update-manifest.mjs dist "$(node -p "require('./package.json').version")"
       - name: Prepare Linux display
@@ -122,9 +119,6 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/packaged-smoke.mjs
           else
-            if [ "$RUNNER_OS" = macOS ] && [ "$(uname -m)" = "arm64" ] && [ "${{ inputs.rid }}" = "osx-x64" ]; then
-              /usr/bin/pgrep -q oahd || /usr/sbin/softwareupdate --install-rosetta --agree-to-license || true
-            fi
             node scripts/packaged-smoke.mjs
           fi
       # The AppImage itself, which the smoke test above (linux-unpacked) never runs: its runtime, squashfs, generated AppRun

@@ -61,6 +61,24 @@ internal static class SearchFreshnessLiveChecks
             await Check(database);
             check(outcomes.GetValueOrDefault(database) == "kept", "Refresh's check of an unchanged database keeps its read (" + outcomes.GetValueOrDefault(database) + ")");
 
+            // A selective re-read carries its check's number, taken before its fingerprint and listing: a drop recorded after the
+            // listing (another connection of the principal saw the database go, D17) is newer, so the re-read's save never
+            // brings the database back to the saved index.
+            var scope = service.Search.Held(connectionId).Sink?.Scope;
+            check(scope is not null && service.Search.Store.Find(scope, IndexUnitKind.Database, database) is not null, "the freshness checks' database is saved before the drop");
+            await Run("CREATE TABLE dbo." + marker + "_raced (id int);", "create a table");
+            service.Search.AfterListing = name =>
+            {
+                if (name == database) service.Search.Store.Drop(scope!, IndexUnitKind.Database, database, null);
+                return Task.CompletedTask;
+            };
+            try { await Check(); }
+            finally { service.Search.AfterListing = null; }
+            await service.Search.Store.Idle();
+            check(outcomes.GetValueOrDefault(database) == "reread" && Names(marker + "_raced").Count == 1 && service.Search.Store.Find(scope!, IndexUnitKind.Database, database) is null,
+                "a check's selective re-read never saves over a drop recorded after its listing: it carries the number it took before its fingerprint ("
+                + outcomes.GetValueOrDefault(database) + ")");
+
             service.Search.ReloadFingerprint = (_, _) => "SELECT 1/0;";
             try
             {
