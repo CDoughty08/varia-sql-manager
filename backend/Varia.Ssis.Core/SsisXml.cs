@@ -140,7 +140,8 @@ public static class SsisXml
 
         try
         {
-            using var inner = XmlReader.Create(textReader, settings);
+            using var boundedText = new BoundedXmlTextReader(textReader, limits.MaxCharacters);
+            using var inner = XmlReader.Create(boundedText, settings);
             using var bounded = new DepthBoundedXmlReader(inner, limits.MaxDepth);
             return XDocument.Load(bounded, LoadOptions.None);
         }
@@ -150,27 +151,180 @@ public static class SsisXml
         }
         catch (XmlException error)
         {
-            var message = error.Message;
-            if (message.Contains("DTD", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("entity", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("MaxCharactersFromEntities", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited DTD or entity constructs.", error);
-            }
-
-            if (message.Contains("MaxCharactersInDocument", StringComparison.OrdinalIgnoreCase)
-                || message.Contains("maximum number of characters", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML document exceeds the maximum length of {limits.MaxCharacters} characters.", error);
-            }
-
-            throw new SsisCoreException(SsisErrorCodes.InvalidXml, "XML document is malformed: " + message, error);
+            throw new SsisCoreException(SsisErrorCodes.InvalidXml, "XML document is malformed: " + error.Message, error);
         }
     }
 
     private sealed class Utf8StringWriter(StringBuilder builder) : StringWriter(builder)
     {
         public override Encoding Encoding => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    }
+
+    /// <summary>
+    /// Locale-independent character-count guard and lexical DTD/entity scanner that wraps any <see cref="TextReader"/>
+    /// before it reaches <see cref="XmlReader"/> (which also enforces <see cref="DtdProcessing.Prohibit"/> and
+    /// <see cref="XmlReaderSettings.XmlResolver"/> = null).
+    /// </summary>
+    private sealed class BoundedXmlTextReader(TextReader inner, long maxCharacters) : TextReader
+    {
+        private long _charsRead;
+        private int _scanState; // 0=normal, 1=in comment, 2=in cdata
+        private readonly char[] _ring = new char[16];
+        private int _ringCount;
+        private bool _inEntityRef;
+        private readonly StringBuilder _entityBuf = new(16);
+
+        public override int Peek() => inner.Peek();
+
+        public override int Read()
+        {
+            var ch = inner.Read();
+            if (ch < 0)
+            {
+                return -1;
+            }
+            AccountAndScan((char)ch);
+            return ch;
+        }
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            var read = inner.Read(buffer, index, count);
+            for (var i = 0; i < read; i++)
+            {
+                AccountAndScan(buffer[index + i]);
+            }
+            return read;
+        }
+
+        public override int Read(Span<char> buffer)
+        {
+            var read = inner.Read(buffer);
+            for (var i = 0; i < read; i++)
+            {
+                AccountAndScan(buffer[i]);
+            }
+            return read;
+        }
+
+        private void AccountAndScan(char ch)
+        {
+            if (++_charsRead > maxCharacters)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML document exceeds the maximum length of {maxCharacters} characters.");
+            }
+
+            PushRing(ch);
+
+            if (_scanState == 1)
+            {
+                if (EndsWith("-->"))
+                {
+                    _scanState = 0;
+                    _ringCount = 0;
+                }
+                return;
+            }
+
+            if (_scanState == 2)
+            {
+                if (EndsWith("]]>"))
+                {
+                    _scanState = 0;
+                    _ringCount = 0;
+                }
+                return;
+            }
+
+            if (EndsWith("<!--"))
+            {
+                _scanState = 1;
+                _inEntityRef = false;
+                _ringCount = 0;
+                return;
+            }
+
+            if (EndsWith("<![CDATA["))
+            {
+                _scanState = 2;
+                _inEntityRef = false;
+                _ringCount = 0;
+                return;
+            }
+
+            if (EndsWithIgnoreCase("<!DOCTYPE") || EndsWithIgnoreCase("<!ENTITY"))
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited DTD or entity constructs.");
+            }
+
+            if (ch == '&')
+            {
+                _inEntityRef = true;
+                _entityBuf.Clear();
+            }
+            else if (_inEntityRef)
+            {
+                if (ch == ';')
+                {
+                    _inEntityRef = false;
+                    var name = _entityBuf.ToString();
+                    if (!IsAllowedEntityName(name))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited entity reference.");
+                    }
+                }
+                else if (ch is '<' or '&' || char.IsWhiteSpace(ch) || _entityBuf.Length >= 64)
+                {
+                    _inEntityRef = false;
+                }
+                else
+                {
+                    _entityBuf.Append(ch);
+                }
+            }
+        }
+
+        private void PushRing(char ch)
+        {
+            if (_ringCount < _ring.Length)
+            {
+                _ring[_ringCount++] = ch;
+            }
+            else
+            {
+                Array.Copy(_ring, 1, _ring, 0, _ring.Length - 1);
+                _ring[^1] = ch;
+            }
+        }
+
+        private bool EndsWith(string token)
+        {
+            if (_ringCount < token.Length) return false;
+            var offset = _ringCount - token.Length;
+            for (var i = 0; i < token.Length; i++)
+            {
+                if (_ring[offset + i] != token[i]) return false;
+            }
+            return true;
+        }
+
+        private bool EndsWithIgnoreCase(string token)
+        {
+            if (_ringCount < token.Length) return false;
+            var offset = _ringCount - token.Length;
+            for (var i = 0; i < token.Length; i++)
+            {
+                if (char.ToUpperInvariant(_ring[offset + i]) != char.ToUpperInvariant(token[i])) return false;
+            }
+            return true;
+        }
+
+        private static bool IsAllowedEntityName(string name)
+        {
+            if (name.Length == 0) return true;
+            if (name[0] == '#') return true; // numeric character reference
+            return name is "lt" or "gt" or "amp" or "apos" or "quot";
+        }
     }
 
     private sealed class DepthBoundedXmlReader(XmlReader inner, int maxDepth) : XmlReader

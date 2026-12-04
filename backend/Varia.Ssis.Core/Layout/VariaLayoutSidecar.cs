@@ -203,9 +203,13 @@ public static class VariaLayoutSerializer
         ArgumentNullException.ThrowIfNull(package);
 
         var sidecarPath = GetSidecarContainedPath(rootPath, packagePath);
-        if (File.Exists(sidecarPath))
+        if (File.Exists(sidecarPath) || Directory.Exists(sidecarPath))
         {
             var info = new FileInfo(sidecarPath);
+            if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.Device)) != 0)
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "Layout sidecar target is not a regular file.");
+            }
             if (info.Length > MaxSidecarBytes)
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Layout sidecar exceeds the maximum size of {MaxSidecarBytes} bytes.");
@@ -299,7 +303,7 @@ public static class VariaLayoutSerializer
             }
             else if (localName == "AnnotationLayout")
             {
-                var id = element.Attribute("Id")?.Value ?? Guid.NewGuid().ToString("D");
+                var id = element.Attribute("Id")?.Value ?? $"annotation-{canvas.Annotations.Count + 1}";
                 var text = element.Attribute("Text")?.Value ?? element.Value ?? string.Empty;
                 var (x, y) = ParsePair(element.Attribute("TopLeft")?.Value);
                 var (w, h) = ParsePair(element.Attribute("Size")?.Value);

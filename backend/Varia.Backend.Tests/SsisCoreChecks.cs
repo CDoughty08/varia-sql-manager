@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
@@ -248,6 +249,7 @@ internal static class SsisCoreChecks
                     <NodeLayout Size="150,42" Id="Package\DFT" TopLeft="120,80" />
                     <ContainerLayout HeaderHeight="43" IsExpanded="False" PanelSize="240,120" Size="240,163" Id="Package\Seq" TopLeft="360,80" />
                     <AnnotationLayout Text="Seeded note" Size="180,48" Id="ann-1" TopLeft="40,20" />
+                    <AnnotationLayout Text="No id note" Size="120,40" TopLeft="10,20" />
                   </GraphLayout>
                 </LayoutInfo>
               </Package>
@@ -287,18 +289,29 @@ internal static class SsisCoreChecks
             check(VariaLayoutSerializer.GetSidecarRelativePath(pkgRel) == "Packages/.varia/LayoutPkg.dtsx.varia.json",
                 "sidecar path maps to .varia/<Package>.dtsx.varia.json");
 
-            // First open seeds once and persists sidecar.
+            // First open seeds once and persists sidecar (including deterministic fallback ID for annotations missing Id).
             var seeded = VariaLayoutSerializer.LoadOrSeedFile(tempRoot, pkgRel, pkg, persistIfSeeded: true);
+            var seededAgain = VariaLayoutSerializer.SeedFromDesignTimeProperties(pkg);
             check(seeded.SeededFromDesignTime
                 && seeded.ControlFlow.Nodes.TryGetValue(@"Package\DFT", out var dftGeom) && dftGeom == new VariaNodeGeometry(120, 80, 150, 42, false)
                 && seeded.ControlFlow.Nodes.TryGetValue(@"Package\Seq", out var seqGeom) && seqGeom == new VariaNodeGeometry(360, 80, 240, 163, true)
-                && seeded.ControlFlow.Annotations.Count == 1 && seeded.ControlFlow.Annotations[0].Text == "Seeded note"
+                && seeded.ControlFlow.Annotations.Count == 2 && seeded.ControlFlow.Annotations[0].Text == "Seeded note"
+                && seeded.ControlFlow.Annotations[1].Id == "annotation-2"
+                && VariaLayoutSerializer.WriteJson(seeded) == VariaLayoutSerializer.WriteJson(seededAgain)
                 && seeded.DataFlows.TryGetValue(@"Package\DFT", out var dfCanvas)
                 && dfCanvas.Nodes.TryGetValue(@"Package\DFT\Source", out var srcGeom) && srcGeom == new VariaNodeGeometry(50, 30, 150, 42, false),
-                "varia.json sidecar seeds control flow, collapsed containers, annotations, and data flow geometry from DesignTimeProperties");
+                "varia.json sidecar seeds control flow, collapsed containers, deterministic annotation IDs, and data flow geometry from DesignTimeProperties");
 
             var sidecarFile = VariaLayoutSerializer.GetSidecarContainedPath(tempRoot, pkgRel);
             check(File.Exists(sidecarFile), "persisted varia.json sidecar exists on disk");
+
+            // A directory planted at the sidecar file path must be refused with SSIS_PATH_VIOLATION.
+            var dirPkgRel = "Packages/DirSidecarPkg.dtsx";
+            File.WriteAllText(Path.Combine(tempRoot, "Packages", "DirSidecarPkg.dtsx"), dtsxWithDesignTime, Encoding.UTF8);
+            var plantedSidecarDir = VariaLayoutSerializer.GetSidecarContainedPath(tempRoot, dirPkgRel);
+            Directory.CreateDirectory(plantedSidecarDir);
+            check(ThrowsPathViolation(() => VariaLayoutSerializer.LoadOrSeedFile(tempRoot, dirPkgRel, pkg)),
+                "varia.json LoadOrSeedFile refuses a directory planted at the sidecar file path");
 
             // Mutate saved sidecar coordinates; reloading with different DesignTimeProperties must NOT overwrite existing sidecar!
             seeded.ControlFlow.Nodes[@"Package\DFT"] = new VariaNodeGeometry(999, 777, 150, 42, false);
@@ -393,10 +406,36 @@ internal static class SsisCoreChecks
         check(ThrowsCode(() => SsisXml.Parse(deepSb.ToString(), new SsisXmlLimits(MaxDepth: 16)), SsisErrorCodes.XmlDepthExceeded),
             "XML nesting depth beyond MaxDepth is refused");
 
-        // Excessive character count must be refused.
+        // Excessive character count must be refused for both Parse(string) and Load(Stream), independent of UI locale.
         var bigXml = "<Root>" + new string('x', 4096) + "</Root>";
         check(ThrowsCode(() => SsisXml.Parse(bigXml, new SsisXmlLimits(MaxCharacters: 1024)), SsisErrorCodes.XmlTooLarge),
-            "XML exceeding MaxCharacters is refused");
+            "XML exceeding MaxCharacters via Parse(string) is refused");
+
+        using (var bigStream = new MemoryStream(Encoding.UTF8.GetBytes(bigXml)))
+        {
+            check(ThrowsCode(() => SsisXml.Load(bigStream, new SsisXmlLimits(MaxCharacters: 1024)), SsisErrorCodes.XmlTooLarge),
+                "XML exceeding MaxCharacters via Load(Stream) is refused");
+        }
+
+        // Verify locale-independent classification under a non-English UI culture.
+        var prevUiCulture = Thread.CurrentThread.CurrentUICulture;
+        try
+        {
+            Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("fr-FR");
+            check(ThrowsCode(() => DtsxSerializer.Parse(xxePayload), SsisErrorCodes.XmlSecurityViolation)
+                && ThrowsCode(() => SsisXml.Load(new MemoryStream(Encoding.UTF8.GetBytes(bigXml)), new SsisXmlLimits(MaxCharacters: 1024)), SsisErrorCodes.XmlTooLarge),
+                "XML security and size classifications are independent of UI culture");
+        }
+        finally
+        {
+            Thread.CurrentThread.CurrentUICulture = prevUiCulture;
+        }
+
+        // Benign '<!DOCTYPE' text inside XML comments or CDATA must NOT trigger false XmlSecurityViolation.
+        const string benignCommentXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><!-- <!DOCTYPE harmless> --><Root><![CDATA[<!DOCTYPE harmless>&notanentity;]]></Root>";
+        var benignDoc = SsisXml.Parse(benignCommentXml);
+        check(benignDoc.Root?.Name.LocalName == "Root",
+            "benign <!DOCTYPE text inside comments and CDATA is allowed");
     }
 
     private static void CheckPathGuardAttackMatrix(Action<bool, string> check)
@@ -507,6 +546,19 @@ internal static class SsisCoreChecks
                 && allowRootResolved == canonicalRoot,
                 "SsisPathGuard refuses root itself by default and allows it only when allowRoot=true");
 
+            // Benign ancestor folder named '.git' ABOVE workspace root must not break absolute paths inside root,
+            // while '<root>/.git/config' and trailing-dot segments inside root are still refused.
+            var gitParentWorkspace = Path.Combine(baseTmp, ".git", "workspace");
+            Directory.CreateDirectory(Path.Combine(gitParentWorkspace, "sub"));
+            var nestedFile = Path.Combine(gitParentWorkspace, "sub", "Pkg.dtsx");
+            File.WriteAllText(nestedFile, "<ok/>");
+            var resolvedUnderGitParent = SsisPathGuard.ResolveContainedPath(gitParentWorkspace, nestedFile);
+            var resolvedUnderGitParentRel = SsisPathGuard.ResolveContainedPath(gitParentWorkspace, "sub/Pkg.dtsx");
+            check(resolvedUnderGitParent == resolvedUnderGitParentRel
+                && ThrowsPathViolation(() => SsisPathGuard.ResolveContainedPath(gitParentWorkspace, Path.Combine(gitParentWorkspace, ".git", "config")))
+                && ThrowsPathViolation(() => SsisPathGuard.ResolveContainedPath(gitParentWorkspace, Path.Combine(gitParentWorkspace, "sub", "Pkg.dtsx."))),
+                "SsisPathGuard allows absolute paths under benign ancestor '.git' while still refusing '.git' and trailing dots inside workspace root");
+
             // Symlink / junction escape tests (real filesystem).
             var escapeDirLink = Path.Combine(root, "escape_dir");
             if (TryCreateDirectoryLinkOrJunction(escapeDirLink, outside))
@@ -605,6 +657,20 @@ internal static class SsisCoreChecks
             && slnOut1.Contains("WarehouseEtl\\WarehouseEtl.dtproj", StringComparison.Ordinal),
             ".sln round-trip is deterministic and preserves Global sections");
 
+        // Writing a new .sln without explicit ProjectGuid must still be deterministic and match GlobalSection.
+        var noGuidSln = new SsisSolution
+        {
+            Format = SsisSolutionFormat.Sln,
+            Projects = [new SsisSolutionProject { Name = "AutoGuidProj", RelativePath = "AutoGuidProj/AutoGuidProj.dtproj" }],
+        };
+        var autoSln1 = SsisSolutionSerializer.WriteSln(noGuidSln);
+        var autoSln2 = SsisSolutionSerializer.WriteSln(noGuidSln);
+        var parsedAuto = SsisSolutionSerializer.ParseSln(autoSln1);
+        check(autoSln1 == autoSln2
+            && !string.IsNullOrWhiteSpace(parsedAuto.Projects[0].ProjectGuid)
+            && autoSln1.Contains("{" + parsedAuto.Projects[0].ProjectGuid + "}.Development|Default.ActiveCfg", StringComparison.Ordinal),
+            ".sln writer derives deterministic matching GUIDs when ProjectGuid is omitted");
+
         const string sampleSlnx = """
             <Solution>
               <Project Path="WarehouseEtl/WarehouseEtl.dtproj" Type="C9674DCB-5085-4A16-B785-4C70DD1589BD" Id="12345678-1234-1234-1234-1234567890AB" />
@@ -684,6 +750,17 @@ internal static class SsisCoreChecks
             && pkgParsed.Packages.Count == 1 && pkgParsed.ConnectionManagers.Count == 1
             && pkgXml1 == pkgXml2,
             ".dtproj Package deployment model round-trip is deterministic");
+
+        // Half-braced ProjectGuid input is normalized cleanly with both braces.
+        var halfBraced = new SsisProject
+        {
+            Name = "HalfBraced",
+            ProjectGuid = "{12345678-1234-1234-1234-1234567890AB",
+            DeploymentModel = SsisDeploymentModel.Project,
+        };
+        var halfBracedXml = SsisProjectSerializer.Write(halfBraced);
+        check(halfBracedXml.Contains("<ProjectGuid>{12345678-1234-1234-1234-1234567890AB}</ProjectGuid>", StringComparison.Ordinal),
+            ".dtproj normalizes half-braced ProjectGuid values");
     }
 
     private static void CheckProjectParamsAndConmgrAndDontSaveSensitive(Action<bool, string> check)
@@ -777,7 +854,16 @@ internal static class SsisCoreChecks
             && !strippedConmgrXml.Contains("DTS:Password", StringComparison.Ordinal),
             ".conmgr DontSaveSensitive strips quoted/unquoted Password/Pwd keys and DTS:Password nodes");
 
-        // .dtsx DontSaveSensitive strips sensitive package parameter values and embedded connection manager passwords.
+        // Clearing ConnectionString to null on a parsed .conmgr removes the stale attribute inside RawObjectData.
+        var clearedConmgr = ConnectionManagerSerializer.Parse(sampleConmgr);
+        clearedConmgr.ConnectionString = null;
+        var clearedConmgrXml = ConnectionManagerSerializer.Write(clearedConmgr, stripSensitive: false);
+        check(!clearedConmgrXml.Contains("DTS:ConnectionString", StringComparison.Ordinal),
+            ".conmgr serializer removes stale inner DTS:ConnectionString when ConnectionString is set to null");
+
+        // .dtsx DontSaveSensitive strips sensitive package parameters, encrypted variables, DataFlow sensitive/encrypted
+        // properties, ExtraObjectDataElements, UnknownElements, and case-insensitive sensitive="TRUE" elements;
+        // while preserving encrypted DTS:VariableValue metadata when stripSensitive is false.
         const string sensitiveDtsx = """
             <?xml version="1.0" encoding="utf-8"?>
             <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="SecretPkg" DTS:ProtectionLevel="0">
@@ -787,6 +873,7 @@ internal static class SsisCoreChecks
                   <DTS:ObjectData>
                     <DTS:ConnectionManager DTS:ConnectionString="Data Source=db01;User ID=sa;Password=dtsx-secret-pw;Initial Catalog=Sales;">
                       <DTS:Password DTS:Sensitive="1">blob-secret</DTS:Password>
+                      <VendorSecret sensitive="TRUE">case-insensitive-secret</VendorSecret>
                     </DTS:ConnectionManager>
                   </DTS:ObjectData>
                 </DTS:ConnectionManager>
@@ -796,16 +883,76 @@ internal static class SsisCoreChecks
                   <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1" DTS:Salt="c2FsdA==">param-secret-value</DTS:Property>
                 </DTS:PackageParameter>
               </DTS:PackageParameters>
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="EncryptedVar">
+                  <DTS:VariableValue DTS:DataType="8" DTS:Sensitive="1" DTS:Salt="dmFyU2FsdA==" DTS:IV="dmFySVY="><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>dmFyQ2lwaGVy</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\DFT" DTS:CreationName="Microsoft.Pipeline" DTS:ObjectName="DFT">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="1" componentClassID="Vendor.ApiSource" name="ApiSource">
+                          <properties>
+                            <property name="ApiPassword" dataType="System.String" state="encrypted">df-encrypted-secret</property>
+                            <property name="ApiToken" dataType="System.String" sensitive="TRUE">df-sensitive-token</property>
+                            <property name="Endpoint" dataType="System.String">https://safe.example.invalid</property>
+                          </properties>
+                        </component>
+                      </components>
+                    </pipeline>
+                    <ExtraSecret DTS:Sensitive="1">extra-objdata-secret</ExtraSecret>
+                  </DTS:ObjectData>
+                  <UnknownExecBlock>
+                    <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">exec-unknown-secret</EncryptedData>
+                  </UnknownExecBlock>
+                </DTS:Executable>
+              </DTS:Executables>
+              <DTS:EventHandlers>
+                <DTS:EventHandler DTS:refId="Package.EventHandlers[OnError]" DTS:EventName="OnError">
+                  <UnknownHandlerBlock>
+                    <DTS:Password DTS:Sensitive="1">handler-unknown-secret</DTS:Password>
+                  </UnknownHandlerBlock>
+                </DTS:EventHandler>
+              </DTS:EventHandlers>
             </DTS:Executable>
             """;
+
         var secPkg = DtsxSerializer.Parse(sensitiveDtsx);
+        // Verify encrypted VariableValue metadata is preserved losslessly when stripSensitive is false.
+        var preservedDtsx = DtsxSerializer.Write(secPkg, DtsxSaveMode.CleanGit, stripSensitive: false);
+        check(secPkg.Variables[0].Sensitive
+            && secPkg.Variables[0].Salt == "dmFyU2FsdA=="
+            && secPkg.Variables[0].Iv == "dmFySVY="
+            && secPkg.Variables[0].RawEncryptedElement is not null
+            && preservedDtsx.Contains("dmFyU2FsdA==", StringComparison.Ordinal)
+            && preservedDtsx.Contains("dmFyQ2lwaGVy", StringComparison.Ordinal),
+            ".dtsx preserves DTS:VariableValue Sensitive/Salt/IV and child EncryptedData when not stripping");
+
+        // Verify DontSaveSensitive write strips all sensitive surfaces cleanly.
         var strippedDtsx = DtsxSerializer.Write(secPkg, DtsxSaveMode.CleanGit);
         check(strippedDtsx.Contains("Data Source=db01", StringComparison.Ordinal)
+            && strippedDtsx.Contains("https://safe.example.invalid", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dtsx-secret-pw", StringComparison.Ordinal)
             && !strippedDtsx.Contains("blob-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("case-insensitive-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("param-secret-value", StringComparison.Ordinal)
-            && !strippedDtsx.Contains("c2FsdA==", StringComparison.Ordinal),
-            ".dtsx DontSaveSensitive automatically strips sensitive package parameter values and connection manager passwords");
+            && !strippedDtsx.Contains("c2FsdA==", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("dmFyU2FsdA==", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("dmFyQ2lwaGVy", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("df-encrypted-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("df-sensitive-token", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("extra-objdata-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("exec-unknown-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("handler-unknown-secret", StringComparison.Ordinal),
+            ".dtsx DontSaveSensitive strips sensitive parameters, variables, DataFlow properties, ExtraObjectData, UnknownElements, and case-insensitive sensitive elements");
+
+        // Verify in-place StripSensitive() matches write-time stripping.
+        secPkg.StripSensitive();
+        var afterInPlaceStrip = DtsxSerializer.Write(secPkg, DtsxSaveMode.CleanGit, stripSensitive: false);
+        check(afterInPlaceStrip == strippedDtsx,
+            "DtsxPackage.StripSensitive() matches write-time DontSaveSensitive stripping identically");
     }
 
     private static bool ThrowsPathViolation(Action act)

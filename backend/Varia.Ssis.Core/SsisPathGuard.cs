@@ -160,53 +160,66 @@ public static partial class SsisPathGuard
             throw Refused("Absolute path is not fully qualified.");
         }
 
-        // Validate every segment of the raw absolute path BEFORE calling Path.GetFullPath (which would collapse "..").
-        var rawRoot = GetRootPrefixLength(candidatePath);
-        var rawRemainder = candidatePath[rawRoot..];
-        var rawSegments = SplitAndValidateRelativeSegments(rawRemainder);
-        var reconstructed = rawSegments.Count == 0
-            ? candidatePath[..rawRoot]
-            : Path.Combine([candidatePath[..rawRoot], .. rawSegments]);
-
-        var normalizedCandidate = TrimTrailingSeparator(Path.GetFullPath(reconstructed));
-
-        // Match directly against canonicalRoot first.
-        if (IsContained(canonicalRoot, normalizedCandidate, allowRoot: true))
-        {
-            if (string.Equals(normalizedCandidate, canonicalRoot, PathComparison))
-            {
-                return [];
-            }
-
-            var tail = normalizedCandidate[canonicalRoot.Length..].TrimStart('\\', '/');
-            return SplitAndValidateRelativeSegments(tail);
-        }
-
-        // Handle cases where the caller passed a non-canonical spelling of the root (e.g. macOS /var vs /private/var
-        // or Windows 8.3 short path) by walking existing ancestors to see if a prefix canonicalizes to canonicalRoot.
-        var candidateRootPrefix = Path.GetPathRoot(normalizedCandidate)
-            ?? throw Refused("Candidate path has no root.");
-        var allParts = normalizedCandidate[candidateRootPrefix.Length..]
+        // Split raw path WITHOUT calling Path.GetFullPath first, so '..' traversal is refused before lexical collapse
+        // and trailing dots/spaces inside canonicalRoot are preserved for ValidateSegment.
+        var rawRootLen = GetRootPrefixLength(candidatePath);
+        var rawRoot = candidatePath[..rawRootLen];
+        var rawParts = candidatePath[rawRootLen..]
             .Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
 
-        var prefix = candidateRootPrefix;
-        for (var i = 0; i < allParts.Length; i++)
+        var cleanedRawParts = new List<string>(rawParts.Length);
+        foreach (var part in rawParts)
         {
-            prefix = Path.Combine(prefix, allParts[i]);
-            if (HasUnsafeLinkChain(prefix))
+            if (part == "..")
             {
-                throw Refused("Candidate path traverses an unsafe link target.");
+                throw Refused("Parent directory traversal ('..') is prohibited.");
+            }
+            if (part == ".")
+            {
+                continue;
+            }
+            cleanedRawParts.Add(part);
+        }
+
+        // Case 1: canonicalRoot is itself the filesystem root (e.g. "/" or "C:\").
+        var normalizedRawRoot = TrimTrailingSeparator(Path.GetFullPath(rawRoot));
+        if (string.Equals(normalizedRawRoot, canonicalRoot, PathComparison))
+        {
+            foreach (var segment in cleanedRawParts)
+            {
+                ValidateSegment(segment);
+            }
+            return cleanedRawParts;
+        }
+
+        // Case 2: Walk ancestor prefixes of the raw absolute path to locate canonicalRoot (either directly or after
+        // resolving benign ancestor symlinks/short names such as macOS /var -> /private/var). Full workspace
+        // ValidateSegment rules apply strictly to the segments INSIDE canonicalRoot, never to benign ancestors above it.
+        var prefix = normalizedRawRoot;
+        for (var i = 0; i < cleanedRawParts.Count; i++)
+        {
+            prefix = Path.Combine(prefix, cleanedRawParts[i]);
+
+            var directMatch = string.Equals(TrimTrailingSeparator(prefix), canonicalRoot, PathComparison);
+            var canonicalMatch = false;
+            if (!directMatch)
+            {
+                if (HasUnsafeLinkChain(prefix))
+                {
+                    throw Refused("Candidate path traverses an unsafe link target.");
+                }
+                canonicalMatch = ResolveCanonicalExistingPath(prefix) is { } canonicalPrefix
+                    && string.Equals(TrimTrailingSeparator(canonicalPrefix), canonicalRoot, PathComparison);
             }
 
-            if (ResolveCanonicalExistingPath(prefix) is { } canonicalPrefix
-                && string.Equals(TrimTrailingSeparator(canonicalPrefix), canonicalRoot, PathComparison))
+            if (directMatch || canonicalMatch)
             {
-                var remaining = allParts[(i + 1)..];
+                var remaining = cleanedRawParts.GetRange(i + 1, cleanedRawParts.Count - (i + 1));
                 foreach (var segment in remaining)
                 {
                     ValidateSegment(segment);
                 }
-                return [.. remaining];
+                return remaining;
             }
         }
 

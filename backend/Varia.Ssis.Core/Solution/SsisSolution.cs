@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -204,7 +205,7 @@ public static partial class SsisSolutionSerializer
                 ? SsisSolutionProject.SsisProjectTypeGuidModern
                 : project.TypeGuid);
             var projectGuid = SsisSolutionProject.NormalizeGuid(string.IsNullOrWhiteSpace(project.ProjectGuid)
-                ? Guid.NewGuid().ToString("D")
+                ? DeriveDeterministicProjectGuid(project.Name, project.RelativePath)
                 : project.ProjectGuid);
             resolvedGuids.Add(projectGuid);
             var slnPath = project.RelativePath.Replace('/', '\\');
@@ -387,6 +388,17 @@ public static partial class SsisSolutionSerializer
             el.Add(new XAttribute(key, value));
         }
         return el;
+    }
+
+    private static string DeriveDeterministicProjectGuid(string name, string relativePath)
+    {
+        var key = (name ?? string.Empty) + "\0" + (relativePath ?? string.Empty).Replace('\\', '/').ToUpperInvariant();
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        Span<byte> bytes = stackalloc byte[16];
+        hash.AsSpan(0, 16).CopyTo(bytes);
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x50);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        return new Guid(bytes).ToString("D").ToUpperInvariant();
     }
 
     private static XNode CloneNode(XNode node) => node switch

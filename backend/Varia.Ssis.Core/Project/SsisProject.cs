@@ -73,8 +73,11 @@ public static class SsisProjectSerializer
         root.Add(new XElement("SchemaVersion", project.SchemaVersion));
         if (!string.IsNullOrWhiteSpace(project.ProjectGuid))
         {
-            var normalizedGuid = project.ProjectGuid.StartsWith('{') ? project.ProjectGuid : "{" + project.ProjectGuid.Trim('{', '}') + "}";
-            root.Add(new XElement("ProjectGuid", normalizedGuid));
+            var trimmedGuid = project.ProjectGuid.Trim().Trim('{', '}');
+            if (!string.IsNullOrEmpty(trimmedGuid))
+            {
+                root.Add(new XElement("ProjectGuid", "{" + trimmedGuid + "}"));
+            }
         }
 
         // Configurations

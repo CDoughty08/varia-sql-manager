@@ -17,6 +17,9 @@ public sealed class DtsxVariable
     public int DataType { get; set; } = 8; // BSTR / String
     public string Value { get; set; } = string.Empty;
     public bool Sensitive { get; set; }
+    public string? Salt { get; set; }
+    public string? Iv { get; set; }
+    public XElement? RawEncryptedElement { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
 }
@@ -140,7 +143,7 @@ public sealed class DtsxPackage
             {
                 continue;
             }
-            param.Value = string.Empty;
+            param.Value = null;
             param.Salt = null;
             param.Iv = null;
             param.RawEncryptedElement = null;
@@ -148,10 +151,7 @@ public sealed class DtsxPackage
 
         foreach (var variable in Variables)
         {
-            if (variable.Sensitive)
-            {
-                variable.Value = string.Empty;
-            }
+            StripSensitiveFromVariable(variable);
         }
 
         foreach (var conn in ConnectionManagers)
@@ -168,22 +168,38 @@ public sealed class DtsxPackage
         {
             StripSensitiveFromEventHandler(handler);
         }
+
+        DtsxDataFlowPipeline.StripSensitiveList(UnknownElements);
+    }
+
+    private static void StripSensitiveFromVariable(DtsxVariable variable)
+    {
+        if (!variable.Sensitive)
+        {
+            return;
+        }
+        variable.Value = string.Empty;
+        variable.Salt = null;
+        variable.Iv = null;
+        variable.RawEncryptedElement = null;
     }
 
     private static void StripSensitiveFromExecutable(DtsxExecutable executable)
     {
         foreach (var variable in executable.Variables)
         {
-            if (variable.Sensitive)
-            {
-                variable.Value = string.Empty;
-            }
+            StripSensitiveFromVariable(variable);
         }
+
+        executable.DataFlow?.StripSensitive();
 
         if (executable.RawObjectData is not null)
         {
             ConnectionManagerDocument.StripSensitiveFromElement(executable.RawObjectData);
         }
+
+        DtsxDataFlowPipeline.StripSensitiveList(executable.ExtraObjectDataElements);
+        DtsxDataFlowPipeline.StripSensitiveList(executable.UnknownElements);
 
         foreach (var child in executable.Executables)
         {
@@ -200,11 +216,10 @@ public sealed class DtsxPackage
     {
         foreach (var variable in handler.Variables)
         {
-            if (variable.Sensitive)
-            {
-                variable.Value = string.Empty;
-            }
+            StripSensitiveFromVariable(variable);
         }
+
+        DtsxDataFlowPipeline.StripSensitiveList(handler.UnknownElements);
 
         foreach (var child in handler.Executables)
         {
@@ -339,6 +354,7 @@ public static class DtsxSerializer
             var cloned = new XElement(unknown);
             if (shouldStrip)
             {
+                if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
                 ConnectionManagerDocument.StripSensitiveFromElement(cloned);
             }
             root.Add(cloned);
@@ -618,10 +634,16 @@ public static class DtsxSerializer
 
         if (exec.DataFlow is not null)
         {
-            var objData = new XElement(SsisNamespaces.Dts + "ObjectData", exec.DataFlow.ToElement());
+            var objData = new XElement(SsisNamespaces.Dts + "ObjectData", exec.DataFlow.ToElement(stripSensitive));
             foreach (var extra in exec.ExtraObjectDataElements)
             {
-                objData.Add(new XElement(extra));
+                var clonedExtra = new XElement(extra);
+                if (stripSensitive)
+                {
+                    if (DtsxDataFlowPipeline.IsSensitiveRootElement(clonedExtra)) continue;
+                    ConnectionManagerDocument.StripSensitiveFromElement(clonedExtra);
+                }
+                objData.Add(clonedExtra);
             }
             el.Add(objData);
         }
@@ -637,7 +659,13 @@ public static class DtsxSerializer
 
         foreach (var unknown in exec.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
@@ -735,16 +763,23 @@ public static class DtsxSerializer
         }
         else if (param.Sensitive)
         {
-            valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"));
-            if (!string.IsNullOrEmpty(param.Salt)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Salt", param.Salt));
-            if (!string.IsNullOrEmpty(param.Iv)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "IV", param.Iv));
-            if (param.RawEncryptedElement is not null)
+            var hasPayload = !string.IsNullOrEmpty(param.Value)
+                || param.RawEncryptedElement is not null
+                || !string.IsNullOrEmpty(param.Salt)
+                || !string.IsNullOrEmpty(param.Iv);
+            if (hasPayload)
             {
-                valueProp.Add(new XElement(param.RawEncryptedElement));
-            }
-            else if (param.Value is not null)
-            {
-                valueProp.Value = param.Value;
+                valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"));
+                if (!string.IsNullOrEmpty(param.Salt)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Salt", param.Salt));
+                if (!string.IsNullOrEmpty(param.Iv)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "IV", param.Iv));
+                if (param.RawEncryptedElement is not null)
+                {
+                    valueProp.Add(new XElement(param.RawEncryptedElement));
+                }
+                else if (param.Value is not null)
+                {
+                    valueProp.Value = param.Value;
+                }
             }
         }
         else if (param.Value is not null)
@@ -807,7 +842,21 @@ public static class DtsxSerializer
                 if (child.Name == SsisNamespaces.Dts + "VariableValue")
                 {
                     variable.DataType = TryParseInt(child.Attribute(SsisNamespaces.Dts + "DataType")?.Value) ?? 8;
-                    variable.Value = child.Value;
+                    if (ParseBool(child.Attribute(SsisNamespaces.Dts + "Sensitive")?.Value))
+                    {
+                        variable.Sensitive = true;
+                    }
+                    variable.Salt = child.Attribute(SsisNamespaces.Dts + "Salt")?.Value;
+                    variable.Iv = child.Attribute(SsisNamespaces.Dts + "IV")?.Value;
+                    var nestedEncrypted = child.Elements().FirstOrDefault();
+                    if (nestedEncrypted is not null)
+                    {
+                        variable.RawEncryptedElement = new XElement(nestedEncrypted);
+                    }
+                    else
+                    {
+                        variable.Value = child.Value;
+                    }
                 }
                 else
                 {
@@ -841,14 +890,51 @@ public static class DtsxSerializer
                 el.Add(new XAttribute(name, value));
             }
 
-            el.Add(new XElement(
+            var valueEl = new XElement(
                 SsisNamespaces.Dts + "VariableValue",
-                new XAttribute(SsisNamespaces.Dts + "DataType", v.DataType.ToString(CultureInfo.InvariantCulture)),
-                v.Sensitive && stripSensitive ? string.Empty : v.Value));
+                new XAttribute(SsisNamespaces.Dts + "DataType", v.DataType.ToString(CultureInfo.InvariantCulture)));
+
+            if (v.Sensitive && stripSensitive)
+            {
+                // DontSaveSensitive: leave VariableValue empty with no Salt/IV or encrypted payload.
+            }
+            else if (v.Sensitive)
+            {
+                var hasPayload = !string.IsNullOrEmpty(v.Value)
+                    || v.RawEncryptedElement is not null
+                    || !string.IsNullOrEmpty(v.Salt)
+                    || !string.IsNullOrEmpty(v.Iv);
+                if (hasPayload)
+                {
+                    valueEl.Add(new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"));
+                    if (!string.IsNullOrEmpty(v.Salt)) valueEl.Add(new XAttribute(SsisNamespaces.Dts + "Salt", v.Salt));
+                    if (!string.IsNullOrEmpty(v.Iv)) valueEl.Add(new XAttribute(SsisNamespaces.Dts + "IV", v.Iv));
+                    if (v.RawEncryptedElement is not null)
+                    {
+                        valueEl.Add(new XElement(v.RawEncryptedElement));
+                    }
+                    else
+                    {
+                        valueEl.Value = v.Value;
+                    }
+                }
+            }
+            else
+            {
+                valueEl.Value = v.Value;
+            }
+
+            el.Add(valueEl);
 
             foreach (var unknown in v.UnknownElements)
             {
-                el.Add(new XElement(unknown));
+                var cloned = new XElement(unknown);
+                if (stripSensitive)
+                {
+                    if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                    ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                }
+                el.Add(cloned);
             }
 
             container.Add(el);
@@ -1052,7 +1138,13 @@ public static class DtsxSerializer
 
             foreach (var unknown in handler.UnknownElements)
             {
-                el.Add(new XElement(unknown));
+                var cloned = new XElement(unknown);
+                if (stripSensitive)
+                {
+                    if (DtsxDataFlowPipeline.IsSensitiveRootElement(cloned)) continue;
+                    ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                }
+                el.Add(cloned);
             }
 
             container.Add(el);

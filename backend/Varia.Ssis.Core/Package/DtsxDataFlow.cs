@@ -146,7 +146,54 @@ public sealed class DtsxDataFlowPipeline
         return pipeline;
     }
 
-    internal XElement ToElement()
+    /// <summary>
+    /// Strips sensitive/encrypted component properties and sensitive unknown elements for
+    /// <see cref="SsisProtectionLevel.DontSaveSensitive"/>.
+    /// </summary>
+    public void StripSensitive()
+    {
+        foreach (var component in Components)
+        {
+            foreach (var prop in component.Properties)
+            {
+                if (IsSensitiveProperty(prop))
+                {
+                    prop.Value = null;
+                    if (string.Equals(prop.State, "encrypted", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prop.State = null;
+                    }
+                    RemoveSensitiveAttributes(prop.UnknownAttributes);
+                    if (prop.RawElement is not null)
+                    {
+                        prop.RawElement = null;
+                    }
+                }
+                else if (prop.RawElement is not null)
+                {
+                    ConnectionManagerDocument.StripSensitiveFromElement(prop.RawElement);
+                }
+            }
+
+            StripSensitiveList(component.UnknownElements);
+            foreach (var input in component.Inputs)
+            {
+                StripSensitiveList(input.UnknownElements);
+                foreach (var col in input.InputColumns) StripSensitiveList(col.UnknownElements);
+                foreach (var col in input.ExternalMetadataColumns) StripSensitiveList(col.UnknownElements);
+            }
+            foreach (var output in component.Outputs)
+            {
+                StripSensitiveList(output.UnknownElements);
+                foreach (var col in output.OutputColumns) StripSensitiveList(col.UnknownElements);
+                foreach (var col in output.ExternalMetadataColumns) StripSensitiveList(col.UnknownElements);
+            }
+        }
+
+        StripSensitiveList(UnknownElements);
+    }
+
+    internal XElement ToElement(bool stripSensitive = false)
     {
         var el = new XElement("pipeline");
         if (Version is not null) el.Add(new XAttribute("version", Version));
@@ -159,7 +206,7 @@ public sealed class DtsxDataFlowPipeline
             var componentsEl = new XElement("components");
             foreach (var comp in Components)
             {
-                componentsEl.Add(WriteComponent(comp));
+                componentsEl.Add(WriteComponent(comp, stripSensitive));
             }
             el.Add(componentsEl);
         }
@@ -176,7 +223,13 @@ public sealed class DtsxDataFlowPipeline
 
         foreach (var unknown in UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
@@ -237,7 +290,7 @@ public sealed class DtsxDataFlowPipeline
         return component;
     }
 
-    private static XElement WriteComponent(DtsxPipelineComponent component)
+    private static XElement WriteComponent(DtsxPipelineComponent component, bool stripSensitive)
     {
         var el = new XElement("component");
         if (!string.IsNullOrEmpty(component.RefId)) el.Add(new XAttribute("refId", component.RefId));
@@ -254,7 +307,7 @@ public sealed class DtsxDataFlowPipeline
             var propsEl = new XElement("properties");
             foreach (var prop in component.Properties)
             {
-                propsEl.Add(WriteProperty(prop));
+                propsEl.Add(WriteProperty(prop, stripSensitive));
             }
             el.Add(propsEl);
         }
@@ -274,7 +327,7 @@ public sealed class DtsxDataFlowPipeline
             var inputsEl = new XElement("inputs");
             foreach (var input in component.Inputs)
             {
-                inputsEl.Add(WriteInput(input));
+                inputsEl.Add(WriteInput(input, stripSensitive));
             }
             el.Add(inputsEl);
         }
@@ -284,14 +337,20 @@ public sealed class DtsxDataFlowPipeline
             var outputsEl = new XElement("outputs");
             foreach (var output in component.Outputs)
             {
-                outputsEl.Add(WriteOutput(output));
+                outputsEl.Add(WriteOutput(output, stripSensitive));
             }
             el.Add(outputsEl);
         }
 
         foreach (var unknown in component.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
@@ -315,11 +374,30 @@ public sealed class DtsxDataFlowPipeline
         return prop;
     }
 
-    private static XElement WriteProperty(DtsxComponentProperty prop)
+    private static XElement WriteProperty(DtsxComponentProperty prop, bool stripSensitive)
     {
+        if (stripSensitive && IsSensitiveProperty(prop))
+        {
+            var stripped = new XElement("property", new XAttribute("name", prop.Name));
+            if (prop.DataType is not null) stripped.Add(new XAttribute("dataType", prop.DataType));
+            if (prop.Description is not null) stripped.Add(new XAttribute("description", prop.Description));
+            if (prop.IsArray) stripped.Add(new XAttribute("isArray", "true"));
+            foreach (var (name, value) in prop.UnknownAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+            {
+                if (IsSensitiveAttrName(name.LocalName)) continue;
+                stripped.Add(new XAttribute(name, value));
+            }
+            return stripped;
+        }
+
         if (prop.RawElement is not null)
         {
-            return new XElement(prop.RawElement);
+            var cloned = new XElement(prop.RawElement);
+            if (stripSensitive)
+            {
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            return cloned;
         }
 
         var el = new XElement("property", new XAttribute("name", prop.Name));
@@ -405,7 +483,7 @@ public sealed class DtsxDataFlowPipeline
         return input;
     }
 
-    private static XElement WriteInput(DtsxComponentInput input)
+    private static XElement WriteInput(DtsxComponentInput input, bool stripSensitive)
     {
         var el = new XElement("input");
         if (!string.IsNullOrEmpty(input.RefId)) el.Add(new XAttribute("refId", input.RefId));
@@ -419,20 +497,26 @@ public sealed class DtsxDataFlowPipeline
         if (input.InputColumns.Count > 0)
         {
             var cols = new XElement("inputColumns");
-            foreach (var col in input.InputColumns) cols.Add(WriteColumn("inputColumn", col));
+            foreach (var col in input.InputColumns) cols.Add(WriteColumn("inputColumn", col, stripSensitive));
             el.Add(cols);
         }
 
         if (input.ExternalMetadataColumns.Count > 0)
         {
             var extCols = new XElement("externalMetadataColumns");
-            foreach (var col in input.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col));
+            foreach (var col in input.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col, stripSensitive));
             el.Add(extCols);
         }
 
         foreach (var unknown in input.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
@@ -480,7 +564,7 @@ public sealed class DtsxDataFlowPipeline
         return output;
     }
 
-    private static XElement WriteOutput(DtsxComponentOutput output)
+    private static XElement WriteOutput(DtsxComponentOutput output, bool stripSensitive)
     {
         var el = new XElement("output");
         if (!string.IsNullOrEmpty(output.RefId)) el.Add(new XAttribute("refId", output.RefId));
@@ -494,20 +578,26 @@ public sealed class DtsxDataFlowPipeline
         if (output.OutputColumns.Count > 0)
         {
             var cols = new XElement("outputColumns");
-            foreach (var col in output.OutputColumns) cols.Add(WriteColumn("outputColumn", col));
+            foreach (var col in output.OutputColumns) cols.Add(WriteColumn("outputColumn", col, stripSensitive));
             el.Add(cols);
         }
 
         if (output.ExternalMetadataColumns.Count > 0)
         {
             var extCols = new XElement("externalMetadataColumns");
-            foreach (var col in output.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col));
+            foreach (var col in output.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col, stripSensitive));
             el.Add(extCols);
         }
 
         foreach (var unknown in output.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
@@ -544,7 +634,7 @@ public sealed class DtsxDataFlowPipeline
         return col;
     }
 
-    private static XElement WriteColumn(string elementName, DtsxPipelineColumn col)
+    private static XElement WriteColumn(string elementName, DtsxPipelineColumn col, bool stripSensitive)
     {
         var el = new XElement(elementName);
         if (!string.IsNullOrEmpty(col.RefId)) el.Add(new XAttribute("refId", col.RefId));
@@ -563,10 +653,69 @@ public sealed class DtsxDataFlowPipeline
 
         foreach (var unknown in col.UnknownElements)
         {
-            el.Add(new XElement(unknown));
+            var cloned = new XElement(unknown);
+            if (stripSensitive)
+            {
+                if (IsSensitiveRootElement(cloned)) continue;
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+            }
+            el.Add(cloned);
         }
 
         return el;
+    }
+
+    private static bool IsSensitiveProperty(DtsxComponentProperty prop)
+    {
+        if (string.Equals(prop.State, "encrypted", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var (name, value) in prop.UnknownAttributes)
+        {
+            if (name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                && (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return prop.RawElement is not null && ConnectionManagerDocument.IsSensitiveMarked(prop.RawElement);
+    }
+
+    private static bool IsSensitiveAttrName(string localName) =>
+        localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("IV", StringComparison.OrdinalIgnoreCase);
+
+    private static void RemoveSensitiveAttributes(Dictionary<XName, string> attributes)
+    {
+        foreach (var key in attributes.Keys.Where(k => IsSensitiveAttrName(k.LocalName)).ToList())
+        {
+            attributes.Remove(key);
+        }
+    }
+
+    internal static bool IsSensitiveRootElement(XElement element) =>
+        element.Name == SsisNamespaces.Dts + "Password"
+        || element.Name == SsisNamespaces.Ssis + "Password"
+        || element.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+        || ConnectionManagerDocument.IsSensitiveMarked(element);
+
+    internal static void StripSensitiveList(List<XElement> elements)
+    {
+        for (var i = elements.Count - 1; i >= 0; i--)
+        {
+            if (IsSensitiveRootElement(elements[i]))
+            {
+                elements.RemoveAt(i);
+            }
+            else
+            {
+                ConnectionManagerDocument.StripSensitiveFromElement(elements[i]);
+            }
+        }
     }
 
     private static DtsxPipelinePath ParsePath(XElement el)

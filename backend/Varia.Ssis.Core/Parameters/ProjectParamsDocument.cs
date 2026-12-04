@@ -57,7 +57,7 @@ public sealed class ProjectParamsDocument
             {
                 continue;
             }
-            param.Value = string.Empty;
+            param.Value = null;
             param.Salt = null;
             param.Iv = null;
             param.RawEncryptedValueElement = null;
@@ -110,23 +110,29 @@ public static class ProjectParamsSerializer
             }
             else if (param.Sensitive)
             {
-                valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"));
-                if (!string.IsNullOrEmpty(param.Salt))
+                var hasPayload = param.HasValue
+                    || !string.IsNullOrEmpty(param.Salt)
+                    || !string.IsNullOrEmpty(param.Iv);
+                if (hasPayload)
                 {
-                    valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Salt", param.Salt));
-                }
-                if (!string.IsNullOrEmpty(param.Iv))
-                {
-                    valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "IV", param.Iv));
-                }
+                    valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"));
+                    if (!string.IsNullOrEmpty(param.Salt))
+                    {
+                        valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Salt", param.Salt));
+                    }
+                    if (!string.IsNullOrEmpty(param.Iv))
+                    {
+                        valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "IV", param.Iv));
+                    }
 
-                if (param.RawEncryptedValueElement is not null)
-                {
-                    valueProp.Add(new XElement(param.RawEncryptedValueElement));
-                }
-                else if (param.Value is not null)
-                {
-                    valueProp.Value = param.Value;
+                    if (param.RawEncryptedValueElement is not null)
+                    {
+                        valueProp.Add(new XElement(param.RawEncryptedValueElement));
+                    }
+                    else if (param.Value is not null)
+                    {
+                        valueProp.Value = param.Value;
+                    }
                 }
             }
             else if (param.Value is not null)

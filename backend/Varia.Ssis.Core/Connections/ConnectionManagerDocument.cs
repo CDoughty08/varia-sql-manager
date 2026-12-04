@@ -156,12 +156,12 @@ public sealed class ConnectionManagerDocument
             }
         }
 
-        // Remove <DTS:Password>, <SSIS:Password>, <EncryptedData>, and any element explicitly marked DTS:Sensitive="1" or SSIS:Sensitive="1".
+        // Remove <DTS:Password>, <SSIS:Password>, <EncryptedData>, and any element explicitly marked sensitive/encrypted.
         var toRemove = element.Descendants()
             .Where(d =>
                 d.Name == SsisNamespaces.Dts + "Password"
                 || d.Name == SsisNamespaces.Ssis + "Password"
-                || d.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal)
+                || d.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
                 || IsSensitiveMarked(d))
             .ToList();
 
@@ -174,10 +174,12 @@ public sealed class ConnectionManagerDocument
         }
     }
 
-    private static bool IsSensitiveMarked(XElement element) =>
+    internal static bool IsSensitiveMarked(XElement element) =>
         element.Attributes().Any(attr =>
-            attr.Name.LocalName.Equals("Sensitive", StringComparison.Ordinal)
-            && attr.Value is "1" or "true" or "True");
+            (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+             && (attr.Value == "1" || attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+            || (attr.Name.LocalName.Equals("state", StringComparison.OrdinalIgnoreCase)
+                && attr.Value.Equals("encrypted", StringComparison.OrdinalIgnoreCase)));
 }
 
 public static class ConnectionManagerSerializer
@@ -319,6 +321,10 @@ public static class ConnectionManagerSerializer
                         stripSensitive
                             ? ConnectionStringSanitizer.StripSensitiveKeys(document.ConnectionString)
                             : document.ConnectionString);
+                }
+                else
+                {
+                    inner.Attribute(SsisNamespaces.Dts + "ConnectionString")?.Remove();
                 }
 
                 if (document.RetainSameConnection)
