@@ -117,7 +117,7 @@ internal static class GoogleSqlScanner
     /// <summary>How <paramref name="sql"/> touches the session's default project and dataset (docs/bigquery.md, Session
     /// defaults): whether it names <c>@@dataset_project_id</c> or <c>@@dataset_id</c> at all (outside strings, identifiers and
     /// comments, or in an <c>EXECUTE IMMEDIATE</c> script's strings), so the session's values are read after it runs, and
-    /// whether a statement assigns <c>@@dataset_project_id</c> (a SET target), so the job goes without a default dataset that
+    /// whether a statement assigns <c>@@dataset_project_id</c> (a SET target, or named in an <c>EXECUTE IMMEDIATE</c> script), so the job goes without a default dataset that
     /// BigQuery would refuse.</summary>
     public static (bool Mentions, bool SetsProject) SessionDefaults(string sql)
     {
@@ -148,8 +148,10 @@ internal static class GoogleSqlScanner
                 previous = token;
             }
         }
-        // EXECUTE IMMEDIATE may set them from a string, which the tokens skip: the run reads them back too.
-        if (!mentions && immediate && (sql.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase) || sql.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase))) mentions = true;
+        // EXECUTE IMMEDIATE may set them from a string, which the tokens skip: the run reads them back too, and a string naming
+        // the project counts as assigning it (sending no default dataset is always accepted).
+        if (immediate && sql.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase)) { mentions = true; setsProject = true; }
+        else if (!mentions && immediate && sql.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase)) mentions = true;
         return (mentions, setsProject);
     }
 

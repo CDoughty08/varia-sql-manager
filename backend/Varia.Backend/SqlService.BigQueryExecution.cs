@@ -723,7 +723,6 @@ internal sealed partial class SqlService
         finally
         {
             watch.Stop();
-            Unregister(end: false);
             foreach (var set in sets.Where(set => set.IsOpen))
             {
                 set.Complete();
@@ -739,12 +738,18 @@ internal sealed partial class SqlService
                 // Stop and the run's timeout end the read too.
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
                 limit.CancelAfter(DefaultsReadLimit);
-                if (await bigQuery.ReadDefaultsAsync(session, limit.Token))
+                bool read;
+                // Ended by Stop or the limit: the query's outcome stands, and Messages says the defaults went unread.
+                try { read = await bigQuery.ReadDefaultsAsync(session, limit.Token); }
+                catch (OperationCanceledException) { read = false; }
+                if (read)
                 {
                     foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
                 }
                 else messages.Add(DefaultsUnread);
             }
+            // Only now: the run stays registered through the read above, so Stop reaches it.
+            Unregister(end: false);
             if (queued)
             {
                 session.StopActive = null;
@@ -783,7 +788,8 @@ internal sealed partial class SqlService
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
             IndexStale: search.StaleMarkOf(args.ConnectionId),
             // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
-            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) ? BigQueryService.Info(session) : null);
+            // A session the tab let go of while the run went on (closed with Leave it running) is no longer the tab's.
+            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session ? BigQueryService.Info(session) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

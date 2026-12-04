@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { QueryMultiStatus } from '../../shared/contracts'
-import { documentKind, kindInfo, type QueryTab } from './documents'
+import { documentKind, kindInfo, runsFresh, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { useTicker } from './core/useTicker'
 import { environmentPreset, environmentTag } from '../../shared/environments'
@@ -123,7 +123,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     const statusConnection = presentation.server ? { ...connection, server: presentation.server, displayName: presentation.displayName, disconnected: presentation.disconnected } : undefined
     // A BigQuery session's own default project or dataset is what applies, so the Dataset segment says that (Session defaults).
     const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
-    const override = connection?.providerId === 'bigquery' && !presentation.disconnected ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
+    const override = connection?.providerId === 'bigquery' && !presentation.disconnected && !runsFresh(tab, values['queryExecution.bigQuery.queryMode']) ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
     model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, now, settings: values, variant })
   }
 

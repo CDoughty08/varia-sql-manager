@@ -974,7 +974,25 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     await run
     expect(f.queryApi.execute.mock.calls[0][0]).toMatchObject({ noSession: true })
   })
-  it('never sends noSession for SQL Server', async () => {
+  it('keeps a session that ended while the run waited at the cost prompt ended, whether the run goes or is stopped', async () => {
+    for (const go of [true, false]) {
+      const f = bigQuery()
+      f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: info }) })
+      await f.queries.execute(f.tab.id)
+      const gate = deferred<boolean>()
+      f.queries.setCostGate(() => gate.promise)
+      const run = f.queries.execute(f.tab.id)
+      await vi.waitFor(() => expect(f.queries.getSnapshot()[f.tab.id]?.running).toBeDefined())
+      // Switching to Fresh each run ends the session while the prompt is open.
+      f.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+      f.queries.sessionEnded(f.tab.id)
+      if (go) gate.resolve(true)
+      else await f.queries.cancel(f.tab.id)
+      await run
+      expect(f.queries.getSnapshot()[f.tab.id]?.bigQuerySession).toBeUndefined()
+    }
+  })
+  it("never sends noSession for SQL Server", async () => {
     const f = fixture(undefined, undefined, { 'queryExecution.bigQuery.queryMode': 'fresh' })
     await f.queries.execute(f.tab.id)
     expect(f.queryApi.execute.mock.calls[0][0]).not.toHaveProperty('noSession')

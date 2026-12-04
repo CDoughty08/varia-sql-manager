@@ -128,7 +128,9 @@ export function queryContribution(
       }
     }),
     commands.register('query.resetBigQuerySessionDefaults', {
-      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' && !!tab.connectionId },
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' && !!tab.connectionId
+        // A Fresh each run tab has no session to reset.
+        && !runsFresh(tab, settings?.get('queryExecution.bigQuery.queryMode') ?? 'session') },
       run: async args => {
         const tab = targetTab(args?.tabId)
         if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId) return

@@ -356,12 +356,20 @@ internal sealed partial class BigQueryService
     internal async Task<BigQuerySessionInfo> ResetDefaultsAsync(string tabId, CancellationToken token)
     {
         if (FindSession(tabId) is not { Id: not null } session) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
-        if (session.Active || session.HoldsJob || session.Tail is not null) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
+        // A stopped run's tail (cancelled, or finished unseen) holds nothing: it is settled below, as Execute would.
+        if (session.Active || session.HoldsJob) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
         if (!await session.Queue.WaitAsync(TimeSpan.Zero, token)) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
         try
         {
-            if (session.Id is null) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+            if (session.HoldsJob) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
             var connection = session.Connection;
+            if (session.Tail is not null)
+            {
+                try { await SettleAsync(session, token); }
+                catch (Exception error) when (!token.IsCancellationRequested && error is not RequestException) { throw BigQueryErrors.Map(error, connection.Options.Project); }
+            }
+            if (session.Id is null) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+            var projectReset = false;
             foreach (var sql in new[] { BigQuerySql.ResetDefaultProject, BigQuerySql.ResetDefaultDataset })
             {
                 var jobId = NewJobId();
@@ -370,10 +378,17 @@ internal sealed partial class BigQueryService
                     var inserted = await InsertJobAsync(connection, SessionJob(session, sql, jobId), null, token);
                     var done = inserted.Status?.State == "DONE" ? inserted : await WaitDoneAsync(connection, connection.Options.Project, jobId, inserted.JobReference?.Location ?? session.Location, token);
                     if (BigQueryJobException.Of(done) is { } failed) throw failed;
+                    projectReset = true;
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && error is not RequestException)
                 {
                     throw error is BigQueryJobException failed ? BigQueryErrors.Job(failed.Result, failed.Errors, connection.Options.Project, null) : BigQueryErrors.Map(error, connection.Options.Project);
+                }
+                catch (OperationCanceledException) when (projectReset)
+                {
+                    // The project went back to unset before the deadline: the tab's Dataset box is accepted again.
+                    session.SetDefaults(null, session.DefaultDataset, false);
+                    throw;
                 }
             }
             if (!await ReadDefaultsAsync(session, token)) session.SetDefaults(null, null, false);

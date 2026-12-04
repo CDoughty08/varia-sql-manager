@@ -61,9 +61,10 @@ function useTabSession(tabId: string | undefined) {
   const tab = tabs.find(value => value.id === tabId) as QueryTab | undefined
   const connection = tab?.connectionId ? live.find(value => value.id === tab.connectionId) : undefined
   const bigQuery = !!tab && !tab.kind && !tab.multiMode && documentProvider(tab) === 'bigquery'
-  const info = bigQuery ? liveBigQuerySession(tabId ? states[tabId] : undefined, connection) : undefined
-  const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
   const fresh = bigQuery && runsFresh(tab, values['queryExecution.bigQuery.queryMode'])
+  // A Fresh each run tab's jobs carry no session, so no session's defaults apply to it.
+  const info = bigQuery && !fresh ? liveBigQuerySession(tabId ? states[tabId] : undefined, connection) : undefined
+  const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
   const running = !!tabId && !!states[tabId]?.running
   const args = tabId ? sessionCommandArgs(tabId, isLiveConnection(connection), running) : undefined
   return { tab, bigQuery, connection, info, billing, fresh, running, args }
@@ -90,7 +91,13 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
     </span>
     <button type="button" className="ui-button query-session-reset" aria-label={`Reset session default project and dataset (${override.text})`} disabled={running}
       title={running ? 'Wait for the query to finish, then reset.' : `Reset to ${billing ?? 'the connection\'s project'}: runs SET @@dataset_project_id = NULL and SET @@dataset_id = NULL in this tab's session.`}
-      onPointerDown={keepFocus} onClick={() => { void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar') }}>
+      onPointerDown={keepFocus} onClick={event => {
+        // A Reset that works unmounts this button: the keyboard goes on from the Dataset box that comes back.
+        const bar = event.currentTarget.closest<HTMLElement>('[role="toolbar"]'), keyboard = event.detail === 0
+        void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar').then(() => {
+          if (keyboard && bar && !bar.contains(bar.ownerDocument.activeElement)) bar.querySelector<HTMLSelectElement>('select')?.focus({ preventScroll: true })
+        })
+      }}>
       <Icon name="discard" />
     </button>
   </>
@@ -157,9 +164,9 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   if (!bigQuery || !tab) return null
   const chip = sessionChipModel(info, fresh, billing)
   const override = datasetOverride(info, billing, tab.database)
-  const setMode = (mode: BigQueryMode) => {
+  const setMode = (mode: BigQueryMode, keyboardUsed: boolean) => {
     if (mode === (fresh ? 'fresh' : 'session')) return
-    close(false)
+    close(keyboardUsed)
     void targets.setBigQueryMode(tab.id, mode)
   }
   const popoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -223,8 +230,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
           <div className="bigquery-session-mode-row">
             <span className="bigquery-session-key" id={`${popoverId}-mode`}>Mode for this tab</span>
             <div className="bigquery-session-segments" role="group" aria-labelledby={`${popoverId}-mode`}>
-              <button type="button" aria-pressed={!fresh} disabled={busy} onClick={() => setMode('session')}>Session</button>
-              <button type="button" aria-pressed={fresh} disabled={busy} onClick={() => setMode('fresh')}>Fresh each run</button>
+              <button type="button" aria-pressed={!fresh} disabled={busy} onClick={event => setMode('session', event.detail === 0)}>Session</button>
+              <button type="button" aria-pressed={fresh} disabled={busy} onClick={event => setMode('fresh', event.detail === 0)}>Fresh each run</button>
             </div>
           </div>
           <p>{fresh ? 'Session keeps temp tables, SET and transactions between Executes. New tabs follow Options › BigQuery › Sessions.' : 'Fresh each run ends this session now, asking first about a running query or an open transaction.'}</p>
@@ -232,7 +239,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
         <div className="bigquery-session-foot">
           {/* Offered whenever a session is open: a procedure or a stopped run may have set the defaults unseen. */}
           {!fresh && info && <button type="button" className="ui-button" disabled={running}
-            onClick={() => { close(false); void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar') }}>Reset Project and Dataset</button>}
+            onClick={event => { close(event.detail === 0); void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar') }}>Reset Project and Dataset</button>}
           <button type="button" className="ui-button" onClick={event => close(event.detail === 0)}>Close</button>
         </div>
       </div>,

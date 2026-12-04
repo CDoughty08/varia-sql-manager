@@ -320,7 +320,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         delete next[tabId]
       } else {
         // As it was, but with the session as it is now: one that ended while the run waited stays ended.
-        const restored = gated.before ? { ...gated.before, session: current.session } : current.session ? { session: current.session } : undefined
+        const { session, bigQuerySession } = current
+        const restored = gated.before ? { ...gated.before, session, bigQuerySession } : session || bigQuerySession ? { session, bigQuerySession } : undefined
         if (restored) next[tabId] = restored
         else delete next[tabId]
       }
@@ -1122,9 +1123,15 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     // The session as the run left it: a run in it reports it; a run outside it (Fresh each run, or Job History's Open Results)
     // leaves it as it was, and a failure that ended it, or a summary that says no session is open, clears it.
+    // Left as it was means as it is now: a session that ended while the run went on (a switch to Fresh each run, Leave it
+    // running) stays ended.
+    const currentBigQuery = this.getSnapshot()[tabId]?.bigQuerySession
     const reportedBigQuery = summary?.bigQuerySession ? { connectionId: connection.id, info: summary.bigQuerySession }
-      : fresh || attach?.adopt === false || preview || summary?.status === 'superseded' ? previousBigQuery : summary || sessionGone.has(code) ? undefined : previousBigQuery
+      : fresh || attach?.adopt === false || preview || summary?.status === 'superseded' ? currentBigQuery : summary || sessionGone.has(code) ? undefined : currentBigQuery
     const bigQuerySession = this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId) && reportedBigQuery?.connectionId === connection.id ? reportedBigQuery : undefined
+    // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
+    // the setting says for new tabs.
+    if (attach && bigQuerySession && !this.documents.get(tabId)?.bigQueryMode) this.documents.update(tabId, { bigQueryMode: 'session' })
     this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
     // A job that carries on in BigQuery is never unseen: the tab says so, and re-attaches once its connection is back.
     // A re-attach that failed for a passing reason on a live connection is not one whose connection went away.

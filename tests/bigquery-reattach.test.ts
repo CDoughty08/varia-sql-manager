@@ -15,7 +15,7 @@ const job = (jobId: string, patch: Partial<TabJob> = {}): TabJob => ({ jobId, pr
 type JobEvent = { type: 'query.job'; jobId: string; project: string; location?: string; state: 'running' | 'done'; auxiliary: boolean; transaction: 'none' | 'open' | 'unknown' }
 
 /** A BigQuery tab on a live connection (`connected` false: a restored tab with none yet). */
-function fixture({ connected = true }: { connected?: boolean } = {}) {
+function fixture({ connected = true, settings = defaultSettings }: { connected?: boolean; settings?: typeof defaultSettings } = {}) {
   const docs = documentFixture()
   const connection: ConnectionInfo & { lost?: true; providerId: string; options: object } = {
     id: 'bq-a', server: 'example-project', database: 'sales', serverVersion: 'BigQuery', commandTimeout: 0, generation: 1, providerId: 'bigquery', options: { provider: 'bigquery' }
@@ -33,7 +33,7 @@ function fixture({ connected = true }: { connected?: boolean } = {}) {
     finish: vi.fn(), addMessage: vi.fn<ResultsService['addMessage']>()
   }
   let live = connected
-  const queries = new QueryService(docs.documents, api, id => live && id === connection.id ? connection : undefined, docs.events, results, () => 5000, undefined, () => defaultSettings)
+  const queries = new QueryService(docs.documents, api, id => live && id === connection.id ? connection : undefined, docs.events, results, () => 5000, undefined, () => settings)
   const tab = docs.documents.create('orders.sql', 'SELECT 1', 'sales', connection.id)
   return { ...docs, queries, queryApi: api, connection, tab, results, job: (event: Omit<JobEvent, 'type' | 'auxiliary' | 'project' | 'transaction'> & Partial<JobEvent>) => onJob?.({ type: 'query.job', project: 'example-project', auxiliary: false, transaction: 'none', ...event }), connect: () => { live = true } }
 }
@@ -72,6 +72,24 @@ describe('Execute after Connect on a restored BigQuery tab', () => {
     sqlServer.queries.restoreJobs(sqlServer.tab.id, [job('job_1')])
     Object.assign(sqlServer.connection, { providerId: 'sqlserver' })
     expect(sqlServer.queries.holdsUnattachedJobs(sqlServer.tab.id)).toBe(false)
+  })
+})
+
+describe('A re-attach that adopts its session (docs/bigquery.md, Fresh each run)', () => {
+  it('pins the tab to Session mode, so a Fresh each run setting does not hide the session it now runs in', async () => {
+    const f = fixture({ settings: { ...defaultSettings, 'queryExecution.bigQuery.queryMode': 'fresh' } })
+    f.queryApi.attach.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'open' } }) })
+    f.queries.restoreJobs(f.tab.id, [job('job_1')])
+    f.queries.reattach()
+    await vi.waitFor(() => expect(f.queryApi.attach).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(f.documents.get(f.tab.id)).toMatchObject({ bigQueryMode: 'session' }))
+    // One that adopts nothing leaves the tab to the setting.
+    const g = fixture({ settings: { ...defaultSettings, 'queryExecution.bigQuery.queryMode': 'fresh' } })
+    g.queries.restoreJobs(g.tab.id, [job('job_1')])
+    g.queries.reattach()
+    await vi.waitFor(() => expect(g.queryApi.attach).toHaveBeenCalledOnce())
+    await settle(); await settle()
+    expect(g.documents.get(g.tab.id)).not.toHaveProperty('bigQueryMode')
   })
 })
 
