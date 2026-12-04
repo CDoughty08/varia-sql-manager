@@ -131,6 +131,13 @@ export function missingRequiredParameters(
 
 const sqlLiteral = (text: string): string => `N'${text.replaceAll("'", "''")}'`
 
+/** Validates SSISDB DUMP_EVENT_CODE: semicolon-separated hex (0x...) or decimal event/error codes, <= 256 chars, no NULs. */
+export function isValidDumpEventCode(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > 256 || trimmed.includes('\0')) return false
+  return trimmed.split(';').every(part => /^(?:0[xX][0-9a-fA-F]{1,16}|[+-]?\d{1,19})$/.test(part.trim()))
+}
+
 const safeInt = (value: string): string => /^[+-]?\d+$/.test(value.trim()) ? value.trim() : sqlLiteral(value)
 const safeNum = (value: string): string => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) ? value.trim() : sqlLiteral(value)
 

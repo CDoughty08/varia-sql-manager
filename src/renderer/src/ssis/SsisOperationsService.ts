@@ -446,7 +446,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!place) return
     if (place.kind === 'list') { this.refresh(id); return }
     if (!this.live(id)) return
-    if (place.kind === 'execution') this.executionHandle(id)?.refresh()
+    if (place.kind === 'execution') {
+      const exec = this.executionHandle(id)
+      if (exec?.getSnapshot().status === 'ended') {
+        this.closeLiveExecution(id)
+        this.patch(id, { liveExecution: undefined })
+      } else {
+        exec?.refresh()
+      }
+    }
     if (!this.options.places.get(place.key)) this.show(id)
     else this.options.places.refresh(place.key, place.kind === 'execution' ? place.types : undefined, place.kind === 'execution' ? place.source : undefined)
   }
@@ -504,8 +512,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (existing.settledTriggered && !runRead.loading && runRead.error) {
         this.closeLiveExecution(id)
         if (state.liveExecution) this.patch(id, { liveExecution: undefined })
+        return
       }
-      return
+      if (existing.handle.getSnapshot().status !== 'ended' || existing.settledTriggered) return
     }
     this.closeLiveExecution(id)
     const owner = documentOwner(state.id, this.options.documents, this.options.panes, this.options.groups)
@@ -531,7 +540,21 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       countsSeq: 0,
       settledTriggered: false
     }
-    const stopWatch = handle.subscribe(() => this.publishContext())
+    const stopWatch = handle.subscribe(() => {
+      if (this.execViews.get(id) === entry && handle.getSnapshot().status === 'ended') {
+        const ended = handle.getSnapshot().ended
+        if (!ended || ended.ended !== 'failed') {
+          queueMicrotask(() => {
+            if (this.execViews.get(id) === entry) {
+              this.closeLiveExecution(id)
+              this.patch(id, { liveExecution: undefined })
+            }
+          })
+          return
+        }
+      }
+      this.publishContext()
+    })
     const ticks = handle.onTick(({ tick }) => {
       if (this.execViews.get(id) !== entry) return
       const sample = tick.samples.find(item => item.probe === executionLiveProbe)

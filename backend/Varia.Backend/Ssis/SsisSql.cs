@@ -133,7 +133,7 @@ internal static partial class SsisSql
             ("IF @admin = 1 SELECT TOP (@take) cp.property_name, LEFT(cp.property_value, @chars + 1) FROM [catalog].[catalog_properties] AS cp WHERE cp.property_name = @server_logging_level ORDER BY cp.property_name "
                 + "ELSE SELECT TOP (@take) CONVERT(nvarchar(128), NULL), CONVERT(nvarchar(4000), NULL) WHERE 1 = 0 ORDER BY 1;", true),
             render.Features.ScaleOut
-                ? ("IF @admin = 1 SELECT COUNT_BIG(*) FROM [catalog].[worker_agents] AS w WHERE w.is_enabled = 1 ELSE SELECT CONVERT(bigint, -1);", false)
+                ? ("IF @admin = 1 SELECT COUNT_BIG(*) FROM [catalog].[worker_agents] AS w WHERE w.[IsEnabled] = 1 ELSE SELECT CONVERT(bigint, -1);", false)
                 : ("SELECT CONVERT(bigint, 0);", false)
         ],
         "environment" =>

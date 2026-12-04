@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  buildExecutePackageScript, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter
+  buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter
 } from '../src/shared/ssis/execute-script'
 import type { SsisExecutePackage, SsisPackageExecuteModel, SsisParameter } from '../src/shared/ssis/schema'
 import { ssisExecuteSchema } from '../src/shared/ssis/schema'
@@ -214,6 +214,16 @@ describe('Execute Package script & parameter helpers', () => {
       }
     })
     expect(missingCustomName.success).toBe(false)
+
+    // DUMP_EVENT_CODE accepts hex, negative HRESULTs, and semicolon-delimited lists, and rejects empty/oversized/malformed strings.
+    expect(isValidDumpEventCode('0')).toBe(true)
+    expect(isValidDumpEventCode('0xC0010001')).toBe(true)
+    expect(isValidDumpEventCode('0xC0010001;0x80040E4D')).toBe(true)
+    expect(isValidDumpEventCode('-1073676287; 1073741824')).toBe(true)
+    expect(isValidDumpEventCode('')).toBe(false)
+    expect(isValidDumpEventCode('0xC0010001;')).toBe(false)
+    expect(isValidDumpEventCode('not-a-code')).toBe(false)
+    expect(isValidDumpEventCode('0'.repeat(257))).toBe(false)
   })
 })
 
@@ -350,6 +360,36 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     await execPromise
     // Late reply after disconnect must be ignored.
     expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+    fixture.dispose()
+  })
+
+  it('preserves explicit prefill loggingLevel === 1 and reconciles stale customizedLoggingLevel', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-prefill')
+    fixture.connect(conn)
+    const serverVerbose: SsisPackageExecuteModel = {
+      ...sampleModel(),
+      projectParameters: [],
+      packageParameters: [],
+      defaultLoggingLevel: 3,
+      customizedLoggingLevels: [{ name: 'CurrentLevel' }]
+    }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: serverVerbose, elapsedMs: 5 } })
+
+    // Explicit prefill loggingLevel = 1 (Basic) must NOT be overwritten by server defaultLoggingLevel = 3 (Verbose).
+    const prefilledId = fixture.ssisExecute.open(
+      { connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' },
+      { loggingLevel: 1, customizedLoggingLevel: 'DeletedLevel' }
+    )
+    await vi.waitFor(() => expect(fixture.ssisExecute.get(prefilledId)?.model?.view).toBe('packageExecute'))
+    expect(fixture.ssisExecute.get(prefilledId)?.draft.loggingLevel).toBe(1)
+    expect(fixture.ssisExecute.get(prefilledId)?.draft.customizedLoggingLevel).toBe('CurrentLevel')
+
+    // Without prefill, first load seeds the server's defaultLoggingLevel (3).
+    const freshId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'Other.dtsx' })
+    await vi.waitFor(() => expect(fixture.ssisExecute.get(freshId)?.model?.view).toBe('packageExecute'))
+    expect(fixture.ssisExecute.get(freshId)?.draft.loggingLevel).toBe(3)
     fixture.dispose()
   })
 })
@@ -539,6 +579,41 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     expect(h.disposed).toBe(true)
     expect(fixture.operations.get(docId)?.liveExecution).toBeUndefined()
     expect(liveHandles).toHaveLength(1)
+    fixture.dispose()
+  })
+
+  it('recovers when a ssis.execution live handle ends non-retryably and reopens cleanly on Refresh', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-live-end')
+    fixture.connect(conn)
+    fixture.api.executionSsis.mockResolvedValue({
+      ok: true,
+      value: {
+        model: {
+          overview: { id: 99, folder: 'Finance', project: 'Warehouse', package: 'Load.dtsx', status: 2, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:05Z', executedAs: 'sa', caller: 'sa', use32bit: false },
+          counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+        },
+        elapsedMs: 5
+      }
+    })
+    const liveHandles: ReturnType<typeof fakeLiveHandle>[] = []
+    vi.spyOn(fixture.live, 'open').mockImplementation(spec => {
+      const h = fakeLiveHandle()
+      if (spec.source === 'ssis.execution') liveHandles.push(h)
+      return h as unknown as LiveHandle
+    })
+
+    const docId = fixture.operations.openExecution(conn.id, 99)
+    await vi.waitFor(() => expect(liveHandles).toHaveLength(1))
+    const h1 = liveHandles[0]!
+    h1.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'disconnected' } as never })
+    await vi.waitFor(() => expect(fixture.operations.executionHandle(docId)).toBeUndefined())
+    expect(h1.disposed).toBe(true)
+
+    // Refreshing the run page reopens a fresh live execution handle while the execution is still running.
+    fixture.operations.refreshPlace(docId)
+    await vi.waitFor(() => expect(liveHandles).toHaveLength(2))
     fixture.dispose()
   })
 })

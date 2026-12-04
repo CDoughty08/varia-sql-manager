@@ -414,10 +414,11 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     const sync = () => {
       const snap = liveGrid.getSnapshot()
       const row = snap.selection?.active.row, table = snap.table
-      if (row === undefined || !table) { setLiveMessage(undefined); return }
+      if (row === undefined || !table) { seq++; setLiveMessage(undefined); return }
       const current = ++seq
       void table.handle.getWindow(row, 1, { colStart: 0, colEnd: 10, display: false, maxCellChars: ssisLimits.executionMessageChars }).then(win => {
-        if (current !== seq || win.count < 1) return
+        if (current !== seq) return
+        if (win.count < 1) { setLiveMessage(undefined); return }
         const cell = (col: number) => (win.flags[col] & 1) ? undefined : win.text[col]
         const time = cell(0) ?? ''
         const source = cell(2)
@@ -443,7 +444,8 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       }, () => {})
     }
     sync()
-    return liveGrid.subscribe(sync)
+    const stop = liveGrid.subscribe(sync)
+    return () => { seq++; stop() }
   }, [liveGrid])
 
   const overlay = state.liveExecution?.executionId === place.executionId ? state.liveExecution : undefined

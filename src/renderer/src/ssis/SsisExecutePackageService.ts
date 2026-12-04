@@ -7,7 +7,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { catalogDatabase, ssisLimits } from '../../../shared/ssis/catalog.ts'
-import { buildExecutePackageScript, missingRequiredParameters, parameterOverrideKey } from '../../../shared/ssis/execute-script.ts'
+import { buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey } from '../../../shared/ssis/execute-script.ts'
 import type { SsisExecutePackage, SsisExecuteParameter, SsisPackageExecuteModel, SsisPropertyOverride } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
@@ -168,7 +168,7 @@ export function buildExecuteAction(state: SsisExecutePackageState): SsisExecuteP
   const propertyOverrides: SsisPropertyOverride[] = draft.propertyOverrides
     .filter(row => row.path.trim().length > 0)
     .map(row => ({ path: row.path.trim(), value: row.value, sensitive: row.sensitive }))
-  const dumpEventCode = draft.dumpOnEvent && /^\d+$/.test(draft.dumpEventCode.trim()) ? draft.dumpEventCode.trim() : undefined
+  const dumpEventCode = draft.dumpOnEvent && isValidDumpEventCode(draft.dumpEventCode) ? draft.dumpEventCode.trim() : undefined
   return {
     verb: 'executePackage',
     folder: state.folder,
@@ -202,6 +202,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   private readonly readRequests = new Map<string, string>()
   private readonly execRequests = new Map<string, string>()
   private readonly pendingEnvironments = new Map<string, { readonly folder?: string; readonly environment: string }>()
+  private readonly prefilledLogging = new Set<string>()
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -236,6 +237,8 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       }
       if (prefill) {
         let draft = defaultExecuteDraft(prefill)
+        if (prefill.loggingLevel !== undefined) this.prefilledLogging.add(existing.id)
+        else this.prefilledLogging.delete(existing.id)
         if (prefill.environment) {
           this.pendingEnvironments.set(existing.id, { ...prefill.environmentFolder ? { folder: prefill.environmentFolder } : {}, environment: prefill.environment })
         } else {
@@ -250,6 +253,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     }
     const document = this.options.documents.openCustom(this.kind, `Execute: ${displayText(target.package)}`, connection.id, catalogDatabase)
     this.targetBindings.bind(document.id, connection.id)
+    if (prefill?.loggingLevel !== undefined) this.prefilledLogging.add(document.id)
     if (prefill?.environment) {
       this.pendingEnvironments.set(document.id, { ...prefill.environmentFolder ? { folder: prefill.environmentFolder } : {}, environment: prefill.environment })
     }
@@ -294,7 +298,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const referenceId = state.draft.useEnvironment ? (state.draft.referenceId ?? undefined) : undefined
     if (missingRequiredParameters(state.model, referenceId, state.draft.overrides).length > 0) return false
     if (state.draft.loggingLevel === 100 && state.draft.customizedLoggingLevel.trim().length === 0) return false
-    if (state.draft.dumpOnEvent && !/^\d+$/.test(state.draft.dumpEventCode.trim())) return false
+    if (state.draft.dumpOnEvent && !isValidDumpEventCode(state.draft.dumpEventCode)) return false
     const overrideValues = Object.values(state.draft.overrides)
     if (overrideValues.length > ssisLimits.executeParameters) return false
     if (overrideValues.some(value => value.length > ssisLimits.value)) return false
@@ -449,10 +453,11 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
 
   private reconcileDraft(id: string, draft: ExecutePackageDraft, model: SsisPackageExecuteModel, firstLoad: boolean): ExecutePackageDraft {
     let next = draft
-    if (firstLoad && next.loggingLevel === 1 && model.defaultLoggingLevel !== undefined) {
+    const prefilledLevel = this.prefilledLogging.delete(id)
+    if (firstLoad && !prefilledLevel && model.defaultLoggingLevel !== undefined) {
       next = { ...next, loggingLevel: model.defaultLoggingLevel }
     }
-    if (!next.customizedLoggingLevel && model.customizedLoggingLevels.length > 0) {
+    if (model.customizedLoggingLevels.length > 0 && !model.customizedLoggingLevels.some(level => level.name === next.customizedLoggingLevel)) {
       next = { ...next, customizedLoggingLevel: model.customizedLoggingLevels[0].name }
     }
     if (!model.scaleOutSupported && next.runInScaleOut) {
@@ -489,6 +494,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     // An Execute Package request already sent to SQL Server is not cancelled when the tab closes; only its reply is ignored.
     this.execRequests.delete(id)
     this.pendingEnvironments.delete(id)
+    this.prefilledLogging.delete(id)
     this.targetBindings.forget(id)
     const { [id]: _closed, ...rest } = this.getSnapshot().documents
     this.publish({ documents: rest })
@@ -501,6 +507,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     this.readRequests.clear()
     this.execRequests.clear()
     this.pendingEnvironments.clear()
+    this.prefilledLogging.clear()
     if (ids.length) this.cancel(ids)
     for (const stop of this.unsubscribe.splice(0)) stop()
     this.registration.dispose()

@@ -283,29 +283,34 @@ class ServerView {
   }
 }
 
-const mergedServerWithBase = new WeakMap<RowStatus, Map<number, RowStatus>>()
+const mergedServerWithBase = new WeakMap<RowStatus, { readonly count: number; readonly status: RowStatus }>()
 const mergedServerSsisOnly = new Map<number, RowStatus>()
+const maxSsisOnlyCache = 32
 
 function cachedServerWithSsis(base: RowStatus | undefined, runningSsis: number): RowStatus | undefined {
+  const count = Math.trunc(runningSsis)
+  if (count <= 0) return base
   if (base) {
-    let byCount = mergedServerWithBase.get(base)
-    let cached = byCount?.get(runningSsis)
-    if (cached) return cached
-    const ssisChips = serverChips(undefined, undefined, runningSsis)
+    const cached = mergedServerWithBase.get(base)
+    if (cached && cached.count === count) return cached.status
+    const ssisChips = serverChips(undefined, undefined, count)
     if (!ssisChips.length) return base
     const chips = [...base.chips, ...ssisChips]
-    cached = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
-    if (!byCount) { byCount = new Map(); mergedServerWithBase.set(base, byCount) }
-    byCount.set(runningSsis, cached)
-    return cached
+    const status: RowStatus = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
+    mergedServerWithBase.set(base, { count, status })
+    return status
   }
-  let cached = mergedServerSsisOnly.get(runningSsis)
+  const cached = mergedServerSsisOnly.get(count)
   if (cached) return cached
-  const ssisChips = serverChips(undefined, undefined, runningSsis)
+  const ssisChips = serverChips(undefined, undefined, count)
   if (!ssisChips.length) return undefined
-  cached = { chips: ssisChips, live: true, words: ssisChips.map(chip => chip.words).join(', ') }
-  mergedServerSsisOnly.set(runningSsis, cached)
-  return cached
+  const status: RowStatus = { chips: ssisChips, live: true, words: ssisChips.map(chip => chip.words).join(', ') }
+  if (mergedServerSsisOnly.size >= maxSsisOnlyCache) {
+    const oldest = mergedServerSsisOnly.keys().next().value
+    if (oldest !== undefined) mergedServerSsisOnly.delete(oldest)
+  }
+  mergedServerSsisOnly.set(count, status)
+  return status
 }
 
 /** A row's live status: a server's chips (merged with SSIS running counts), SSIS catalog/folder/project/package chips,

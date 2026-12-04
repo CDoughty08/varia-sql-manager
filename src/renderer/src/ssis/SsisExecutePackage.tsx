@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
-  missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
+  isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
   type ConnectionManagerGroup, type ExecuteParameterEntry
 } from '../../../shared/ssis/execute-script.ts'
 import type { SsisPackageExecuteModel, SsisParameter } from '../../../shared/ssis/schema.ts'
@@ -31,8 +31,9 @@ function ParameterValueInput({ id, parameter, displayValue, overrideValue, missi
   const overridden = overrideValue !== undefined
   const value = overridden ? overrideValue : (parameter.sensitive ? '' : displayValue)
   if (parameter.dataType === 'Boolean' && !parameter.sensitive) {
-    const normalized = value.toLowerCase()
-    return <select id={id} className="property-input ssis-exec-input" value={normalized === 'true' ? 'True' : normalized === 'false' ? 'False' : ''}
+    const normalized = value.trim().toLowerCase()
+    return <select id={id} className="property-input ssis-exec-input"
+      value={normalized === 'true' || normalized === '1' ? 'True' : normalized === 'false' || normalized === '0' ? 'False' : ''}
       disabled={disabled} aria-invalid={missing || undefined} onChange={event => onChange(event.target.value === '' ? undefined : event.target.value)}>
       <option value="">(Choose)</option>
       <option value="True">True</option>
@@ -204,7 +205,7 @@ function AdvancedTab({ state, model, service }: {
   const retryId = `${state.id}-retry-count`
   const onlineWorkers = model.scaleOutWorkers
   const customLevels = model.customizedLoggingLevels
-  const dumpCodeInvalid = draft.dumpOnEvent && !/^\d+$/.test(draft.dumpEventCode.trim())
+  const dumpCodeInvalid = draft.dumpOnEvent && !isValidDumpEventCode(draft.dumpEventCode)
   return <div className="ssis-exec-advanced">
     <section className="ssis-exec-section" aria-label="Logging">
       <h3 className="properties-group-title">Logging</h3>
@@ -240,8 +241,8 @@ function AdvancedTab({ state, model, service }: {
         Dump on events
       </label>
       {draft.dumpOnEvent && <div className="properties-fields">
-        <PropertyField id={dumpCodeId} label="Event code:" error={dumpCodeInvalid ? 'Enter a non-negative integer event code.' : undefined}>
-          <input id={dumpCodeId} className="property-input" type="text" inputMode="numeric" spellCheck={false} disabled={state.executing}
+        <PropertyField id={dumpCodeId} label="Event code:" error={dumpCodeInvalid ? 'Enter one or more hex (0x…) or integer event codes separated by semicolons.' : undefined}>
+          <input id={dumpCodeId} className="property-input" type="text" maxLength={256} placeholder="0xC0010001;0x80040E4D" spellCheck={false} disabled={state.executing}
             value={draft.dumpEventCode} onChange={event => update({ dumpEventCode: event.target.value })} />
         </PropertyField>
       </div>}
