@@ -26,6 +26,7 @@ internal static class SsisCryptoChecks
         CheckErrorCodesAndTamperMatrix(check, crypto, fixtureDir);
         CheckDecryptedPayloadXmlHardening(check);
         CheckCanonicalPreservationAndCleanGit(check, crypto);
+        CheckAdversarialEdgeCases(check, crypto, fixtureDir);
     }
 
     private static void CheckDefaultWiring(Action<bool, string> check)
@@ -530,6 +531,177 @@ internal static class SsisCryptoChecks
                 && cleanGit == DtsxSerializer.Write(DtsxSerializer.Parse(cleanGit), DtsxSaveMode.CleanGit, stripSensitive: false),
                 $"encrypt/decrypt preserves inline passwords, unknown 3rd-party DTS:ObjectData, Clean Git Mode, and Mixed-Team Mode ({level})");
         }
+    }
+
+    private static void CheckAdversarialEdgeCases(Action<bool, string> check, SsisPasswordCryptoProvider crypto, string fixtureDir)
+    {
+        const string pw = "AdversarialPass!2026";
+
+        // 1. Sensitive child ParameterValue without parent DTS:Sensitive, sensitive DTS:Variable / VariableValue,
+        //    inline Password= alongside existing DTS:Password, and preservation of non-Password keys (AccountKey).
+        const string edgeDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:DTSID="{11111111-0000-0000-0000-000000000001}" DTS:ObjectName="EdgePkg" DTS:ProtectionLevel="0">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:ConnectionManagers>
+                <DTS:ConnectionManager DTS:refId="Package.ConnectionManagers[DualPwCm]" DTS:CreationName="OLEDB" DTS:DTSID="{11111111-0000-0000-0000-000000000002}" DTS:ObjectName="DualPwCm">
+                  <DTS:ObjectData>
+                    <DTS:ConnectionManager DTS:ConnectionString="Data Source=sql.invalid;User ID=u;Password=InlineLeak!1;AccountKey=KeepAccountKey!77;Initial Catalog=Db;">
+                      <DTS:Password DTS:Name="Password" Sensitive="1">ExistingNodePass!2</DTS:Password>
+                    </DTS:ConnectionManager>
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+                <DTS:ConnectionManager DTS:refId="Package.ConnectionManagers[AccountKeyCm]" DTS:CreationName="OLEDB" DTS:DTSID="{11111111-0000-0000-0000-000000000003}" DTS:ObjectName="AccountKeyCm">
+                  <DTS:ObjectData>
+                    <DTS:ConnectionManager DTS:ConnectionString="Data Source=sql.invalid;User ID=u;Pwd=ExtractedPwd!3;AccountKey=KeepAccountKey!88;" />
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+              </DTS:ConnectionManagers>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:DataType="8" DTS:DTSID="{11111111-0000-0000-0000-000000000004}" DTS:ObjectName="ChildOnlySensitiveParam">
+                  <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1">ChildSensParamSecret!4</DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+              <DTS:Variables>
+                <DTS:Variable DTS:DTSID="{11111111-0000-0000-0000-000000000005}" DTS:Namespace="User" DTS:ObjectName="ParentSensVar" DTS:Sensitive="True">
+                  <DTS:VariableValue DTS:DataType="8">ParentSensVarSecret!5</DTS:VariableValue>
+                </DTS:Variable>
+                <DTS:Variable DTS:DTSID="{11111111-0000-0000-0000-000000000006}" DTS:Namespace="User" DTS:ObjectName="ChildSensVar">
+                  <DTS:VariableValue DTS:DataType="8" DTS:Sensitive="1">ChildSensVarSecret!6</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+
+        var encSens = crypto.EncryptPackageXml(edgeDtsx, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        check(!encSens.Contains("InlineLeak!1", StringComparison.Ordinal)
+            && !encSens.Contains("ExistingNodePass!2", StringComparison.Ordinal)
+            && !encSens.Contains("ExtractedPwd!3", StringComparison.Ordinal)
+            && !encSens.Contains("ChildSensParamSecret!4", StringComparison.Ordinal)
+            && !encSens.Contains("ParentSensVarSecret!5", StringComparison.Ordinal)
+            && !encSens.Contains("ChildSensVarSecret!6", StringComparison.Ordinal)
+            && encSens.Contains("AccountKey=KeepAccountKey!77", StringComparison.Ordinal)
+            && encSens.Contains("AccountKey=KeepAccountKey!88", StringComparison.Ordinal),
+            "EncryptSensitiveWithPassword encrypts child-sensitive parameters, sensitive variables, and inline passwords without stripping non-Password keys");
+
+        var decSens = crypto.DecryptPackageXml(encSens, pw);
+        var decPkg = DtsxSerializer.Parse(decSens);
+        check(decSens.Contains("ExistingNodePass!2", StringComparison.Ordinal)
+            && decSens.Contains("ExtractedPwd!3", StringComparison.Ordinal)
+            && decSens.Contains("AccountKey=KeepAccountKey!77", StringComparison.Ordinal)
+            && decSens.Contains("AccountKey=KeepAccountKey!88", StringComparison.Ordinal)
+            && decPkg.PackageParameters.Single(p => p.ObjectName == "ChildOnlySensitiveParam") is { Sensitive: true, Value: "ChildSensParamSecret!4" }
+            && decPkg.Variables.Single(v => v.ObjectName == "ParentSensVar") is { Sensitive: true, Value: "ParentSensVarSecret!5", RawEncryptedElement: null }
+            && decPkg.Variables.Single(v => v.ObjectName == "ChildSensVar") is { Sensitive: true, Value: "ChildSensVarSecret!6", RawEncryptedElement: null },
+            "DecryptPackageXml recovers child-sensitive parameters, sensitive variables, and extracted connection passwords");
+
+        // 2. Nested <EncryptedData> inside a wrapper carrying DTS:Salt/DTS:IV (per DtsxPackage.cs:849-855) decrypts cleanly
+        var wrappedDoc = SsisXml.Parse(encSens);
+        var varValWrapper = wrappedDoc.Descendants(SsisNamespaces.Dts + "VariableValue").First();
+        varValWrapper.SetAttributeValue(SsisNamespaces.Dts + "Salt", "d3JhcFNhbHQ=");
+        varValWrapper.SetAttributeValue(SsisNamespaces.Dts + "IV", "d3JhcElWMDEyMzQ1Njc4OQ==");
+        var decWrapped = crypto.DecryptPackageXml(wrappedDoc.ToString(), pw);
+        var decWrappedPkg = DtsxSerializer.Parse(decWrapped);
+        check(decWrappedPkg.Variables.Single(v => v.ObjectName == "ParentSensVar") is { Sensitive: true, Value: "ParentSensVarSecret!5", Salt: null, Iv: null, RawEncryptedElement: null },
+            "DecryptPackageXml decrypts <EncryptedData> nested inside a DTS:Salt/DTS:IV wrapper without failing");
+
+        // 3. Manifest without <SSIS:Properties> gets <SSIS:Properties> + PasswordVerifier created on encrypt
+        const string minimalManifest = """<SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS"><SSIS:Packages /></SSIS:Project>""";
+        var encMinimalManifest = crypto.EncryptProjectManifestXml(minimalManifest, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        check(crypto.TryVerifyProjectPassword(encMinimalManifest, pw)
+            && !crypto.TryVerifyProjectPassword(encMinimalManifest, "WrongPass!999"),
+            "EncryptProjectManifestXml creates <SSIS:Properties> and PasswordVerifier when manifest omits <SSIS:Properties>");
+
+        // 4. .ispac entry validation (reserved device names, .git, trailing dot/space, control chars, duplicate keys, missing manifest)
+        foreach (var badEntry in new[] { ".git/config", "CON.dtsx", "sub/aux.conmgr", "pkg.dtsx ", "pkg.dtsx.", "sub /pkg.dtsx", "sub./pkg.dtsx", "bad\0name.dtsx", "bad\nname.dtsx", "dir/", "sub/." })
+        {
+            var badContent = new SsisDecryptedIspac(
+                minimalManifest,
+                null,
+                new Dictionary<string, string>(),
+                new Dictionary<string, string> { [badEntry] = edgeDtsx });
+            using var msBad = new MemoryStream();
+            check(ThrowsCode(() => crypto.CreateEncryptedIspac(badContent, msBad, pw, SsisProtectionLevel.EncryptSensitiveWithPassword), SsisErrorCodes.PathViolation),
+                $"CreateEncryptedIspac rejects unsafe entry name '{badEntry.Replace("\0", "\\0").Replace("\n", "\\n")}'");
+        }
+
+        // Case-insensitive duplicate key in CreateEncryptedIspac
+        var dupContent = new SsisDecryptedIspac(
+            minimalManifest,
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Conn.conmgr"] = "<DTS:ConnectionManager xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />", ["conn.conmgr"] = "<DTS:ConnectionManager xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />" },
+            new Dictionary<string, string>());
+        using (var msDup = new MemoryStream())
+        {
+            check(ThrowsCode(() => crypto.CreateEncryptedIspac(dupContent, msDup, pw, SsisProtectionLevel.EncryptSensitiveWithPassword), SsisErrorCodes.InvalidFormat),
+                "CreateEncryptedIspac rejects case-insensitive duplicate entry names");
+        }
+
+        // EncryptIspac requires @Project.manifest and normalizes backslash entry names
+        using (var noManifestZip = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(noManifestZip, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = archive.CreateEntry("OnlyPkg.dtsx");
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write(edgeDtsx);
+            }
+            noManifestZip.Position = 0;
+            using var outMs = new MemoryStream();
+            check(ThrowsCode(() => crypto.EncryptIspac(noManifestZip, outMs, pw, SsisProtectionLevel.EncryptSensitiveWithPassword), SsisErrorCodes.InvalidFormat),
+                "EncryptIspac refuses source archives missing @Project.manifest");
+        }
+
+        using (var backslashZip = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(backslashZip, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                using (var sw = new StreamWriter(archive.CreateEntry("@Project.manifest").Open())) sw.Write(minimalManifest);
+                using (var sw = new StreamWriter(archive.CreateEntry(@"sub\Pkg.dtsx").Open())) sw.Write(edgeDtsx);
+            }
+            backslashZip.Position = 0;
+            using var encOut = new MemoryStream();
+            crypto.EncryptIspac(backslashZip, encOut, pw, SsisProtectionLevel.EncryptSensitiveWithPassword);
+            encOut.Position = 0;
+            using (var verifyZip = new ZipArchive(encOut, ZipArchiveMode.Read, leaveOpen: true))
+            {
+                check(verifyZip.Entries.Any(e => e.FullName == "sub/Pkg.dtsx"),
+                    "EncryptIspac normalizes entry names to forward slashes");
+            }
+            encOut.Position = 0;
+            var decBackslash = crypto.DecryptIspac(encOut, pw);
+            check(decBackslash.Packages.ContainsKey("sub/Pkg.dtsx"),
+                "EncryptIspac -> DecryptIspac round-trips normalized subpath packages");
+        }
+
+        // 5. Unpaired UTF-16 surrogate password & invalid XML 1.0 characters in EncryptSensitiveValue
+        check(ThrowsCode(() => crypto.EncryptSensitiveValue("ok", "\uD800"), SsisCryptoErrorCodes.InvalidPassword)
+            && ThrowsCode(() => crypto.EncryptSensitiveValue("secret\0null", pw), SsisErrorCodes.InvalidFormat, "secret")
+            && ThrowsCode(() => crypto.EncryptSensitiveValue("secret\x01ctrl", pw), SsisErrorCodes.InvalidFormat, "secret")
+            && ThrowsCode(() => crypto.EncryptSensitiveValue("secret\uD800surr", pw), SsisErrorCodes.InvalidFormat, "secret"),
+            "invalid surrogate passwords throw SSIS_INVALID_PASSWORD and invalid XML 1.0 chars throw SSIS_INVALID_FORMAT without leaking plaintext");
+
+        // 6. DecryptSensitiveValue mismatch checks on non-<EncryptedData> XML snippets & DPAPI Encrypted="True" refusal
+        var paramsDoc = SsisXml.Parse(File.ReadAllText(Path.Combine(fixtureDir, "project-sensitive-aes256", "Project.params"), Encoding.UTF8));
+        var ssisPropXml = paramsDoc.Descendants(SsisNamespaces.Ssis + "Property")
+            .First(e => e.Attribute(SsisNamespaces.Ssis + "Name")?.Value == "Value" && e.Attribute(SsisNamespaces.Ssis + "Sensitive")?.Value == "1")
+            .ToString(SaveOptions.DisableFormatting);
+        var mismatchedSalt = Convert.ToBase64String(new byte[8]);
+        var mismatchedIv = Convert.ToBase64String(new byte[16]);
+        check(ThrowsCode(() => crypto.DecryptSensitiveValue(ssisPropXml, FixturePassword, mismatchedSalt, null), SsisCryptoErrorCodes.InvalidSalt)
+            && ThrowsCode(() => crypto.DecryptSensitiveValue(ssisPropXml, FixturePassword, null, mismatchedIv), SsisCryptoErrorCodes.InvalidIv),
+            "DecryptSensitiveValue rejects mismatched caller Salt/IV on non-<EncryptedData> XML snippets");
+
+        const string dpapiTrueXml = """<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="4" Encrypted="True">U1lOVEhFVElDX0RQQRBJ</DTS:Executable>""";
+        check(ThrowsCode(() => crypto.DecryptPackageXml(dpapiTrueXml, pw), SsisCryptoErrorCodes.UnsupportedProtectionLevel),
+            "HasDpapiEncryptedMarker rejects Encrypted=\"True\" with SSIS_UNSUPPORTED_PROTECTION_LEVEL");
+
+        // 7. Line-wrapped base64 ciphertext accepted in DecryptSensitiveValue
+        var encWrapped = crypto.EncryptSensitiveValue("line-wrapped-base64-secret-value-0123456789", pw, SsisCipherAlgorithm.Aes256Cbc);
+        var folded = string.Join("\r\n", Enumerable.Range(0, (encWrapped.CiphertextBase64.Length + 31) / 32)
+            .Select(i => encWrapped.CiphertextBase64.Substring(i * 32, Math.Min(32, encWrapped.CiphertextBase64.Length - i * 32))));
+        check(crypto.DecryptSensitiveValue(folded, pw, encWrapped.SaltBase64, encWrapped.IvBase64) == "line-wrapped-base64-secret-value-0123456789",
+            "DecryptSensitiveValue accepts line-wrapped base64 ciphertext cleanly");
     }
 
     private static bool ThrowsCode(Action action, string expectedCode, params string[] forbiddenSubstrings)

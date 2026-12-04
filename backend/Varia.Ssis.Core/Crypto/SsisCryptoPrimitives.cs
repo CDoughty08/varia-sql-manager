@@ -96,10 +96,22 @@ internal static class SsisCryptoPrimitives
             throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "SSIS protection password cannot be empty.");
         }
 
-        var byteCount = StrictUtf8NoBom.GetByteCount(password);
-        var bytes = new byte[byteCount];
-        StrictUtf8NoBom.GetBytes(password, bytes);
-        return bytes;
+        byte[]? bytes = null;
+        try
+        {
+            var byteCount = StrictUtf8NoBom.GetByteCount(password);
+            bytes = new byte[byteCount];
+            StrictUtf8NoBom.GetBytes(password, bytes);
+            return bytes;
+        }
+        catch (EncoderFallbackException)
+        {
+            if (bytes is not null)
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "SSIS protection password contains invalid Unicode characters.");
+        }
     }
 
     public static byte[] DecodeSalt(string? saltBase64)
@@ -167,10 +179,23 @@ internal static class SsisCryptoPrimitives
         }
 
         var trimmed = base64.Trim();
-        // Upper bound check before allocating base64 decode buffer.
-        if (trimmed.Length > (MaxCiphertextBytes / 3 + 2) * 4)
+        var maxBase64Chars = (MaxCiphertextBytes / 3 + 2) * 4;
+        // Count non-whitespace chars so line-wrapped base64 near MaxCiphertextBytes is accepted while still bounding allocations.
+        var nonWhitespace = 0;
+        var whitespace = 0;
+        foreach (var ch in trimmed)
         {
-            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS ciphertext exceeds the maximum allowed size.");
+            if (char.IsWhiteSpace(ch))
+            {
+                if (++whitespace > maxBase64Chars)
+                {
+                    throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS ciphertext exceeds the maximum allowed size.");
+                }
+            }
+            else if (++nonWhitespace > maxBase64Chars)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidEncryptedPayload, "Encrypted SSIS ciphertext exceeds the maximum allowed size.");
+            }
         }
 
         byte[] bytes;
@@ -440,23 +465,29 @@ internal static class SsisCryptoPrimitives
             }
 
             var padLen = padded[^1];
-            if (padLen < 1 || padLen > blockSize || padLen > padded.Length)
-            {
-                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; the password may be incorrect or the ciphertext is corrupted.");
-            }
+            var invalidRange = (padLen < 1 || padLen > blockSize || padLen > padded.Length) ? 1 : 0;
 
             if (padding == SsisPaddingScheme.Pkcs7)
             {
-                // Constant-time validation of all PKCS#7 padding bytes.
-                var diff = 0;
-                for (var i = padded.Length - padLen; i < padded.Length; i++)
+                // Branchless constant-time validation over the entire last block.
+                var lastBlockStart = padded.Length - blockSize;
+                var effectivePad = invalidRange == 0 ? padLen : 1;
+                var padStartInBlock = blockSize - effectivePad;
+                var diff = invalidRange;
+                for (var i = 0; i < blockSize; i++)
                 {
-                    diff |= padded[i] ^ padLen;
+                    // mask == -1 when i >= padStartInBlock, 0 when i < padStartInBlock
+                    var mask = ~((i - padStartInBlock) >> 31);
+                    diff |= (padded[lastBlockStart + i] ^ effectivePad) & mask;
                 }
                 if (diff != 0)
                 {
                     throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; the password may be incorrect or the ciphertext is corrupted.");
                 }
+            }
+            else if (invalidRange != 0)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Failed to decrypt SSIS payload; the password may be incorrect or the ciphertext is corrupted.");
             }
 
             var unpaddedLen = padded.Length - padLen;
