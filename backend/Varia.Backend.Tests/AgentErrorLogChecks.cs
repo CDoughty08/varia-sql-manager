@@ -145,6 +145,26 @@ internal static class AgentErrorLogChecks
         check(AgentErrorLogReader.Message(new string('m', AgentErrorLogReader.MessageChars + 10)) is { Length: AgentErrorLogReader.MessageChars } longText && longText.EndsWith('…')
             && AgentErrorLogReader.Message("x\r\n") == "x" && AgentErrorLogReader.Message(null) is null,
             "a message keeps at most MessageChars characters, ending in an ellipsis when cut, without its line break");
+
+        // Instant in-memory Recompute for date-window changes on a non-truncated read; truncated or log/text changes still reread SQL.
+        var recRan = new List<string>();
+        var recReader = new AgentErrorLogReader(new([0, 1], 7)) { Reader = Fake(recRan, []) };
+        await recReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        recRan.Clear();
+        var narrow = new AgentErrorLogLiveArgs([0, 1], 1);
+        var widen = new AgentErrorLogLiveArgs([0, 1], null);
+        var otherText = new AgentErrorLogLiveArgs([0, 1], 7, "Login");
+        check(recReader.Recomputes(narrow).SequenceEqual([AgentErrorLogReader.ReadProbe]) && recReader.Rereads(narrow)?.Count == 0
+            && recReader.Recomputes(widen).SequenceEqual([AgentErrorLogReader.ReadProbe]) && recReader.Rereads(widen)?.Count == 0
+            && recReader.Recomputes(otherText).Count == 0 && recReader.Rereads(otherText) is null,
+            "on a non-truncated error log read, window changes recompute in memory while log or text changes reread SQL");
+        recReader.Apply(narrow);
+        var narrowSample = recReader.Recompute(Due());
+        recReader.Apply(widen);
+        var wideSample = recReader.Recompute(Due());
+        check(recRan.Count == 0 && narrowSample is { Status: null, Tables: [{ Rows.Count: 2 }] } && wideSample is { Status: null, Tables: [{ Rows.Count: 5 }] }
+            && full.Recomputes(new AgentErrorLogLiveArgs([0, 1], 1)).Count == 0,
+            "error log Recompute narrows and widens the date window in memory with zero SQL and omits status; truncated reads reread SQL");
     }
 
     private static async Task ListAsync(Action<bool, string> check)

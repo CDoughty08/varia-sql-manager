@@ -459,8 +459,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   their start, so a run Agent never finished stays Unknown in any window; a run that started before the read (one longer than
   about a day) has its outcome row outside it, so its later steps read Unknown too, with a message that says so and that a wider
   window reads it; steps of a run that spans a daylight-saving fall-back
-  can read as an Unknown run, as msdb stores local times. A single-row filter bar (`Window` segmented control, `Outcome` select, `Message contains`, `Step #`, `Clear`) regroups the last read in backend memory, without SQL; only the
-  sources and the window read msdb again. Selecting a run shows its steps in a persisted resizable split beside the selected row's message in
+  can read as an Unknown run, as msdb stores local times. A single-row filter bar (`Window` segmented control, `Outcome` select, `Message contains`, `Step #`, `Clear`) and run selection recompute immediately in backend memory without SQL or waiting on the probe's minimum sampling interval (with only table 1 rebuilt when only the selected run changes); only the
+  sources and the window read msdb again. Selecting a run shows a loading state while its verified step rows arrive (so switching runs never leaves the previous run's steps visible or clickable) and then lists its steps in a persisted resizable split beside the selected row's message in
   **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
   with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's
   `sp_help_jobhistory` rows). **Delete History…** deletes the checked jobs' history, all of it or only rows older than a number

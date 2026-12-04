@@ -224,8 +224,8 @@ describe('Job Activity Monitor', () => {
     jobActivity.setColumnFilter(id, 'category', { values: ['ETL'] })
     jobActivity.toggleExpanded(id, { id: nightly.toUpperCase(), name: 'Nightly' })
     expect(handle().args).toEqual([{ filters: [{ column: 'category', values: ['ETL'] }] }, { expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] }])
-    // A new expanded job reads at once, so the panel never shows another job's run; a filter waits for the next sample.
-    expect(handle().refreshes).toBe(1)
+    // Live views reread directly from setArgs without a redundant refresh; an ended view still refreshes to restart.
+    expect(handle().refreshes).toBe(0)
     // Until a list sample comes, the last run table is another job's (or none): the panel says it is reading.
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     // A resorted sample re-sends rows held from before: still reading.

@@ -173,7 +173,8 @@ describe("the job document's History section", () => {
     // The live table gives Succeeded no tone (as the backend sends it): the run still reads as a success.
     expect(state.runs.map(item => item.tone)).toEqual(['error', 'success'])
     expect(view.args.at(-1)).toEqual({ jobs: [job], usual: true, run: { job, instance: 20 } })
-    expect(view.refreshes).toBe(1)
+    // Live views recompute/reread directly from setArgs without queueing a redundant refresh.
+    expect(view.refreshes).toBe(0)
     // The run's rows: a cut message is read whole through agent.historyMessage.
     const cut = 'Executed as user: sa. Execution ID: 48213, Execution Status:4. ' + 'x'.repeat(agentLimits.gridMessageChars)
     api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: cut + ' The step failed.', elapsedMs: 1 } })
@@ -357,11 +358,12 @@ describe("the History section's service on its own", () => {
     await deliver({ 0: table(0, []) })
     expect(live.handles[0].refreshes).toBe(0)
     expect(history.get('d1')).toMatchObject({ loaded: true, runs: [] })
-    // Failed with no failed runs: one sample for the new filter, then none of its own.
+    // Failed with no failed runs: one setArgs for the new filter, no redundant refresh, then none of its own.
     history.setFailedOnly('d1', true)
     await deliver({ 0: table(0, []) })
     await deliver({ 0: table(0, []) })
-    expect(live.handles[0].refreshes).toBe(1)
+    expect(live.handles[0].args).toHaveLength(1)
+    expect(live.handles[0].refreshes).toBe(0)
     connect(undefined)
     const other = '22222222-2222-2222-2222-222222222222'
     history.attach('d1', other)

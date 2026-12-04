@@ -35,6 +35,12 @@ internal interface ILiveSqlReader
     void Apply(object args);
     /// <summary>Before Apply on live.update: the probes whose rows the args change (ILiveSampler.Rereads); null for every probe.</summary>
     IReadOnlyCollection<string>? Rereads(object args) => null;
+    /// <summary>Before Apply on live.update: the probes whose args change can be rebuilt immediately in memory without SQL
+    /// (e.g. selecting a run or changing in-memory filters on a cached read); empty by default.</summary>
+    IReadOnlyCollection<string> Recomputes(object args) => [];
+    /// <summary>Rebuilds the probe's snapshot tables in memory from cached rows after an args change (no SQL, no gate, no
+    /// connection); null when no cached read is available.</summary>
+    LiveReaderSample? Recompute(LiveDue item) => null;
     /// <summary>The connection was lost and may reach another server: per-row rates start again.</summary>
     void Reset();
     /// <summary>The prologue the reader's statements run with once its session probe has chosen one (an SSISDB reader reads

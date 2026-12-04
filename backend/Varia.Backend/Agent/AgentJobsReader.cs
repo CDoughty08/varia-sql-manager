@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.Live;
@@ -69,7 +70,10 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     private readonly AgentCatalog catalog = catalog ?? AgentCatalog.Current;
     private readonly Lock gate = new();
     private AgentJobsLiveArgs current = args ?? new();
+    private ListRead? lastList;
     private int band = LiveSql.MaxBand;
+
+    private sealed record ListRead(List<LiveRow> Rows, bool Truncated);
 
     /// <summary>The reader the probes run their statements through (offline checks give one with a TestRun).</summary>
     internal AgentReader Reader { get; init; } = new();
@@ -95,12 +99,59 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         return null;
     }
 
+    private static bool SameExpand(string? left, string? right) => StringComparer.OrdinalIgnoreCase.Equals(left, right);
+    private static bool SameWatch(string[]? left, string[]? right) => (left ?? []).SequenceEqual(right ?? [], StringComparer.OrdinalIgnoreCase);
+    private static bool SameFilters(AgentJobColumnFilterDto[]? left, AgentJobColumnFilterDto[]? right) =>
+        JsonSerializer.Serialize(left ?? []) == JsonSerializer.Serialize(right ?? []);
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        var next = (AgentJobsLiveArgs)value;
+        lock (gate)
+            return lastList is not null && SameExpand(next.Expand, current.Expand) && !SameFilters(next.Filters, current.Filters) ? [ListProbe] : [];
+    }
+
+    public IReadOnlyCollection<string>? Rereads(object value)
+    {
+        var next = (AgentJobsLiveArgs)value;
+        var probes = new List<string>();
+        lock (gate)
+        {
+            var expandChanged = !SameExpand(next.Expand, current.Expand);
+            var filtersChanged = !SameFilters(next.Filters, current.Filters);
+            if (expandChanged || (filtersChanged && lastList is null)) probes.Add(ListProbe);
+            if (!SameWatch(next.Watch, current.Watch)) probes.Add(WatchedProbe);
+        }
+        return probes;
+    }
+
     public void Apply(object value)
     {
         lock (gate) current = (AgentJobsLiveArgs)value;
     }
 
-    public void Reset() { }
+    public void Reset()
+    {
+        lock (gate) lastList = null;
+    }
+
+    public LiveReaderSample? Recompute(LiveDue item)
+    {
+        if (item.Probe.Spec.Id != ListProbe) return null;
+        ListRead? cached;
+        AgentJobsLiveArgs now;
+        lock (gate)
+        {
+            if (lastList is null) return null;
+            cached = lastList;
+            now = current;
+        }
+        var view = item.View;
+        var filters = (now.Filters ?? []).Where(filter => filter is not null).ToArray();
+        Func<LiveRow, bool> viewed = row => InView(view, row);
+        Func<LiveRow, bool> kept = row => viewed(row) && Passes(filters, row);
+        return new(null, [new(0, cached.Rows, cached.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed)], []);
+    }
 
     /// <summary>The args in force (the checks read them).</summary>
     internal AgentJobsLiveArgs Current { get { lock (gate) return current; } }
@@ -111,7 +162,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         lock (gate) now = current;
         return item.Probe.Spec.Id switch
         {
-            ListProbe => await ListAsync(connection, prologue, item, now, token).ConfigureAwait(false),
+            ListProbe => await ListAsync(connection, prologue, item, token).ConfigureAwait(false),
             ServiceProbe => await ServiceAsync(connection, prologue, testText, token).ConfigureAwait(false),
             WatchedProbe => await WatchedAsync(connection, prologue, now, token).ConfigureAwait(false),
             _ => throw new RequestException("BACKEND_ERROR", "agent.jobs has no such probe.")
@@ -120,7 +171,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
 
     // --- agent.jobs.list ---------------------------------------------------------------------------------------------
 
-    private async Task<LiveReaderSample> ListAsync(SqlConnection? connection, string prologue, LiveDue item, AgentJobsLiveArgs now, CancellationToken token)
+    private async Task<LiveReaderSample> ListAsync(SqlConnection? connection, string prologue, LiveDue item, CancellationToken token)
     {
         var (results, errors) = await Reader.ReadAsync(connection, prologue, [AgentSql.JobActivity], NoValues, token).ConfigureAwait(false);
         if (!results.TryGetValue(AgentSql.JobActivity.Id, out var jobs)) return Failed(ListProbe, errors[0]);
@@ -132,31 +183,46 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         if (list.Any(job => job.IsRunning))
             (starts, serverNow) = await StartsAsync(connection, prologue, ListProbe, probeErrors, [0], token).ConfigureAwait(false);
         var rows = list.Select(job => Row(job, starts.TryGetValue(job.Id, out var start) && serverNow is { } clock ? clock - start : null)).ToList();
+        AgentJobsLiveArgs latest;
+        lock (gate)
+        {
+            lastList = new(rows, jobs.Truncated);
+            latest = current;
+        }
         var view = item.View;
-        var filters = (now.Filters ?? []).Where(filter => filter is not null).ToArray();
+        var filters = (latest.Filters ?? []).Where(filter => filter is not null).ToArray();
         Func<LiveRow, bool> viewed = row => InView(view, row);
         Func<LiveRow, bool> kept = row => viewed(row) && Passes(filters, row);
         var tables = new List<LiveReaderTable> { new(0, rows, jobs.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed) };
-        if (now.Expand is { } expand && Guid.TryParse(expand, out var expanded) && list.Any(job => job.Id == expanded))
+        var expandTarget = latest.Expand;
+        LiveReaderTable lastRunTable = new(1, []);
+        LiveProbeError? lastRunError = null;
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            var (history, failed) = await Reader.ReadAsync(connection, prologue, [AgentSql.LastRunHistory], (_, _) => expanded, token).ConfigureAwait(false);
-            if (history.TryGetValue(AgentSql.LastRunHistory.Id, out var runs))
+            lastRunTable = new(1, []);
+            lastRunError = null;
+            if (expandTarget is { } expand && Guid.TryParse(expand, out var expanded) && list.Any(job => job.Id == expanded))
             {
-                var (lastRows, more) = LastRun(runs);
-                tables.Add(new(1, lastRows, more));
+                var (history, failed) = await Reader.ReadAsync(connection, prologue, [AgentSql.LastRunHistory], (_, _) => expanded, token).ConfigureAwait(false);
+                if (history.TryGetValue(AgentSql.LastRunHistory.Id, out var runs))
+                {
+                    var (lastRows, more) = LastRun(runs);
+                    lastRunTable = new(1, lastRows, more);
+                }
+                else lastRunError = Error(ListProbe, failed[0]) with { Tables = [1] };
             }
-            else
+            else if (expandTarget is not null)
             {
-                probeErrors.Add(Error(ListProbe, failed[0]) with { Tables = [1] });
-                tables.Add(new(1, []));
+                // The expanded job left the list (deleted, or this login no longer sees it): its last run says so, not "no run".
+                lastRunError = LiveErrors.Create(ListProbe, "NOT_FOUND", GoneMessage) with { Tables = [1] };
             }
+            string? nextExpand;
+            lock (gate) nextExpand = current.Expand;
+            if (SameExpand(nextExpand, expandTarget)) break;
+            expandTarget = nextExpand;
         }
-        else
-        {
-            // The expanded job left the list (deleted, or this login no longer sees it): its last run says so, not "no run".
-            if (now.Expand is not null) probeErrors.Add(LiveErrors.Create(ListProbe, "NOT_FOUND", GoneMessage) with { Tables = [1] });
-            tables.Add(new(1, []));
-        }
+        if (lastRunError is not null) probeErrors.Add(lastRunError);
+        tables.Add(lastRunTable);
         double?[] values =
         [
             list.Count(job => job.IsRunning), list.Count(job => job.LastOutcome == 0), list.Count(job => job.Status == 3), list.Count(job => !job.Enabled)

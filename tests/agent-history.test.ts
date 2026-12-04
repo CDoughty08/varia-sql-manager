@@ -284,4 +284,80 @@ describe('the Log File Viewer', () => {
     await commands.execute('agent.deleteHistory', { tabId: id }, 'api')
     expect(logViewer.get(id)).not.toHaveProperty('confirm')
   })
+
+  it('tracks step ownership across run switches, ignores stale ticks/clicks, preserves skipped on resorted ticks, and avoids redundant refresh on live views', async () => {
+    const { logViewer, handle, api } = viewer()
+    api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { elapsedMs: 1, message: 'Outcome message.' } })
+    const stepCols = liveProbes['agent.history.list'].tables![1].columns.map(col => col.id)
+    const stepsTable = (rows: Record<string, string>[]): LiveTable => {
+      const cells = rows.map(row => stepCols.map(col => row[col] ?? ''))
+      return {
+        handle: { getWindow: async (first: number, count: number) => { const slice = cells.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: stepCols.length, text: slice.flat(), flags: new Uint8Array(slice.length * stepCols.length) } } },
+        descriptor: { rowsAvailable: rows.length, columns: stepCols.map(() => ({})) }
+      } as unknown as LiveTable
+    }
+    const id = logViewer.open('c1')
+    const emptySteps = stepsTable([])
+    handle().tables.set('agent.history.list:1', emptySteps)
+    handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, status: [{ id: 'historySkippedJobs', value: 2 }] }] })
+    await settled()
+    expect(logViewer.get(id)?.skipped).toBe(2)
+
+    // Select Run A (Nightly:12) while table 1 is still empty: stepsWaiting is loading, and no redundant refresh is sent.
+    const runsListeners: (() => void)[] = []
+    const runsGrid = { snapshot: { activeKey: `${nightly}:12` } as Record<string, unknown>, subscribe(listener: () => void) { runsListeners.push(listener); return () => {} }, getSnapshot() { return this.snapshot } }
+    logViewer.attachRuns(id, runsGrid as never)
+    await settled()
+    expect(handle().refreshes).toBe(0)
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+
+    // Recompute tick (resorted: true) delivers Run A's steps: skipped is preserved, stepsFor and headStep populate.
+    const runASteps = stepsTable([
+      { stepInstance: '12', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:00:00', stepDuration: '00:04:18', stepJobId: nightly },
+      { stepInstance: '11', stepId: '1', stepName: 'Load', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:01:00', stepDuration: '00:03:18', stepJobId: nightly }
+    ])
+    handle().tables.set('agent.history.list:1', runASteps)
+    handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.skipped).toBe(2)
+    expect(logViewer.get(id)?.stepsFor).toBe(`${nightly}:12`)
+    expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 12, stepId: '0', outcome: 'Failed' })
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // Switch to Run B (Backup:5): stepsFor and headStep clear immediately, table 1 gridState resets, and loading shows.
+    logViewer.gridState(id, 1).topRow = 7
+    api.agentHistoryMessage.mockClear()
+    runsGrid.snapshot = { activeKey: `${backup}:5` }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(logViewer.get(id)?.headStep).toBeUndefined()
+    expect(logViewer.gridState(id, 1).topRow).toBe(0)
+    expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: backup, instanceId: 5 }))
+
+    // An in-flight tick carrying Run A's steps is ignored; attaching/clicking a stale step grid never queries Run B + Run A's instance.
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 1 } as never] }] })
+    logViewer.attachSteps(id, { subscribe: () => () => {}, getSnapshot: () => ({ activeKey: '11', table: runASteps, selection: { active: { row: 1, col: 0 } } }) } as never)
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBeUndefined()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+
+    // Recompute tick delivers Run B's steps: stepsFor and headStep update to Run B.
+    const runBSteps = stepsTable([
+      { stepInstance: '5', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 13:00:00', stepDuration: '00:01:02', stepJobId: backup }
+    ])
+    handle().tables.set('agent.history.list:1', runBSteps)
+    handle().deliver({ type: 'live.tick', seq: 4, sampledAt: 4, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(logViewer.get(id)?.stepsFor).toBe(`${backup}:5`)
+    expect(logViewer.get(id)?.headStep).toMatchObject({ instance: 5, outcome: 'Succeeded' })
+    expect(logViewer.stepsWaiting(id)).toBeUndefined()
+
+    // An ended view still calls refresh when filters change so it restarts with the new args.
+    handle().set({ status: 'ended', probes: {}, ended: { ended: 'failed', code: 'SQL_ERROR', message: 'boom' } as never })
+    logViewer.setOutcome(id, 'failed')
+    expect(handle().refreshes).toBe(1)
+  })
 })

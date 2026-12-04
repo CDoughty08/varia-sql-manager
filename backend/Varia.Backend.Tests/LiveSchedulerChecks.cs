@@ -547,6 +547,40 @@ internal static class LiveSchedulerChecks
                 "a view or filter change brings the probe's next read forward (within its gap), and leaves a stopped probe, or one the load guard slowed, alone: due " + scheduled + " then " + soon);
         }
 
+        // An in-memory recompute wakes immediately (0 ms wait, even within IntervalMs.Min and while paused), does not move LastSampleAt
+        // or DueAt, folds in a pending re-sort on the same probe so no tick emits a probe twice, and is cleared when the probe is due.
+        using (var subscription = Subscription(sql, () => 0, ("fx.b", 5000)))
+        {
+            var probe = subscription.Probes[0];
+            subscription.Opened([], 0);
+            var first = subscription.TakeDue(0);
+            subscription.Complete(first, Sample("fx.b"), 10);
+            var lastAt = probe.LastSampleAt;
+            var dueAt = probe.DueAt;
+            probe.Recompute = true;
+            var immediateWait = subscription.WaitMs(lastAt + 50);
+            var (dueNone, recomputes, resortsEmpty) = subscription.TakeWork(lastAt + 50);
+            var lastAfterRecompute = probe.LastSampleAt;
+            var dueAfterRecompute = probe.DueAt;
+            var afterWait = subscription.WaitMs(lastAt + 50);
+            // Simultaneous Recompute + Resort on the same probe: folded into one Recompute entry (Resort: true), none in Resorts.
+            probe.Recompute = true;
+            probe.Resort = true;
+            subscription.SetPaused(true, lastAt + 100);
+            var pausedWait = subscription.WaitMs(lastAt + 100);
+            var (_, folded, foldedResorts) = subscription.TakeWork(lastAt + 100);
+            // When the probe IS due, TakeWork takes it into Due only and clears both Recompute and Resort.
+            subscription.SetPaused(false, dueAt);
+            probe.Recompute = true;
+            probe.Resort = true;
+            var (dueNow, recomputesWhenDue, resortsWhenDue) = subscription.TakeWork(dueAt + 1000);
+            check(immediateWait == 0 && dueNone.Count == 0 && recomputes is [({ Probe: var p1 }, false)] && ReferenceEquals(p1, probe) && resortsEmpty.Count == 0
+                && lastAfterRecompute == lastAt && dueAfterRecompute == dueAt && afterWait > 0
+                && pausedWait == 0 && folded is [(_, true)] && foldedResorts.Count == 0
+                && dueNow.Count == 1 && recomputesWhenDue.Count == 0 && resortsWhenDue.Count == 0 && !probe.Recompute && !probe.Resort,
+                "an in-memory recompute wakes at once without moving LastSampleAt or DueAt, folds in a pending sort on the same probe (even while paused), and yields to a due sample");
+        }
+
         // One probe that fails in two ways beside its sample (a table cut by the budget, a statement that failed) reports both,
         // and an error beside a sample never says terminal: the probe goes on sampling.
         using (var subscription = Subscription(sql, () => 0, ("fx.b", 1000)))

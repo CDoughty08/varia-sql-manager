@@ -4,7 +4,7 @@
 // results grid's GridView, no React per row). LogViewerService keeps every state; this only draws it. AG-5b adds the SQL Server Agent
 // error logs to Select logs, their rows' grid with the selected row's message, and Recycle's confirmation.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
-import { agentHistoryProbe, historyMaxStep, historyOutcomeLabels, historyOutcomes, historyUnitLabels, historyWindows, logViewerTitle, type AgentPurgeUnit, type HistoryOutcome } from '../../../shared/agent/history'
+import { agentHistoryProbe, historyMaxStep, historyOutcomeLabels, historyOutcomes, historyRunKeyText, historyUnitLabels, historyWindows, logViewerTitle, type AgentPurgeUnit, type HistoryOutcome } from '../../../shared/agent/history'
 import { agentBanner } from '../../../shared/agent/jobs'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentErrorLogProbe, errorLogLabel, recycleText } from '../../../shared/agent/error-log'
@@ -18,6 +18,7 @@ import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
+import Skeleton from '../kit/Skeleton'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -314,6 +315,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const message = state.message
   const logs = state.logs.length > 0
   const detailStep = state.selectedStep ?? state.headStep
+  const runKey = state.run ? historyRunKeyText(state.run) : undefined
+  const stepsWaiting = service.stepsWaiting(documentId)
+  const stepsTable = handle.table(agentHistoryProbe, 1)
   const windowId = `lfv-${documentId}-window`
   const verbs = [
     { command: 'agent.refreshHistory' as const, args: { tabId: documentId }, label: 'Refresh' },
@@ -425,7 +429,11 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
               : message?.state === 'ready' ? <pre className="lfv-message" tabIndex={0}>{message.text || '(No message)'}</pre>
               : <p className="lfv-message-empty" role="status">Reading the message…</p>}
           </div>}>
-          <LiveGridPane live={handle} probe={agentHistoryProbe} table={1} label="Run steps" toneLabel={toneLabel} state={service.gridState(documentId, 1)} onGrid={grid => service.attachSteps(documentId, grid)} />
+          {stepsWaiting?.kind === 'failed' ? <InlineError role="status" message={stepsWaiting.text} code={stepsWaiting.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
+            : stepsWaiting?.kind === 'loading' ? <div className="lfv-run-loading"><Skeleton rows={3} label="Reading the run's steps" /></div>
+            : stepsWaiting ? <p className="lfv-message-empty" role="status">{stepsWaiting.text}</p>
+            : stepsTable && stepsTable.descriptor.rowsAvailable === 0 ? <p className="lfv-message-empty" role="status">No step rows for this run.</p>
+            : <LiveGridPane key={runKey} live={handle} probe={agentHistoryProbe} table={1} label="Run steps" toneLabel={toneLabel} state={service.gridState(documentId, 1)} onGrid={grid => service.attachSteps(documentId, grid)} />}
         </ResizableSplit>
       </section>}
     </ResizableSplit>}

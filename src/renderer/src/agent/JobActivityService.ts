@@ -373,8 +373,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
     handle.setArgs(jobActivityArgs(next))
     if (!this.live(id)) return
-    // New args read again at once (live.update); refresh as well, so a view that failed subscribes again with them.
-    if (changed || handle.getSnapshot().status === 'ended') handle.refresh()
+    // New args reread/recompute directly via live.update; refresh only restarts a stopped, dormant or ended view.
+    const snapshot = handle.getSnapshot()
+    if (snapshot.status === 'ended' || snapshot.status === 'dormant' || snapshot.probes[agentJobsProbe]?.error?.terminal) handle.refresh()
   }
 
   // --- The grid and its selection ----------------------------------------------------------------------------------------

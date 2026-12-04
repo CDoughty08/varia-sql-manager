@@ -313,6 +313,52 @@ internal static class AgentHistoryChecks
         var off = await offReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(off.Tables[0].Rows.Select(row => row.Cells[2].Text).SequenceEqual([AgentHistoryReader.XpsOffLabel, "Succeeded"]),
             "with Agent XPs off (sp_help_job then reports every job idle) and the service not read as stopped, steps with no outcome row read In progress or unknown");
+
+        // Instant in-memory Recompute: selecting a run emits only table 1 (steps) with zero SQL; changing filters emits tables 0 and 1;
+        // changing checked jobs or the window triggers a SQL reread instead; a selection arriving while SQL is in flight is built directly.
+        var recRan = new List<string>();
+        var recReader = new AgentHistoryReader(new()) { Reader = Fake(recRan), TestService = () => (1, 4) };
+        check(recReader.Recomputes(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5))).Count == 0 && recReader.Rereads(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5))) is null,
+            "before the first read, agent.history cannot recompute in memory and requests a SQL reread");
+        await recReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        recRan.Clear();
+        var pickNightly = new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5));
+        check(recReader.Recomputes(pickNightly).SequenceEqual([AgentHistoryReader.ListProbe]) && recReader.Rereads(pickNightly)?.Count == 0,
+            "selecting a run on a cached read schedules an in-memory recompute with no SQL reread");
+        recReader.Apply(pickNightly);
+        var onlySteps = recReader.Recompute(Due());
+        var pickBackup = new AgentHistoryLiveArgs(Run: new(Backup.ToString(), 11));
+        recReader.Apply(pickBackup);
+        var switchedSteps = recReader.Recompute(Due());
+        var filterFailed = new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5));
+        recReader.Apply(filterFailed);
+        var filtered = recReader.Recompute(Due());
+        var changeWindow = new AgentHistoryLiveArgs(Days: 7);
+        check(recRan.Count == 0
+            && onlySteps is { Tables: [{ Table: 1, Rows.Count: 3 }], Status: null }
+            && switchedSteps is { Tables: [{ Table: 1, Rows.Count: 2 }] } && switchedSteps.Tables[0].Rows.All(row => string.Equals(row.Cells[10].Text, Backup.ToString("D"), StringComparison.OrdinalIgnoreCase))
+            && filtered is { Tables: [{ Table: 0, Rows.Count: 1 }, { Table: 1, Rows.Count: 3 }] }
+            && recReader.Recomputes(changeWindow).Count == 0 && recReader.Rereads(changeWindow) is null,
+            "Recompute emits only table 1 when only the selected run changed, emits tables 0 and 1 when in-memory filters change, runs zero SQL, and leaves job/window changes to SQL reread");
+
+        // In-flight race: a run selected while ReadServerAsync is still running is built directly into the completing sample.
+        AgentHistoryReader? racing = null;
+        var raceFake = Fake([]);
+        racing = new AgentHistoryReader(new())
+        {
+            Reader = new AgentReader
+            {
+                TestRun = (statement, values, cap) =>
+                {
+                    if (statement.Id == "historyAll") racing!.Apply(new AgentHistoryLiveArgs(Run: new(Nightly.ToString(), 5)));
+                    return raceFake.TestRun!(statement, values, cap);
+                }
+            },
+            TestService = () => (1, 4)
+        };
+        var raced = await racing.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(raced.Tables[1].Rows.Count == 3 && raced.Tables[1].Rows[0].Cells[9].Text == "5",
+            "a run selection arriving while a SQL read is in flight is built directly into that sample");
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

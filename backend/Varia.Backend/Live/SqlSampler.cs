@@ -685,6 +685,38 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
 
     public void Apply(object args) => sourceReader?.Apply(args);
     public IReadOnlyCollection<string>? Rereads(object args) => sourceReader is null ? [] : sourceReader.Rereads(args);
+    public IReadOnlyCollection<string> Recomputes(object args) => sourceReader is null ? [] : sourceReader.Recomputes(args);
+    public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes)
+    {
+        if (sourceReader is null) return new([], []);
+        var samples = new List<LiveSample>();
+        var errors = new List<LiveProbeError>();
+        tables.BeginTick();
+        foreach (var (item, alsoResort) in probes)
+        {
+            var spec = item.Probe.Spec;
+            var read = sourceReader.Recompute(item);
+            var written = new List<LiveSnapshotSample>();
+            var full = new List<int>();
+            var writtenIndexes = new HashSet<int>();
+            if (read is not null)
+            {
+                var (snapshots, _, budget) = Store(item, read.Tables);
+                written.AddRange(snapshots);
+                full.AddRange(budget);
+                foreach (var table in read.Tables) writtenIndexes.Add(table.Table);
+            }
+            if (alsoResort)
+            {
+                var resorted = tables.Resort([item], writtenIndexes);
+                if (resorted.Samples.FirstOrDefault()?.Tables is { } extra) written.AddRange(extra);
+                foreach (var error in resorted.Errors) if (error.Tables is { } t) full.AddRange(t);
+            }
+            if (written.Count > 0) samples.Add(new LiveSample(spec.Id, 0, item.EffectiveIntervalMs, Tables: written, Resorted: true));
+            if (full.Count > 0) errors.Add(LiveErrors.Create(spec.Id, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [.. full.Distinct()] });
+        }
+        return new(samples, errors);
+    }
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => tables.Resort(probes);
     public uint[] Keep() => tables.Keep(limits.Kept);
     public void Release() => tables.Release();

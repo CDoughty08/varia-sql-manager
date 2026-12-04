@@ -10,7 +10,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
 import { agentLimits } from '../../../shared/agent/catalog'
 import {
-  agentHistoryProbe, agentHistorySource, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyDefaultDays, historyUnitLabels, logViewerTabName, parseHistoryRunKey,
+  agentHistoryProbe, agentHistorySource, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyDefaultDays, historyRunKeyText, historyUnitLabels, logViewerTabName, parseHistoryRunKey,
   type AgentHistoryDelete, type AgentPurgeUnit, type HistoryFilters, type HistoryOutcome
 } from '../../../shared/agent/history'
 import { agentAvailability, agentJobsSource, agentServiceProbe, type AgentAvailability, type AgentServiceSample } from '../../../shared/agent/jobs'
@@ -21,7 +21,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, type LiveHandle, type LiveService } from '../live/LiveService'
+import { documentOwner, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -70,6 +70,8 @@ export interface LogViewerState extends HistoryFilters {
   readonly skipped?: number
   /** The selected run's first row (its job outcome row, or its first step of a run with none): the details pane's heading with no step selected. */
   readonly headStep?: HistoryStep
+  /** The run (`<job>:<instance>`) whose rows table 1 currently holds, or undefined while the selected run's steps are loading. */
+  readonly stepsFor?: string
   readonly confirm?: DeleteConfirm
   /** The last Delete History's outcome line (msdb's messages), until the next one or Close. */
   readonly deleted?: string
@@ -146,6 +148,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly stepGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly watches = new Map<string, () => void>()
   private readonly reads = new Map<string, number>()
+  private readonly stepChecks = new Map<string, number>()
+  private readonly waitingStepTables = new Map<string, LiveTable | undefined>()
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
@@ -226,18 +230,21 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
       if (!sample) return
-      const value = (key: string) => { const entry = sample.status?.find(item => item.id === key); return typeof entry?.value === 'number' ? entry.value : undefined }
-      if (sample.status?.length) {
-        const caps = { maxRows: value('historyMaxRows'), perJob: value('historyMaxRowsPerJob') }
-        const before = this.get(state.id)?.caps
-        if (before?.maxRows !== caps.maxRows || before?.perJob !== caps.perJob) this.patch(state.id, { caps })
+      if (!sample.resorted) {
+        const value = (key: string) => { const entry = sample.status?.find(item => item.id === key); return typeof entry?.value === 'number' ? entry.value : undefined }
+        if (sample.status?.length) {
+          const caps = { maxRows: value('historyMaxRows'), perJob: value('historyMaxRowsPerJob') }
+          const before = this.get(state.id)?.caps
+          if (before?.maxRows !== caps.maxRows || before?.perJob !== caps.perJob) this.patch(state.id, { caps })
+        }
+        // Sent only while the cap left checked jobs unread; a sample without it clears it.
+        if (sample.tables?.length || sample.status?.length) {
+          const skipped = value('historySkippedJobs')
+          if (this.get(state.id)?.skipped !== skipped) this.patch(state.id, { skipped })
+        }
+        void this.readJobs(state.id)
       }
-      // Sent only while the cap left checked jobs unread; a sample without it clears it.
-      if (sample.tables?.length || sample.status?.length) {
-        const skipped = value('historySkippedJobs')
-        if (this.get(state.id)?.skipped !== skipped) this.patch(state.id, { skipped })
-      }
-      void this.readJobs(state.id)
+      void this.verifySteps(state.id, sample.tables?.some(table => table.table === 1) ?? false)
     })
     const serviceTicks = service.onTick(({ tick }) => {
       for (const sample of tick.samples) {
@@ -316,9 +323,12 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       const confirm = state.confirm?.running ? state.confirm : undefined
       const recycle = state.recycle?.running ? state.recycle : undefined
       this.patch(state.id, {
-        connectionId, confirm, recycle, selectedStep: undefined, message: undefined, profile: { status: 'unknown' },
+        connectionId, confirm, recycle, selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined, profile: { status: 'unknown' },
         ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined } : {}
       })
+      this.stepChecks.set(state.id, (this.stepChecks.get(state.id) ?? 0) + 1)
+      if (!moved && connectionId && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
+      else this.waitingStepTables.delete(state.id)
       if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
       if (connectionId) void this.readProfile(state.id)
       // A run kept through a lost connection reads its message again on the new one (nothing else would, as the run did not change).
@@ -378,15 +388,27 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!before) return
     const runChanged = 'run' in patch && (patch.run?.job !== before.run?.job || patch.run?.instance !== before.run?.instance)
     const next = { ...before, ...patch, ...extra }
-    this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, message: undefined } : {} })
+    if (runChanged) {
+      this.stepChecks.set(id, (this.stepChecks.get(id) ?? 0) + 1)
+      this.gridStates.delete(`${id}:1`)
+      if (next.run) this.waitingStepTables.set(id, this.handles.get(id)?.table(agentHistoryProbe, 1))
+      else this.waitingStepTables.delete(id)
+    }
+    this.patch(id, { ...patch, ...extra, ...runChanged ? { selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined } : {} })
     this.syncErrorLog(id)
-    if (runChanged) void this.readMessage(id)
+    if (runChanged) {
+      void this.readMessage(id)
+      if (next.run) void this.verifySteps(id, false)
+    }
     if (JSON.stringify(historyArgs(next)) === JSON.stringify(historyArgs(before))) return
     const handle = this.handles.get(id)
     if (!handle) return
     // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
     handle.setArgs(historyArgs(next))
-    if (this.live(id)) handle.refresh()
+    if (this.live(id)) {
+      const status = handle.getSnapshot().status
+      if (status === 'ended' || status === 'dormant') handle.refresh()
+    }
   }
 
   // --- Grids, the selected run and step, and the details pane ----------------------------------------------------------------
@@ -415,9 +437,68 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.stepChanged(id)
   }
 
+  /** While the selected run's steps are unread (another run's table 1, or none yet), what the bottom pane says in place of table 1. */
+  stepsWaiting(id: string): { readonly kind: 'loading' | 'notice' | 'failed'; readonly text: string; readonly code?: string } | undefined {
+    const state = this.get(id)
+    if (!state?.run) return undefined
+    if (state.stepsFor === historyRunKeyText(state.run)) return undefined
+    if (!this.live(id)) return { kind: 'notice', text: "The run's steps are read when the server is connected again." }
+    const error = this.handles.get(id)?.getSnapshot().probes[agentHistoryProbe]?.error
+    if (error && (!error.tables || error.tables.includes(1))) return { kind: 'failed', text: error.message, ...error.code ? { code: error.code } : {} }
+    return { kind: 'loading', text: "Reading the run's steps…" }
+  }
+
+  /** Checks whether table 1's rows belong to the selected run (`state.run`), updating `stepsFor` and `headStep` only when they do. */
+  private async verifySteps(id: string, tableUpdated: boolean): Promise<void> {
+    const state = this.get(id)
+    if (!state?.run) return
+    const wantedRun = state.run
+    const wantedKey = historyRunKeyText(wantedRun)
+    const table = this.handles.get(id)?.table(agentHistoryProbe, 1)
+    if (!table) return
+    const check = (this.stepChecks.get(id) ?? 0) + 1
+    this.stepChecks.set(id, check)
+    const rowsAvailable = table.descriptor.rowsAvailable
+    if (rowsAvailable === 0) {
+      if (tableUpdated && table !== this.waitingStepTables.get(id)) {
+        this.waitingStepTables.delete(id)
+        const current = this.get(id)
+        if (current?.run && historyRunKeyText(current.run) === wantedKey && current.stepsFor !== wantedKey) {
+          this.patch(id, { stepsFor: wantedKey, headStep: undefined, selectedStep: undefined })
+        }
+      }
+      return
+    }
+    const columns = historySpec.tables![1].columns.length
+    const count = Math.min(rowsAvailable, historySpec.tables![1].rowCap ?? rowsAvailable)
+    const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
+    if (this.stepChecks.get(id) !== check || this.disposed) return
+    const current = this.get(id)
+    if (!current?.run || historyRunKeyText(current.run) !== wantedKey) return
+    let matched: HistoryStep | undefined
+    for (let at = 0; at < window.count; at++) {
+      const slice = window.text.slice(at * columns, (at + 1) * columns)
+      const step = this.stepOf(slice)
+      if (step?.instance !== wantedRun.instance) continue
+      const rowJob = slice[stepColumns['stepJobId']] ?? ''
+      if (rowJob && rowJob.toLowerCase() !== wantedRun.job) continue
+      matched = step
+      break
+    }
+    if (matched) {
+      this.waitingStepTables.delete(id)
+      const headChanged = JSON.stringify(current.headStep) !== JSON.stringify(matched)
+      if (current.stepsFor !== wantedKey || headChanged) this.patch(id, { stepsFor: wantedKey, headStep: matched })
+      return
+    }
+    if (current.stepsFor === wantedKey) this.patch(id, { stepsFor: undefined, headStep: undefined, selectedStep: undefined })
+  }
+
   private stepChanged(id: string): void {
     const entry = this.stepGrids.get(id)
     if (!entry) return
+    const state = this.get(id)
+    if (!state?.run || state.stepsFor !== historyRunKeyText(state.run)) return
     const snapshot = entry.grid.getSnapshot()
     const read = ++entry.read
     const table = snapshot.table, row = snapshot.selection?.active.row
@@ -427,25 +508,37 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       // With no step selected the details pane shows the run's key row (its job outcome row, or its first step): find that row, wherever
       // the grid's sort put it, to head the pane.
       const instance = this.get(id)?.run?.instance
+      const job = this.get(id)?.run?.job
       if (table && instance !== undefined && table.descriptor.rowsAvailable > 0) void (async () => {
         const count = Math.min(table.descriptor.rowsAvailable, historySpec.tables![1].rowCap ?? table.descriptor.rowsAvailable)
         const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
         if (this.stepGrids.get(id) !== entry || entry.read !== read) return
+        const current = this.get(id)
+        if (!current?.run || current.stepsFor !== historyRunKeyText(current.run) || current.run.instance !== instance) return
         for (let at = 0; at < window.count; at++) {
-          const head = this.stepOf(window.text.slice(at * columns, (at + 1) * columns))
+          const slice = window.text.slice(at * columns, (at + 1) * columns)
+          const head = this.stepOf(slice)
           if (head?.instance !== instance) continue
-          if (JSON.stringify(this.get(id)?.headStep) !== JSON.stringify(head)) this.patch(id, { headStep: head })
+          const rowJob = slice[stepColumns['stepJobId']] ?? ''
+          if (rowJob && job && rowJob.toLowerCase() !== job) continue
+          if (JSON.stringify(current.headStep) !== JSON.stringify(head)) this.patch(id, { headStep: head })
           return
         }
       })().catch(onUnexpectedError)
       return
     }
+    const expectedRunKey = historyRunKeyText(state.run)
+    const expectedJob = state.run.job
     void (async () => {
       const window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: false })
       if (this.stepGrids.get(id) !== entry || entry.read !== read || !window.count) return
+      const current = this.get(id)
+      if (!current?.run || current.stepsFor !== expectedRunKey || historyRunKeyText(current.run) !== expectedRunKey) return
+      const rowJob = window.text[stepColumns['stepJobId']] ?? ''
+      if (rowJob && rowJob.toLowerCase() !== expectedJob) return
       const step = this.stepOf(window.text)
       if (!step) return
-      if (JSON.stringify(this.get(id)?.selectedStep) === JSON.stringify(step)) return
+      if (JSON.stringify(current.selectedStep) === JSON.stringify(step)) return
       this.patch(id, { selectedStep: step })
       await this.readMessage(id)
     })().catch(onUnexpectedError)
@@ -599,7 +692,10 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
       entry.args = text
       // Set while disconnected too: the subscription after a reconnect takes the args set meanwhile.
       entry.handle.setArgs(args)
-      if (this.live(id)) entry.handle.refresh()
+      if (this.live(id)) {
+        const status = entry.handle.getSnapshot().status
+        if (status === 'ended' || status === 'dormant') entry.handle.refresh()
+      }
       return
     }
     const owner = documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
@@ -733,6 +829,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.services.get(id)?.dispose()
     this.services.delete(id)
     this.reads.delete(id)
+    this.stepChecks.delete(id)
+    this.waitingStepTables.delete(id)
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)

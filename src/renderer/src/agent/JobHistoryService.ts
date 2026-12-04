@@ -218,9 +218,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private sendArgs(id: string): void {
     const state = this.get(id), view = this.views.get(id)
     if (!state || !view) return
-    // Set while disconnected too (a reconnect subscribes with them); a refresh samples now, which only regroups the last read.
+    // Set while disconnected too (a reconnect subscribes with them); live views recompute/reread from setArgs, and ended/dormant ones restart.
     view.handle.setArgs(jobHistoryArgs(state.jobId, { failedOnly: state.failedOnly, ...state.selected ? { run: state.selected } : {} }))
-    if (this.options.connectionOf(id)) view.handle.refresh()
+    if (this.options.connectionOf(id)) {
+      const status = view.handle.getSnapshot().status
+      if (status === 'ended' || status === 'dormant') view.handle.refresh()
+    }
   }
 
   /** After each sample: the runs, the selected run's rows and the usual durations; then the selection follows the newest run unless pinned. */
