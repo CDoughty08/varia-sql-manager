@@ -51,6 +51,14 @@ function selectionSignature(entry: EntryKey | undefined, selection: GridSelectio
   return `${entry}|${selection.active.row}:${selection.active.column}|${blocks.length}|${span}`
 }
 
+/** Where a chunk starting at `at` ends: never inside a surrogate pair or a CRLF, matching DocumentService. */
+function chunkEnd(text: string, at: number, size: number = g.documentChunk): number {
+  let end = Math.min(text.length, at + size)
+  if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
+  if (end < text.length && text.charCodeAt(end - 1) === 13 && text.charCodeAt(end) === 10) end--
+  return end
+}
+
 /**
  * Resizable, left/right-dockable side panel inside `.results-main` that inspects the active cell's full contents
  * (strings, JSON, XML, BigQuery ARRAY/STRUCT, numbers, binary) in a read-only Monaco editor.
@@ -110,6 +118,8 @@ export default function CellPreviewPanel({
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const modelRef = useRef<MonacoEditor.ITextModel | undefined>(undefined)
   const lastTextRef = useRef<string | undefined>(undefined)
+  const fillCancelRef = useRef<(() => void) | undefined>(undefined)
+  const fillDoneRef = useRef(true)
 
   // Preserve scroll/focus (including Monaco's own scroll position) when docking side flips.
   const side = useRef(docksLeft)
@@ -260,7 +270,10 @@ export default function CellPreviewPanel({
     void handle.getCell(target.row, target.column, { format, signal: abort.signal }).then(res => {
       if (abort.signal.aborted) return
       setLoaded(prev => prev && prev.key === liveCellKey ? { ...prev, pretty: { lang: format, text: res.text, formatted: res.formatted } } : prev)
-    }, () => {}).finally(() => release?.())
+    }, () => {
+      if (abort.signal.aborted) return
+      setLoaded(prev => prev && prev.key === liveCellKey ? { ...prev, pretty: { lang: format, text: '', formatted: false } } : prev)
+    }).finally(() => release?.())
     return () => { abort.abort(); release?.() }
   }, [needsWorkerFormat, handle, view, entry, results, tabId, target?.row, target?.column, liveCellKey, resolvedLang, currentLoaded?.pretty?.lang])
 
@@ -277,12 +290,13 @@ export default function CellPreviewPanel({
     return formatPreviewContent(rawText, resolvedLang, currentLoaded.raw.truncated)
   }, [currentLoaded, rawText, resolvedLang])
 
+  const isFormattingCell = needsWorkerFormat && formatMode === 'pretty' && currentLoaded?.pretty?.lang !== resolvedLang
   const canFormat = formatted.formatted
   const showingPretty = canFormat && formatMode === 'pretty'
-  const displayText = showingPretty ? formatted.text : rawText
+  const displayText = isFormattingCell ? '' : (showingPretty ? formatted.text : rawText)
   const displayLines = useMemo(() => showingPretty ? countPreviewLines(displayText) : stats.lines, [showingPretty, displayText, stats.lines])
   const isLoadingCell = !!liveCellKey && (!currentLoaded || currentLoaded.loading)
-  const showEditor = !!currentLoaded && !currentLoaded.loading && !currentLoaded.error && !currentLoaded.raw.isNull && !currentLoaded.raw.error && rawText.length > 0
+  const showEditor = !!currentLoaded && !currentLoaded.loading && !isFormattingCell && !currentLoaded.error && !currentLoaded.raw.isNull && !currentLoaded.raw.error && rawText.length > 0
   const editorVisible = showEditor && paneVisible
 
   // Track the document owning this panel so popping Results out / docking back recreates Monaco in the new window.
@@ -301,6 +315,62 @@ export default function CellPreviewPanel({
   const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang, editorVisible })
   localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
 
+  const cancelFill = useCallback(() => {
+    fillCancelRef.current?.()
+    fillCancelRef.current = undefined
+  }, [])
+
+  /** Loads `text` into Monaco without blocking the UI thread: disables bracket work above 64 KiB and fills >16 KiB a chunk a frame. */
+  const loadModelText = useCallback((model: MonacoEditor.ITextModel, instance: MonacoEditor.IStandaloneCodeEditor, text: string, doc: Document) => {
+    cancelFill()
+    lastTextRef.current = text
+    const large = text.length > g.documentBracketChars
+    const hugeSingleLine = large && !text.slice(0, g.documentFirstChunk).includes('\n')
+    model.updateOptions({ bracketColorizationOptions: { enabled: !large, independentColorPoolPerBracketType: false } })
+    instance.updateOptions({
+      wordWrap: localOptionsRef.current.wordWrap && !hugeSingleLine ? 'on' : 'off',
+      matchBrackets: large ? 'never' : 'always',
+      bracketPairColorization: { enabled: !large }
+    })
+    const first = chunkEnd(text, 0, g.documentFirstChunk)
+    model.setValue(text.slice(0, first))
+    instance.setScrollTop(0)
+    instance.setScrollLeft(0)
+    if (first >= text.length) {
+      fillDoneRef.current = true
+      return
+    }
+    fillDoneRef.current = false
+    let at = first
+    let cancelled = false
+    let rafId: number | undefined
+    const view = doc.defaultView
+    const schedule = (fn: () => void) => {
+      rafId = view && typeof view.requestAnimationFrame === 'function' ? view.requestAnimationFrame(fn) : requestAnimationFrame(fn)
+    }
+    const cancel = () => {
+      cancelled = true
+      if (rafId !== undefined) {
+        if (view && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(rafId)
+        else cancelAnimationFrame(rafId)
+        rafId = undefined
+      }
+    }
+    fillCancelRef.current = cancel
+    const step = () => {
+      rafId = undefined
+      if (cancelled || model.isDisposed()) return
+      const end = chunkEnd(text, at)
+      const line = model.getLineCount(), column = model.getLineMaxColumn(line)
+      model.applyEdits([{ range: { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column }, text: text.slice(at, end) }])
+      at = end
+      if (at < text.length) { schedule(step); return }
+      fillDoneRef.current = true
+      if (fillCancelRef.current === cancel) fillCancelRef.current = undefined
+    }
+    schedule(step)
+  }, [cancelFill])
+
   // Single read-only Monaco instance owned by this panel, recreated only if the owning window changes (popout/dock-back).
   useEffect(() => {
     const container = editorHostRef.current
@@ -316,8 +386,9 @@ export default function CellPreviewPanel({
     const applyLocalOptions = () => {
       const cur = localOptionsRef.current
       const large = cur.displayText.length > g.documentBracketChars
+      const hugeSingleLine = large && !cur.displayText.slice(0, g.documentFirstChunk).includes('\n')
       created.instance.updateOptions({
-        wordWrap: cur.wordWrap ? 'on' : 'off',
+        wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
         folding: true,
         lineNumbersMinChars: 3,
@@ -328,16 +399,21 @@ export default function CellPreviewPanel({
     // Apply bracket limits BEFORE attaching the model so large JSON/XML payloads skip bracket work on mount.
     applyLocalOptions()
     const initial = localOptionsRef.current
-    const model = workbench.monaco.editor.createModel(initial.displayText, initial.resolvedLang)
+    const model = workbench.monaco.editor.createModel('', initial.resolvedLang)
     created.instance.setModel(model)
     created.setVisible(initial.editorVisible)
-    lastTextRef.current = initial.displayText
+    lastTextRef.current = ''
+    fillDoneRef.current = true
+    if (initial.editorVisible && initial.displayText.length > 0) {
+      loadModelText(model, created.instance, initial.displayText, ownerDoc)
+    }
     // Re-apply local wrap/whitespace if global EditorOptionsService pushes an update to bound editors.
     const unsubGlobal = workbench.editorOptions?.subscribe?.(() => applyLocalOptions())
     const watchResize = observeResize(container, () => created.instance.layout())
     editorRef.current = created
     modelRef.current = model
     return () => {
+      cancelFill()
       watchResize.dispose()
       unsubGlobal?.()
       created.instance.setModel(null)
@@ -346,23 +422,27 @@ export default function CellPreviewPanel({
       editorRef.current = undefined
       modelRef.current = undefined
       lastTextRef.current = undefined
+      fillDoneRef.current = true
     }
-  }, [workbench, ownerDoc])
+  }, [workbench, ownerDoc, loadModelText, cancelFill])
 
-  // Sync text only when displayText actually changes (applying bracket limits BEFORE setValue to avoid large-doc overhead).
+  // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
     const model = modelRef.current, instance = editorRef.current?.instance
-    if (!model || !instance || lastTextRef.current === displayText) return
-    lastTextRef.current = displayText
-    const large = displayText.length > g.documentBracketChars
-    instance.updateOptions({
-      matchBrackets: large ? 'never' : 'always',
-      bracketPairColorization: { enabled: !large }
-    })
-    model.setValue(displayText)
-    instance.setScrollTop(0)
-    instance.setScrollLeft(0)
-  }, [displayText])
+    if (!model || !instance || !ownerDoc) return
+    if (!editorVisible) {
+      cancelFill()
+      if (!fillDoneRef.current) lastTextRef.current = undefined
+      if (displayText === '' && lastTextRef.current !== '') {
+        lastTextRef.current = ''
+        fillDoneRef.current = true
+        model.setValue('')
+      }
+      return
+    }
+    if (lastTextRef.current === displayText) return
+    loadModelText(model, instance, displayText, ownerDoc)
+  }, [displayText, editorVisible, ownerDoc, loadModelText, cancelFill])
 
   // Sync syntax language independently without touching text or scroll.
   useEffect(() => {
@@ -375,11 +455,13 @@ export default function CellPreviewPanel({
   useEffect(() => {
     const instance = editorRef.current?.instance
     if (!instance) return
+    const large = displayText.length > g.documentBracketChars
+    const hugeSingleLine = large && !displayText.slice(0, g.documentFirstChunk).includes('\n')
     instance.updateOptions({
-      wordWrap: wordWrap ? 'on' : 'off',
+      wordWrap: wordWrap && !hugeSingleLine ? 'on' : 'off',
       renderWhitespace: showWhitespace ? 'all' : 'none'
     })
-  }, [wordWrap, showWhitespace])
+  }, [wordWrap, showWhitespace, displayText])
 
   useEffect(() => {
     editorRef.current?.setVisible(editorVisible)
@@ -471,7 +553,7 @@ export default function CellPreviewPanel({
     onCommit={saveWidth}
     onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.cellPreviewWidth', cellPreviewWidthBounds.defaultWidth) }} />
 
-  return <aside ref={panelRef} className={'profile-panel cell-preview-panel' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Cell preview" aria-busy={isLoadingCell || undefined}>
+  return <aside ref={panelRef} className={'profile-panel cell-preview-panel' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Cell preview" aria-busy={(isLoadingCell || isFormattingCell) || undefined}>
     {!docksLeft && sash}
     <div className="profile-head">
       <span className="profile-title">Cell preview</span>
@@ -538,6 +620,7 @@ export default function CellPreviewPanel({
           : !held ? <span>{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</span>
           : !target || !columnInfo || !rowValid ? <span>Select a cell in the grid to preview its contents here.</span>
           : !currentLoaded || currentLoaded.loading ? <span>Loading cell…</span>
+          : isFormattingCell ? <span>Formatting…</span>
           : currentLoaded.error ? <span className="error" role="status">Could not read cell: {currentLoaded.error}</span>
           : currentLoaded.raw.error ? <span className="error">This value could not be read.</span>
           : currentLoaded.raw.isNull ? <><span className="cell-preview-badge">NULL</span><span>This cell holds SQL NULL.</span></>
