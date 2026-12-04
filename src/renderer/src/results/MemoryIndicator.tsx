@@ -50,10 +50,16 @@ function MemoryRow({ item }: { item: Reading }) {
   // One unit for the row, by its budget: "2.31 GB / 8.00 GB", "92 MB / 512 MB".
   const bytes = panelBytes(globalBytes)
   const available = level !== 'unavailable'
+  const storeSaves = feature === 'index' && !!item.store && (item.store.mode === 'encrypted' || item.store.mode === 'clearText')
   const note = feature === 'index'
-    ? level === 'critical' ? 'Objects or databases may be skipped.' : level === 'warning' ? 'Module definitions may be omitted.' : 'Shared across connections.'
+    ? storeSaves
+      ? level === 'critical' ? 'Hot cache is near the limit.' : level === 'warning' ? 'Hot cache is filling.' : 'Shared across connections.'
+      : level === 'critical' ? 'Objects or databases may be skipped.' : level === 'warning' ? 'Module definitions may be omitted.' : 'Shared across connections.'
     : level === 'warning' || level === 'critical' ? 'New results may be truncated.' : ''
-  const action = feature === 'index' ? 'Disconnect a server to release its index.' : 'Close result sets or query tabs to free memory.'
+  const action = feature === 'index'
+    ? storeSaves ? 'Less-used parts move to disk automatically; lowering Index memory limit frees memory at once.'
+      : 'Disconnect a server to release its index.'
+    : 'Close result sets or query tabs to free memory.'
   return <section className="memory-row" data-feature={feature} data-level={level}>
     <Ring reading={item} />
     <h3>{labels[feature]}</h3>
@@ -68,6 +74,7 @@ function MemoryRow({ item }: { item: Reading }) {
       {saved && <span className="memory-store" data-store={saved.mode}>
         <Icon name={saved.icon} /><span className="memory-store-label">Saved on disk</span>
         {saved.usage && <span className="memory-store-usage">{saved.usage}</span>}<span className="memory-store-state">{saved.state}</span>
+        {saved.disk && <span className="memory-store-disk">{saved.disk}</span>}
         {saved.reset && <span className="memory-store-reset" role="note">{saved.reset}</span>}
       </span>}
     </>}

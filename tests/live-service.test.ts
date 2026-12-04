@@ -10,7 +10,8 @@ import { ringGap } from '../src/renderer/src/live/ring'
 import { formatClock } from '../src/renderer/src/live/chart-format'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner } from './fixtures/fake-canvas'
-import { liveIndicator } from '../src/renderer/src/live/status'
+import { liveIndicator, pillStatus } from '../src/renderer/src/live/status'
+import { liveLabel } from '../src/renderer/src/kit/format'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
 import { ActivityMonitorService, type ActivityMonitorServiceOptions } from '../src/renderer/src/activity/ActivityMonitorService'
@@ -846,7 +847,7 @@ describe('LiveService', () => {
     const old = client.streams[0]
     views[0].move(otherConnection)
     expect(old.cancelled).toBe(true)
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(liveServiceLimits.handles)
     expect(handles[0].getSnapshot()).toMatchObject({ status: 'connecting', connectionId: otherConnection })
     // Test mode's frames say why it is still connecting (chart-smoke prints them when a view never opens).
     expect(service.frames(handles[0].id)).toMatchObject({ subscriptions: 1, awaitingEnd: true })
@@ -854,10 +855,10 @@ describe('LiveService', () => {
     const third = '9d3c1f0a-5e2b-4c7d-8a6f-1b2c3d4e5f60'
     views[0].move(third)
     await settle()
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(liveServiceLimits.handles)
     old.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
     await settle()
-    expect(client.streams).toHaveLength(17)
+    expect(client.streams).toHaveLength(liveServiceLimits.handles + 1)
     expect(client.last.ended).toBe(false)
     expect(client.last.params.connectionId).toBe(third)
     deliver(client.last, opened(client.last))
@@ -869,7 +870,7 @@ describe('LiveService', () => {
     views[1].move(undefined)
     next.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
     await settle()
-    expect(client.streams).toHaveLength(17)
+    expect(client.streams).toHaveLength(liveServiceLimits.handles + 1)
     expect(handles[1].getSnapshot()).toMatchObject({ status: 'ended', ended: { ended: 'disconnected' } })
   })
 
@@ -1107,62 +1108,64 @@ describe('LiveService', () => {
     expect(client.released).toEqual([[{ generation: 1, resultId: last.resultId }]])
   })
 
-  it('refuses a 17th view in the window as a value, and counts a closed one as gone', () => {
+  it('refuses a view past the window\'s limit as a value, and counts a closed one as gone', () => {
     makeService()
-    const views = Array.from({ length: liveServiceLimits.handles }, () => service.open(spec(['debug.synthetic.status']), owner().value))
-    expect(client.streams).toHaveLength(16)
+    const H = liveServiceLimits.handles
+    const views = Array.from({ length: H }, () => service.open(spec(['debug.synthetic.status']), owner().value))
+    expect(client.streams).toHaveLength(H)
     const refused = service.open(spec(['debug.synthetic.status']), owner().value)
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(H)
     expect(refused.getSnapshot()).toMatchObject({ status: 'ended', error: { code: 'TOO_MANY_REQUESTS', message: 'Too many live views are open in this window. Close one and retry.' } })
     refused.setUserPaused(true)
     refused.refresh()
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(H)
     views[0].dispose()
     expect(client.streams[0].cancelled).toBe(true)
     service.open(spec(['debug.synthetic.status']), owner().value)
-    expect(client.streams).toHaveLength(17)
+    expect(client.streams).toHaveLength(H + 1)
     const wrong = service.open({ connectionId, source: 'debug.synthetic', probes: [] }, owner().value)
     expect(wrong.getSnapshot()).toMatchObject({ status: 'ended', error: { code: 'INVALID_PARAMS' } })
   })
 
-  it('runs at most 8 background views, gives their slots to views that open when the window is full, and hands slots back as views close', async () => {
+  it('runs a limited number of background views, gives their slots to views that open when the window is full, and hands slots back as views close', async () => {
     makeService()
+    const H = liveServiceLimits.handles, B = liveServiceLimits.background
     client.holdCancel = true
     const background = () => service.open(spec(['debug.synthetic.status'], { background: true }), owner().value)
-    const chips = Array.from({ length: 8 }, background)
-    // The ninth waits for a slot rather than failing, and runs nothing, even when its owner hides and shows again.
-    const ninth = owner()
-    chips.push(service.open(spec(['debug.synthetic.status'], { background: true }), ninth.value))
-    expect(client.streams).toHaveLength(liveServiceLimits.background)
-    expect(chips[8].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
-    chips[8].refresh()
-    ninth.show(false)
-    ninth.show(true)
+    const chips = Array.from({ length: B }, background)
+    // One more waits for a slot rather than failing, and runs nothing, even when its owner hides and shows again.
+    const extraChip = owner()
+    chips.push(service.open(spec(['debug.synthetic.status'], { background: true }), extraChip.value))
+    expect(client.streams).toHaveLength(B)
+    expect(chips[B].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    chips[B].refresh()
+    extraChip.show(false)
+    extraChip.show(true)
     await settle()
-    expect(client.streams).toHaveLength(8)
-    expect(chips[8].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
-    // Views the user opens fill the other 8 slots, then take background slots, newest first.
-    const views = Array.from({ length: liveServiceLimits.handles - liveServiceLimits.background }, () => service.open(spec(['debug.synthetic.status']), owner().value))
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(B)
+    expect(chips[B].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    // Views the user opens fill the other slots, then take background slots, newest first.
+    const views = Array.from({ length: H - B }, () => service.open(spec(['debug.synthetic.status']), owner().value))
+    expect(client.streams).toHaveLength(H)
     const extra = service.open(spec(['debug.synthetic.status']), owner().value)
-    expect(chips[7].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
-    expect(client.streams[7].cancelled).toBe(true)
-    // The new view subscribes only once the stream it replaces has ended, so main never sees a 17th stream.
-    expect(client.streams).toHaveLength(16)
+    expect(chips[B - 1].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    expect(client.streams[B - 1].cancelled).toBe(true)
+    // The new view subscribes only once the stream it replaces has ended, so main never sees one stream too many.
+    expect(client.streams).toHaveLength(H)
     expect(extra.getSnapshot().status).toBe('connecting')
-    client.streams[7].end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    client.streams[B - 1].end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
     await settle()
-    expect(client.streams).toHaveLength(17)
+    expect(client.streams).toHaveLength(H + 1)
     expect(client.last.ended).toBe(false)
-    expect(chips.slice(0, 7).every(chip => chip.getSnapshot().waiting === undefined)).toBe(true)
+    expect(chips.slice(0, B - 1).every(chip => chip.getSnapshot().waiting === undefined)).toBe(true)
     // With every slot taken by views the user opened and no background view left running, one more is refused.
-    for (let i = 0; i < 7; i++) service.open(spec(['debug.synthetic.status']), owner().value)
+    for (let i = 0; i < B - 1; i++) service.open(spec(['debug.synthetic.status']), owner().value)
     for (const fake of client.streams.filter(fake => fake.cancelled && !fake.ended)) fake.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
     await settle()
     expect(chips.every(chip => chip.getSnapshot().waiting)).toBe(true)
     expect(service.open(spec(['debug.synthetic.status']), owner().value).getSnapshot()).toMatchObject({ status: 'ended', error: { code: 'TOO_MANY_REQUESTS' } })
     const running = () => client.streams.filter(fake => !fake.ended && !fake.cancelled).length
-    expect(running()).toBe(16)
+    expect(running()).toBe(H)
     // A closed view's slot goes to the oldest waiting background view, after the closed view's stream has ended.
     const streams = client.streams.length
     views[0].dispose()
@@ -1176,17 +1179,78 @@ describe('LiveService', () => {
     expect(chips.slice(1).every(chip => chip.getSnapshot().waiting)).toBe(true)
   })
 
-  it('never takes over an ended background view, which its owner disposes', async () => {
+  it('counts an ended view out of the window, and never takes it over', async () => {
     makeService()
-    const chips = Array.from({ length: liveServiceLimits.background }, () => service.open(spec(['debug.synthetic.status'], { background: true }), owner().value))
-    client.streams[7].end({ ok: false, error: 'Too many live views are reading this server.', code: 'TOO_MANY_REQUESTS' })
+    const H = liveServiceLimits.handles, B = liveServiceLimits.background
+    const chips = Array.from({ length: B }, () => service.open(spec(['debug.synthetic.status'], { background: true }), owner().value))
+    client.streams[B - 1].end({ ok: false, error: 'Too many live views are reading this server.', code: 'TOO_MANY_REQUESTS' })
     await settle()
-    expect(chips[7].getSnapshot().status).toBe('ended')
-    for (let i = 0; i < liveServiceLimits.handles - liveServiceLimits.background; i++) service.open(spec(['debug.synthetic.status']), owner().value)
+    expect(chips[B - 1].getSnapshot().status).toBe('ended')
+    for (let i = 0; i < H - B; i++) service.open(spec(['debug.synthetic.status']), owner().value)
+    // The ended view's slot is free: one more view runs without taking a running background view's.
     service.open(spec(['debug.synthetic.status']), owner().value)
-    expect(chips[7].getSnapshot()).toMatchObject({ status: 'ended' })
-    expect(chips[7].getSnapshot().waiting).toBeUndefined()
-    expect(chips[6].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    expect(chips[B - 2].getSnapshot().waiting).toBeUndefined()
+    // The next takes the newest running background view's slot, never the ended one's.
+    service.open(spec(['debug.synthetic.status']), owner().value)
+    expect(chips[B - 1].getSnapshot()).toMatchObject({ status: 'ended' })
+    expect(chips[B - 1].getSnapshot().waiting).toBeUndefined()
+    expect(chips[B - 2].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+  })
+
+  it('lends a hidden, paused view\'s slot to a background view that waits for one, and takes one back when it shows', async () => {
+    makeService()
+    const H = liveServiceLimits.handles
+    client.holdCancel = true
+    const doc = owner()
+    const hidden = service.open(spec(['debug.synthetic.status']), doc.value)
+    deliver(client.streams[0], opened(client.streams[0]))
+    for (let i = 1; i < H; i++) service.open(spec(['debug.synthetic.status']), owner().value)
+    doc.show(false)
+    vi.advanceTimersByTime(defaultSettings['liveData.pauseAfterSeconds'] * 1000 + 10)
+    await settle()
+    expect(hidden.getSnapshot()).toMatchObject({ status: 'paused', pausedBy: 'hidden' })
+    // Object Explorer's chips open with the window full: the hidden view stops (as its stop delay would) and lends its slot.
+    const chip = service.open(spec(['debug.synthetic.status'], { background: true }), owner().value)
+    expect(hidden.getSnapshot().status).toBe('dormant')
+    expect(client.streams[0].cancelled).toBe(true)
+    client.streams[0].end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    expect(chip.getSnapshot().status).toBe('connecting')
+    expect(client.last.params.subscriptionId).toBe(chip.id)
+    // Shown again with the window full, it takes the background view's slot back.
+    doc.show(true)
+    await settle()
+    expect(chip.getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    expect(client.last.params.subscriptionId).toBe(chip.id)
+    client.last.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    expect(hidden.getSnapshot().status).toBe('connecting')
+    expect(client.streams.filter(fake => !fake.ended && !fake.cancelled)).toHaveLength(H)
+  })
+
+  it('makes a view that shows again with the window full wait for a slot, and says so', async () => {
+    makeService()
+    const H = liveServiceLimits.handles
+    const doc = owner()
+    const hidden = service.open(spec(['debug.synthetic.status']), doc.value)
+    doc.show(false)
+    vi.advanceTimersByTime(defaultSettings['liveData.stopAfterHiddenMinutes'] * 60_000 + 10)
+    await settle()
+    expect(hidden.getSnapshot()).toMatchObject({ status: 'dormant' })
+    client.streams[0].end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    // Stopped while hidden, it holds no slot: the window fills without it.
+    const views = Array.from({ length: H }, () => service.open(spec(['debug.synthetic.status']), owner().value))
+    expect(views.every(view => view.getSnapshot().status === 'connecting')).toBe(true)
+    doc.show(true)
+    await settle()
+    expect(hidden.getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    expect(pillStatus(hidden.getSnapshot())).toMatchObject({ state: 'dormant', waiting: true })
+    expect(liveLabel(pillStatus(hidden.getSnapshot())!)).toBe('Waiting for a live slot')
+    views[0].dispose()
+    client.streams.find(fake => fake.cancelled && !fake.ended)?.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    expect(hidden.getSnapshot().status).toBe('connecting')
   })
 
   it('passes a freed slot over a waiting background view that has since lost its connection', async () => {
@@ -1209,7 +1273,8 @@ describe('LiveService', () => {
 
   it('keeps a hidden background view dormant when a slot frees, and subscribes it when it shows', async () => {
     makeService()
-    const views = Array.from({ length: liveServiceLimits.handles }, () => service.open(spec(['debug.synthetic.status']), owner().value))
+    const H = liveServiceLimits.handles
+    const views = Array.from({ length: H }, () => service.open(spec(['debug.synthetic.status']), owner().value))
     const chip = owner({ visible: false })
     const handle = service.open(spec(['debug.synthetic.status'], { background: true }), chip.value)
     expect(handle.getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
@@ -1217,25 +1282,26 @@ describe('LiveService', () => {
     await settle()
     expect(handle.getSnapshot().waiting).toBeUndefined()
     expect(handle.getSnapshot().status).toBe('dormant')
-    expect(client.streams).toHaveLength(16)
+    expect(client.streams).toHaveLength(H)
     chip.show(true)
     await settle()
-    expect(client.streams).toHaveLength(17)
+    expect(client.streams).toHaveLength(H + 1)
     expect(handle.getSnapshot().status).toBe('connecting')
   })
 
-  it('gives a freed slot to a waiting background view only while fewer than 8 background views run', async () => {
+  it('gives a freed slot to a waiting background view only while fewer than the background limit run', async () => {
     makeService()
-    const chips = Array.from({ length: liveServiceLimits.background + 1 }, () => service.open(spec(['debug.synthetic.status'], { background: true }), owner().value))
-    expect(chips[8].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    const B = liveServiceLimits.background
+    const chips = Array.from({ length: B + 1 }, () => service.open(spec(['debug.synthetic.status'], { background: true }), owner().value))
+    expect(chips[B].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
     const view = service.open(spec(['debug.synthetic.status']), owner().value)
     view.dispose()
     await settle()
-    expect(chips[8].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
-    expect(client.streams).toHaveLength(liveServiceLimits.background + 1)
+    expect(chips[B].getSnapshot()).toMatchObject({ status: 'dormant', waiting: true })
+    expect(client.streams).toHaveLength(B + 1)
     chips[0].dispose()
     await settle()
-    expect(chips[8].getSnapshot().waiting).toBeUndefined()
+    expect(chips[B].getSnapshot().waiting).toBeUndefined()
     expect(client.streams).toHaveLength(liveServiceLimits.background + 2)
   })
 

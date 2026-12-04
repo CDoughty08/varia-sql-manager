@@ -117,6 +117,7 @@ import { notificationsContribution } from '../contributions/notifications'
 import { TableDesignerService } from '../designer/TableDesignerService'
 import { ssisFocuser } from '../ssis/focus'
 import { SsisPropertiesService } from '../ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
 import { DatabasePropertiesService } from '../properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../properties/TablePropertiesService'
@@ -129,6 +130,7 @@ import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
+import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec, type AlertDocumentService, type OperatorDocumentService, type OperatorsDocumentService } from '../agent/AlertOperatorDocumentService'
 import { agentContribution } from '../contributions/agent'
 import { AgentOverviewService, focusAgentOverview } from '../agent/AgentOverviewService'
@@ -143,6 +145,7 @@ import type { JobsWithoutTabReview } from '../../../shared/bigquery/jobs'
 import { agentProxyContribution } from '../contributions/agent-proxy'
 import { SearchDetailsService } from '../search/SearchDetailsService'
 import { ObjectSearchService } from '../search/ObjectSearchService'
+import { listenIndexChanged } from '../search/index-changed'
 import { MenuService } from '../menus/MenuService'
 import { trackWindowFocus } from '../menus/menubar'
 import { followReducedMotion, reducedMotionQuery } from '../services/reduced-motion'
@@ -299,6 +302,8 @@ export interface Workbench extends Disposable {
   readonly designers: TableDesignerService
   /** The SSIS Catalog's properties documents (Folder, Project, Package and Environment Properties). */
   readonly ssisProperties: SsisPropertiesService
+  /** Catalog Properties (SSISDB › Properties): the catalog's properties, their drafts and Apply. */
+  readonly ssisCatalogProperties: CatalogPropertiesService
   /** Database Properties documents: their drafts, Apply, Script previews and frames. */
   readonly properties: DatabasePropertiesService
   /** Table Properties documents: their drafts, Apply in one transaction, Script previews and frames. */
@@ -529,7 +534,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   ]
   const resultSelection = new ResultSelectionService(results)
   const targets = new TargetService(documents, queries, connections, files, connectionTargets, (connectionId, dataset) => databaseList.get(connectionId).find(entry => entry.name === dataset)?.location)
-  const serverDrop = new ServerDropService({ documents, queries, targets, connections })
+  const serverDrop = new ServerDropService({ documents, queries, targets, connections, results, notify: message => notifications.notify({ severity: 'info', key: 'serverDrop.skipped', message }) })
   const targetIdOf = (connectionId: string) => targets.targetForConnection(connectionId)
   const focus = domFocusAdapter(documents)
   const quickInput = new QuickInputService(focus)
@@ -578,6 +583,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focusHeld, frame
   })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisCatalogProperties = new CatalogPropertiesService({
+    api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+  })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
     // The current section's item in the list: one tab stop, from which the keys move through the sections.
@@ -658,19 +667,23 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
+  const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf,
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
-    recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) }
+    recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
+    // Removed last runs point at Agent's history limits: SQL Server Agent Properties on History, as the overview's fix opens it.
+    agentProperties: connectionId => agentFixes.agentProperties(connectionId, 'history')
   })
   // SQL Server Agent's overview (AG-15): each check's fix runs through the surface that owns it; the overview itself writes nothing.
   const agentOverview = new AgentOverviewService({
     documents, panes, groups: editorGroups, live, connections, targetIdOf,
     focus: id => focusLater(() => { focusAgentOverview(id) }),
-    fixes: createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
+    fixes: agentFixes
   })
   const objectSearch = new ObjectSearchService({
     api, documents, connections, settings, targetIdOf, events,
@@ -705,6 +718,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return true
     }
   })
+  // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -776,6 +791,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     activity: activity.context,
     ssis: operations.context,
     jobHistory: jobHistory.context,
+    tabCostPrompts: bigQueryCost.tabPrompts,
     editorGroups,
     editors: () => documents.activeEditors()
   })
@@ -798,7 +814,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     } : undefined
   } })
   // Menus label items with keys and the dispatcher routes keys to the menus; neither looks the other up before both exist.
-  const menus = new MenuService({ platform, commands, context, keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: stepMenuProviders(jobDocuments), settings: () => settings.getSnapshot().values, focus, modalOpen,
+  // Job categories (Filter by category ›): read once as a connection's Jobs folder first shows in the tree, and again as it is selected (when
+  // stale), so its menu lists them when it opens: a menu is resolved as it opens and an open one is not resolved again.
+  const jobCategories = new JobCategoriesService({ api })
+  const followCategories = followJobCategories(explorer, connections, jobCategories)
+  const menus = new MenuService({ platform, commands, context, keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
@@ -926,6 +946,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     dependencies,
     designers,
     ssisProperties,
+    ssisCatalogProperties,
     properties,
     tableProperties,
     newDatabase,
@@ -999,6 +1020,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       // Before the live views: its documents' views and stops are cancelled while the service still runs them.
       // Before Search Objects and Peek, whose reads its details pane shares.
       searchDetails.dispose()
+      indexChanged.dispose()
       objectSearch.dispose()
       operations.dispose()
       ssisPlaces.dispose()
@@ -1030,6 +1052,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       designers.dispose()
       ssisFocus.dispose()
       ssisProperties.dispose()
+      ssisCatalogProperties.dispose()
       properties.dispose()
       newDatabase.dispose()
       restore.dispose()
@@ -1106,6 +1129,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisContribution(workbench),
     activityContribution(workbench),
     agentContribution(workbench),
+    jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
+    followCategories,
     bigQueryJobsContribution(workbench),
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),

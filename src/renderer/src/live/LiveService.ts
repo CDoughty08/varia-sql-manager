@@ -23,10 +23,11 @@ const MiB = 1024 * 1024
 export const liveServiceLimits = {
   /** Open handles in a window: main runs at most this many live streams on the results port. */
   handles: limits.live.portStreams,
-  /** Background views (Object Explorer's status chips, one per server and login) holding a slot at once. They take only
-   *  slots no other view wants: they give theirs up to a view that opens when every slot of the window is taken, or that
-   *  the backend refuses (BUSY) at its caps of 8 a server and 32 a backend, and wait when the backend refuses them. */
-  background: 8,
+  /** Background views (Object Explorer's status chips) holding a slot at once. They take only slots no other view wants:
+   *  they give theirs up to a view that opens when every slot of the window is taken, or that the backend refuses (BUSY)
+   *  at its caps of 32 a server and 128 a backend, and wait when the backend refuses them. A view that ended, or stopped
+   *  while hidden, holds no slot; a hidden, paused view lends its slot to a background view that waits for one. */
+  background: 16,
   /** Hidden views that keep their status probes running (a source's `hidden: 'statusOnly'`). */
   statusOnly: 4,
   /** A status-only view samples at most this often: the catalogue's hidden interval, which docs/live.md states. */
@@ -101,8 +102,10 @@ export interface LiveSnapshot {
   readonly pausedBy?: 'hidden' | 'user'
   /** Hidden, but its probes without tables keep running (LiveSpec.whileHidden). */
   readonly hiddenMode?: 'statusOnly'
-  /** A background view waiting for a free slot (status dormant): it runs nothing until one frees. */
+  /** A view waiting for a free slot (status dormant): it runs nothing until one frees. */
   readonly waiting?: true
+  /** The live views reading its server, while its last sample had to wait its turn there (the backend's tick `shared`). */
+  readonly shared?: number
   readonly probes: Readonly<Record<string, LiveProbeSnapshot>>
   readonly connectionId: string
   /** The running subscription's id: a new one each time the view subscribes again. */
@@ -355,8 +358,12 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
     // Every slot taken: a background view waits for one, and any other view takes the newest background view's slot once
     // that view's stream has ended (main counts a stream until its end arrives).
     let wait = false, yielded = false, after: StreamRecord | undefined
-    if (!failure && spec.background) wait = this.holding() >= liveServiceLimits.handles || this.holding(true) >= liveServiceLimits.background
-    else if (!failure && this.holding() >= liveServiceLimits.handles) {
+    if (!failure && spec.background) {
+      wait = this.holding() >= liveServiceLimits.handles || this.holding(true) >= liveServiceLimits.background
+      // A full window: a hidden view that only pauses lends its slot, and subscribes again when it shows.
+      const lender = wait && this.holding(true) < liveServiceLimits.background ? this.lender() : undefined
+      if (lender) { after = lender.lend(); wait = false; yielded = true }
+    } else if (!failure && this.holding() >= liveServiceLimits.handles) {
       // An ended background view is not taken over: its owner disposes it, which frees its slot.
       const victim = [...this.handles.values()].reverse().find(handle => handle.background && handle.holdsSlot() && handle.status !== 'ended' && handle.status !== 'lost')
       if (victim) { after = victim.yieldSlot(); yielded = true } else failure = { code: 'TOO_MANY_REQUESTS', message: tooMany }
@@ -379,13 +386,30 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
     return count
   }
 
-  /** A view closed: the oldest background view waiting for a slot takes it, once the closed view's stream has ended. */
+  /** A view closed or ended: the oldest view waiting for a slot takes it, once the closed view's stream has ended. A view
+   *  that waits since it showed again goes before background views. */
   private slotFreed(after: StreamRecord | undefined): void {
-    for (const handle of [...this.handles.values()]) {
-      if (this.holding() >= liveServiceLimits.handles || this.holding(true) >= liveServiceLimits.background) return
-      if (!handle.background || handle.holdsSlot()) continue
+    const waiting = [...this.handles.values()].filter(handle => !handle.holdsSlot())
+    for (const handle of [...waiting.filter(handle => !handle.background), ...waiting.filter(handle => handle.background)]) {
+      if (this.holding() >= liveServiceLimits.handles || (handle.background && this.holding(true) >= liveServiceLimits.background)) return
       if (handle.claimSlot(after)) after = undefined
     }
+  }
+
+  /** A view's stream ended by itself (it holds no slot now): a view waiting for one takes it. */
+  slotReleased(): void { if (!this.disposed) this.slotFreed(undefined) }
+
+  /** The hidden view that lends its slot: the one hidden and paused longest is the oldest, so the first. */
+  private lender(): Handle | undefined { return [...this.handles.values()].find(handle => handle.canLend()) }
+
+  /** A view that stopped while hidden shows again: it starts in a free slot, else takes a background view's or a hidden
+   *  view's, else waits for one (and says so). */
+  reenter(handle: Handle): void {
+    if (this.holding() < liveServiceLimits.handles) { handle.startAfter(undefined); return }
+    const victim = [...this.handles.values()].reverse().find(other => other.background && other.holdsSlot() && other.status !== 'ended' && other.status !== 'lost') ?? this.lender()
+    if (victim) handle.startAfter(victim.background ? victim.yieldSlot() : victim.lend())
+    else handle.waitShown()
+    this.changed()
   }
 
   /** The backend refused `requester` (BUSY) at its caps: the newest running background view on the same server gives its
@@ -522,6 +546,8 @@ class Handle implements LiveHandle {
   private spid: number | undefined
   private userPaused = false
   private hidden = false
+  /** The tick's `shared`: the views reading its server while its samples wait their turn there. */
+  private shared: number | undefined
   private hiddenPaused = false
   private statusOnly = false
   private pauseTimer: unknown
@@ -644,7 +670,24 @@ class Handle implements LiveHandle {
     this.restart()
   }
 
-  holdsSlot(): boolean { return !this.waiting }
+  /** Whether the view counts against the window's slots: it runs, starts, or waits for the stream it stopped to end. One that
+   *  ended or stopped while hidden runs nothing (main has counted its stream out), so it holds none until it starts again. */
+  holdsSlot(): boolean {
+    if (this.waiting) return false
+    if (this.stream || this.pendingStart || this.status === 'connecting' || this.status === 'live' || this.status === 'paused') return true
+    return !!this.pendingEnd()
+  }
+
+  /** A hidden view that only pauses, so it can lend its slot: it stops now and subscribes again when it shows. */
+  canLend(): boolean { return !this.background && this.hidden && !this.statusOnly && !!this.stream && (this.status === 'paused' || this.hiddenPaused) }
+
+  /** Lends this hidden view's slot to a view that waits for one: it stops (as the hidden stop delay would) and returns the
+   *  stream whose end the borrower waits for. */
+  lend(): StreamRecord | undefined {
+    this.clearTimer('dormantTimer')
+    this.goDormant()
+    return this.pendingEnd()
+  }
   /** The stream this view stopped whose end has not arrived: whoever takes its slot waits for it. */
   pendingEnd(): StreamRecord | undefined { return this.previous && !this.previous.settled ? this.previous : undefined }
 
@@ -676,6 +719,13 @@ class Handle implements LiveHandle {
     return this.pendingEnd()
   }
 
+  /** No window slot when this view showed again: it waits, dormant, until one frees (LiveService.slotFreed). */
+  waitShown(): void {
+    this.waiting = true
+    this.status = 'dormant'
+    this.changed()
+  }
+
   /** A slot came free: subscribe again once `after` has ended, or, while hidden, stay dormant until shown. */
   claimSlot(after: StreamRecord | undefined): boolean {
     // A waiting view whose owner lost its connection has ended: it takes no slot.
@@ -692,6 +742,7 @@ class Handle implements LiveHandle {
   private stop(): void {
     const record = this.stream
     this.stream = undefined
+    this.shared = undefined
     this.clearTimer('retryTimer')
     if (!record) return
     this.previous = record
@@ -734,6 +785,7 @@ class Handle implements LiveHandle {
     this.counts.ticks++
     if (tick.spid !== undefined) this.spid = tick.spid
     if (tick.resume !== undefined) this.resume = tick.resume
+    this.shared = tick.shared
     const now = this.service.now()
     for (const sample of tick.samples) {
       const runtime = this.runtime.get(sample.probe)
@@ -795,7 +847,7 @@ class Handle implements LiveHandle {
     this.stream = undefined
     this.clearTimer('retryTimer')
     this.updateError = false
-    // The backend refused the subscription at its caps (8 a server, 32 a backend). A background view waits for a slot
+    // The backend refused the subscription at its caps (32 a server, 128 a backend). A background view waits for a slot
     // rather than end; another view takes a background view's slot on the same server, once.
     if (!result.ok && result.code === 'BUSY' && !record.opened) {
       if (this.background) { this.waitForSlot(); return }
@@ -823,9 +875,11 @@ class Handle implements LiveHandle {
       this.status = lostCodes.has(code) ? 'lost' : 'ended'
     }
     this.clearTimer('staleTimer')
-    // An ended view runs nothing, so its status-only slot goes to a hidden view waiting for one.
+    // An ended view runs nothing, so its status-only slot goes to a hidden view waiting for one, and its window slot to a
+    // view waiting for one.
     this.leaveStatusOnly()
     this.changed()
+    this.service.slotReleased()
   }
 
   /** The owner moved (a Reconnect), lost its connection, closed, or showed or hid. */
@@ -870,7 +924,7 @@ class Handle implements LiveHandle {
     this.leaveStatusOnly()
     // Back in view: a dormant view subscribes again (its history continues, with a gap); a paused one resumes at once. A
     // background view waiting for a slot stays dormant until it gets one.
-    if (this.status === 'dormant') { if (!this.waiting) this.restart() }
+    if (this.status === 'dormant') { if (!this.waiting) this.service.reenter(this) }
     else this.resumeRunning()
   }
 
@@ -1306,7 +1360,8 @@ class Handle implements LiveHandle {
     const pausedBy = this.status === 'dormant' ? (this.userPaused ? 'user' : this.waiting ? undefined : 'hidden')
       : this.status === 'paused' ? (this.userPaused ? 'user' : this.hiddenPaused ? 'hidden' : undefined) : undefined
     return {
-      status: this.status, ...pausedBy ? { pausedBy } : {}, ...this.statusOnly && !this.userPaused && this.stream ? { hiddenMode: 'statusOnly' as const } : {}, ...this.waiting ? { waiting: true as const } : {}, probes, connectionId: this.connectionId,
+      status: this.status, ...pausedBy ? { pausedBy } : {}, ...this.statusOnly && !this.userPaused && this.stream ? { hiddenMode: 'statusOnly' as const } : {}, ...this.waiting ? { waiting: true as const } : {},
+      ...this.shared !== undefined && running ? { shared: this.shared } : {}, probes, connectionId: this.connectionId,
       ...this.stream ? { subscriptionId: this.stream.subscriptionId } : {}, ...this.spid !== undefined && this.stream ? { spid: this.spid } : {},
       ...this.ended ? { ended: this.ended } : {}, ...this.error ? { error: this.error } : {}
     }
@@ -1314,8 +1369,7 @@ class Handle implements LiveHandle {
 
   /** Listeners hear of changes once a frame; the service's list follows. */
   private changed(): void {
-    this.service.changed()
-    if (this.notifyQueued || this.disposed) return
+    if (this.notifyQueued || this.disposed) { this.service.changed(); return }
     this.notifyQueued = true
     this.service.defer(() => {
       this.notifyQueued = false
@@ -1324,6 +1378,8 @@ class Handle implements LiveHandle {
       for (const listener of [...this.listeners]) {
         try { listener() } catch (error) { onUnexpectedError(error) }
       }
+      // The list follows once this view's snapshot is current, so a reader of both (Object Explorer's footer) sees it.
+      this.service.changed()
     })
   }
 

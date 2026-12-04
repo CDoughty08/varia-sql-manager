@@ -31,9 +31,36 @@ export const queryResultsSettings = [
     description: 'A bar behind each row number shows the row\'s size, the sum of DATALENGTH over its columns, scaled to the largest row of the result (or of its filtered rows); large outliers (over half the largest and at least 4 KiB or 2.5× the mean) stand out. Hover a row number for the exact bytes. The results toolbar changes this too.'
   },
   {
+    key: 'queryResults.grid.cellPreview', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the cell preview panel', type: 'boolean', default: false, varia: true,
+    keywords: ['preview', 'cell', 'inspector', 'json', 'xml', 'struct', 'array', 'string', 'monaco', 'multiline'],
+    description: 'A panel beside the results shows the active cell\'s full contents (strings, JSON, XML, BigQuery structs and arrays) in a read-only Monaco editor. Clicking a JSON, XML, struct or array cell or double-clicking any cell opens it. The results toolbar changes this too.'
+  },
+  {
+    key: 'queryResults.grid.cellPreviewPosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview position', type: 'enum', varia: true,
+    values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
+    keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'position', 'move'],
+    description: 'Which side of the results the cell preview panel docks on. When Cell Preview and Column Profile share a side, Column Profile stays closest to the grid. The Move button in the panel\'s head, its right-click menu, More results tools (Cell Preview on Left) and the command palette change this too.'
+  },
+  {
+    key: 'queryResults.grid.cellPreviewWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Cell preview width', type: 'integer', min: 220, max: 900, default: 380, unit: 'px', varia: true,
+    keywords: ['preview', 'cell', 'width', 'size', 'resize', 'sash', 'splitter'],
+    description: 'Preferred width of the cell preview panel, on either side. Drag the edge facing the grid to change it, or double-click the edge to go back to 380 px. The panel takes at most 60 % of the room left beside Column Profile and Pivot so the grid keeps room.'
+  },
+  {
     key: 'queryResults.grid.columnProfile', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show the column profile panel', type: 'boolean', default: false, varia: true,
     keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'min', 'max', 'histogram', 'length'],
     description: 'A panel beside the results describes each column of the result set that last had focus: its NULLs, distinct values (by the column\'s collation), lowest and highest values, lengths in characters and bytes, and a histogram. It describes the rows as the grid shows them, sorted or filtered, and is computed in the SQL backend. The results toolbar changes this too.'
+  },
+  {
+    key: 'queryResults.grid.columnProfilePosition', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile position', type: 'enum', varia: true,
+    values: [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }], default: 'right',
+    keywords: ['profile', 'side', 'left', 'right', 'dock', 'position', 'move'],
+    description: 'Which side of the results the column profile panel docks on. The Move button in the panel\'s head, its right-click menu, the results toolbar\'s More results tools menu (Column Profile on Left) and the command palette change this too. Pivot stays on the right.'
+  },
+  {
+    key: 'queryResults.grid.columnProfileWidth', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Column profile width', type: 'integer', min: 200, max: 800, default: 300, unit: 'px', varia: true,
+    keywords: ['profile', 'width', 'size', 'resize', 'sash', 'splitter'],
+    description: 'Preferred width of the column profile panel, on either side. Drag the edge between the panel and the grid to change it, or double-click the edge to go back to 300 px. The panel takes at most half the room the results leave beside Pivot, and at least 200 px where the results have room for it, so the grid keeps room.'
   },
   {
     key: 'queryResults.grid.columnProfileSelectedOnly', page: 'queryResults.sqlServer.grid', group: 'Grid display', label: 'Show only the selected columns in the column profile', type: 'boolean', default: false, varia: true,
@@ -54,6 +81,12 @@ export const queryResultsSettings = [
     key: 'queryResults.grid.copyColumnHeaders', page: 'queryResults.sqlServer.grid', group: 'Copy and save', label: 'Include column headers when copying the results', type: 'boolean', default: false,
     keywords: ['headers', 'copy', 'clipboard', 'column names'],
     description: 'Copy starts with a row of column names, in the results grid and in every other grid that copies its rows. Copy with Headers always includes them.'
+  },
+  {
+    key: 'queryResults.grid.copyMultiline', page: 'queryResults.sqlServer.grid', group: 'Copy and save', label: 'Line breaks and tabs when copying multiple cells', type: 'enum', varia: true,
+    values: [{ value: 'flatten', label: 'Replace with spaces' }, { value: 'quote', label: 'Quote for spreadsheets' }, { value: 'raw', label: 'Retain verbatim (Raw)' }], default: 'flatten',
+    keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'excel', 'quoted', 'tsv', 'multiline'],
+    description: 'How Copy handles line breaks and tabs when more than one cell is selected without headers. Replace with spaces keeps unquoted tab-separated rows intact. Quote for spreadsheets wraps multiline cells in double quotes so Excel and Google Sheets keep them in one cell. Retain verbatim copies every character as stored. A single cell copied without headers always copies raw; Copy with Headers always replaces line breaks and tabs with spaces.'
   },
   {
     key: 'queryResults.grid.saveColumnHeaders', page: 'queryResults.sqlServer.grid', group: 'Copy and save', label: 'Include column headers when saving the results', type: 'boolean', default: true,

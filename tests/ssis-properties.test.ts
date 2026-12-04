@@ -10,7 +10,8 @@ import type { SsisDescribeRequest, SsisDescribeResult, SsisEnvironmentModel, Ssi
 import { isCustomKind, isTextDocument, kindInfo } from '../src/renderer/src/documents'
 
 import { noneLabel, parameterSource, parameterValue, referenceFolder, sensitiveMask, ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, ssisTime, SsisList, truncatedNote, validationLabel, type SsisListProps } from '../src/renderer/src/ssis/properties-view'
-import type { SsisPropertiesState } from '../src/renderer/src/ssis/SsisPropertiesService'
+import { idleReferences, type SsisPropertiesState } from '../src/renderer/src/ssis/SsisPropertiesService'
+import { referencesTable } from '../src/renderer/src/ssis/SsisReferences'
 import { SsisNotice } from '../src/renderer/src/ssis/SsisProperties'
 import { ssisFocuser, type SsisFocusHost } from '../src/renderer/src/ssis/focus'
 import { initialFrameState, toggleSection } from '../src/renderer/src/kit/document-frame'
@@ -28,7 +29,9 @@ const project: SsisProjectModel = {
     { name: 'Port', dataType: 'Int32', required: false, sensitive: false, valueType: 'R', valueSet: true, variable: 'PortVariable' },
     { name: 'Timeout', dataType: 'Int32', required: false, sensitive: false, designDefault: '30', valueType: 'V', valueSet: false }
   ],
-  references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }, { id: 8, type: 'A', folder: 'Shared', environment: 'Prod', validationStatus: 'V' }], truncated: false
+  references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }, { id: 8, type: 'A', folder: 'Shared', environment: 'Prod', validationStatus: 'V' }],
+  environments: [{ folder: 'Finance', name: 'Test', variables: 2 }, { folder: 'Shared', name: 'Prod', variables: 1 }],
+  bindings: [{ parameter: 'Port', variable: 'PortVariable' }], bindingVariables: [{ folder: 'Finance', environment: 'Test', variable: 'PortVariable' }], truncated: false
 }
 const pkg: SsisPackageModel = { view: 'package', id: 11, folder: 'Finance', project: 'Loads', name: 'Daily.dtsx', formatVersion: 8, version: '1.0.7', entryPoint: true, validationStatus: 'N', parameters: [], truncated: false }
 const environment: SsisEnvironmentModel = {
@@ -101,7 +104,7 @@ function catalogTree(params: ExplorerChildrenParams): ExplorerChildrenResult {
 }
 const viewState = (model: SsisPropertiesState['model'], extra: Partial<SsisPropertiesState> = {}): SsisPropertiesState => {
   const kind = (model ? `ssis${model.view[0].toUpperCase()}${model.view.slice(1)}` : 'ssisProject') as SsisPropertiesState['kind']
-  return { id: 'd1', kind, target: targets[kind], connectionId: 'c1', server: 'sql01', serverLabel: 'Production SQL', loading: false, gone: false, disconnected: false, frame: initialFrameState(ssisDocumentSpecs[kind].sections), lists: new Map(), ...model ? { model, loadedAt: 1000 } : {}, ...extra }
+  return { id: 'd1', kind, target: targets[kind], connectionId: 'c1', server: 'sql01', serverLabel: 'Production SQL', loading: false, gone: false, disconnected: false, frame: initialFrameState(ssisDocumentSpecs[kind].sections), lists: new Map(), references: idleReferences, ...model ? { model, loadedAt: 1000 } : {}, ...extra }
 }
 
 describe('SSIS properties documents', () => {
@@ -400,7 +403,12 @@ describe('SSIS properties view', () => {
     const packages = list(sections.find(section => section.id === 'packages'))
     expect(packages).toMatchObject({ label: 'Packages', suggestedName: 'Loads-Packages', empty: 'This project has no packages.' })
     expect(packages.table).toEqual({ columns: ['Name', 'Entry point', 'Version', 'Description'].map(name => ({ name })), rows: [['Daily.dtsx', 'Yes', '1.0.7', ''], ['Child.dtsx', 'No', '1.0.2', 'Called by Daily']] })
-    expect(list(sections.find(section => section.id === 'references')).table.rows).toEqual([['Test', '.', 'Relative', 'Not validated'], ['Prod', 'Shared', 'Absolute', 'V']])
+    // References is editable in place (SsisReferences); its list shows the environment folder as SSMS does ("." for the project's own).
+    expect((sections.find(section => section.id === 'references')!.content as ReactElement<{ documentId: string; model: SsisProjectModel }>).props).toMatchObject({ documentId: 'd1', model: project })
+    expect(referencesTable(project)).toEqual({
+      columns: ['Environment', 'Environment folder', 'Variables', 'Supplies', 'Validation status'].map(name => ({ name })),
+      rows: [['Test', '.', '2', '1 (Port)', 'Not validated'], ['Prod', 'Shared', '1', '', 'V']]
+    })
     expect(list(sections.find(section => section.id === 'parameters')).table.columns.map(column => column.name)).toEqual(['Name', 'Data type', 'Value', 'Source', 'Required', 'Sensitive', 'Description'])
     expect(list(sections.find(section => section.id === 'parameters')).table.rows.map(row => row[2])).toEqual(['sql01', sensitiveMask, 'PortVariable', '30'])
     // A package without parameters says so, in its grid.

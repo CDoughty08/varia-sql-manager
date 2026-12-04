@@ -26,9 +26,9 @@ export const objectSearchLimits = {
   /** The longest part of one definition the index keeps, in characters. */
   definitionChars: 1_000_000,
   /** The memory every connection's index holds together, in MiB, as Options sets it (objectExplorer.search.memoryLimitMiB) and
-   *  explorer.index carries it (records, names and definitions, each charged once): a database that would pass it is kept
+   *  explorer.index.setMemoryLimit carries it (records, names and definitions, each charged once): a database that would pass it is kept
    *  without its children (CHILDREN_LEFT_OUT), or skipped as TOO_LARGE. */
-  memoryMiB: { default: 512, min: 64, max: 16_384 },
+  memoryMiB: { default: 512, min: 512, max: 16_384 },
   /** The default limit, in bytes. */
   memoryBytes: 512 * 1024 * 1024,
   /** The part of the limit definitions leave to names, one part in `namesReserveShare`: a definition is left out once less
@@ -50,6 +50,18 @@ export const objectSearchLimits = {
   typingMs: 200,
   /** The most kinds one search may name. */
   kinds: 64,
+  /** The longest surface identifier (`tab:<id>`, `quick`, or `explorer`), in UTF-16 code units. */
+  surfaceChars: 48,
+  /** Default cold-scan deadline per search, in ms (decision D2). */
+  coldScanMs: 30_000,
+  /** Idle timer between explorer.search.more calls before the backend drops a live search, in ms. */
+  coldIdleMs: 10_000,
+  /** Per-method deadline for one explorer.search.more batch, in ms. */
+  coldMoreDeadlineMs: 15_000,
+  /** Maximum live cold searches kept per connection (oldest closed past this). */
+  maxLiveSearchesPerConnection: 4,
+  /** Maximum concurrent cold scans reading across all connections. */
+  maxColdScans: 2,
   /** The most words a Fuzzy Match search may have; one with more matches exactly only (FuzzyName.MaxWords). */
   fuzzyWords: 8,
   /** The longest word Fuzzy Match compares, in UTF-16 code units; a search with a longer one matches exactly only. */
@@ -213,19 +225,29 @@ export interface ObjectIndexParams {
   readonly scope?: BigQueryIndexScope
   /** With `scope`: skip all BigQuery API calls when the requested project/dataset is already cleanly covered in the index, and reuse held details instead of forcing re-reads. */
   readonly missingOnly?: true
+  /** With `scope` (not `missingOnly`): a refresh the user asked for (Ctrl+Shift+R, Object Explorer's Refresh), which may write again a
+   *  dataset the saved index flagged too large; an automatic scoped read (a project just starred) never does. */
+  readonly refresh?: true
   readonly stale?: true
   readonly database?: string
   readonly checkAll?: true
   /** A full build only: pass 2 reads these locations with the billed bulk queries. */
   readonly bulk?: BigQueryBulkIndex
   /** Either engine: the memory every connection's index shares, in MiB (objectExplorer.search.memoryLimitMiB), from this build
-   *  on; absent leaves the limit as it is. Nothing held is dropped when it is lowered. */
+   *  on; absent leaves the limit as it is. Lowering it via explorer.index.setMemoryLimit evicts cold-backed tiers at once when
+   *  saving is on, and drops nothing held while running store-less. */
   readonly memoryLimitMiB?: number
 }
 /** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `project`: a BigQuery
  *  dataset's project (`database` is the dataset, or empty when the project's listing failed). `details`: the dataset is indexed, but
  *  some of its objects' details (pass 2) could not be read. */
 export interface ObjectIndexSkip { readonly database: string; readonly code: string; readonly message: string; readonly agent?: boolean; readonly project?: string; readonly details?: boolean }
+/** Store-level problems reported on the index line across connections (mirrors IndexStoreMode's failure modes). */
+export const objectIndexStoreStates = ['heldElsewhere', 'damaged', 'unavailable'] as const
+export type ObjectIndexStoreState = typeof objectIndexStoreStates[number]
+/** Causes explaining why a unit has parts left out or could not be saved on disk (mirrors C# IndexLeftOutCause). */
+export const objectIndexLeftOutCauses = ['memory', 'diskSpace', 'diskLimit', 'damage', 'namesBound'] as const
+export type ObjectIndexLeftOutCause = typeof objectIndexLeftOutCauses[number]
 /** none: never built; building: a build is reading; ready: the last build ended. `indexed` counts the databases read so far. */
 export interface ObjectIndexStatus {
   readonly state: 'none' | 'building' | 'ready'
@@ -270,10 +292,18 @@ export interface ObjectIndexStatus {
   readonly checking?: true
   /** Units marked (by DDL, or due by age) and not yet checked. */
   readonly stale?: number
-  /** Units that cannot be checked yet: a SQL Server read with no fingerprint, a BigQuery dataset loaded and not yet listed. */
+  /** Units that cannot be checked yet: a SQL Server read with no fingerprint, or a unit flagged too_large / names_too_large on disk (SQL Server or BigQuery). */
   readonly unverified?: number
   /** The saved indexes were reset this run: their key could no longer be read (docs/object-search.md, Saved index). */
   readonly keyReset?: true
+  /** Units kept as stubs only (past the names cap) and searched on disk (absent when zero). */
+  readonly onDiskUnits?: number
+  /** Units whose disk copy was lost or refused and that have parts left out (distinct from memory-cut `leftOut` definitions; absent when zero). */
+  readonly leftOutUnits?: number
+  /** Distinct causes for left-out or disk-refused units (absent when empty). */
+  readonly leftOutCauses?: readonly ObjectIndexLeftOutCause[]
+  /** Store-level problem affecting the saved index across connections (absent when saving normally or off by choice/platform). */
+  readonly storeState?: ObjectIndexStoreState
 }
 export interface ObjectIndexResult { readonly status: ObjectIndexStatus; readonly elapsedMs: number }
 /** explorer.indexStatus: what a connection's index holds now, without building or searching. */
@@ -295,6 +325,51 @@ export interface ObjectSearchParams {
   /** BigQuery only: one project, or with `dataset` one of its datasets. */
   readonly project?: string
   readonly dataset?: string
+  /** Which UI surface started the search (`tab:<id>`, `quick`, or `explorer`, <= 48 chars); only `tab:` starts a live cold scan. */
+  readonly surface?: string
+}
+/** Internal key identifying a hit for cold-scan definition patches: unit key, read stamp, and entry index. */
+export interface ObjectSearchPatchKey {
+  readonly unit: string
+  readonly stamp: number
+  readonly entry: number
+}
+/** A definition match found on disk for a hot (or cold-names) row that was already sent; never adds to `total`. */
+export interface ObjectSearchPatch {
+  readonly key: ObjectSearchPatchKey
+  readonly definition: DefinitionMatch
+}
+/** Progress and continuation token for a live on-disk scan started by a Search Objects tab. */
+export interface ObjectSearchColdState {
+  readonly searchId: string
+  readonly unitsDone: number
+  readonly unitsTotal: number
+  readonly done: boolean
+}
+/** What kind of relevant items live on disk when a non-tab surface (Ctrl+Q or Object Explorer box) skips scanning disk (D15). */
+export type ObjectSearchOnDiskKind = 'objects' | 'columns' | 'definitions'
+/** explorer.search.more: fetches the next bounded batch of on-disk hits and patches for a live search. */
+export interface ObjectSearchMoreParams {
+  readonly connectionId: string
+  readonly searchId: string
+}
+export interface ObjectSearchMoreResult {
+  readonly hits: readonly ObjectSearchHit[]
+  readonly patches: readonly ObjectSearchPatch[]
+  readonly totalAdded: number
+  readonly partial: boolean
+  readonly done: boolean
+  readonly elapsedMs: number
+  readonly unitsDone: number
+  readonly unitsTotal: number
+}
+/** explorer.search.close: cancels any in-flight slice and releases a live cold search (control lane). */
+export interface ObjectSearchCloseParams {
+  readonly connectionId: string
+  readonly searchId: string
+}
+export interface ObjectSearchCloseResult {
+  readonly closed: boolean
 }
 /** A definition's first match: line and column are 1-based; range is [start, length] in preview. */
 export interface DefinitionMatch {
@@ -334,6 +409,10 @@ export interface ObjectSearchHit {
   readonly type?: string
   /** A BigQuery table that stands for its date-sharded group (it is the newest shard). */
   readonly shards?: BigQueryShards
+  /** Internal key for applying cold-scan definition patches to this row in place. */
+  readonly patchKey?: ObjectSearchPatchKey
+  /** True when a cold-scan hit is an exact name match (rank 0). */
+  readonly exact?: true
 }
 /** A hit's name as its row shows it, with the match's range in it: a BigQuery object's or column's label without its dataset,
  *  which the path names (orders, orders.address.city). */
@@ -389,6 +468,10 @@ export interface ObjectSearchResult {
   readonly index: ObjectIndexStatus
   /** Why the pattern cannot be searched for. */
   readonly problem?: string
+  /** Present on a `tab:` search when on-disk tiers remain to scan via explorer.search.more. */
+  readonly cold?: ObjectSearchColdState
+  /** Present when relevant items are on disk (used by Ctrl+Q and Object Explorer's box for D15 notes). */
+  readonly onDisk?: ObjectSearchOnDiskKind
 }
 
 /** A saved index's age as the backend states it (ObjectSearchService.SavedAtText): UTC to the second, nothing else. */
@@ -425,7 +508,7 @@ export const objectIndexParamsSchema = z.object({
   starredProjects: starredProjectsSchema.optional(), allProjects: z.boolean().optional(),
   maxProjects: z.number().int().min(1).max(objectSearchLimits.bigQuery.maxProjectsCap).optional(),
   scope: z.object({ project: bigQueryName('project'), dataset: bigQueryName('dataset').optional() }).strict().optional(),
-  missingOnly: z.literal(true).optional(), stale: z.literal(true).optional(),
+  missingOnly: z.literal(true).optional(), refresh: z.literal(true).optional(), stale: z.literal(true).optional(),
   database: units(maxIdentifierLength).refine(value => !value.includes('\u0000'), 'A name cannot contain U+0000.').optional(), checkAll: z.literal(true).optional(),
   bulk: z.object({
     locations: z.array(bigQueryIndexLocationSchema).min(1).max(bigQueryBulkLocations), maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -435,18 +518,26 @@ export const objectIndexParamsSchema = z.object({
 }).strict().refine(value => !(value.scope && value.stale), 'A refresh is scoped or stale-only, not both.')
   .refine(value => (value.database === undefined && value.checkAll === undefined) || (value.stale === true && !(value.database !== undefined && value.checkAll)), 'database or checkAll goes with stale, not both.')
   .refine(value => !value.missingOnly || value.scope !== undefined, 'missingOnly requires a scope.')
+  .refine(value => !value.refresh || (value.scope !== undefined && !value.missingOnly), 'refresh requires a scope, and is not missingOnly.')
   .refine(value => !(value.bulk && (value.scope || value.stale)), 'The bulk path reads a full build only.') satisfies z.ZodType<ObjectIndexParams>
 export const bigQueryIndexEstimateRequestSchema = z.object({ connectionId: z.uuid(), definitions: z.boolean().optional(), starredProjects: starredProjectsSchema.optional() }).strict() satisfies z.ZodType<BigQueryIndexEstimateRequest>
 export const bigQueryIndexEstimateResultSchema = z.object({
   locations: z.array(bigQueryIndexLocationSchema).max(bigQueryBulkLocations), estimate: bigQueryDryRunResultSchema, cut: z.boolean(), elapsedMs: z.number().int().min(0)
 }).strict() satisfies z.ZodType<BigQueryIndexEstimateResult>
+export const objectSearchSurfaceSchema = z.string().min(1)
+  .refine(value => value.length <= objectSearchLimits.surfaceChars, `At most ${objectSearchLimits.surfaceChars} UTF-16 code units.`)
+  .refine(value => !value.includes('\u0000'), 'The surface cannot contain U+0000.')
+  .refine(value => value === 'quick' || value === 'explorer' || (value.startsWith('tab:') && value.length > 4), 'Surface must be quick, explorer, or tab:<id>.')
 export const objectSearchParamsSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), text: units(objectSearchLimits.text).refine(value => !value.includes('\u0000'), 'The text cannot contain U+0000.'),
   caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), regex: z.boolean().optional(), in: z.enum(searchScopes).optional(),
   kinds: z.array(z.enum(searchKindFilters)).min(1).max(objectSearchLimits.kinds).optional(),
   database: units(maxIdentifierLength).refine(value => !value.includes('\u0000'), 'A name cannot contain U+0000.').optional(),
   limit: z.number().int().min(1).max(objectSearchLimits.hits).optional(), match: z.enum(searchMatches).optional(),
-  project: bigQueryName('project').optional(), dataset: bigQueryName('dataset').optional()
+  project: bigQueryName('project').optional(), dataset: bigQueryName('dataset').optional(),
+  surface: objectSearchSurfaceSchema.optional()
 }).strict().refine(value => !(value.match === 'fuzzy' && value.regex), 'Fuzzy Match cannot go with a regular expression.')
   .refine(value => value.dataset === undefined || value.project !== undefined, 'A dataset needs its project.')
   .refine(value => value.database === undefined || (value.project === undefined && value.dataset === undefined), 'A database is SQL Server\'s, a project and dataset BigQuery\'s.') satisfies z.ZodType<ObjectSearchParams>
+export const objectSearchMoreParamsSchema = z.object({ connectionId: z.uuid(), searchId: z.uuid() }).strict() satisfies z.ZodType<ObjectSearchMoreParams>
+export const objectSearchCloseParamsSchema = z.object({ connectionId: z.uuid(), searchId: z.uuid() }).strict() satisfies z.ZodType<ObjectSearchCloseParams>

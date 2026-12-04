@@ -11,7 +11,7 @@ import { liveProbes } from '../src/shared/live/catalog'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { requestSchemas } from '../src/main/validation'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { deleteOutcome, logViewerText } from '../src/renderer/src/agent/LogViewerService'
+import { deleteOutcome, logViewerText, removedRunDetails, removedRunsText } from '../src/renderer/src/agent/LogViewerService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
@@ -23,9 +23,10 @@ const nightly = '11111111-1111-1111-1111-111111111111'
 const backup = '22222222-2222-2222-2222-222222222222'
 const uuid = '33333333-3333-4333-8333-333333333333'
 
-/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled) as a LiveTable stand-in. */
-function jobsTable(rows: string[][]): LiveTable {
-  const columns = 5
+/** The source's jobs table (jobId, jobName, jobOwner, jobRunning, jobEnabled; cells left out are empty) as a LiveTable stand-in. */
+function jobsTable(given: string[][]): LiveTable {
+  const columns = liveProbes['agent.history.list'].tables![2].columns.length
+  const rows = given.map(row => Array.from({ length: columns }, (_, at) => row[at] ?? ''))
   return {
     handle: { getWindow: async (first: number, count: number) => { const slice = rows.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flat(), flags: new Uint8Array(slice.length * columns) } } },
     descriptor: { rowsAvailable: rows.length, columns: Array.from({ length: columns }, () => ({})) }
@@ -140,6 +141,36 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)).toMatchObject({ checked: [nightly], caps: { maxRows: 1000, perJob: 100 }, jobs: [{ id: backup, name: 'Backup', running: true }, { id: nightly, name: 'Nightly', running: false }] })
     expect(logViewer.get(id)).not.toHaveProperty('pendingJob')
     expect(handle().args.at(-1)).toEqual({ jobs: [nightly], days: 7 })
+  })
+  it('counts the removed last runs the runs grid lists, says what deletes history, and opens Agent Properties on History', async () => {
+    const { logViewer, tick, logViewerAgentProperties } = viewer()
+    const id = logViewer.open('c1', { jobs: [backup] })
+    tick(1, [{ id: 'historyMaxRows', value: 1000 }, { id: 'historyMaxRowsPerJob', value: 100 }, { id: 'historyRemovedRuns', value: 2 }])
+    await settled()
+    const state = logViewer.get(id)!
+    expect(state.removed).toBe(2)
+    expect(removedRunsText(2, state.caps)).toEqual({
+      text: "2 runs have no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted their history, so only their start and outcome are known.",
+      title: 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.'
+    })
+    // Limits that are off (-1) cannot be what deleted them; unread limits are only pointed at.
+    expect(removedRunsText(1, { maxRows: -1 })).toEqual({
+      text: "1 run has no history left in msdb: SQL Server Agent's history limits, Delete History or a purge deleted it, so only its start and outcome are known.",
+      title: "SQL Server Agent's history limits are off, so Delete History or a history purge deleted this history."
+    })
+    expect(removedRunsText(1).title).toBe("SQL Server Agent's history limits, Delete History or a history purge deleted this history. SQL Server Agent Properties › History shows the limits.")
+    expect(removedRunDetails(state.caps)).toBe("Only this run's start and outcome are left, stored as the job's last run. Its steps, duration and messages are no longer in msdb's job history.\n\n"
+      + 'SQL Server Agent keeps at most 1,000 history rows, 100 per job, deleting the oldest as jobs run; Delete History and history purges delete rows too. Raise the limits in SQL Server Agent Properties › History to keep more.')
+    expect(logViewer.canOpenAgentProperties(id)).toBe(true)
+    logViewer.openAgentProperties(id)
+    expect(logViewerAgentProperties).toHaveBeenCalledWith('c1')
+    logViewerAgentProperties.mockImplementationOnce(() => { throw new Error('Object Explorer does not list SQL Server Agent for this server.') })
+    logViewer.openAgentProperties(id)
+    expect(logViewer.get(id)?.propertiesError).toBe('Object Explorer does not list SQL Server Agent for this server.')
+    // A sample without the status clears the count.
+    tick(2, [{ id: 'historyMaxRows', value: 1000 }])
+    await settled()
+    expect(logViewer.get(id)?.removed).toBeUndefined()
   })
   it('keeps how many checked jobs the history cap left unread, until a sample says none', async () => {
     const { logViewer, tick } = viewer()

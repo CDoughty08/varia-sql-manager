@@ -203,7 +203,7 @@ describe('object action catalogue', () => {
     expect(ids.slice(at('explorer.copyName') + 1, at('explorer.rename'))).toEqual(['---', 'explorer.disable', 'explorer.enable', 'explorer.unlock', '---'])
     // Properties is the last item, after Refresh in its own group, as in SSMS; an SSIS Catalog object's Properties takes its place.
     // A BigQuery table's or view's Properties after SQL Server's.
-    expect(ids.slice(at('explorer.refresh'))).toEqual(['explorer.refresh', '---', 'explorer.properties', 'ssis.folderProperties', 'ssis.projectProperties', 'ssis.packageProperties', 'ssis.environmentProperties', 'explorer.bigQueryProperties'])
+    expect(ids.slice(at('explorer.refresh'))).toEqual(['explorer.refresh', '---', 'explorer.properties', 'ssis.folderProperties', 'ssis.projectProperties', 'ssis.packageProperties', 'ssis.environmentProperties', 'ssis.catalogProperties', 'explorer.bigQueryProperties'])
   })
   it('declares Delete Object and Database Properties with SSMS\'s titles, pages and Script button wording', () => {
     expect(dialogIds).toEqual(['deleteObject', 'databaseProperties', 'newDatabase', 'attachDatabase', 'newLogin', 'takeOffline', 'bringOnline', 'detachDatabase', 'unlockLogin', 'loginProperties', 'tableProperties',
@@ -314,8 +314,8 @@ describe('object action catalogue', () => {
     // Offline wins: the first rule that applies gives the reason.
     expect(databaseActionState(actionRow('database')!, { ...online, state: 6, readOnly: true }).reasons.rename).toBe('The database must be online to be renamed.')
     // The fact describes serve Rename, on databases only, and a login's Disable, on logins only, and the backend's copy names them.
-    expect(factDescribeSpecs).toEqual({ renameDatabase: { action: 'rename', kinds: ['database'] }, loginFacts: { action: 'disable', kinds: ['login'] }, agentOperators: { action: 'properties', kinds: ['agent'] } })
-    expect(JSON.parse(actionsCatalogJson()).describes).toEqual([{ action: 'rename', describe: 'renameDatabase', kinds: ['database'] }, { action: 'disable', describe: 'loginFacts', kinds: ['login'] }, { action: 'properties', describe: 'agentOperators', kinds: ['agent'] }])
+    expect(factDescribeSpecs).toEqual({ renameDatabase: { action: 'rename', kinds: ['database'] }, loginFacts: { action: 'disable', kinds: ['login'] }, agentOperators: { action: 'properties', kinds: ['agent'] }, agentJobCategories: { action: 'properties', kinds: ['agent'] } })
+    expect(JSON.parse(actionsCatalogJson()).describes).toEqual([{ action: 'rename', describe: 'renameDatabase', kinds: ['database'] }, { action: 'disable', describe: 'loginFacts', kinds: ['login'] }, { action: 'properties', describe: 'agentOperators', kinds: ['agent'] }, { action: 'properties', describe: 'agentJobCategories', kinds: ['agent'] }])
   })
   it('greys Take Offline and Bring Online by the database\'s state, with the reason the menu shows', () => {
     const at = (state: number) => { const { row, reasons } = databaseActionState(actionRow('database')!, { ...online, state }); return [row.takeOffline, row.bringOnline, reasons.takeOffline ?? '', reasons.bringOnline ?? ''] }

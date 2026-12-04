@@ -23,7 +23,7 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
-import type { HistoryStep, LogViewerState } from './LogViewerService'
+import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const noSubscribe = () => () => {}
@@ -34,7 +34,7 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 /** The details pane's heading: the step whose message shows (the run's first row with none selected). */
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
-/** The message filter: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
 function TextBox({ id, value, onCommit }: { readonly id: string; readonly value: string; readonly onCommit: (text: string) => void }) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
@@ -52,8 +52,8 @@ function TextBox({ id, value, onCommit }: { readonly id: string; readonly value:
   const inputId = `lfv-${id}-text`
   return <span className="activity-filter-box">
     <Icon name="search" />
-    <label htmlFor={inputId} className="visually-hidden">Message contains</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Message contains" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    <label htmlFor={inputId} className="visually-hidden">Job, step or message contains</label>
+    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -312,6 +312,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const stale = !end && (probe?.state === 'stale' || (probe?.state === 'failing' && !probe.error?.tables)) ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = service.activeFilters(documentId)
   const none = state.checked?.length === 0
+  const removed = !none && state.removed ? removedRunsText(state.removed, state.caps) : undefined
+  // The runs grid shows (not no job, an unavailable source or a failed read): only then can a removed last run be selected.
+  const runsShown = !none && !unavailable && !historyError
   const message = state.message
   const logs = state.logs.length > 0
   const detailStep = state.selectedStep ?? state.headStep
@@ -393,8 +396,15 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         <input type="number" aria-label="Step" min={0} max={historyMaxStep} placeholder="Step #" value={state.step ?? ''} className="property-input agent-mono lfv-step"
           onChange={event => { const value = event.target.value === '' ? undefined : Math.trunc(Number(event.target.value)); service.setStep(documentId, value !== undefined && value >= 0 && value <= historyMaxStep ? value : undefined) }} />
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0} onClick={() => service.clearFilters(documentId)}
-          aria-label="Clear filters" title="Clear filters: the window, the outcome, the message text and the step"><Icon name="clear-all" /></button>
+          aria-label="Clear filters" title="Clear filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
       </div>
+      {removed && runsShown && <div className="lfv-removed" role="note" aria-label="Runs with deleted history">
+        <Icon name="warning" />
+        <span className="lfv-removed-text">{removed.text}</span>
+        {service.canOpenAgentProperties(documentId) && <button type="button" className="lfv-removed-action" title={removed.title}
+          onClick={() => service.openAgentProperties(documentId)}>Agent Properties…</button>}
+        {state.propertiesError && <span className="lfv-removed-error" role="alert">{state.propertiesError}</span>}
+      </div>}
       {!(none && logs) && <div className="lfv-grid">
         {unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />
           : none ? <EmptyState icon="history" title="No job checked" detail="Check one or more jobs in Select logs to see their history." />
@@ -411,6 +421,15 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
         : `Only the newest ${formatCount(agentLimits.historyRows)} history rows were read: narrow the window or check fewer jobs to see older runs.`}</p>}
+      {runsShown && !state.run && state.removedRun && <section className="lfv-run lfv-run-removed" aria-label="Selected run">
+        <div className="lfv-details-inner">
+          <div className="lfv-details-head">
+            <strong>{`Last run of ${state.removedRun.job}`}</strong>
+            <span className="lfv-details-meta">{state.removedRun.outcome}<span className="agent-mono">{` · ${state.removedRun.started}`}</span></span>
+          </div>
+          <p className="lfv-message lfv-removed-details">{removedRunDetails(state.caps)}</p>
+        </div>
+      </section>}
       {state.run && <section className="lfv-run" aria-label="Selected run">
         <ResizableSplit side="right" storageKey="agent.lfv.message" defaultWidth={430} minWidth={260} maxWidth={720} minOtherWidth={300}
           label="Resize Message details" railLabel="Message details" railClassName="lfv-details" mainClassName="lfv-run-steps"

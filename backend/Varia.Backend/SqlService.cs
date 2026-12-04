@@ -35,14 +35,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "system.health", "connections.connect", "connections.databases", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.cancel", "query.session.close", "query.session.state",
-        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "results.copy", "results.export",
+        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear"
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -151,7 +151,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>Orders memory reports (events and summary budgets) for this process; main pairs it with the generation.</summary>
     private long memorySeq;
     private long reportedIndexBytes = -1;
-    /// <summary>The index's limit as last sent: a build that changes it (explorer.index's memoryLimitMiB) sends a report.</summary>
+    /// <summary>The index's limit as last sent: a limit change (explorer.index.setMemoryLimit or explorer.index's memoryLimitMiB) sends a report.</summary>
     private long reportedIndexLimit = -1;
     private long reportedStoreChanges = -1;
     private long indexMemorySeq;
@@ -298,12 +298,22 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Registers the Entra provider with SqlClient before any connection string can name it.
         entra = EntraService.Shared;
         search = new ObjectSearchService(this);
+        // Without a publisher (the checks' services) there is no one to tell: every edge counts as sent.
+        IndexChanges = new IndexChangedNotifier(publish ?? (_ => true));
+        search.IndexChanges = IndexChanges;
         this.bigQuery.ObjectDetails = search;
         language = new LanguageServiceBroker([new TsqlLanguageService(
             indexLookup: search.Lookup,
             activeDatabase: LanguageActiveDatabase,
             refreshIndex: RefreshLanguageIndexAsync,
-            waitForLookup: search.WaitForLookupAsync)]);
+            waitForLookup: search.WaitForLookupAsync,
+            reserveLookup: search.ReserveSqlLookupAsync,
+            prepareLookup: search.PrepareSqlLanguageLookupAsync,
+            queueBackgroundLoad: search.QueueColdUnitsNonBlocking,
+            attachSequence: id => IndexChanges.Sequence(id),
+            hoverWaitBudget: () => search.HoverWaitBudget,
+            completionWaitBudget: () => search.CompletionWaitBudget,
+            clampWaitBudget: search.ClampWaitBudget)]);
         Open = async (connection, token) =>
         {
             CommandTracker.ThrowIfRejected(connection);
@@ -354,7 +364,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,
@@ -382,6 +392,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public ExplorerService Explorer => explorer;
     /// <summary>The object index (the checks set its limits and read its budget).</summary>
     internal ObjectSearchService Search => search;
+    /// <summary>The explorer.index.changed EVENT's sender (the index calls it; the memory timer retries what was refused).</summary>
+    internal IndexChangedNotifier IndexChanges { get; }
     /// <summary>Script As (the checks set its test options).</summary>
     public ScriptingService Scripting => scripting;
     /// <summary>Object actions (the checks reach its dry run and test options).</summary>
@@ -525,13 +537,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     {
         "query.execute" or "query.executeMulti" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
         "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
-        "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "agent.profile" => RequestLane.Explorer,
+        "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
-        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear"
+        // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
+        "language.lookup" or "language.complete" or "language.hover" => RequestLane.Lookup,
+        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
         _ when Array.IndexOf(MethodNames, method) < 0 => RequestLane.Control,
@@ -620,8 +634,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.indexEstimate" => await bigQuery.IndexEstimateAsync(Read<BigQueryIndexEstimateArgs>(parameters, json), Token(context)),
         "language.status" => GetLanguageStatus(parameters, json),
         "language.complete" => await language.CompleteAsync(Read<LanguageRequest>(parameters, json), Token(context)),
-        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
-        "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
+        "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
+        "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),
         "language.definition" => (object?)await definitions.ResolveAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
@@ -677,6 +691,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             ? search.IndexStatus(statusArgs, bigQuery: true) : search.IndexStatus(statusArgs),
         "explorer.search" => Read<ObjectSearchArgs>(parameters, json) is var searchArgs && bigQuery.Owns(searchArgs.ConnectionId)
             ? search.Search(searchArgs, Token(context), bigQuery: true) : search.Search(searchArgs, Token(context)),
+        "explorer.search.more" => Read<ObjectSearchMoreArgs>(parameters, json) is var moreArgs && bigQuery.Owns(moreArgs.ConnectionId)
+            ? await search.SearchMoreAsync(moreArgs, Token(context), bigQuery: true) : await search.SearchMoreAsync(moreArgs, Token(context)),
+        "explorer.search.close" => Read<ObjectSearchCloseArgs>(parameters, json) is var closeArgs && bigQuery.Owns(closeArgs.ConnectionId)
+            ? search.SearchClose(closeArgs, bigQuery: true) : search.SearchClose(closeArgs),
         "scripting.script" => Read<ScriptArgs>(parameters, json) is var scriptArgs && bigQuery.Owns(scriptArgs.ConnectionId)
             ? await bigQuery.ScriptAsync(scriptArgs, scripting.Validate(scriptArgs, Providers.BigQuery).Target, scriptArgs.Verb, Token(context)) : await scripting.ScriptAsync(scriptArgs, Token(context)),
         "actions.describe" => await actions.DescribeAsync(Read<ActionDescribeArgs>(parameters, json), Token(context)),
@@ -686,6 +704,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "entra.cache.clear" => ClearEntra(Read<EntraCacheArgs>(parameters, json)),
         "explorer.indexStore.configure" => ConfigureIndexStore(Read<IndexStoreConfigureArgs>(parameters, json)),
         "explorer.indexStore.clear" => await ClearIndexStoreAsync(Read<IndexStoreClearArgs>(parameters, json)),
+        "explorer.index.setMemoryLimit" => SetIndexMemoryLimit(Read<IndexMemoryLimitArgs>(parameters, json)),
         "ssis.describe" => await ssis.DescribeAsync(Read<SsisDescribeArgs>(parameters, json), Token(context)),
         "ssis.execute" => await ssisActions.ExecuteAsync(Read<SsisExecuteArgs>(parameters, json), Token(context)),
         "ssis.catalogSetup" => await ssis.CatalogSetupAsync(Read<SsisCatalogSetupArgs>(parameters, json), Token(context)),
@@ -700,24 +719,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
         "agent.counterValues" => await actions.CounterValuesAsync(Read<AgentCounterValuesArgs>(parameters, json), Token(context)),
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
-        "language.lookup" => LookupIndex(Read<LanguageLookupArgs>(parameters, json)),
+        "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
     };
 
     /// <summary>language.lookup: the editor's completion, hover and lazy schema preview drawer read the connection's Search Objects index
-    /// in process, from one snapshot (both BigQuery and SQL Server).</summary>
-    private LanguageLookupResult LookupIndex(LanguageLookupArgs args)
+    /// in process, from one snapshot (both BigQuery and SQL Server), warming cold tiers when requested and taking a fresh snapshot once attached.</summary>
+    private async Task<LanguageLookupResult> LookupIndexAsync(LanguageLookupArgs args, RequestContext? context)
     {
         EditorLookup.Validate(args);
+        var maxWait = search.ClampWaitBudget(search.HoverWaitBudget, context?.Remaining);
+        var token = Token(context);
         if (bigQuery.Owns(args.ConnectionId))
         {
             var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(args.ConnectionId);
-            return EditorLookup.Answer(search.LookupBigQuery(args.ConnectionId, billing), args);
+            return await search.LookupBigQueryAsync(args, billing, maxWait, token);
         }
         _ = Profile(args.ConnectionId);
-        return EditorLookup.Answer(search.Lookup(args.ConnectionId), args);
+        return await search.LookupSqlAsync(args, maxWait, token);
     }
 
     /// <summary>language.hydrate: free on-demand tables.get / routines.get schema hydration for referenced BigQuery objects.</summary>
@@ -737,8 +758,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>explorer.index for SQL Server: BigQuery's refresh options are refused.</summary>
     private static ObjectIndexArgs SqlServerIndexArgs(ObjectIndexArgs args) =>
-        args.StarredProjects is null && args.AllProjects is null && args.MaxProjects is null && args.Scope is null && args.MissingOnly is null && args.Bulk is null ? args
-        : throw new RequestException("INVALID_PARAMS", "Invalid object index request: starredProjects, allProjects, maxProjects, scope, missingOnly and bulk are BigQuery's.");
+        args.StarredProjects is null && args.AllProjects is null && args.MaxProjects is null && args.Scope is null && args.MissingOnly is null && args.Bulk is null && args.Refresh is null ? args
+        : throw new RequestException("INVALID_PARAMS", "Invalid object index request: starredProjects, allProjects, maxProjects, scope, missingOnly, refresh and bulk are BigQuery's.");
 
     private static T Read<T>(JsonElement value, JsonSerializerOptions json) => value.Deserialize<T>(json)
         ?? throw new RequestException("INVALID_PARAMS", "Parameters are required.");
@@ -980,8 +1001,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return status;
     }
 
-    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): every file of the saved index is deleted; the indexes
-    /// held in memory stay, and their next builds save again.</summary>
+    /// <summary>explorer.index.setMemoryLimit (main only): Tools › Options' index memory limit in MiB, applied at once
+    /// as each backend becomes ready and whenever the setting changes. The Memory panel's figure follows by an
+    /// explorer.index.memory event.</summary>
+    private IndexMemoryLimitResult SetIndexMemoryLimit(IndexMemoryLimitArgs args)
+    {
+        if (args.LimitMiB is not { } mib || mib < ObjectIndexLimits.MinMemoryMiB || mib > ObjectIndexLimits.MaxMemoryMiB)
+            throw new RequestException("INVALID_PARAMS", $"The index memory limit must be {ObjectIndexLimits.MinMemoryMiB} to {ObjectIndexLimits.MaxMemoryMiB} MiB.");
+        search.SetMemoryLimit(mib);
+        ReportIndexMemory(wait: false);
+        return new IndexMemoryLimitResult(search.Budget.Limit);
+    }
+
+    /// <summary>explorer.indexStore.clear (Clear Saved Search Indexes): deletes the saved index files, drops cold/over-cap
+    /// units, re-announces fully hot units to the new file when saving is on, and emits <c>invalidated</c> so connected indexed
+    /// sources clear lookup caches and rebuild.</summary>
     private async Task<object> ClearIndexStoreAsync(IndexStoreClearArgs _)
     {
         // Not configured yet (main waits for its settings, or for a key store that has not answered): the backend does not know
@@ -994,6 +1028,20 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     string? IObjectSearchHost.HomeDatabase(string connectionId) =>
         connections.TryGetValue(connectionId, out var connectionString) ? DatabaseOf(connectionId, connectionString) : null;
+
+    IReadOnlyList<string> IObjectSearchHost.PriorityDatabases(string connectionId)
+    {
+        var active = language.ActiveDatabases(connectionId);
+        var home = ((IObjectSearchHost)this).HomeDatabase(connectionId);
+        if (string.IsNullOrEmpty(home)) return active;
+        if (active.Count == 0) return [home];
+        var result = new List<string>(active.Count + 1);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var db in active)
+            if (seen.Add(db)) result.Add(db);
+        if (seen.Add(home)) result.Add(home);
+        return result;
+    }
 
     /// <summary>Help › Clear Entra ID Token Cache.</summary>
     private object ClearEntra(EntraCacheArgs _)
@@ -1035,6 +1083,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             live.Forget(args.ConnectionId);
             var disconnected = await bigQuery.DisconnectAsync(args.ConnectionId, CancellationToken.None);
             search.Forget(args.ConnectionId);
+            IndexChanges.Forget(args.ConnectionId);
             ReportIndexMemory();
             return disconnected;
         }
@@ -1052,6 +1101,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         poolSessions.Forget(args.ConnectionId);
         explorer.Forget(args.ConnectionId);
         search.Forget(args.ConnectionId);
+        IndexChanges.Forget(args.ConnectionId);
         ReportIndexMemory();
         scripting.Forget(args.ConnectionId);
         actions.Forget(args.ConnectionId);
@@ -2395,7 +2445,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (set.Revision != revision) throw RemoteRefused();
         if (found is null && view is null) throw Unavailable(args.ResultId);
         if (found is null || (view is not null && !store.HasView(view))) throw ViewClosed();
-        return new ResultsSearchResult(found.Searched, found.Total, found.First, found.Rows, found.Columns, complete, found.Approximate);
+        return new ResultsSearchResult(found.Searched, found.Total, found.First, found.Rows, found.Columns, complete, found.Approximate, found.MatchedColumns);
     }
 
     /// <summary>results.profile: a column profile (ColumnProfiler) of a result's sealed rows or a view's, off the frame loop,
@@ -3414,27 +3464,34 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             IndexCountersRead?.Invoke();
             var used = search.MemoryUsed;
             var limit = search.Budget.Limit;
-            // The saved index's figures ride the same event: files written or swept since the last one send it again.
+            // The saved index's figures and live non-walked counters ride the same event: any move sends it again.
             var storeChanges = search.Store.Changes;
+            var (leased, scratch, pending, sqlite) = search.LiveMemoryCounters();
             var now = IndexDetailClock();
             // A read held changes no byte (its records and texts were charged while it ran), so a last walk that still shows
             // reading is walked again once the interval has passed, though nothing else moved.
             var due = walkedIndexDetail is { Detail.ReadingBytes: > 0 } last && now - last.WalkedAt >= IndexDetailWalkMs;
-            var sent = used == reportedIndexBytes && finished == reportedIndexFinished && limit == reportedIndexLimit && storeChanges == reportedStoreChanges;
+            var liveSame = reportedIndexDetail is { } prev
+                && prev.LeasedEvictedBytes == leased && prev.ScratchBytes == scratch
+                && prev.PendingWriteBytes == pending && prev.SqliteNativeBytes == sqlite;
+            var sent = used == reportedIndexBytes && finished == reportedIndexFinished && limit == reportedIndexLimit && storeChanges == reportedStoreChanges && liveSame;
             if (publish is null || sent && !due && ReferenceEquals(walkedIndexDetail?.Detail, reportedIndexDetail)) return;
-            // The last walk still holds while the budget's use is the same and no build ended and no index was dropped since: a
-            // search, or a refused event's retry, only refreshes the times. Between walks, at most every few seconds, a budget at or
-            // above the last walk's is brought up to date without walking (the parts still add up, the change showing as reading);
-            // one below it waits for the next walk. A build's end or a disconnect walks at once.
+            // The last walk still holds while the budget's use and LeasedEvictedBytes are unchanged and no build ended or index
+            // dropped since: a search, live counter change, or refused event's retry refreshes times and live counters without
+            // walking. Between walks, at most every few seconds, a budget at or above the last walk's with unchanged
+            // LeasedEvictedBytes is brought up to date without walking (the parts still add up, growth showing as reading). Any
+            // fall below the last walk's figure (eviction, lowered limit, released lease), any change in LeasedEvictedBytes (so
+            // detached tiers never double-count against stale hot buckets), a build's end, or a disconnect walks at once.
             var (build, searched) = search.Times();
             IndexMemoryDetail detail;
             var (walkedAt, walkedUsed) = (now, used);
-            if (!due && walkedIndexDetail is { } kept && kept.Builds == builds && kept.Forgets == forgets && (kept.Used == used || now - kept.WalkedAt < IndexDetailWalkMs))
+            if (!due && walkedIndexDetail is { } kept && kept.Builds == builds && kept.Forgets == forgets
+                && kept.Detail.LeasedEvictedBytes == leased
+                && (kept.Used == used || (used >= kept.WalkedUsed && now - kept.WalkedAt < IndexDetailWalkMs)))
             {
-                if (kept.Used == used)
-                    detail = kept.Detail.LastBuildMs == build && kept.Detail.LastSearchMs == searched ? kept.Detail : kept.Detail with { LastBuildMs = build, LastSearchMs = searched };
-                else if (used >= kept.WalkedUsed) detail = search.Refresh(kept.Detail, used);
-                else return;
+                detail = kept.Used == used
+                    ? search.RefreshLiveCounters(kept.Detail, used, build, searched, leased, scratch, pending, sqlite)
+                    : search.Refresh(kept.Detail, used, leased, scratch, pending, sqlite);
                 (walkedAt, walkedUsed) = (kept.WalkedAt, kept.WalkedUsed);
             }
             else detail = search.MemoryDetail(used);
@@ -3820,6 +3877,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // First, so packing stops before the results it packs are released.
         packer?.Dispose();
         memoryTimer?.Dispose();
+        IndexChanges.Dispose();
         language.Dispose();
         explorer.Dispose();
         search.Dispose();

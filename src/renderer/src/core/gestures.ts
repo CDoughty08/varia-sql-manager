@@ -50,6 +50,10 @@ export class GestureService extends SnapshotStore<number> {
     if (!modifiers || !gestureAvailable(id, this.platform)) return false
     return physicalModifiers(modifiers, this.platform).every(modifier => event[fields[modifier]] === true)
   }
+  /** Whether `event` holds any modifier key (Ctrl, Meta, Alt, or Shift). */
+  hasModifier(event: GestureEvent): boolean {
+    return !!(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+  }
   /** Whether a keydown or keyup's `key` is the gesture's (single) modifier, for gestures that follow it mid-drag. */
   isModifierKey(id: GestureId, key: string): boolean {
     const modifiers = this.modifiers(id)

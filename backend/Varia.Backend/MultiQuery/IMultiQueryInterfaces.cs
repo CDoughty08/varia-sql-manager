@@ -35,6 +35,8 @@ internal interface IMultiQueryQuota
     /// <summary>Refunds a previously claimed slot, index, and descriptor byte charge when storing the result set fails or is skipped.</summary>
     void Release(int index, long descriptorBytes);
     void RecordDiscarded(int count = 1);
+    /// <summary>Reserves UTF-8 byte budget for a script's ChildTables entry against the run-wide cap.</summary>
+    bool TryReserveChildTableBytes(int bytes, int cap);
 }
 
 internal sealed class MultiQueryQuota(int maxResultSets, long maxSummaryDescriptorBytes) : IMultiQueryQuota
@@ -46,6 +48,7 @@ internal sealed class MultiQueryQuota(int maxResultSets, long maxSummaryDescript
     private int kept;
     private int discarded;
     private long descriptorBytes;
+    private int childTableBytes;
 
     public int MaxResultSets { get; } = maxResultSets;
     public long MaxSummaryDescriptorBytes { get; } = maxSummaryDescriptorBytes;
@@ -108,6 +111,17 @@ internal sealed class MultiQueryQuota(int maxResultSets, long maxSummaryDescript
     {
         if (count <= 0) return;
         lock (gate) discarded += count;
+    }
+
+    public bool TryReserveChildTableBytes(int bytes, int cap)
+    {
+        if (bytes <= 0) return true;
+        lock (gate)
+        {
+            if (bytes > cap - childTableBytes) return false;
+            childTableBytes += bytes;
+            return true;
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { outputPaneIds, type OutputPaneId } from '../../../shared/layouts'
 import PaneMenuButton from '../PaneMenuButton'
 import Icon from '../Icon'
@@ -14,6 +14,7 @@ import RetainedPlans from '../plans/RetainedPlans'
 import type { EstimatedPlanState } from '../services/queries'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
+import CellPreviewPanel from './CellPreviewPanel'
 import ColumnProfilePanel, { profiledEntry, profileTarget, type ProfileTarget } from './ColumnProfilePanel'
 import PivotPanel from './PivotPanel'
 import ComparePopover from './ComparePopover'
@@ -271,7 +272,10 @@ const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 
 function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const { results, panes, queries, queryPlans, retainedPlans, settings, pivot, compare } = useWorkbench()
   const values = useServiceSnapshot(settings).values
+  const previewOpen = values['queryResults.grid.cellPreview']
+  const previewLeft = values['queryResults.grid.cellPreviewPosition'] === 'left'
   const profileOpen = values['queryResults.grid.columnProfile']
+  const profileLeft = values['queryResults.grid.columnProfilePosition'] === 'left'
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
   const compareOpen = !!useServiceSnapshot(compare).pickers[tabId]
   // The set the profile describes: the grid that last had focus in this tab.
@@ -354,6 +358,17 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
     statistics: statistics.length > 0 && <span className="badge">{statistics.length}</span>
   }
+  // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
+  // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
+  const shownKey = tab ? (tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined) : undefined
+  const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
+  const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
+    shown={shownKey} pivotOpen={pivotOpen} /> : null
+  const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
+    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={visible[pane]} /> : null
+  const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
+    : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
+    : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId}>
     <div className="output-toolbar">
       {views.length > 0 && <div className="output-views" role="tablist" aria-label="Query output views" onKeyDown={tabKey}>
@@ -386,11 +401,8 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             const entry = grid?.getAttribute('data-result-entry')
             if (entry) setProfiled({ tabId, target: profileTarget(tab.sets, entry) })
           }}>
-            {shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
-              : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
-              : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />}
-            {profileOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-              shown={tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined} />}
+            {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
+            {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
             {compareOpen && shown && tab.sets.length > 0 && visible[pane] && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>

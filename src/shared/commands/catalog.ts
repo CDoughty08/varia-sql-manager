@@ -7,6 +7,7 @@ import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalo
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
 import { jobActivityCommandEntries } from '../agent/jobs.ts'
+import { jobCategoryCommandEntries } from '../agent/categories.ts'
 import { agentJobCommandEntries } from '../actions/agent-job.ts'
 import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
 import { agentOperatorCommandEntries } from '../actions/agent-operator.ts'
@@ -19,6 +20,7 @@ import { agentOverviewCommandEntries } from '../agent/overview.ts'
 import { jobHistoryCommandEntries } from '../bigquery/history-catalog.ts'
 import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
+import { catalogPropertiesCommandEntries } from '../ssis/catalog-properties.ts'
 import { bothProviders, providerAllows, providersOf, type ProviderContext, type ProviderId } from '../providers.ts'
 import type { BackendMethod } from '../contracts'
 
@@ -341,6 +343,16 @@ export const commandCatalog = {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 'r' }]
   },
+  // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
+  'query.askBeforeCostlyQueries': {
+    title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],
+    precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'",
+    // Every engine: a Cross-Engine tab's file view and T-SQL pane count as SQL Server, and the precondition already
+    // limits it to a tab with a BigQuery connection.
+    providers: both,
+    unavailableHint: 'Connect this tab to BigQuery. If the cost prompt is off in Tools › Options or for the connection (its Advanced Properties), turn it on there first.',
+    menus: [{ menu: 'query', group: '2_cost', order: 1 }]
+  },
   'workbench.showCommands': {
     title: 'Show All Commands', palette: false, providers: both,
     keybindings: [{ key: 'mod+shift+p' }, { key: 'f1' }],
@@ -447,7 +459,7 @@ export const commandCatalog = {
     title: 'Remove Filter', category: 'Object Explorer', icon: 'clear-all', keywords: ['filter', 'clear'], precondition: 'hasConnection', unavailableHint: 'This folder has no filter.',
     // 'l', not 'v': the menu's mnemonics are checked across every placement at once, and Activity Monitor's 't' leaves
     // Environment… only its 'v' (tests/command-catalog.test.ts).
-    menus: [{ menu: 'explorer.context', group: '3_filter', order: 2, mnemonic: 'l', when: 'explorerFolderFiltered' }]
+    menus: [{ menu: 'explorer.context', group: '3_filter', order: 3, mnemonic: 'l', when: 'explorerFolderFiltered' }]
   },
   // SSMS: right-click Integration Services Catalogs › Create Catalog… (S9a). The dialog says why a server cannot have one.
   'explorer.createCatalog': {
@@ -561,6 +573,8 @@ export const commandCatalog = {
   ...executionCommandEntries(),
   // SQL Server Agent's Job Activity Monitor (AG-3): the monitor and its verbs, generated from src/shared/agent/jobs.ts.
   ...jobActivityCommandEntries(),
+  // Job categories: Change Category… and Object Explorer's Filter by category, from src/shared/agent/categories.ts.
+  ...jobCategoryCommandEntries(),
   // The SQL Server Agent job document (AG-6a): Open Job, New Job and the document's verbs, from src/shared/actions/agent-job.ts.
   ...agentJobCommandEntries(),
   // The alert and operator documents and the Operators and notifications grid (AG-7): from src/shared/actions/agent-alert.ts and agent-operator.ts.
@@ -586,6 +600,8 @@ export const commandCatalog = {
   // The SSIS Catalog's verbs on its tree nodes (Properties) and the properties documents' Refresh: generated from
   // src/shared/ssis/catalog.ts. Each verb acts on its menu's node, else the selection.
   ...ssisCommandEntries(),
+  // SSISDB's Properties (Catalog Properties) and its document's Refresh, Discard Changes and Apply: src/shared/ssis/catalog-properties.ts.
+  ...catalogPropertiesCommandEntries(),
   // The palette's way in: a quick pick of the enabled verbs and destinations for the selected node.
   'explorer.scriptAs': {
     title: 'Script As…', category: 'Object Explorer', icon: 'file-code', keywords: ['script', 'create', 'alter', 'drop', 'select', 'insert', 'update', 'delete', 'execute'], methods: ['scripting.script'], providers: both,
@@ -1186,9 +1202,29 @@ export const commandCatalog = {
     title: 'Copy with Headers', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
     keybindings: [{ key: 'mod+shift+c', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '1_copy', order: 2, mnemonic: 'h', when: "outputView == 'grid' || outputView == 'live'" }]
   },
+  'output.copyRaw': {
+    title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'verbatim'],
+    menus: [{ menu: 'output.context', group: '1_copy', order: 3, when: "outputView == 'grid' || outputView == 'live'" }]
+  },
+  'output.copyAsQuotedTsv': {
+    title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'excel', 'sheets', 'quoted', 'tsv', 'multiline'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 1, title: 'Copy as Quoted TSV (Excel)', mnemonic: 'q' }]
+  },
+  'output.copyAsCsv': {
+    title: 'Copy as CSV', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'csv', 'comma', 'spreadsheet'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 2, title: 'Copy as CSV', mnemonic: 'c' }]
+  },
+  'output.copyAsJson': {
+    title: 'Copy as JSON', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    keywords: ['copy', 'json'],
+    menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 3, title: 'Copy as JSON', mnemonic: 'j' }]
+  },
   'output.copyColumnName': {
     title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both,
-    menus: [{ menu: 'output.context', group: '1_copy', order: 3, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]
+    menus: [{ menu: 'output.context', group: '1_copy', order: 5, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.selectAll': {
     title: 'Select All', category: 'Query', palette: false, providers: both,
@@ -1468,16 +1504,60 @@ export const commandCatalog = {
     title: 'Go to Possible Match', category: 'Query', icon: 'link', keywords: ['compare', 'diff', 'possible', 'match', 'partner', 'look', 'alike', 'key', 'row'], precondition: 'comparisonRowHasPartner', providers: both, methods: ['results.diffSeek'],
     menus: [{ menu: 'output.context', group: '3_compare', order: 3, when: 'outputGridComparison' }]
   },
+  // Cell preview panel (queryResults.grid.cellPreview, cellPreviewPosition): inspects strings, JSON, XML, structs and arrays in a read-only Monaco editor.
+  'output.previewCell': {
+    title: 'Preview Cell', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'multiline'], palette: false, providers: both,
+    menus: [{ menu: 'output.context', group: '1_preview', order: 1, title: 'Preview Cell', when: "outputView == 'grid' && !outputGridBare" }]
+  },
+  'output.toggleCellPreview': {
+    title: 'Show Cell Preview', category: 'Query', icon: 'eye', keywords: ['preview', 'cell', 'inspect', 'json', 'xml', 'struct', 'array', 'string', 'panel'], providers: both,
+    toggled: 'resultsCellPreview', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Cell Preview', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Cell Preview' }]
+  },
+  'output.closeCellPreview': {
+    title: 'Close Cell Preview', category: 'Query', icon: 'close', keywords: ['preview', 'cell', 'close', 'hide', 'panel'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: 'z_close', order: 1, mnemonic: 'c' }]
+  },
+  'output.toggleCellPreviewLeft': {
+    title: 'Cell Preview: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
+    toggled: 'resultsCellPreviewLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Cell Preview on Left' }]
+  },
+  'output.moveCellPreviewLeft': {
+    title: 'Cell Preview: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['preview', 'cell', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: '1_dock', order: 1, title: 'Move to Left', mnemonic: 'm', when: '!resultsCellPreviewLeft' }]
+  },
+  'output.moveCellPreviewRight': {
+    title: 'Cell Preview: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['preview', 'cell', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.preview.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsCellPreviewLeft' }]
+  },
   // The results toolbar's Profile and Row size toggles (queryResults.grid.columnProfile, queryResults.grid.rowSize).
   'output.toggleColumnProfile': {
     title: 'Show Column Profile', category: 'Query', icon: 'graph', keywords: ['profile', 'stats', 'statistics', 'distinct', 'nulls', 'histogram', 'grid', 'column'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 3, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 1, title: 'Column Profile', mnemonic: 'f' }]
+    toggled: 'resultsColumnProfile', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Column Profile', mnemonic: 'f', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Column Profile', mnemonic: 'f' }]
+  },
+  // The column profile's Close button and its menu's Close Column Profile: a plain command, never drawn checked, as the toggle is.
+  'output.closeColumnProfile': {
+    title: 'Close Column Profile', category: 'Query', icon: 'close', keywords: ['profile', 'close', 'hide', 'panel'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: 'z_close', order: 1, mnemonic: 'c' }]
   },
   // The column profile's Selected Columns Only button (queryResults.grid.columnProfileSelectedOnly); Ctrl+hover on the panel
   // (gestures.ts output.profilePeekHover) shows the other list while held.
   'output.toggleProfileSelectedColumns': {
     title: 'Column Profile: Selected Columns Only', category: 'Query', icon: 'filter', keywords: ['profile', 'selected', 'selection', 'columns', 'filter', 'peek', 'stats'], providers: both, methods: ['results.profile'],
-    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 2, title: 'Profile Selected Columns Only', mnemonic: 'o' }]
+    toggled: 'resultsProfileSelectedOnly', menus: [{ menu: 'output.tools', group: '3_show', order: 4, title: 'Profile Selected Columns Only', mnemonic: 'o' }, { menu: 'output.profile.context', group: '2_list', order: 1, title: 'Selected Columns Only', mnemonic: 'o' }]
+  },
+  // Which side of the results the column profile docks on (queryResults.grid.columnProfilePosition): the panel head's Move
+  // button runs the toggle, its right-click menu offers the move to the other side, and Pivot stays on the right.
+  'output.toggleProfileLeft': {
+    title: 'Column Profile: Dock on Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'right', 'dock', 'move', 'position', 'panel'], providers: both,
+    toggled: 'resultsProfileLeft', menus: [{ menu: 'output.tools', group: '3_show', order: 5, title: 'Column Profile on Left' }]
+  },
+  'output.moveProfileLeft': {
+    title: 'Column Profile: Move to Left', category: 'Query', icon: 'dock-left', keywords: ['profile', 'side', 'left', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: '1_dock', order: 1, title: 'Move to Left', mnemonic: 'm', when: '!resultsProfileLeft' }]
+  },
+  'output.moveProfileRight': {
+    title: 'Column Profile: Move to Right', category: 'Query', icon: 'dock-right', keywords: ['profile', 'side', 'right', 'dock', 'move'], providers: both, palette: false,
+    menus: [{ menu: 'output.profile.context', group: '1_dock', order: 2, title: 'Move to Right', mnemonic: 'm', when: 'resultsProfileLeft' }]
   },
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
@@ -1552,7 +1632,7 @@ export const commandCatalog = {
   },
   'output.toggleRowSize': {
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
-    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 4, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 3, title: 'Row Size', mnemonic: 'z' }]
+    toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },

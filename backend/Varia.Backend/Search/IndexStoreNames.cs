@@ -38,10 +38,20 @@ internal static class IndexStoreLimits
 /// </summary>
 internal sealed class IndexStoreScope
 {
+    private string? seedHex;
     private IndexStoreScope(IndexProvider provider, byte[] seed) => (Provider, Seed) = (provider, seed);
 
     public IndexProvider Provider { get; }
     internal byte[] Seed { get; }
+    /// <summary>Cached uppercase hex encoding of <see cref="Seed"/> (stable identifier for cross-connection scope matching).</summary>
+    internal string SeedHex => Volatile.Read(ref seedHex) ?? CacheSeedHex();
+
+    private string CacheSeedHex()
+    {
+        var hex = Convert.ToHexString(Seed);
+        Volatile.Write(ref seedHex, hex);
+        return hex;
+    }
 
     /// <summary>The shared resource sets' own scope: a set is the same for every server and login its key matches.</summary>
     internal static IndexStoreScope Resource { get; } = new(IndexProvider.SqlServer, new IndexStoreNames.Canon().Text("resource").Bytes());

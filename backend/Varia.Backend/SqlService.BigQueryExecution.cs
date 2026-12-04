@@ -177,6 +177,8 @@ internal sealed partial class SqlService
         BigQueryJobSummary? summary = null;
         // A script's children read so far (DONE, in statement order), how many succeeded, and the rows their DML changed.
         var readChildren = new HashSet<string>(StringComparer.Ordinal);
+        var childTables = new List<BigQueryChildTable>();
+        var childTableBytes = 0;
         var succeededChildren = 0;
         long childRowsAffected = -1;
         // The rows the script's result sets have kept so far: Maximum rows counts over every result set of the execution, as
@@ -225,7 +227,14 @@ internal sealed partial class SqlService
             var statement = child.StatementType;
             if (statement == "SELECT")
             {
-                if (args.DiscardResults) { nameBinder?.TakeChild(child, incompleteListing, discarded: true); discarded++; return; }
+                if (args.DiscardResults)
+                {
+                    if (string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase)) return;
+                    var discardedName = nameBinder?.TakeChild(child, incompleteListing);
+                    discarded++;
+                    TryAddChildTable(childTables, ref childTableBytes, sets.Count + discarded, discardedName, child, location, rows: null);
+                    return;
+                }
                 if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }
                 var first = await ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
                 var childPlan = BigQueryColumnPlan.From(first.Schema);
@@ -247,6 +256,7 @@ internal sealed partial class SqlService
                 var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
                 sets.Add(set);
+                TryAddChildTable(childTables, ref childTableBytes, sets.Count, childName, child, location, rows);
                 currentSet = set;
                 await IngestBigQueryChildResultAsync(childArgs, connection, project, child.Id, child.Location ?? location, childPlan, first, set, budget!, rows, roomWaited, events, warn, messages, args.MaxRows, keptBefore, token);
                 set.Complete();
@@ -697,9 +707,10 @@ internal sealed partial class SqlService
         if (reasons.Contains("systemMemory")) Note("Results were truncated because the computer is low on memory. Execution continued.");
         if (discarded > 0 && args.DiscardResults && attach?.Detached != true) Note("Results were discarded after execution, as Query Options ask.");
         if (context is not null) context.Unsent = () => store.Release(descriptors.Select(set => set.ResultId));
+        var finalJob = WithChildTables(summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null), childTables);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
-            dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null),
+            dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
             IndexStale: search.StaleMarkOf(args.ConnectionId));
     }
 
@@ -894,14 +905,103 @@ internal sealed partial class SqlService
         };
     }
 
-    internal static BigQueryJobSummary JobSummary(string project, string? location, string jobId, Job job)
+    /// <summary>Total UTF-8 byte budget for a script's ChildTables entries so QueryResult stays well under the 16 MiB frame cap.</summary>
+    internal const int MaxChildTableBytes = 1 << 20;
+
+    static bool HasControlOrFormat(string value)
+    {
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (System.Text.Rune.IsControl(rune)) return true;
+            var cat = System.Text.Rune.GetUnicodeCategory(rune);
+            if (cat is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return true;
+        }
+        return false;
+    }
+
+    internal static void TryAddChildTable(List<BigQueryChildTable> list, ref int bytes, int resultIndex, string? name, BigQueryChild child, string? fallbackLocation, long? rows)
+    {
+        var current = bytes;
+        if (TryAddChildTable(list, est =>
+        {
+            if (est > MaxChildTableBytes - current) return false;
+            current += est;
+            return true;
+        }, resultIndex, name, child, fallbackLocation, rows))
+            bytes = current;
+    }
+
+    internal static bool TryAddChildTable(List<BigQueryChildTable> list, Func<int, bool> reserveBytes, int resultIndex, string? name, BigQueryChild child, string? fallbackLocation, long? rows)
+    {
+        if (child.Destination is not { } dest || list.Count >= 1000 || resultIndex is < 1 or > 1000 || !BigQueryJobLimits.IsJobId(child.Id)) return false;
+        string? safeName = null;
+        if (name is { Length: > 0 } && !HasControlOrFormat(name))
+            safeName = BigQueryJobHistory.Clip(name, ResultNames.MaxChars);
+        var loc = KnownLocation(child.Location) ?? KnownLocation(fallbackLocation);
+        var safeRows = rows is >= 0 and <= BigQueryLimits.MaxSafeInteger ? rows : (long?)null;
+        var safeBytes = child.BytesProcessed is >= 0 and <= BigQueryLimits.MaxSafeInteger ? child.BytesProcessed : (long?)null;
+        var estBytes = 96 + System.Text.Encoding.UTF8.GetByteCount(child.Id) + System.Text.Encoding.UTF8.GetByteCount(dest.Project)
+            + System.Text.Encoding.UTF8.GetByteCount(dest.Dataset) + System.Text.Encoding.UTF8.GetByteCount(dest.Table)
+            + (safeName is null ? 0 : System.Text.Encoding.UTF8.GetByteCount(safeName))
+            + (loc is null ? 0 : loc.Length);
+        if (!reserveBytes(estBytes)) return false;
+        list.Add(new(resultIndex, safeName, child.Id, loc, safeRows, safeBytes, dest));
+        return true;
+    }
+
+    internal static BigQueryJobSummary? WithChildTables(BigQueryJobSummary? summary, List<BigQueryChildTable> childTables) =>
+        summary is null || childTables.Count == 0 ? summary : summary with { Destination = null, ChildTables = childTables };
+
+    /// <summary>Whether a statement's destinationTable represents a readable table target (temporary results only on SELECT/unknown;
+    /// named destinations excluded for destructive or non-table DDL so Properties opens only real tables).</summary>
+    static bool KeepsDestination(string? statement, bool temporary)
+    {
+        if (temporary) return statement is null or "SELECT";
+        if (statement is null) return true;
+        return !(statement.StartsWith("DROP_", StringComparison.Ordinal)
+            || statement.StartsWith("TRUNCATE_", StringComparison.Ordinal)
+            || statement.EndsWith("_VIEW", StringComparison.Ordinal)
+            || statement.EndsWith("_FUNCTION", StringComparison.Ordinal)
+            || statement.EndsWith("_PROCEDURE", StringComparison.Ordinal)
+            || statement.EndsWith("_SCHEMA", StringComparison.Ordinal)
+            || statement.EndsWith("_MODEL", StringComparison.Ordinal)
+            || statement.EndsWith("_INDEX", StringComparison.Ordinal));
+    }
+
+    internal static BigQueryJobSummary JobSummary(string project, string? location, string jobId, Job job, List<BigQueryChildTable>? childTables = null)
     {
         var statistics = job.Statistics;
         var query = statistics?.Query;
+        var config = job.Configuration;
+        var queryConfig = config?.Query;
         var statement = query?.StatementType is { Length: > 0 and <= 64 } type && type.All(c => char.IsAsciiLetterUpper(c) || c == '_') ? type : null;
+        var user = job.UserEmail is { Length: > 0 and <= 320 } email && !HasControlOrFormat(email) ? email : null;
+        var priority = queryConfig?.Priority is { Length: > 0 and <= 32 } prio && prio.All(c => char.IsAsciiLetterUpper(c) || c == '_') ? prio : null;
+        var session = statistics?.SessionInfo?.SessionId is { Length: > 0 } ? true : (bool?)null;
+        List<BigQueryJobLabel>? labels = null;
+        if (config?.Labels is { Count: > 0 } rawLabels)
+        {
+            var kept = new List<BigQueryJobLabel>(Math.Min(rawLabels.Count, 64));
+            foreach (var pair in rawLabels)
+                if (kept.Count < 64 && pair.Key is { Length: > 0 and <= 63 } k && pair.Value is { Length: <= 63 } v && !HasControlOrFormat(k) && !HasControlOrFormat(v))
+                    kept.Add(new(k, v));
+            if (kept.Count > 0) labels = kept;
+        }
+        BigQueryDestinationTable? destination = null;
+        if (job.Status?.ErrorResult is null && queryConfig?.DestinationTable is { } dest
+            && BqNames.IsProject(dest.ProjectId) && BqNames.IsDataset(dest.DatasetId) && BqNames.IsTable(dest.TableId))
+        {
+            var temporary = dest.DatasetId!.StartsWith('_');
+            if (KeepsDestination(statement, temporary))
+                destination = new(dest.ProjectId!, dest.DatasetId!, dest.TableId!, temporary);
+        }
+        var keptChildren = childTables is { Count: > 0 } ? childTables : null;
+        if (keptChildren is not null) destination = null;
         return new(project, jobId, KnownLocation(job.JobReference?.Location) ?? location, statement, Count(query?.TotalBytesProcessed ?? statistics?.TotalBytesProcessed),
-            Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs));
-        static long? Count(long? value) => value >= 0 ? value : null;
+            Count(query?.TotalBytesBilled), query?.CacheHit, Count(query?.TotalSlotMs ?? statistics?.TotalSlotMs),
+            user, Count(statistics?.CreationTime), Count(statistics?.StartTime), Count(statistics?.EndTime),
+            priority, queryConfig?.UseLegacySql, Count(queryConfig?.MaximumBytesBilled), session, labels, destination, keptChildren);
+        static long? Count(long? value) => value is >= 0 and <= BigQueryLimits.MaxSafeInteger ? value : null;
     }
 
     /// <summary>The error value for a failed execution: the job's own error, or the failed call's, with a location mismatch

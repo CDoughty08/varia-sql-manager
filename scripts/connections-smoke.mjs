@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { userInfo } from 'node:os'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -7,10 +7,11 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, backendReady, clickToClose, connectDialogWindow, connectErrorDetails, connectFailure, connectFailureCopyStatus, connectFailureNote, connectFailureSentence, connectOutcome, databaseErrorDetails,
   dialogClosed, documentTab, editorGroups, editorTextbox, environmentPill, explorerLabel, localGrid, objectSearchBox, objectSearchHits, part, pressToClose, queryBar, queryServer, queryStatus, quickInput, savedConnections, selectOpenDocument,
-  serverRows, statusBar, submitConnect, toolbarButton, expectEditorShown
+  memoryIndicator, memorySaved, serverRows, statusBar, submitConnect, toolbarButton, expectEditorShown
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { connectionLifecycle } from './fixtures/connection-lifecycle.mjs'
+import { databaseBytes, databaseLook, databaseNumber, storeFile, storeFiles } from './fixtures/saved-index.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -907,23 +908,24 @@ async function bigQuerySearchDetails(userData) {
   await expect(queryServer(page)).toContainText('varia-emulator')
   await expect(page.getByLabel('Query dataset', { exact: true })).toHaveValue('varia_fixture')
   console.log('BigQuery Search Objects checks passed against the emulator: the details pane\'s facts, columns and view text, the billed CREATE only on a button, and New Query.')
-  // The saved index: the emulator connection's datasets were saved to the profile's own folder, encrypted, with no dataset's,
-  // table's or column's name in a file's name or content.
+  // The saved index: the emulator connection's datasets were saved to one database in the profile's own folder, encrypted
+  // (the Memory panel says so), with no dataset's, table's or column's name in the store's file names or bytes.
   const storeFolder = join(userData, 'SearchIndex')
-  const storeFiles = async () => (await readdir(storeFolder).catch(() => [])).filter(file => !file.startsWith('.'))
-  let seen = -1
-  await expect.poll(async () => { const count = (await storeFiles()).length, settled = count > 0 && count === seen; seen = count; return settled }, { timeout: 60000, intervals: [1000] }).toBe(true)
-  const savedFiles = await storeFiles()
-  expect(savedFiles.every(file => /^[0-9a-f]{32}-[0-9a-f]{32}\.vidx$/.test(file)), savedFiles.join(' ')).toBe(true)
-  for (const file of savedFiles) {
-    const content = await readFile(join(storeFolder, file))
-    expect(content[10]).toBe(1)
-    for (const text of ['varia_fixture', 'search_orders', 'search_orders_daily', 'varia-emulator', 'customer', 'Who placed the order.']) {
-      expect(file.includes(text), `${text} in a file name`).toBe(false)
-      expect(content.includes(Buffer.from(text, 'utf8')) || content.includes(Buffer.from(text, 'utf16le')), `${text} in ${file}`).toBe(false)
-    }
+  let seen
+  await expect.poll(async () => { const now = await databaseLook(storeFolder), settled = now !== '' && now === seen; seen = now; return settled }, { timeout: 60000, intervals: [1000] }).toBe(true)
+  const savedFiles = await storeFiles(storeFolder)
+  expect(savedFiles.every(file => storeFile.test(file)) && savedFiles.filter(file => file.endsWith('.db')).length === 1, savedFiles.join(' ')).toBe(true)
+  const number = databaseNumber(savedFiles)
+  const { content, bytes } = await databaseBytes(storeFolder, number)
+  for (const text of ['varia_fixture', 'search_orders', 'search_orders_daily', 'varia-emulator', 'customer', 'Who placed the order.']) {
+    expect(savedFiles.some(file => file.includes(text)), `${text} in a file name`).toBe(false)
+    expect(content.includes(Buffer.from(text, 'utf8')) || content.includes(Buffer.from(text, 'utf16le')), `${text} in the saved index`).toBe(false)
   }
-  console.log(`BigQuery Search Objects checks passed: the emulator connection's index was saved as ${savedFiles.length} encrypted files with no name in them.`)
+  await memoryIndicator(page).click()
+  await expect(memorySaved(page)).toHaveText(/^Saved on disk[1-9][\d,]* units? · .+ \/ [\d,]+ MBEncryptedStored .+ · Pages in use .+ · File .+$/, { timeout: 30000 })
+  const units = /^Saved on disk([\d,]+) unit/.exec(await memorySaved(page).textContent() ?? '')?.[1]
+  await page.keyboard.press('Escape')
+  console.log(`BigQuery Search Objects checks passed: the emulator connection's index was saved as ${units} encrypted units (${bytes} bytes in index-${number}.db) with no name in the store's files.`)
 }
 
 /**

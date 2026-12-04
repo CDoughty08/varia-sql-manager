@@ -2,7 +2,7 @@ import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import { incompleteText, pricedBytes, type CostPrompt } from '../../../shared/bigquery/dry-run'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
-import type { CostPromptAnswer, CostPromptRequest } from './bigquery-cost'
+import type { CostOptOutScope, CostPromptAnswer, CostPromptRequest } from './bigquery-cost'
 
 type IncompleteWarningSettings = { get<K extends SettingKey>(key: K): SettingValue<K> }
 
@@ -52,6 +52,8 @@ export interface MultiProjectCostPromptRequest {
   readonly totalBytes: number
   /** Total BigQuery targets in the run (may exceed `projects.length` when some targets are below threshold). */
   readonly totalProjectCount?: number
+  /** The run is a query tab's: Don't ask again offers "in this tab" beside the projects' connections. */
+  readonly tabScope?: true
 }
 
 interface Pending {
@@ -139,6 +141,8 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   private readonly queue: QueueItem[] = []
   private next = 0
   private disposed = false
+  /** The scope last chosen for Don't ask again, which the next prompt's dropdown starts on (this session only). */
+  lastScope: CostOptOutScope = 'tab'
   constructor() { super({}) }
   /** Shows a single-project prompt (after any shown before it); `signal` (Cancel, or the tab closing) closes it as Cancel would.
    *  `stillAsks` is checked again when a waiting prompt's turn comes: an answer to the one before it (Don't ask again)
@@ -168,7 +172,9 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   answer(id: number, answer: CostPromptAnswer): void {
     const snapshot = this.getSnapshot()
     const active = snapshot.pending?.id === id ? this.queue[0] : snapshot.pendingMulti?.id === id ? this.queue[0] : undefined
-    if (active?.id === id) this.settle(active, answer)
+    if (active?.id !== id) return
+    if (answer.run && answer.dontAskAgain && answer.scope) this.lastScope = answer.scope
+    this.settle(active, answer)
   }
   /** True while the published head prompt still satisfies its `stillAsks` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
   headStillValid(): boolean {
@@ -224,8 +230,23 @@ const safe = (check: () => boolean) => { try { return check() } catch { return t
 /** "1.41 TiB (about $8.81 on demand)", or the bytes alone without prices. */
 const figure = (bytes: number, prices: boolean) => prices ? `${formatBytes(bytes)} (about ${formatDollars(bytes)} on demand)` : formatBytes(bytes)
 
-/** The prompt's text (docs/bigquery.md, Cost): its title, sentence, the note under it, and the opt-out's label. */
-export function costPromptText(request: CostPromptRequest): { readonly title: string; readonly sentence: string; readonly note: string; readonly optOut: string } {
+/** Don't ask again's two scopes in a tab's threshold prompt: the dropdown's words and the note under the row. */
+export interface CostOptOutScopes {
+  readonly tab: string
+  readonly connection: string
+  readonly notes: Readonly<Record<CostOptOutScope, string>>
+}
+const optOutScopes = (connection: string, plural = false): CostOptOutScopes => ({
+  tab: 'in this tab', connection,
+  notes: {
+    tab: 'Until this tab closes or changes connection. Other tabs still ask.',
+    connection: plural ? 'Saved with each connection. Their Advanced Properties turn the prompt back on.' : 'Saved with the connection. Its Advanced Properties turn the prompt back on.'
+  }
+})
+
+/** The prompt's text (docs/bigquery.md, Cost): its title, sentence, the note under it, and the opt-out's label, with its
+ *  scopes when a tab's threshold prompt offers "in this tab". */
+export function costPromptText(request: CostPromptRequest): { readonly title: string; readonly sentence: string; readonly note: string; readonly optOut: string; readonly scopes?: CostOptOutScopes } {
   const { prompt, prices } = request
   const cap = request.cap === undefined ? 'No maximum bytes billed is set for this query.' : `BigQuery will not bill more than ${formatBytes(request.cap)} for it (its maximum bytes billed).`
   const estimate = 'Estimate from a free dry run.' + (prices ? ' Projects that use reserved capacity are not billed per byte.' : '')
@@ -234,7 +255,8 @@ export function costPromptText(request: CostPromptRequest): { readonly title: st
   const title = job ? 'Re-run this job?' : 'Run this query?'
   if (prompt.kind === 'threshold')
     return { title, sentence: `${job ? `Re-running job ${job}` : 'This query'} will process ${figure(prompt.bytes, prices)}, more than the ${formatBytes(request.thresholdBytes)} threshold. Run it?`,
-      note: `${estimate} ${cap}${request.ownThreshold ? ' The threshold is this connection\'s own, set in its Advanced Properties (Prompt above).' : ''}`, optOut: `Don't ask again for ${request.connection}` }
+      note: `${estimate} ${cap}${request.ownThreshold ? ' The threshold is this connection\'s own, set in its Advanced Properties (Prompt above).' : ''}`,
+      ...request.tabScope ? { optOut: "Don't ask again", scopes: optOutScopes(`for ${request.connection}`) } : { optOut: `Don't ask again for ${request.connection}` } }
   return { title, sentence: `The estimate for ${job ? `re-running job ${job}` : 'this query'}, ${figure(prompt.bytes, prices)}, may be low. ${incompleteText[prompt.reason]} Run it?`,
     note: `${estimate} ${cap}`, optOut: "Don't warn me about incomplete estimates again" }
 }
@@ -257,6 +279,7 @@ export interface MultiCostPromptText {
   readonly totalText: string
   readonly note: string
   readonly optOut: string
+  readonly scopes?: CostOptOutScopes
 }
 
 /** Formatted copy and per-project rows for a multi-project (Cross-Engine) BigQuery cost prompt. */
@@ -300,11 +323,10 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
     : ''
   const totalText = `Total across ${count} ${count === 1 ? 'project' : 'projects'}${scopeSuffix}: ${figure(totalBytes, prices)}`
   const note = 'Estimates from free dry runs.' + (prices ? ' Projects that use reserved capacity are not billed per byte.' : '')
-  const optOut = thresholdProjects.length === 1
-    ? `Don't ask again for ${thresholdProjects[0]!.label}`
-    : thresholdProjects.length > 1
-      ? `Don't ask again for these ${thresholdProjects.length} projects`
-      : "Don't warn me about incomplete estimates again"
+  const projectsScope = thresholdProjects.length === 1 ? `for ${thresholdProjects[0]!.label}` : `for these ${thresholdProjects.length} projects`
+  if (thresholdProjects.length && request.tabScope)
+    return { title, sentence, rows, totalText, note, optOut: "Don't ask again", scopes: optOutScopes(projectsScope, thresholdProjects.length > 1) }
+  const optOut = thresholdProjects.length ? `Don't ask again ${projectsScope}` : "Don't warn me about incomplete estimates again"
 
   return { title, sentence, rows, totalText, note, optOut }
 }

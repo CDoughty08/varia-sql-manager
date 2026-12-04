@@ -81,12 +81,14 @@ try {
     return { fits: tools.scrollWidth <= tools.clientWidth && button.getBoundingClientRect().right <= right + 0.5, right, width: tools.clientWidth, scroll: tools.scrollWidth, font: getComputedStyle(tools).font }
   })
   expect(toolsLayout.fits, JSON.stringify(toolsLayout)).toBe(true)
-  // The search field shows its whole placeholder, in either mode ("Search column names" is the longer).
-  expect(await searchPlaceholderFit(page)).toMatchObject({ fits: true, placeholder: 'Search all results' })
+  // The search field shows its whole placeholder, in every mode ("Search cells & columns" is the longest).
+  expect(await searchPlaceholderFit(page)).toMatchObject({ fits: true, placeholder: 'Search cells' })
   const searchIn = name => resultsToolbar(page).getByRole('group', { name: 'Search in', exact: true }).getByRole('button', { name, exact: true })
   await searchIn('Columns').click()
   await expect.poll(() => searchPlaceholderFit(page)).toMatchObject({ fits: true, placeholder: 'Search column names' })
-  await searchIn('Data').click()
+  await searchIn('Both').click()
+  await expect.poll(() => searchPlaceholderFit(page)).toMatchObject({ fits: true, placeholder: 'Search cells & columns' })
+  await searchIn('Cells').click()
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
@@ -447,8 +449,8 @@ try {
   await expect(poppedTab).toHaveText(name128)
   await expect(poppedTab).toHaveAttribute('title', `${name128} · Result 1`)
   await expect(resultTab(popout, 'Result 2')).toBeVisible()
-  // Progressive disclosure keeps Compare & Transposed visible at 640 px; 560 px exercises folding through `view`.
-  await application.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(560, 480) })
+  // Progressive disclosure keeps Compare & Transposed visible at 640 px; 600 px exercises folding through `view` while keeping the 3-button `show` group visible across font metrics.
+  await application.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].setContentSize(600, 480) })
   await expect.poll(async () => (await resultsToolbarFit(popout)).fold).toMatch(/^layout tight view/)
   expect((await resultsToolbarFit(popout)).fits).toBe(true)
   expect(await searchPlaceholderFit(popout)).toMatchObject({ fits: true })
@@ -498,7 +500,7 @@ try {
     return JSON.stringify({ ...fit, ...widths })
   }).toBe(true)
   await expect(narrowFind).toBeInViewport({ ratio: 1 })
-  await narrowTools.getByRole('button', { name: 'Data', exact: true }).click()
+  await narrowTools.getByRole('button', { name: 'Cells', exact: true }).click()
   await expect(narrowTools.getByRole('textbox', { name: 'Search results', exact: true })).toHaveValue('unmatched_column')
   const closeResults = narrowTools.getByRole('button', { name: 'Close Results', exact: true })
   await expect(closeResults).toBeInViewport({ ratio: 1 })

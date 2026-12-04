@@ -34,7 +34,8 @@ const releaseNames = (version: string) => [...new Set([...readFileSync('.github/
 describe('update manifest', () => {
   it('recognises every file the release job packages', () => {
     const names = releaseNames('1.2.3')
-    expect(names.length).toBeGreaterThanOrEqual(8)
+    // Windows Setup, Portable and zip, the Linux AppImage, and the Apple silicon DMG and zip (no Intel Mac files).
+    expect(names.length).toBeGreaterThanOrEqual(6)
     expect(classifyAsset('Varia-SQL-Manager-1.2.3-win-x64.zip', '1.2.3')).toEqual({ kind: 'win-zip', arch: 'x64' })
     for (const name of names) expect(classifyAsset(name, '1.2.3'), name).toBeDefined()
     expect(classifyAsset('Varia-SQL-Manager-1.2.3-linux-x86_64.AppImage', '1.2.3')).toEqual({ kind: 'linux-appimage', arch: 'x64' })

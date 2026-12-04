@@ -196,12 +196,34 @@ try {
   // New schedule puts the caret in its Name, not in the filter, once the first read draws it.
   await expect(created.getByLabel('Name', { exact: true })).toBeFocused()
   await created.getByLabel('Name', { exact: true }).fill('Ad hoc')
+  // The time field's parts take typed digits (3 then 0 in the minutes is 30, not 00) and move on by themselves; its picker sets
+  // AM/PM by click, and Set keeps the time.
+  const at = created.getByRole('group', { name: 'At', exact: true })
+  const atPart = name => at.getByRole('spinbutton', { name, exact: true })
+  await atPart('Hours').focus()
+  await page.keyboard.type('0230')
+  await expect(atPart('Hours')).toHaveValue('02')
+  await expect(atPart('Minutes')).toHaveValue('30')
+  await expect(atPart('Seconds')).toBeFocused()
+  await at.getByRole('button', { name: 'Choose a time', exact: true }).click()
+  const timePicker = page.getByRole('dialog', { name: 'Choose a time', exact: true })
+  await expect(timePicker.getByRole('listbox', { name: 'Seconds', exact: true })).toBeFocused()
+  await timePicker.getByRole('listbox', { name: 'AM or PM', exact: true }).getByRole('option', { name: 'PM', exact: true }).click()
+  await expect(atPart('AM or PM')).toHaveValue('PM')
+  await page.screenshot({ path: 'artifacts/agent-schedule-time-picker-dark.png' })
+  await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+  await page.screenshot({ path: 'artifacts/agent-schedule-time-picker-light.png' })
+  await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
+  await timePicker.getByRole('button', { name: 'Set', exact: true }).click()
+  await expect(timePicker).toHaveCount(0)
+  // Focus goes back to the part of the column last used.
+  await expect(atPart('AM or PM')).toBeFocused()
   await created.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Created Ad hoc.' })).toBeVisible()
-  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true } })
+  expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'create', name: 'Ad hoc', enabled: true, timing: { activeStartTime: 143000 } } })
   await expect(page.getByRole('region', { name: 'Schedule Ad hoc', exact: true })).toBeVisible()
   await documentTab(page, 'Job Properties - Nightly').click()
-  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one.')
+  console.log('Schedules document passed: Enabled saves at once, a rename saves under its guard, and New › Schedule… creates one with a typed and picked time.')
 
   step = 'start at step'
   // Start once at step lists the steps and sends the chosen one; the header shows the run.
@@ -291,9 +313,93 @@ try {
   expect(new Set(geo.map(row => row.okX)).size).toBe(1)
   expect(new Set(geo.map(row => row.badX)).size).toBe(1)
   expect(geo.every(row => row.okHeight > 0 && row.okHeight <= 20 && row.badHeight > 0 && row.badHeight <= 20)).toBe(true)
+  console.log('Step card geometry passed: TSQL, SSIS, and PS cards align ✓ and ✗ columns at identical X-offsets.')
+
+  step = 'SSIS package picker'
+  // The SSIS step's Package field searches the whole catalog (one packages read); Enter or a click writes the package into the field.
+  await job('Nightly').getByRole('button', { name: 'Add step', exact: true }).click()
+  const ssisStep = job('Nightly').getByRole('group', { name: /^Step 4: / })
+  await ssisStep.getByRole('radio', { name: 'SSIS package', exact: true }).click()
+  const packageField = ssisStep.getByRole('combobox', { name: 'Package', exact: true })
+  const packageList = ssisStep.getByRole('listbox', { name: 'Packages in SSISDB', exact: true })
+  await packageField.click()
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance/, /^HR/, /^Operations/, /^Sales/])
+  expect((await calls('ssis.describe')).filter(call => call.view === 'packages')).toEqual([expect.objectContaining({ target: { kind: 'ssisCatalog', name: 'SSISDB' } })])
+  await packageField.fill('fin sales')
+  await expect(packageList.getByRole('option')).toHaveText([/^LoadStagingSales\.dtsx\s*Finance › ETL/])
+  await packageField.fill('load')
+  await expect(packageList.getByRole('option')).toHaveCount(7)
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-list.png') })
+  await packageField.fill('fin sales')
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\ETL\\LoadStagingSales.dtsx')
+  await expect(packageList).toBeHidden()
+  await expect(ssisStep.getByText('In SSISDB', { exact: true })).toBeVisible()
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-picked.png') })
+  // Every value control ends at one right edge, the Parameters table's, and the Package field clears the Server box.
+  const box = async locator => { const found = await locator.boundingBox(); if (!found) throw new Error('No box for ' + locator); return found }
+  const right = async locator => { const found = await box(locator); return Math.round(found.x + found.width) }
+  const packageBox = await box(packageField.locator('..'))
+  const serverBox = await box(ssisStep.getByRole('textbox', { name: 'Server', exact: true }))
+  const edges = {
+    name: await right(ssisStep.getByRole('textbox', { name: 'Step name', exact: true })),
+    type: await right(ssisStep.getByRole('radiogroup', { name: 'Type', exact: true })),
+    runAs: await right(ssisStep.getByRole('combobox', { name: 'Run as', exact: true })),
+    package: Math.round(packageBox.x + packageBox.width),
+    server: Math.round(serverBox.x + serverBox.width),
+    environment: await right(ssisStep.getByRole('combobox', { name: 'Environment', exact: true })),
+    parameters: await right(ssisStep.getByRole('table', { name: 'Parameters', exact: true }))
+  }
+  expect(Math.max(...Object.values(edges)) - Math.min(...Object.values(edges)), JSON.stringify(edges)).toBeLessThanOrEqual(1)
+  expect(serverBox.y - (packageBox.y + packageBox.height)).toBeGreaterThanOrEqual(4)
+  // Tree shows only the matching branches, opened; Esc keeps the package the field had.
+  await packageField.fill('staging')
+  await ssisStep.getByRole('radio', { name: 'Tree', exact: true }).click()
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance$/, /^ETL$/, /^LoadStaging\.dtsx/, /^LoadStagingHR\.dtsx/, /^LoadStagingSales\.dtsx/, /^HR$/, /^Payroll$/, /^LoadStagingPayroll\.dtsx/])
+  // The first package is ready for Enter; Left folds only a folder or project the keys moved to (until then it moves the caret).
+  await expect(packageList.getByRole('option', { selected: true })).toHaveText(/^LoadStaging\.dtsx/)
+  await packageField.press('ArrowLeft')
+  await expect(packageList.getByRole('option')).toHaveCount(8)
+  await packageField.press('ArrowUp')
+  await packageField.press('ArrowLeft')
+  await expect(packageList.getByRole('option')).toHaveText([/^Finance$/, /^ETL$/, /^HR$/, /^Payroll$/, /^LoadStagingPayroll\.dtsx/])
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-tree.png') })
+  await packageField.press('Escape')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\ETL\\LoadStagingSales.dtsx')
+  // Enter in Tree picks the one match rather than folding its folder.
+  await packageField.fill('payroll export')
+  await expect(packageList.getByRole('option')).toHaveText([/^HR$/, /^Payroll$/, /^ExportPayrollFile\.dtsx/])
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\HR\\Payroll\\ExportPayrollFile.dtsx')
+  // A click picks too, and the project's environments and the package's parameters follow.
+  await packageField.fill('daily')
+  await packageList.getByRole('option', { name: 'Daily.dtsx, Finance › Loads', exact: true }).click()
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  await expect(ssisStep.getByRole('combobox', { name: 'Environment', exact: true }).getByRole('option', { name: 'Test', exact: true })).toBeAttached()
+  await expect(ssisStep.getByRole('table', { name: 'Parameters', exact: true })).toContainText('Rows')
+  // An empty field lists this session's recent packages first.
+  await packageField.fill('')
+  await expect(packageList.getByRole('option').nth(0)).toHaveAccessibleName('Daily.dtsx, Finance › Loads')
+  await expect(packageList.getByRole('option').nth(1)).toHaveAccessibleName('ExportPayrollFile.dtsx, HR › Payroll')
+  await expect(packageList.getByRole('group', { name: 'Recent', exact: true }).getByRole('option')).toHaveCount(3)
+  await expect(packageList.getByRole('group', { name: 'All folders', exact: true })).toBeVisible()
+  await page.screenshot({ path: resolve('artifacts', 'agent-ssis-picker-recent.png') })
+  await packageField.press('Escape')
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  // Enter on the unedited field keeps the package.
+  await packageField.click()
+  await packageField.press('Enter')
+  await expect(packageList).toBeHidden()
+  await expect(packageField).toHaveValue('\\SSISDB\\Finance\\Loads\\Daily.dtsx')
+  // A full path SSISDB does not list is taken as written, even with the pointer over a near match, and flagged.
+  await packageField.fill('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await packageList.getByRole('option').first().hover()
+  await packageField.press('Enter')
+  await expect(packageField).toHaveValue('\\SSISDB\\Fin\\ETL\\LoadStaging.dtsx')
+  await expect(ssisStep.getByText('Not in SSISDB', { exact: true })).toBeVisible()
+  console.log('SSIS package picker passed: one catalog read, word search, Enter and click write the field, the tree, Esc and Recent.')
   await verb('Nightly', 'Reload').click()
   await expect(verb('Nightly', 'Save')).toBeVisible()
-  console.log('Step card geometry passed: TSQL, SSIS, and PS cards align ✓ and ✗ columns at identical X-offsets.')
 
   step = 'new job'
   // New Job from the palette: Copy an existing job fills General and Notifications; Create adds the job.
@@ -511,6 +617,46 @@ try {
   await expect(scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true })).toBeFocused()
   await documentTab(page, 'Job Properties - Nightly').click()
   console.log('Timeline passed: an overlap flagged and explained, the keyboard walks runs and opens the job, Next 7 days, a bar click, zoom keeping focus and Open schedule focusing the row.')
+
+  step = 'shared schedule'
+  // Nightly 02:30 is now Nightly's and Backup's. The grid names its jobs; an edit to it warns, naming both, and Save says how many jobs it
+  // changes; Save as new schedule moves the edit to a new schedule. The job document warns the same way and offers Copy for this job only.
+  await documentTab(page, 'Schedules').click()
+  await page.getByRole('radio', { name: 'Grid', exact: true }).click()
+  const sharedRow = scheduleGrid.getByRole('row').filter({ has: page.getByRole('button', { name: 'Nightly 02:30', exact: true }) })
+  await expect(sharedRow.getByRole('cell').nth(4)).toContainText(/^Shared: (Nightly|Backup), \+1 \((Nightly, Backup|Backup, Nightly)\)$/)
+  await sharedRow.getByRole('button', { name: 'Nightly 02:30', exact: true }).click()
+  const sharedDetail = page.getByRole('region', { name: 'Schedule Nightly 02:30', exact: true })
+  const sharedBanner = sharedDetail.getByRole('group', { name: 'Shared schedule', exact: true })
+  await expect(sharedBanner).toHaveCount(0)
+  await sharedDetail.getByLabel('Name', { exact: true }).fill('Nightly 03:00')
+  await expect(sharedBanner).toContainText('Shared by 2 jobs.')
+  await expect(sharedBanner.getByRole('button', { name: 'Backup', exact: true })).toBeVisible()
+  await expect(sharedDetail.getByRole('button', { name: 'Save · changes 2 jobs', exact: true })).toBeVisible()
+  await page.screenshot({ path: 'artifacts/agent-schedules-shared-dark.png' })
+  await sharedBanner.getByRole('button', { name: 'Save as new schedule', exact: true }).click()
+  const savedAsNew = page.getByRole('region', { name: 'New schedule', exact: true })
+  await expect(savedAsNew.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
+  await expect(page.getByRole('status').filter({ hasText: 'Nightly 02:30 keeps its settings' })).toBeVisible()
+  await savedAsNew.getByRole('button', { name: 'Discard', exact: true }).click()
+  await expect(scheduleGrid.getByRole('button', { name: 'Nightly 02:30', exact: true })).toBeVisible()
+  await documentTab(page, 'Job Properties - Nightly').click()
+  // The job document was read before Backup took Nightly 02:30: Reload reads who uses it now.
+  await verb('Nightly', 'Reload').click()
+  await expect(verb('Nightly', 'Save')).toBeVisible()
+  await inspectorTab(job('Nightly'), 'Schedules').click()
+  const jobSchedules = inspectorPanel(job('Nightly'))
+  await jobSchedules.getByRole('button', { name: /^Nightly 02:30/ }).click()
+  const jobBanner = jobSchedules.getByRole('group', { name: 'Shared schedule', exact: true })
+  await expect(jobBanner).toHaveCount(0)
+  await jobSchedules.getByLabel('Name', { exact: true }).fill('Nightly 03:00')
+  await expect(jobBanner).toContainText('Also used by one other job. Renaming it renames it for that job too: Backup.')
+  await jobBanner.getByRole('button', { name: 'Copy for this job only', exact: true }).click()
+  await expect(jobBanner).toHaveCount(0)
+  await expect(jobSchedules.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
+  await verb('Nightly', 'Reload').click()
+  await expect(verb('Nightly', 'Save')).toBeVisible()
+  console.log('Shared schedule passed: the grid names its jobs, an edit warns and counts them, Save as new schedule keeps the shared one, and the job document offers its copy.')
 
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))

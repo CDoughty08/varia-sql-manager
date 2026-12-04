@@ -357,6 +357,7 @@ explorer.context, for a SQL Server Agent job
   ---
   S&tart Job at Step…  -+++
   Stop &Job  -+++
+  Chan&ge Category…  -+++
   ---
   &Script Job as >
     &CREATE To >
@@ -391,14 +392,21 @@ explorer.context, for an SSIS Catalog folder
 output.context, for a results grid with selected cells
   &Copy  Ctrl+C  ++++
   Copy with &Headers  Ctrl+Shift+C  ++++
+  Copy Raw  ++++
+  Copy &Special >
+    Copy as &Quoted TSV (Excel)  ++++
+    &Copy as CSV  ++++
+    Copy as &JSON  ++++
   Cop&y Column Name  ++++
+  ---
+  Preview Cell  ++++
   ---
   Select &All  Ctrl+A  ++++
   ---
   S&ort Ascending  ++++
   Sort &Descending  ++++
   &Then Sort Ascending  ++++
-  Then &Sort Descending  ++++
+  Then Sort Descending  ++++
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -441,6 +449,7 @@ output.context, for a results grid with selected cells
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++
+  Cell Preview [ ]  ++++
   Column Pro&file [ ]  ++++
   Show Row Si&ze [x]  ++++
   ---
@@ -449,14 +458,21 @@ output.context, for a results grid with selected cells
 output.context, for a results grid without
   &Copy  Ctrl+C  ----
   Copy with &Headers  Ctrl+Shift+C  ----
+  Copy Raw  ----
+  Copy &Special >
+    Copy as &Quoted TSV (Excel)  ----
+    &Copy as CSV  ----
+    Copy as &JSON  ----
   Cop&y Column Name  ----
+  ---
+  Preview Cell  ----
   ---
   Select &All  Ctrl+A  ++++
   ---
   S&ort Ascending  ----
   Sort &Descending  ----
   &Then Sort Ascending  ----
-  Then &Sort Descending  ----
+  Then Sort Descending  ----
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -499,6 +515,7 @@ output.context, for a results grid without
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++
+  Cell Preview [ ]  ++++
   Column Pro&file [ ]  ++++
   Show Row Si&ze [x]  ++++
   ---

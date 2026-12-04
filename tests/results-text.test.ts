@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { decodePage, encodePage, type PageCell, type PageView, type WireKind } from '../src/shared/ipc/wire/pages'
-import { copyText, exportText, resolvePart, validTurn, MAX_SAFE, MAX_TRANSPOSED_ROWS } from '../src/shared/results/text-writer'
+import { copyText, exportText, resolvePart, validTurn, MAX_SAFE, MAX_TRANSPOSED_ROWS, type CopyFormat } from '../src/shared/results/text-writer'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import type { SortKind } from '../src/shared/results/sort-kind'
 
@@ -10,7 +10,7 @@ import type { SortKind } from '../src/shared/results/sort-kind'
 interface Column { name: string; dataType: string; wire: WireKind; sortKind?: SortKind }
 type FixtureCell = string | null | { error: true } | { text: string; truncated: true } | { hex: string; truncated?: true }
 interface Turned { transposed?: true; headerColumn?: number; capped?: number }
-interface CopyCase extends Turned { name: string; headers: boolean; eol: 'crlf' | 'lf'; parts: { rows: number[][]; columns: number[][] }[]; expected: string; rows: number; truncatedCells: number }
+interface CopyCase extends Turned { name: string; format?: CopyFormat; headers: boolean; eol: 'crlf' | 'lf'; parts: { rows: number[][]; columns: number[][] }[]; expected: string; rows: number; truncatedCells: number }
 interface SaveCase extends Turned { format: 'csv' | 'tsv' | 'json'; headers: boolean; nullText: 'empty' | 'NULL'; expected: string; rows: number; truncatedCells: number }
 interface Case { name: string; columns: Column[]; rows: FixtureCell[][]; copy: CopyCase[]; save: SaveCase[] }
 const fixture = JSON.parse(readFileSync('tests/fixtures/results-text/cases.json', 'utf8')) as { cases: Case[] }
@@ -36,7 +36,7 @@ describe('fake backend Copy and Save text', () => {
   for (const item of fixture.cases) {
     for (const copy of item.copy) {
       it(`copies ${item.name.split(':')[0]}: ${copy.name}`, async () => {
-        const result = await copyText({ columns: item.columns, pageAt: pages(item), available: item.rows.length, parts: copy.parts, headers: copy.headers, crlf: copy.eol === 'crlf', transposed: copy.transposed, headerColumn: copy.headerColumn })
+        const result = await copyText({ columns: item.columns, pageAt: pages(item), available: item.rows.length, parts: copy.parts, headers: copy.headers, crlf: copy.eol === 'crlf', format: copy.format, transposed: copy.transposed, headerColumn: copy.headerColumn })
         expect(shown(result.text)).toBe(shown(utf8(copy.expected)))
         expect({ rows: result.rows, truncatedCells: result.truncatedCells, bytes: result.bytes, capped: result.capped }).toEqual({ rows: copy.rows, truncatedCells: copy.truncatedCells, bytes: utf8(copy.expected).length, capped: copy.capped ?? 0 })
       })

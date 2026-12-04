@@ -1,5 +1,5 @@
 import { liveProbes } from '../live/catalog'
-import { ssisLimits } from '../ssis/catalog'
+import { ssisLimits, ssisRunHistoryCounts } from '../ssis/catalog'
 import type { SettingDef } from './types'
 
 /** The tree probe's and the Operations view's interval bounds come from their live catalogue entries, so the settings can
@@ -46,5 +46,21 @@ export const integrationServicesSettings = [
     key: 'integrationServices.confirmStop', page: 'integrationServices', group: 'Operations', label: 'Ask before Stop Operation', type: 'boolean', default: true, varia: true,
     keywords: ['ssis', 'stop', 'operation', 'confirm', 'cancel', 'package'],
     description: 'Asks before Stop Operation ends a running package or validation. The package stops after its current work; the catalog then lists it as Stopping, and Canceled once it has ended. While it is False, Stop Operation stops at once.'
+  },
+  {
+    key: 'integrationServices.runHistoryRuns', page: 'integrationServices', group: 'Run history', label: 'Runs a package\'s run history shows', type: 'enum', varia: true,
+    values: ssisRunHistoryCounts.map(value => ({ value, label: value === 'all' ? 'All' : value })), default: '50',
+    keywords: ['ssis', 'package', 'runs', 'executions', 'history', 'chart', 'bars', 'last'],
+    description: `How many of a package\'s newest runs its run history chart and tiles cover. All is every run the package page lists (at most ${ssisLimits.packageRuns.toLocaleString('en-US')}). The chart\'s Runs control changes it too. A run\'s page always compares the run with the package\'s ${ssisLimits.executionRuns - 1} runs before it.`
+  },
+  {
+    key: 'integrationServices.runHistoryExpanded', page: 'integrationServices', group: 'Run history', label: 'Expand the run history on a run\'s page', type: 'boolean', default: true, varia: true,
+    keywords: ['ssis', 'execution', 'run', 'history', 'chart', 'collapse', 'expand', 'fold'],
+    description: 'Whether a run\'s page shows the run history chart, or folds it to one line with the run\'s outcome against the median. Its chevron changes it for every run page.'
+  },
+  {
+    key: 'integrationServices.runTasksExpanded', page: 'integrationServices', group: 'Run history', label: 'Expand the tasks on a run\'s page', type: 'boolean', default: true, varia: true,
+    keywords: ['ssis', 'execution', 'run', 'tasks', 'timeline', 'waterfall', 'collapse', 'expand', 'fold'],
+    description: 'Whether a run\'s page shows the task timeline, or folds it to one line with where the run failed. Its chevron changes it for every run page.'
   }
 ] as const satisfies readonly SettingDef[]

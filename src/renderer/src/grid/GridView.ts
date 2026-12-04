@@ -206,6 +206,8 @@ export interface GridViewOptions {
   onError(error: unknown): void
   /** Opens an XML, JSON or plan value, or what a live table's link cell names; without it no cell is a link. */
   onOpenValue?(row: number, column: number): void
+  /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
+  onPreviewCell?(row: number, column: number): void
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
@@ -1375,7 +1377,17 @@ export class GridView {
   private doubleClick(event: MouseEvent): void {
     if (event.button !== 0) return
     const point = this.point(event)
-    if (!point.inside || point.y >= g.headerHeight) return
+    if (!point.inside) return
+    if (point.y >= g.headerHeight) {
+      if (!this.o.onPreviewCell || this.gestures.hasModifier(event)) return
+      const hit = this.hitAt(point.x, point.y)
+      if (hit?.kind !== 'cell') return
+      const row = this.rotated ? hit.column : hit.row, column = this.rotated ? hit.row : hit.column
+      // Active link cells (plan/XML/JSON/live link) already handled click 1 in pointerUp; never fire twice or preview a plan link on double-click.
+      if (this.links[column] && !this.emptyLink(row, column)) return
+      this.o.onPreviewCell(row, column)
+      return
+    }
     const hit = this.hitAt(point.x, point.y)
     if (hit?.kind !== 'resize' || !this.gestures.matches('grid.fitColumn', event)) return
     // Transposed, the corner's border fits the name column to its names, and a header's its drawn column, which is a row.
@@ -1510,7 +1522,10 @@ export class GridView {
       else if (bits & ERR) title = 'This value could not be read and is shown as NULL.'
       else if (bits & TRUNC) title = `This value was truncated at ${this.truncationLimit(this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column)}.`
       // A live table's link opens what it names (an Agent job, AG-16), which may be a tab already open.
-      else if (bits & LINK) title = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role === 'link' ? 'Open (Enter)' : 'Open in a new tab (Enter)'
+      else if (bits & LINK) {
+        const linkRole = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role
+        title = linkRole === 'link' ? 'Open (Enter)' : (linkRole === 'plan' || !this.o.onPreviewCell) ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
+      }
     } else if (this.rotated && slot?.row && slot.row.row >= 0) title = this.headerTitle(slot.row.row)
     if (title) element.title = title
   }
@@ -2197,7 +2212,8 @@ export class GridView {
   private paintName(mark: NonNullable<RowSlot['mark']>, header: HTMLElement, column: number, selected: boolean): void {
     if (mark.sort) this.paintSort(header, mark.sort, column)
     if (mark.funnel) this.paintFunnel(mark.funnel, column)
-    const columns = this.searchMarks?.columns, search = !columns ? 0 : !columns[column] ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
+    const columns = this.searchMarks?.columns, state = columns && column < columns.length ? columns[column] : 2
+    const search = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
     const look = 'rg-rn' + (selected ? ' sel' : '') + (this.descriptor.columns[column].name ? '' : ' unnamed') + (mark.funnel && this.canFilter(column) ? ' fb' : '') + (search ? ' ' + headerMarks[search] : '')
     if (look !== mark.look) { mark.look = look; mark.el.className = look }
   }
@@ -2321,7 +2337,7 @@ export class GridView {
     const marks = this.searchMarks
     if (marks) {
       if (marks.cells && marks.handle === this.handle && marks.cells.has(cellKey(sourceRow, sourceColumn))) bits |= marks.current && marks.current.row === sourceRow && marks.current.column === sourceColumn ? HIT | CUR : HIT
-      if (marks.columns && !marks.columns[sourceColumn]) bits |= DIM
+      if (marks.columns && sourceColumn < marks.columns.length && !marks.columns[sourceColumn]) bits |= DIM
     }
     if (bits !== cell.bits) {
       if ((bits ^ cell.bits) & SEL) cell.el.setAttribute('aria-selected', bits & SEL ? 'true' : 'false')
@@ -2452,7 +2468,8 @@ export class GridView {
       for (const item of ranges) if (column >= item.left && column <= item.right) { sel = true; break }
       if (sel !== header.sel) { header.sel = sel; header.el.classList.toggle('sel', sel) }
       // A transposed grid marks a matched name in its name cell (paintName).
-      const columns = this.rotated ? undefined : this.searchMarks?.columns, mark = !columns ? 0 : !columns[column] ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
+      const columns = this.rotated ? undefined : this.searchMarks?.columns, state = columns && column < columns.length ? columns[column] : 2
+      const mark = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
       if (mark !== header.mark) {
         if (header.mark) header.el.classList.remove(headerMarks[header.mark])
         if (mark) header.el.classList.add(headerMarks[mark])

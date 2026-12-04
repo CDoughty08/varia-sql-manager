@@ -242,6 +242,19 @@ internal static class AgentHistoryChecks
             && steps[2][8].Length == (int)AgentCatalog.Current.Limit("gridMessageChars") && steps[2][8].EndsWith('…') && steps[2][9] == "4",
             "an outcome filter and a selected run regroup the last read via Recompute without SQL; the steps table lists the run's outcome row first, then its steps, messages cut to gridMessageChars: "
             + string.Join(", ", ran) + " | " + string.Join(" | ", steps.Select(row => string.Join(",", row))));
+        // Typing a job's name in the text filter keeps its runs: no message names the job, and a name's prefix that happens to occur in a
+        // message must not be the only way it matches (the run showed for "SSIS Server Ma", matching a step's message, then went at "Mai").
+        reader.Apply(new AgentHistoryLiveArgs(Text: "nightly"));
+        ran.Clear();
+        var named = reader.Recompute(Due())!;
+        reader.Apply(new AgentHistoryLiveArgs(Text: "STEP 2"));
+        var stepNamed = reader.Recompute(Due())!;
+        check(ran.Count == 0 && named.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5", "Nightly:2"])
+            && stepNamed.Tables[0].Rows.Select(row => row.Cells[1].Text + ":" + row.Cells[6].Text![^1..]).SequenceEqual(["Nightly:5"]),
+            "the text filter keeps runs whose job name, a step name or a message contains it (case-insensitive), regrouping the last read via Recompute without SQL: "
+            + string.Join(" | ", named.Tables[0].Rows.Select(row => string.Join(",", Texts(row)))));
+        reader.Apply(new AgentHistoryLiveArgs(Outcome: "failed", Run: new(Nightly.ToString(), 5)));
+        ran.Clear();
         var polled = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(ran.SequenceEqual(["jobActivity", "activities", "clock", "historyAll"]) && polled.Tables[0].Rows.Count == 1 && polled.Tables[1].Rows.Count == 3,
             "a due SQL poll or explicit refresh (ReadAsync) after an in-memory Apply still queries SQL rather than reusing the cached rows: " + string.Join(", ", ran));
@@ -305,6 +318,82 @@ internal static class AgentHistoryChecks
         check(msx.SequenceEqual(["jobActivity", "properties", "history", "historyAll"]) && msxSample.Tables[0].Rows.Count == 2 && msxSample.Tables[0].Rows.All(row => row.Cells[1].Text == "Nightly")
             && msxSample.Tables[0].Rows.All(row => !row.Cells[6].Text!.EndsWith(":0", StringComparison.Ordinal)),
             "a multi-server job's target-server rows by @job_id are dropped and its history read from every job's, keeping only its rows: " + string.Join(", ", msx));
+        // SQL Server Agent's history limits (sp_jobhistory_row_limiter) and history purges delete rows but leave sysjobservers, so a job's last run
+        // (sp_help_job's last_run_*) can be in no history row: the runs table lists it as a removed last run. Nightly's last run is its outcome
+        // row 5 (03:00); Backup's last run at 08:00 has no outcome row; Remote is a multi-server job (type 2), whose history lives on its targets.
+        var remote = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        object?[] LastRun(AgentStatement statement, Guid id, string name, int? time, int outcome, int type) => [.. statement.Columns.Select(column => (object?)(column switch
+        {
+            "job_id" => id, "name" => name, "enabled" => (byte)1, "owner" => "sa", "current_execution_status" => 4, "last_run_date" => time is null ? 0 : 20261115,
+            "last_run_time" => time ?? 0, "last_run_outcome" => outcome, "type" => type, _ => null
+        }))];
+        AgentReader Retained(bool clock = true, bool cut = false) => Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Nightly, "Nightly", 30000, 0, 1), LastRun(statement, Backup, "Backup", 80000, 1, 1), LastRun(statement, remote, "Remote", 90000, 1, 2)], false),
+            "clock" when !clock => throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The SELECT permission was denied."),
+            "historyAll" when cut => new(statement.Columns, [.. History.OrderByDescending(row => row.Instance).Select(row => HistoryRow(statement, row))], true),
+            _ => null
+        });
+        async Task<LiveReaderSample> Sample(AgentHistoryLiveArgs args, AgentReader agent) =>
+            await new AgentHistoryReader(args) { Reader = agent, TestService = () => (1, 4) }.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        static List<string[]> Removed(LiveReaderSample sample) => [.. sample.Tables[0].Rows.Select(Texts).Where(row => row[6].EndsWith(":0", StringComparison.Ordinal))];
+        static long? RemovedCount(LiveReaderSample sample) => sample.Status?.FirstOrDefault(status => status.Id == "historyRemovedRuns")?.Value as long?;
+        var retained = await Sample(new(), Retained());
+        var listed = retained.Tables[0].Rows.Select(Texts).ToList();
+        var removedRow = Removed(retained);
+        // Backup's unfinished step row at 09:00 is a newer (Unknown) run, so the removed 08:00 run is second, by its start.
+        check(removedRow.Count == 1 && removedRow[0][1] == "Backup" && removedRow[0][0].StartsWith("2026-11-15 08:00:00", StringComparison.Ordinal)
+            && removedRow[0][2] == "Succeeded" + AgentHistoryReader.RemovedOutcomeSuffix && removedRow[0][3] == "" && removedRow[0][4] == "" && removedRow[0][5] == AgentHistoryReader.RemovedMessage
+            && removedRow[0][6] == Backup.ToString("D") + ":0" && removedRow[0][8] == "NULL" && listed.FindIndex(row => row[6].EndsWith(":0", StringComparison.Ordinal)) == 1 && RemovedCount(retained) == 1,
+            "a local job whose last run (sp_help_job) has no outcome row in a whole history read is listed as a removed last run in start order, with its start, job and outcome tagged "
+            + "history deleted, blank duration and steps, the removed message, the key job:0 and no tone, and counted in the status; a job whose last run is read, and a multi-server job, are not: "
+            + string.Join(" | ", listed.Select(row => string.Join(",", row))));
+        var failedOnly = await Sample(new(Outcome: "failed"), Retained());
+        var byName = await Sample(new(Text: "backup"), Retained());
+        var byTag = await Sample(new(Text: "HISTORY DELETED"), Retained());
+        // "purge" is in the removed message's own words (and in jobs such as syspolicy_purge_history): it must not bring back Backup's row.
+        var byMessageWord = await Sample(new(Text: "purge"), Retained());
+        var stepOnly = await Sample(new(Step: 1), Retained());
+        var usualOnly = await Sample(new([Backup.ToString()], Usual: true), Retained());
+        check(Removed(failedOnly).Count == 0 && Removed(byName).Count == 1 && Removed(byTag).Count == 1 && Removed(byMessageWord).Count == 0 && Removed(stepOnly).Count == 0
+            && Removed(usualOnly).Count == 0 && RemovedCount(failedOnly) is null,
+            "a removed last run passes the outcome filter by its outcome and the text by its job's name or its history deleted tag (not the removed message's words), never a step filter, and the job document's History (usual) lists none");
+        // A removed last run older than the historyRows newest runs is cut with them, and the status counts only the removed runs the table shows.
+        var capRows = (int)AgentCatalog.Current.Limit("historyRows");
+        var crowded = await Sample(new([Backup.ToString()]), Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [[.. statement.Columns.Select(column => (object?)(column switch
+            {
+                "job_id" => Backup, "name" => "Backup", "enabled" => (byte)1, "owner" => "sa", "current_execution_status" => 4, "last_run_date" => 20261001, "last_run_time" => 0,
+                "last_run_outcome" => 1, "type" => 1, _ => null
+            }))]], false),
+            "history" => new(statement.Columns, [.. Enumerable.Range(1, capRows).Select(index => HistoryRow(statement, new(capRows + 1 - index, Backup, 0, null, null, null, "Run", 1, Day.AddMinutes(-index), 5, 0)))], false),
+            _ => null
+        }));
+        check(crowded.Tables[0].Rows.Count == capRows && crowded.Tables[0].More == 1 && Removed(crowded).Count == 0 && RemovedCount(crowded) is null,
+            "a removed last run past the runs table's cap is cut with the oldest runs, and the status does not count it");
+        var windowRead = await Sample(new([Backup.ToString()], 1), Retained());
+        var noClock = await Sample(new([Backup.ToString()], 1), Retained(clock: false));
+        var weekAgo = await Sample(new([Backup.ToString()], 7), Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Backup, "Backup", 80000, 1, 1)], false),
+            "clock" => new(statement.Columns, [[Day.AddDays(30)]], false),
+            _ => null
+        }));
+        check(Removed(windowRead).Count == 1 && Removed(noClock).Count == 0 && Removed(weekAgo).Count == 0,
+            "a checked job's last run in the window with no outcome row is listed; with no clock read the window's start is unknown, and a last run before the window is not looked for, so neither is");
+        // A cut every-job read ends at an instance_id, the time a row was written, while an outcome row carries its run's start: its oldest start
+        // bounds no other job's runs, so it lists no removed last run (here Backup's would otherwise be).
+        var cutAll = await Sample(new(), Retained(cut: true));
+        // A cut read of one checked job holds its history whole only back to its oldest row: a last run older than that may not have been read.
+        var cutRead = await Sample(new([Backup.ToString()]), Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => new(statement.Columns, [LastRun(statement, Backup, "Backup", 0, 1, 1)], false),
+            "history" => new(statement.Columns, [HistoryRow(statement, Row(Backup, 11, 0, 1, 1))], true),
+            _ => null
+        }));
+        check(Removed(cutAll).Count == 0 && Removed(cutRead).Count == 0,
+            "a history read cut at the cap lists no removed last run for every job, and none older than a checked job's oldest row read");
         // sp_help_jobactivity's start keeps milliseconds; run_time is whole seconds, so the running job's first step must still be In progress.
         var ms = new AgentHistoryReader(new()) { Reader = Fake([], statement => statement.Id == "activities" ? new(statement.Columns, [[Backup, Day.AddHours(9).AddMilliseconds(437), null]], false) : null), TestService = () => (1, 4) };
         var msSample = await ms.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);

@@ -12,8 +12,8 @@ export const applicationMenus = [
   { id: 'help', label: 'Help', mnemonic: 'h' }
 ] as const
 export type MenubarId = typeof applicationMenus[number]['id']
-/** Context menus, one per kind of target: the editor, an Object Explorer node, Object Explorer's ⋯ menu, a table designer, a query tab, Query Output, a panel tab, a text field, the Integration Services Operations grid, a Search Objects hit, the results toolbar's ⋯, Peek's Properties, the execution plan's outline and Properties, and Job Activity Monitor. */
-export const contextMenuIds = ['editor.context', 'explorer.context', 'explorer.tools', 'tableDesigner.context', 'documentTab.context', 'output.context', 'dockTab.context', 'input.context', 'ssis.operation.context', 'bigquery.jobs.context', 'search.hit.context', 'output.tools', 'peek.properties.context', 'plan.outline.context', 'plan.properties.context', 'agent.jobs.context', 'agent.steps.context'] as const
+/** Context menus, one per kind of target: the editor, an Object Explorer node, Object Explorer's ⋯ menu, a table designer, a query tab, Query Output, a panel tab, a text field, the Integration Services Operations grid, a Search Objects hit, the results toolbar's ⋯, Peek's Properties, the execution plan's outline and Properties, Job Activity Monitor, a job's steps, and the column profile panel. */
+export const contextMenuIds = ['editor.context', 'explorer.context', 'explorer.tools', 'tableDesigner.context', 'documentTab.context', 'output.context', 'dockTab.context', 'input.context', 'ssis.operation.context', 'bigquery.jobs.context', 'search.hit.context', 'output.tools', 'peek.properties.context', 'plan.outline.context', 'plan.properties.context', 'agent.jobs.context', 'agent.steps.context', 'output.profile.context', 'output.preview.context'] as const
 export type ContextMenuId = typeof contextMenuIds[number]
 export const submenuIds = [
   'file.recent',
@@ -26,7 +26,9 @@ export const submenuIds = [
   'explorer.new',
   'explorer.tasks',
   'explorer.tasks.restore',
+  'explorer.jobCategory',
   ...scriptSubmenuIds,
+  'output.copySpecial',
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
@@ -65,10 +67,12 @@ export const menuIds: readonly MenuId[] = [
   'explorer.new',
   'explorer.tasks',
   'explorer.tasks.restore',
+  'explorer.jobCategory',
   ...scriptSubmenuIds,
   'tableDesigner.context',
   'documentTab.context',
   'output.context',
+  'output.copySpecial',
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
@@ -87,7 +91,9 @@ export const menuIds: readonly MenuId[] = [
   'agent.steps.context',
   'agent.steps.success',
   'agent.steps.failure',
-  'agent.steps.add'
+  'agent.steps.add',
+  'output.profile.context',
+  'output.preview.context'
 ]
 export const menubarIds: readonly MenubarId[] = applicationMenus.map(menu => menu.id)
 export const isContextMenuId = (menu: MenuId): menu is ContextMenuId => (contextMenuIds as readonly MenuId[]).includes(menu)
@@ -118,7 +124,7 @@ export interface SubmenuDescriptor {
  * success and On failure choices, and the step types Add step after offers). The step ones are context menus' only, which macOS shows
  * natively without dynamic items, so they are placed for Windows and Linux and macOS gets a picker command in their place.
  */
-export type DynamicSubmenu = 'theme' | 'recentFiles' | 'agentStepSuccess' | 'agentStepFailure' | 'agentStepAdd'
+export type DynamicSubmenu = 'theme' | 'recentFiles' | 'agentStepSuccess' | 'agentStepFailure' | 'agentStepAdd' | 'agentJobCategories'
 /** Submenus, placed like commands. One with nothing visible in it is left out (`pruneMenu`). */
 export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // Visual Studio's File › Recent Files, before Exit; its items are the files (File › Open Recent File… runs each).
@@ -150,8 +156,15 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // (src/shared/actions/catalog.ts), since a submenu with nothing visible is left out.
   'explorer.tasks': { title: 'Tasks', nativeId: 'explorer.tasks', placements: [{ menu: 'explorer.context', group: '4_tasks', order: 1, mnemonic: 't', when: "explorerNode == 'database' && !explorerServerLost" }] },
   'explorer.tasks.restore': { title: 'Restore', nativeId: 'explorer.tasks.restore', placements: [{ menu: 'explorer.tasks', group: '4_backup', order: 2, mnemonic: 'r' }] },
+  // The Jobs folder's Filter by category: All categories, then each job category with its job count (src/renderer/src/agent/job-categories.ts),
+  // each running explorer.setJobCategoryFilter. A context menu's dynamic items, so macOS has Filter by Category… in its place.
+  'explorer.jobCategory': {
+    title: 'Filter by category', nativeId: 'explorer.jobCategory', dynamic: 'agentJobCategories',
+    placements: [{ menu: 'explorer.context', group: '3_filter', order: 2, mnemonic: 'c', platforms: ['win32', 'linux'], when: "explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected" }]
+  },
   // Script as › <verb> To, from src/shared/scripting/catalog.ts.
   ...scriptSubmenuEntries(),
+  'output.copySpecial': { providers: bothProviders, title: 'Copy Special', nativeId: 'output.copySpecial', placements: [{ menu: 'output.context', group: '1_copy', order: 4, mnemonic: 's', when: "outputView == 'grid' || outputView == 'live'" }] },
   // The results grid's Highlight submenu (results PR 8): a colour for the selected rows, or none.
   'output.highlight': { providers: bothProviders, title: 'Highlight', nativeId: 'output.highlight', placements: [{ menu: 'output.context', group: '2_sort', order: 7, mnemonic: 'g', when: "outputView == 'grid'" }] },
   // The results grid's Filter submenu (results PR 4): filters by the selected cells' values, NULL and duplicates (results.view).

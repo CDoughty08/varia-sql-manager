@@ -203,7 +203,9 @@ export interface MultiExecuteDeps {
   }
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
   readonly api: Pick<VariaApi, 'bigQueryDryRun'>
-  readonly optOut: Pick<CostOptOut, 'asks' | 'refresh' | 'dontAsk' | 'threshold'>
+  /** With `dontAskInTab` (BigQueryCostService.optOutForTab), the prompts offer Don't ask again in this tab, and `asks`
+   *  counts that choice. */
+  readonly optOut: Pick<CostOptOut, 'asks' | 'refresh' | 'dontAsk' | 'threshold'> & { readonly dontAskInTab?: (connections: readonly LiveConnection[]) => void }
   readonly costPrompts: Pick<CostPromptService, 'ask' | 'askMulti'>
   readonly multiExecutePrompts: Pick<MultiExecutePromptService, 'ask'>
   readonly notify: (message: string, severity?: 'info' | 'warning' | 'error') => void
@@ -477,7 +479,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             thresholdBytes: threshold,
             ...ownThreshold ? { ownThreshold: true as const } : {},
             prices: showPrices,
-            ...cap !== undefined ? { cap } : {}
+            ...cap !== undefined ? { cap } : {},
+            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
           }, signal, () => isStillValid()
             && currentPrompt()?.kind === kind
             && thresholdBytes() === threshold
@@ -486,7 +489,10 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') === showPrices,
           given => {
             if (signal?.aborted || !given.run || !given.dontAskAgain || !isStillValid()) return
-            if (kind === 'threshold') applied = deps.optOut.dontAsk(only.connection)
+            if (kind === 'threshold') {
+              if (given.scope === 'tab' && deps.optOut.dontAskInTab) deps.optOut.dontAskInTab([only.connection])
+              else applied = deps.optOut.dontAsk(only.connection)
+            }
             else if (deps.disableIncompleteWarning) applied = disableIncompleteWarning(deps.settings, deps.disableIncompleteWarning)
           })
           await applied?.catch(() => {})
@@ -681,7 +687,8 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       projects: snapshotFlagged.map(item => item.entry),
       prices: showPrices,
       totalBytes,
-      totalProjectCount: bqTargets.length
+      totalProjectCount: bqTargets.length,
+      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
     }, signal, () => {
       if (!isCrossStillValid()) return false
       if ((deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false
@@ -698,7 +705,8 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       if (signal?.aborted || !given.run || !given.dontAskAgain || !isCrossStillValid()) return
       const thresholdTargets = snapshotFlagged.filter(item => item.entry.prompt.kind === 'threshold')
       if (thresholdTargets.length) {
-        applied = Promise.all(thresholdTargets.map(item => deps.optOut.dontAsk(item.target.connection)))
+        if (given.scope === 'tab' && deps.optOut.dontAskInTab) deps.optOut.dontAskInTab(thresholdTargets.map(item => item.target.connection))
+        else applied = Promise.all(thresholdTargets.map(item => deps.optOut.dontAsk(item.target.connection)))
       } else if (deps.disableIncompleteWarning) {
         applied = disableIncompleteWarning(deps.settings, deps.disableIncompleteWarning)
       }

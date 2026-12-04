@@ -20,6 +20,10 @@ internal sealed partial class ActionService
     private static readonly IReadOnlySet<string> JobVerbs = new HashSet<string>(["startJob", "stopJob", "disable", "enable", "rename", "delete"], StringComparer.Ordinal);
     /// <summary>Job Activity Monitor's bulk Change owner (AG-3b): no catalogue action and no tree verb, one job per request.</summary>
     internal const string ChangeJobOwnerAction = "changeJobOwner";
+    /// <summary>Change Category… (Object Explorer and Job Activity Monitor): no catalogue action and no tree verb, one job per request.</summary>
+    internal const string ChangeJobCategoryAction = "changeJobCategory";
+    /// <summary>The job categories' describe (src/shared/actions/catalog.ts factDescribeSpecs).</summary>
+    internal const string JobCategoriesDescribe = "agentJobCategories";
 
     internal const string NeedsWindowsMessage = "Starting and stopping SQL Server Agent needs Varia on Windows.";
     internal const string LinuxServiceMessage = "On Linux, use systemctl on the server.";
@@ -35,11 +39,12 @@ internal sealed partial class ActionService
     private ObjectRefDto? ValidateAgent(ActionArgs args, bool script)
     {
         var service = AgentServiceActions.Contains(args.Action);
-        var job = args.Target?.Kind == "agentJob" || args.Action is "startJob" or "stopJob" or ChangeJobOwnerAction;
+        var job = args.Target?.Kind == "agentJob" || args.Action is "startJob" or "stopJob" or ChangeJobOwnerAction or ChangeJobCategoryAction;
         if (!service && !job)
         {
             if (args.AgentIdentity is not null || args.StepName is not null || args.DeleteUnusedSchedule is not null) throw Invalid("only a job's verbs take agentIdentity, stepName and deleteUnusedSchedule.");
             if (args.JobOwner is not null) throw Invalid("only changeJobOwner takes jobOwner.");
+            if (args.JobCategory is not null) throw Invalid("only changeJobCategory takes jobCategory.");
             return null;
         }
         var bare = new ActionArgs(args.Action, args.ConnectionId, args.RequestId, args.Target!);
@@ -54,7 +59,19 @@ internal sealed partial class ActionService
             if (args with { AgentIdentity = null, JobOwner = null } != bare) throw Invalid(args.Action + " takes only the job, its identity and jobOwner.");
             return owned;
         }
+        // zod: bulk.ts changeJobCategoryRequestSchema, the same shape with the category's name (sysname) for the owner.
+        if (args.Action == ChangeJobCategoryAction)
+        {
+            if (script) throw Invalid(args.Action + " has no script.");
+            if (args.Target?.Kind != "agentJob") throw Invalid("target.");
+            var categorized = Target(args.Target, "rename");
+            if (args.AgentIdentity is not { } categoryIdentity || !AgentJobId(categoryIdentity.JobId)) throw Invalid("agentIdentity.");
+            if (!ExplorerRefs.Ident(args.JobCategory)) throw Invalid("jobCategory.");
+            if (args with { AgentIdentity = null, JobCategory = null } != bare) throw Invalid(args.Action + " takes only the job, its identity and jobCategory.");
+            return categorized;
+        }
         if (args.JobOwner is not null) throw Invalid("only changeJobOwner takes jobOwner.");
+        if (args.JobCategory is not null) throw Invalid("only changeJobCategory takes jobCategory.");
         if (service)
         {
             if (script) throw Invalid(args.Action + " has no script.");
@@ -172,10 +189,11 @@ internal sealed partial class ActionService
         "rename" => (AgentSql.RenameJob, "Rename the job", [args.NewName]),
         "delete" => (AgentSql.DeleteJob, "Delete the job", [args.DeleteHistory == true, args.DeleteUnusedSchedule != false]),
         ChangeJobOwnerAction => (AgentSql.ChangeOwner, "Change the job's owner", [args.JobOwner]),
+        ChangeJobCategoryAction => (AgentSql.ChangeCategory, "Change the job's category", [args.JobCategory]),
         _ => throw new InvalidOperationException("Not a job verb.")
     };
 
-    /// <summary>Change owner's run (AG-3b): AG-2's job write on the execute gate, refused on an engine without Agent before anything opens. It is
+    /// <summary>Change owner's (AG-3b) and Change category's run: AG-2's job write on the execute gate, refused on an engine without Agent before anything opens. It is
     /// no catalogue action, so the runner is given none (as Send test e-mail).</summary>
     private Task<ActionExecuteResult> ExecuteChangeJobOwnerAsync(ActionArgs args, ObjectRefDto target, CancellationToken token)
     {
@@ -185,6 +203,17 @@ internal sealed partial class ActionService
         return RunAsync(args.ConnectionId, args.RequestId, null, read: false, null, token,
             async (connection, profile, band, job) => await ExecuteAgentJobAsync(connection, args, target, job) with { ElapsedMs = watch.ElapsedMilliseconds },
             error => new ActionExecuteResult([], [], watch.ElapsedMilliseconds, error));
+    }
+
+    /// <summary>The job categories with the jobs the login may see in each: one read, refused as the Agent node is on an engine without Agent.</summary>
+    private async Task<ActionDescribeResult> DescribeAgentJobCategoriesAsync(SqlConnection connection, ServerProfile profile, CancellationToken token)
+    {
+        if (AgentCatalog.Current.PlatformOf(profile.EngineEdition, profile.Linux) is null) return new(null, 0, Error("NOT_SUPPORTED", AgentProfileSql.Unsupported(profile.EngineEdition)));
+        var (results, errors) = await new AgentReader().ReadAsync(connection, null, [AgentSql.JobCategoryCounts], (_, _) => null, token);
+        if (ReadFailure(errors.FirstOrDefault()) is { } failure) return new(null, 0, failure);
+        var rows = results[AgentSql.JobCategoryCounts.Id];
+        var categories = rows.Rows.Select(row => new AgentJobCategoryDto(TextOf(rows.Value(row, "name")), IntOf(rows.Value(row, "jobs")))).Where(category => category.Name.Length > 0).ToList();
+        return new(null, 0, AgentJobCategories: new(categories, rows.Truncated ? true : null));
     }
 
     private async Task<ActionExecuteResult> ExecuteAgentJobAsync(SqlConnection connection, ActionArgs args, ObjectRefDto target, CancellationToken token)

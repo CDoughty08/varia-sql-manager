@@ -51,8 +51,8 @@ Download a build from [GitHub Releases](https://github.com/CDoughty08/varia-sql-
 | Platform | Packages |
 | --- | --- |
 | Windows x64 | Setup (per-user or all users; `--silent` for unattended installs) or Portable `.exe` |
-| Linux x64 | AppImage (needs FUSE, and a keyring to remember passwords) |
-| macOS (Apple Silicon, Intel) | DMG or ZIP |
+| Linux x64 | AppImage (needs FUSE, and a keyring to remember passwords); saving the search index needs glibc 2.34 or later (RHEL/AlmaLinux 8 run without it) |
+| macOS (Apple Silicon) | DMG or ZIP; Intel Macs are not supported |
 
 Builds are not yet code-signed, and macOS builds are not notarized, so your OS may warn before opening them. Varia
 checks GitHub for updates and installs them on restart (macOS opens the release page instead); see
