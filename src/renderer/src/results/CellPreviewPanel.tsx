@@ -17,7 +17,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
   countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
-  inspectPreviewText, previewWorkerThreshold, type PreviewLanguage, type ResolvedPreviewLanguage
+  inspectPreviewText, previewChunkEnd, previewWorkerThreshold, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import type { CellValue } from './ResultClient'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
@@ -49,14 +49,6 @@ function selectionSignature(entry: EntryKey | undefined, selection: GridSelectio
   const last = blocks.at(-1)
   const span = last ? `${last.kind}:${last.anchor.row},${last.anchor.column}-${last.focus.row},${last.focus.column}` : ''
   return `${entry}|${selection.active.row}:${selection.active.column}|${blocks.length}|${span}`
-}
-
-/** Where a chunk starting at `at` ends: never inside a surrogate pair or a CRLF, matching DocumentService. */
-function chunkEnd(text: string, at: number, size: number = g.documentChunk): number {
-  let end = Math.min(text.length, at + size)
-  if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
-  if (end < text.length && text.charCodeAt(end - 1) === 13 && text.charCodeAt(end) === 10) end--
-  return end
 }
 
 /**
@@ -332,7 +324,7 @@ export default function CellPreviewPanel({
       matchBrackets: large ? 'never' : 'always',
       bracketPairColorization: { enabled: !large }
     })
-    const first = chunkEnd(text, 0, g.documentFirstChunk)
+    const first = previewChunkEnd(text, 0, g.documentFirstChunk)
     model.setValue(text.slice(0, first))
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
@@ -360,7 +352,7 @@ export default function CellPreviewPanel({
     const step = () => {
       rafId = undefined
       if (cancelled || model.isDisposed()) return
-      const end = chunkEnd(text, at)
+      const end = previewChunkEnd(text, at)
       const line = model.getLineCount(), column = model.getLineMaxColumn(line)
       model.applyEdits([{ range: { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column }, text: text.slice(at, end) }])
       at = end

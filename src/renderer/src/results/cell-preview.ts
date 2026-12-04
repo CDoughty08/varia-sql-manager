@@ -123,6 +123,14 @@ export function clipboardRawText(text: string): string {
   return text.includes('\0') ? text.replace(/\0/g, ' ') : text
 }
 
+/** Where a chunk starting at `at` ends: never inside a surrogate pair or a CRLF, matching DocumentService. */
+export function previewChunkEnd(text: string, at: number, size: number = g.documentChunk): number {
+  let end = Math.min(text.length, at + size)
+  if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
+  if (end < text.length && text.charCodeAt(end - 1) === 13 && text.charCodeAt(end) === 10) end--
+  return end
+}
+
 /** Request sent when a user clicks a structured cell, double-clicks a cell, or picks Preview Cell from the grid menu. */
 export interface CellPreviewRequest {
   readonly tabId: string

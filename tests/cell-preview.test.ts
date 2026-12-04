@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd } from '../src/renderer/src/results/cell-preview'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -87,6 +87,10 @@ describe('cell preview helpers', () => {
     expect(formatPreviewContent('plain', 'plaintext', false)).toEqual({ text: 'plain', formatted: false })
     expect(clipboardRawText('line1\r\n\tline2\0tail')).toBe('line1\r\n\tline2 tail')
     expect(clipboardRawText('line1\r\n\tline2')).toBe('line1\r\n\tline2')
+    // Chunk boundaries never split a surrogate pair or CRLF sequence.
+    expect(previewChunkEnd('ab\r\ncd', 0, 3)).toBe(2)
+    expect(previewChunkEnd('a😀b', 0, 2)).toBe(1)
+    expect(previewChunkEnd('abc', 0, 10)).toBe(3)
   })
 
   it('buffers requests only when no tab panel is subscribed and clears on re-run/close', () => {
