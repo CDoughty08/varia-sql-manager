@@ -470,7 +470,17 @@ function fakeLiveHandle() {
     setUserPaused: vi.fn((paused: boolean) => { handle.paused = paused }),
     refresh: vi.fn(),
     dispose: vi.fn(() => { handle.disposed = true }),
-    emitTick: (tick: LiveTick) => { for (const fn of tickListeners) fn({ subscriptionId: 'sub1', tick }) },
+    emitTick: (tick: LiveTick) => {
+      snapshot = {
+        ...snapshot,
+        subscriptionId: snapshot.subscriptionId ?? 'sub1',
+        probes: {
+          ...snapshot.probes,
+          ...Object.fromEntries(tick.samples.map(sample => [sample.probe, { state: 'fresh' as const, intervalMs: sample.effectiveIntervalMs, effectiveIntervalMs: sample.effectiveIntervalMs }]))
+        }
+      }
+      for (const fn of tickListeners) fn({ subscriptionId: snapshot.subscriptionId!, tick })
+    },
     emitStatus: (next: LiveSnapshot) => { snapshot = next; for (const fn of statusListeners) fn() }
   }
   return handle
@@ -548,13 +558,18 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     expect(service.getSnapshot()).toBe(snapBefore)
     unsub()
 
-    // Non-final ended removes view so visibility/sync can reopen it; lost does not dispose it.
-    h1.emitStatus({ status: 'lost', probes: {}, connectionId: conn.id })
+    // Paused does not dispose; lost and non-final ended dispose and allow visibility/sync to reopen cleanly.
+    h1.emitStatus({ status: 'paused', subscriptionId: 'sub1', probes: { [ssisExplorerProbe]: { state: 'fresh', intervalMs: 10000, effectiveIntervalMs: 10000 } }, connectionId: conn.id })
     expect(h1.disposed).toBe(false)
-    h1.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'disconnected' } as never })
+    h1.emitStatus({ status: 'lost', probes: {}, connectionId: conn.id })
     expect(h1.disposed).toBe(true)
     for (const fn of visListeners) fn()
     expect(opened).toHaveLength(2)
+    const h2 = opened[1]!
+    h2.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, ended: { ended: 'disconnected' } as never })
+    expect(h2.disposed).toBe(true)
+    for (const fn of visListeners) fn()
+    expect(opened).toHaveLength(3)
     service.dispose()
   })
 
@@ -724,6 +739,82 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     fixture.operations.setRunFilters(docId, { types: [120] })
     expect(h2.setArgs).toHaveBeenCalledWith({ executionId: 99, types: [120] })
     expect(h2.refresh).toHaveBeenCalledTimes(1)
+    fixture.dispose()
+  })
+
+  it('uses explorer: ownerKey, silences unavailable probes, and clears chips when failing in SsisExplorerStatusService', async () => {
+    const conn = liveConn('srv-explorer-health')
+    let ownerKey = ''
+    let handle!: ReturnType<typeof fakeLiveHandle>
+    const service = new SsisExplorerStatusService({
+      connections: { getSnapshot: () => [conn], subscribe: () => () => {} },
+      live: {
+        open: (_spec, owner) => {
+          ownerKey = owner.key
+          handle = fakeLiveHandle()
+          return handle as unknown as LiveHandle
+        }
+      },
+      settings: { getSnapshot: () => ({ values: { 'liveData.explorerStatus': true } as never }), subscribe: () => () => {} },
+      visibility: { get: () => true, subscribe: () => () => {} }
+    })
+    expect(ownerKey.startsWith('explorer:')).toBe(true)
+
+    handle.setTable(ssisExplorerProbe, 0, fakeTable([['Finance', 'Warehouse', 'Load.dtsx', '2', '301', '1', '3', '0']]))
+    handle.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [1, 0, 0], tables: [{ table: 0, revision: 1, descriptor: dummyDesc, diff: { added: 1, removed: 0, changed: 0 } }] }] })
+    await vi.waitFor(() => expect(service.serverRunningCount(conn.id)).toBe(1))
+
+    // Probe enters failing state: stale chips must clear immediately.
+    handle.emitStatus({ status: 'live', subscriptionId: 'sub1', probes: { [ssisExplorerProbe]: { state: 'failing', intervalMs: 10000, effectiveIntervalMs: 10000 } }, connectionId: conn.id })
+    await vi.waitFor(() => expect(service.serverRunningCount(conn.id)).toBeUndefined())
+
+    // Probe enters unavailable state (e.g. Linux / SQL < 2016): view closes, disposes, and silences until refresh.
+    handle.emitStatus({ status: 'live', subscriptionId: 'sub1', probes: { [ssisExplorerProbe]: { state: 'unavailable', intervalMs: 10000, effectiveIntervalMs: 10000 } }, connectionId: conn.id })
+    expect(handle.disposed).toBe(true)
+    service.dispose()
+  })
+
+  it('handles synchronously ended live handles (TOO_MANY_REQUESTS) in SsisWatchedService and SsisOperationsService', async () => {
+    const conn = liveConn('srv-full-slots')
+    const endedHandle = () => {
+      const h = fakeLiveHandle()
+      h.emitStatus({ status: 'ended', probes: {}, connectionId: conn.id, error: { code: 'TOO_MANY_REQUESTS', message: 'full' } })
+      return h
+    }
+
+    const watched = new SsisWatchedService({
+      api: { executeSsis: vi.fn() },
+      live: { open: () => endedHandle() as unknown as LiveHandle },
+      connections: { getSnapshot: () => [conn], subscribe: () => () => {} }
+    })
+    watched.watch({ connectionId: conn.id, server: conn.server, label: 'srv', executionId: 777, folder: 'F', project: 'P', package: 'Pkg.dtsx' })
+    expect(watched.getSnapshot().runs[0]?.phase).toBe('unknown')
+    watched.dispose()
+
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const liveConnInfo = connectionInfo('srv-full-ops')
+    fixture.connect(liveConnInfo)
+    fixture.api.executionSsis.mockResolvedValue({
+      ok: true,
+      value: {
+        model: {
+          overview: { id: 888, folder: 'F', project: 'P', package: 'Pkg.dtsx', status: 2, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:05Z', executedAs: 'sa', caller: 'sa', use32bit: false },
+          counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+        },
+        elapsedMs: 5
+      }
+    })
+    const opened: ReturnType<typeof fakeLiveHandle>[] = []
+    vi.spyOn(fixture.live, 'open').mockImplementation(spec => {
+      const h = spec.source === 'ssis.execution' ? endedHandle() : fakeLiveHandle()
+      if (spec.source === 'ssis.execution') opened.push(h)
+      return h as unknown as LiveHandle
+    })
+    const docId = fixture.operations.openExecution(liveConnInfo.id, 888)
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    expect(opened[0]!.disposed).toBe(true)
+    expect(fixture.operations.executionHandle(docId)).toBeUndefined()
     fixture.dispose()
   })
 })

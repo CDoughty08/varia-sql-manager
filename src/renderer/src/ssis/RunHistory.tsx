@@ -105,8 +105,10 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
   const open = useCallback((id: number) => opener.current(id), [])
   // The card sits over its bar, measured when shown: bars keep a most width, so they need not fill the plot.
   const show = useCallback((id: number, bar: HTMLElement) => setShown({ id, x: bar.offsetLeft + bar.offsetWidth / 2, width: bar.parentElement?.clientWidth ?? 0 }), [])
+  const barIds = bars.map(bar => bar.id).join(',')
   // A card measured for other bars or another width would point at the wrong place: other runs or a resize close it.
-  useEffect(() => setShown(undefined), [bars])
+  // Keying on bar identity keeps an open card in place while the active run's live duration ticks.
+  useEffect(() => setShown(undefined), [barIds])
   const drawn = bars.length > 0
   // A card placed for one scroll position would be cut off at another: scrolling the page closes a hover's card. A focused
   // bar keeps its card (focusing a bar can itself scroll it into view).

@@ -392,6 +392,23 @@ internal static class SsisActionChecks
                 new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, RunInScaleOut: true,
                     Parameters: [], PropertyOverrides: [])), CancellationToken.None).GetAwaiter().GetResult();
             check(scaleOut2016.Error?.Code == "NOT_SUPPORTED", "Scale Out execution is refused with NOT_SUPPORTED on SQL Server 2016 before connecting");
+
+            var nulCases = new[]
+            {
+                new SsisActionDto("executePackage", Folder: "F\0", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P\0", Package: "Pkg.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg\0.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, LoggingLevel: 100, CustomizedLoggingLevel: "C\0", Parameters: [], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [new SsisExecuteParameterDto(30, "N\0", "String", "v", false)], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [new SsisExecuteParameterDto(30, "N", "String", "v\0", false)], PropertyOverrides: []),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: [new SsisPropertyOverrideDto("\\P\0", "v", false)]),
+                new SsisActionDto("executePackage", Folder: "F", Project: "P", Package: "Pkg.dtsx", Use32bit: false, Parameters: [], PropertyOverrides: [new SsisPropertyOverrideDto("\\P", "v\0", false)])
+            };
+            check(nulCases.All(dto =>
+            {
+                try { actions.Validate(new SsisExecuteArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), dto)); return false; }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { return true; }
+            }), "SsisActionService.Validate rejects NUL characters in executePackage names, parameters, and property overrides");
         }
 
         // DataFlowKey and TaskKey are deterministic, bounded <= 512 chars, and disambiguate identical tuples/paths within one tick.

@@ -79,32 +79,32 @@ export const wellFormed = (value: string): boolean => !/[\uD800-\uDBFF](?![\uDC0
 // libraries; SQL Server's own policy decides the rest.
 const catalogPassword = z.string().min(1).refine(value => value.length <= ssisLimits.catalogPassword, `At most ${ssisLimits.catalogPassword} UTF-16 code units.`).refine(value => !value.includes('\0'), 'The password cannot contain a NUL character.')
   .refine(wellFormed, 'The password holds a broken character (half of a surrogate pair).')
-const boundedText = (max: number) => z.string().refine(value => value.length <= max, `At most ${max} UTF-16 code units.`).refine(wellFormed, 'Text holds a broken character (half of a surrogate pair).')
+const boundedText = (max: number) => z.string().refine(value => value.length <= max, `At most ${max} UTF-16 code units.`).refine(value => !value.includes('\0'), 'Text cannot contain a NUL character.').refine(wellFormed, 'Text holds a broken character (half of a surrogate pair).')
 const loggingLevelCodes = loggingLevels.map(level => level.code)
 const ssisExecuteParameterSchema = z.object({
   objectType: z.union([z.literal(20), z.literal(30)]),
-  name: z.string().min(1).max(ssisLimits.name).refine(wellFormed, 'Invalid parameter name.'),
+  name: catalogName.refine(wellFormed, 'Invalid parameter name.'),
   dataType: z.enum(ssisParameterDataTypes),
   value: boundedText(ssisLimits.value),
   sensitive: z.boolean().optional()
 }).strict() satisfies z.ZodType<SsisExecuteParameter>
 const ssisPropertyOverrideSchema = z.object({
-  path: z.string().min(1).max(ssisLimits.propertyPath).refine(wellFormed, 'Invalid property path.'),
+  path: z.string().min(1).max(ssisLimits.propertyPath).refine(value => !value.includes('\0') && wellFormed(value), 'Invalid property path.'),
   value: boundedText(ssisLimits.value),
   sensitive: z.boolean()
 }).strict() satisfies z.ZodType<SsisPropertyOverride>
 const ssisExecutePackageSchema = z.object({
   verb: z.literal('executePackage'),
-  folder: z.string().min(1).max(ssisLimits.name),
-  project: z.string().min(1).max(ssisLimits.name),
-  package: z.string().min(1).max(ssisLimits.packageName),
+  folder: catalogName,
+  project: catalogName,
+  package: z.string().min(1).max(ssisLimits.packageName).refine(value => !value.includes('\0'), 'A package name cannot contain a NUL character.'),
   referenceId: operationId.optional(),
   use32bit: z.boolean(),
   runInScaleOut: z.boolean().optional(),
   useAnyWorker: z.boolean().optional(),
   retryCount: z.number().int().min(0).max(100).optional(),
   loggingLevel: z.number().int().refine(code => loggingLevelCodes.includes(code), 'Unknown logging level.').optional(),
-  customizedLoggingLevel: z.string().min(1).max(ssisLimits.name).optional(),
+  customizedLoggingLevel: catalogName.optional(),
   dumpOnError: z.boolean().optional(),
   dumpOnEvent: z.boolean().optional(),
   dumpEventCode: z.string().min(1).max(256).refine(value => !value.includes('\0') && wellFormed(value), 'Invalid dump event code.').optional(),

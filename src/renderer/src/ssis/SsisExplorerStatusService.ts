@@ -17,6 +17,7 @@ export const ssisExplorerSource = 'ssis.explorer' as const
 export const ssisExplorerProbe = 'ssis.explorer.status' as const
 
 const finalCodes: ReadonlySet<string> = new Set(['CATALOG_MISSING', 'NOT_SUPPORTED', 'PERMISSION_DENIED', 'UNAVAILABLE'])
+const usableProbeStates: ReadonlySet<string> = new Set(['fresh', 'stale'])
 const folderKey = (folder: string) => folder.toLowerCase()
 const pkgKey = (folder: string, project: string, pkg: string) => `${folder.toLowerCase()}\u0000${project.toLowerCase()}\u0000${pkg.toLowerCase()}`
 const projKey = (folder: string, project: string) => `${folder.toLowerCase()}\u0000${project.toLowerCase()}`
@@ -79,6 +80,7 @@ interface ExplorerView {
   readonly connectionId: string
   readonly handle: LiveHandle
   readonly stop: () => void
+  subscriptionId: string | undefined
   running: number
   stopping: number
   pending: number
@@ -232,7 +234,7 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
   private openView(connectionId: string): void {
     let closed = false
     const owner: LiveOwner = {
-      key: 'ssis-explorer:' + connectionId,
+      key: 'explorer:ssisStatus:' + connectionId,
       visible: () => this.o.visibility.get(),
       popout: () => this.o.visibility.popout?.() ?? false,
       connectionId: () => this.wantedConnections().includes(connectionId) ? connectionId : undefined,
@@ -253,6 +255,7 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       connectionId,
       handle,
       stop: () => {},
+      subscriptionId: undefined,
       running: 0,
       stopping: 0,
       pending: 0,
@@ -262,8 +265,12 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       ended: false,
       final: false
     }
-    const ticks = handle.onTick(({ tick }) => {
+    const ticks = handle.onTick(({ subscriptionId, tick }) => {
       if (this.views.get(connectionId) !== view) return
+      if (view.subscriptionId !== subscriptionId) {
+        view.subscriptionId = subscriptionId
+        view.rowsDirty = true
+      }
       const sample = tick.samples.find(item => item.probe === ssisExplorerProbe)
       if (!sample) return
       let metricsChanged = false
@@ -304,20 +311,24 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       }
       if (metricsChanged || !this.getSnapshot().servers.has(connectionId)) this.schedulePublish()
     })
-    const stopStatus = handle.subscribe(() => {
+    const onStatus = () => {
       if (this.views.get(connectionId) !== view) return
       const snap = handle.getSnapshot()
-      if (snap.status === 'ended') {
+      const probeState = snap.probes[ssisExplorerProbe]?.state
+      if (snap.status === 'ended' || snap.status === 'lost' || probeState === 'unavailable') {
         view.ended = true
         const code = snap.ended?.code ?? snap.error?.code
-        if (code && finalCodes.has(code)) {
+        if (probeState === 'unavailable' || (code && finalCodes.has(code))) {
           view.final = true
           this.silenced.add(connectionId)
         }
         this.closeView(connectionId)
         this.schedulePublish()
+        return
       }
-    })
+      this.schedulePublish()
+    }
+    const stopStatus = handle.subscribe(onStatus)
     const mutable = view as { stop: () => void }
     mutable.stop = () => {
       closed = true
@@ -326,6 +337,7 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       handle.dispose()
     }
     this.views.set(connectionId, view)
+    onStatus()
   }
 
   private closeView(connectionId: string): void {
@@ -333,6 +345,15 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
     if (!view) return
     this.views.delete(connectionId)
     view.stop()
+  }
+
+  private viewUsable(view: ExplorerView): boolean {
+    if (view.ended || !view.subscriptionId) return false
+    const snap = view.handle.getSnapshot()
+    if (snap.status !== 'live' && snap.status !== 'paused') return false
+    if (snap.subscriptionId && snap.subscriptionId !== view.subscriptionId) return false
+    const probeState = snap.probes[ssisExplorerProbe]?.state
+    return probeState !== undefined && usableProbeStates.has(probeState)
   }
 
   private schedulePublish(): void {
@@ -345,7 +366,7 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       const servers = new Map<string, SsisExplorerServerStatus>()
       let same = true
       for (const [id, view] of this.views) {
-        if (view.ended) continue
+        if (!this.viewUsable(view)) continue
         const before = previous.get(id)
         const next = buildServerStatus(view.running, view.stopping, view.pending, view.rows, before)
         if (next !== before) same = false

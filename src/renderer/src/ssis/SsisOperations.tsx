@@ -481,16 +481,38 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
           return usualMs !== undefined ? { ...task, usualMs } : task
         })
       : model.tasks
+    const overview = {
+      ...model.overview,
+      status: overlay.status,
+      ...overlay.started ? { started: overlay.started } : {},
+      ...overlay.ended ? { ended: overlay.ended } : {},
+      ...overlay.stoppedBy ? { stoppedBy: overlay.stoppedBy } : {},
+      ...overlay.now ? { now: overlay.now } : {}
+    }
+    const runAt = model.runs.findIndex(run => run.id === model.overview.id)
+    const runs = runAt >= 0
+      ? model.runs.map((run, index) => index !== runAt ? run : {
+          ...run,
+          status: overlay.status,
+          ...overlay.started ? { started: overlay.started } : {},
+          ...overlay.ended ? { ended: overlay.ended } : {},
+          errors: overlay.errorCount,
+          warnings: overlay.warningCount
+        })
+      : [{
+          id: model.overview.id,
+          status: overlay.status,
+          created: model.overview.created,
+          ...overview.started ? { started: overview.started } : {},
+          ...overview.ended ? { ended: overview.ended } : {},
+          caller: model.overview.caller,
+          errors: overlay.errorCount,
+          warnings: overlay.warningCount
+        }, ...model.runs]
     return {
       ...model,
-      overview: {
-        ...model.overview,
-        status: overlay.status,
-        ...overlay.started ? { started: overlay.started } : {},
-        ...overlay.ended ? { ended: overlay.ended } : {},
-        ...overlay.stoppedBy ? { stoppedBy: overlay.stoppedBy } : {},
-        ...overlay.now ? { now: overlay.now } : {}
-      },
+      overview,
+      runs,
       tasks,
       dataFlows: overlay.dataFlows ?? model.dataFlows,
       counts: overlay.counts ?? model.counts,
@@ -499,10 +521,10 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     }
   }, [model, overlay])
 
-  const messages = useMemo(() => effectiveModel ? messagesTable(effectiveModel.messages) : undefined, [effectiveModel])
-  const dataFlows = useMemo(() => effectiveModel ? dataFlowsTable(effectiveModel.dataFlows ?? []) : undefined, [effectiveModel])
-  const parameters = useMemo(() => effectiveModel ? parametersTable(effectiveModel.parameters) : undefined, [effectiveModel])
   const isLive = !!execHandle
+  const messages = useMemo(() => !isLive && effectiveModel ? messagesTable(effectiveModel.messages) : undefined, [isLive, effectiveModel?.messages])
+  const dataFlows = useMemo(() => effectiveModel ? dataFlowsTable(effectiveModel.dataFlows ?? []) : undefined, [effectiveModel?.dataFlows])
+  const parameters = useMemo(() => effectiveModel ? parametersTable(effectiveModel.parameters) : undefined, [effectiveModel?.parameters])
   const canStop = operations.stoppable(documentId)
   const verbs: Verb[] = [
     ...canStop ? [{ command: 'ssis.stopOperation' as const, args: { tabId: documentId }, label: 'Stop Operation', emphasis: 'danger' as const }] : [],
@@ -579,6 +601,18 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
   const verdict = runVerdict(history)
   const failedAt = taskRows.filter(row => row.failed && row.depth > 0).map(row => row.name)
   const notRun = taskRows.filter(row => row.left === undefined && row.depth > 0).map(row => row.name)
+  const runningNow = executionRunning(overview.status)
+  const runningTasks = taskRows.filter(row => row.running && row.depth > 0).map(row => row.name)
+  const tasksFolded = runningNow
+    ? [
+        runningTasks.length ? `Running ${nameList(runningTasks)}` : '',
+        totalTasks > 0 ? `${completedTasks.toLocaleString('en-US')} of ${totalTasks.toLocaleString('en-US')} ${totalTasks === 1 ? 'task' : 'tasks'}` : '0 tasks'
+      ].filter(Boolean).join(' · ')
+    : [
+        failedAt.length ? `Failed at ${nameList(failedAt)}` : '',
+        notRun.length ? `${notRun.length} did not run` : '',
+        `${taskRows.length.toLocaleString('en-US')} ${taskRows.length === 1 ? 'task' : 'tasks'}`
+      ].filter(Boolean).join(' · ')
   const failedRun = overview.status === 4 || overview.status === 6
   const counts = typeCounts(effectiveModel), total = totalMessages(effectiveModel), problems = problemCount(effectiveModel)
   const pinned = effectiveModel.firstError ?? (!effectiveModel.truncated && !place.types && !place.source ? firstError(effectiveModel.messages) : undefined)
@@ -613,7 +647,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={open} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
-        folded={[failedAt.length ? `Failed at ${nameList(failedAt)}` : '', notRun.length ? `${notRun.length} did not run` : '', `${taskRows.length.toLocaleString('en-US')} ${taskRows.length === 1 ? 'task' : 'tasks'}`].filter(Boolean).join(' · ')}>
+        folded={tasksFolded}>
         <Timeline model={effectiveModel} source={place.source} onTask={name => set({ source: place.source === name ? null : name })} />
         {effectiveModel.tasksTruncated && <p className="ssis-properties-note">Showing the first {effectiveModel.tasks.length.toLocaleString('en-US')} tasks.</p>}
       </RunSection>

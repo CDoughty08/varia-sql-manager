@@ -160,11 +160,12 @@ internal static partial class SsisSql
             ("SELECT TOP (@take) r.reference_id, r.reference_type, r.environment_folder_name, r.environment_name, r.validation_status FROM [catalog].[environment_references] AS r "
                 + "WHERE r.project_id = @project_id ORDER BY r.reference_id;", true),
             ("SELECT TOP (@take) ef.name, e.name, v.name, v.type, v.sensitive, CASE WHEN v.sensitive = 1 THEN NULL ELSE v.value END "
-                + "FROM [catalog].[environment_references] AS r "
-                + "JOIN [catalog].[folders] AS ef ON ef.name = ISNULL(r.environment_folder_name, @folder) "
-                + "JOIN [catalog].[environments] AS e ON e.folder_id = ef.folder_id AND e.name = r.environment_name "
-                + "JOIN [catalog].[environment_variables] AS v ON v.environment_id = e.environment_id "
-                + "WHERE r.project_id = @project_id ORDER BY ef.name, e.name, v.name;", true),
+                + "FROM [catalog].[environment_variables] AS v "
+                + "JOIN [catalog].[environments] AS e ON e.environment_id = v.environment_id "
+                + "JOIN [catalog].[folders] AS ef ON ef.folder_id = e.folder_id "
+                + "WHERE EXISTS (SELECT 1 FROM [catalog].[environment_references] AS r WHERE r.project_id = @project_id AND r.environment_name = e.name "
+                + "AND ((r.reference_type = 'R' AND ef.name = @folder) OR (r.reference_type = 'A' AND r.environment_folder_name = ef.name))) "
+                + "ORDER BY ef.name, e.name, v.name;", true),
             render.Features.CustomizedLoggingLevels
                 ? ("SELECT TOP (@take) cl.name, cl.description FROM [catalog].[customized_logging_levels] AS cl ORDER BY cl.name;", true)
                 : ("SELECT TOP (@take) CONVERT(nvarchar(128), NULL), CONVERT(nvarchar(1024), NULL) WHERE 1 = 0 ORDER BY 1;", true),

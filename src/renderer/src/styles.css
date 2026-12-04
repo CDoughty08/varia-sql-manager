@@ -4770,7 +4770,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-page .ssis-fill-grid { isolation: isolate; }
 .ssis-run-history { position: relative; z-index: 1; }
 .ssis-page > * { flex: none; }
-.ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
+.ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-dataflows, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
 /* The run's summary: the run history over the tasks, each the document's whole width (a real package can run a hundred tasks
    with long names). */
@@ -4800,7 +4800,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
 .ssis-run { container-type: inline-size; overflow-y: auto; }
-.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-details { min-height: 320px; }
+.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-dataflows, .ssis-run > .ssis-run-details { min-height: 320px; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -4919,7 +4919,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-timeline-row[data-running] .ssis-task { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-list-highlightForeground); }
 .ssis-run-state-pills { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
 .ssis-interval-select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
-.ssis-run-dataflows { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.ssis-run-dataflows { display: flex; flex-direction: column; min-width: 0; }
+.ssis-run-dataflows > .ssis-fill-grid { flex: 1; }
 
 /* Execute Package document tab */
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }

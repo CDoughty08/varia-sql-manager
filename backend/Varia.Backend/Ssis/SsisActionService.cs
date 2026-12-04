@@ -334,9 +334,9 @@ internal sealed class SsisActionService : IDisposable
         if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null
             || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.Properties is not null)
             throw Invalid("Execute Package takes no other verb's fields.");
-        if (string.IsNullOrEmpty(action.Folder) || action.Folder.Length > catalog.Limit("name")) throw Invalid("folder.");
-        if (string.IsNullOrEmpty(action.Project) || action.Project.Length > catalog.Limit("name")) throw Invalid("project.");
-        if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName")) throw Invalid("package.");
+        Name(action.Folder, "folder");
+        Name(action.Project, "project");
+        if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName") || action.Package.Contains('\0')) throw Invalid("package.");
         if (action.Use32bit is null) throw Invalid("use32bit.");
         if (action.RunInScaleOut == true && action.UseAnyWorker == false) throw Invalid("useAnyWorker must be true when no specific Scale Out workers are assigned.");
         if (action.ReferenceId is { } refId && (refId < 1 || refId > MaxSafeInteger)) throw Invalid("referenceId.");
@@ -344,7 +344,7 @@ internal sealed class SsisActionService : IDisposable
         if (action.LoggingLevel is { } level)
         {
             if (!catalog.LoggingLevels.ContainsKey(level)) throw Invalid("loggingLevel.");
-            if (level == 100 && (string.IsNullOrEmpty(action.CustomizedLoggingLevel) || action.CustomizedLoggingLevel.Length > catalog.Limit("name")))
+            if (level == 100 && (string.IsNullOrEmpty(action.CustomizedLoggingLevel) || action.CustomizedLoggingLevel.Length > catalog.Limit("name") || action.CustomizedLoggingLevel.Contains('\0')))
                 throw Invalid("customizedLoggingLevel.");
             if (level != 100 && action.CustomizedLoggingLevel is not null) throw Invalid("customizedLoggingLevel.");
         }
@@ -356,17 +356,17 @@ internal sealed class SsisActionService : IDisposable
         foreach (var param in action.Parameters)
         {
             if (param is null || param.ObjectType is not (20 or 30)) throw Invalid("parameter objectType.");
-            if (string.IsNullOrEmpty(param.Name) || param.Name.Length > catalog.Limit("name") || !SsisCreate.WellFormed(param.Name)) throw Invalid("parameter name.");
+            if (string.IsNullOrEmpty(param.Name) || param.Name.Length > catalog.Limit("name") || param.Name.Contains('\0') || !SsisCreate.WellFormed(param.Name)) throw Invalid("parameter name.");
             if (string.IsNullOrEmpty(param.DataType) || !ValidDataTypes.Contains(param.DataType)) throw Invalid("parameter dataType.");
-            if (param.Value is null || param.Value.Length > catalog.Limit("value") || !SsisCreate.WellFormed(param.Value)) throw Invalid("parameter value.");
+            if (param.Value is null || param.Value.Length > catalog.Limit("value") || param.Value.Contains('\0') || !SsisCreate.WellFormed(param.Value)) throw Invalid("parameter value.");
             if (!seen.Add(param.ObjectType.ToString(CultureInfo.InvariantCulture) + ":" + param.Name)) throw Invalid("duplicate parameter.");
             ConvertVariant(param.DataType, param.Value, param.Name);
         }
         if (action.PropertyOverrides is null || action.PropertyOverrides.Count > catalog.Limit("executePropertyOverrides")) throw Invalid("propertyOverrides.");
         foreach (var ov in action.PropertyOverrides)
         {
-            if (ov is null || string.IsNullOrEmpty(ov.Path) || ov.Path.Length > catalog.Limit("propertyPath") || !SsisCreate.WellFormed(ov.Path)) throw Invalid("propertyOverride path.");
-            if (ov.Value is null || ov.Value.Length > catalog.Limit("value") || !SsisCreate.WellFormed(ov.Value)) throw Invalid("propertyOverride value.");
+            if (ov is null || string.IsNullOrEmpty(ov.Path) || ov.Path.Length > catalog.Limit("propertyPath") || ov.Path.Contains('\0') || !SsisCreate.WellFormed(ov.Path)) throw Invalid("propertyOverride path.");
+            if (ov.Value is null || ov.Value.Length > catalog.Limit("value") || ov.Value.Contains('\0') || !SsisCreate.WellFormed(ov.Value)) throw Invalid("propertyOverride value.");
         }
     }
 

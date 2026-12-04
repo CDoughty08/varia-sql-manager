@@ -111,3 +111,26 @@ describe('Create Catalog requests', () => {
     for (const value of [{ ...ids(), extra: 1 }, { connectionId: randomUUID() }, { ...ids(), requestId: 'x' }]) expect(ssisCatalogSetupSchema.safeParse(value).success).toBe(false)
   })
 })
+
+describe('Execute Package requests', () => {
+  const exec = (action: Record<string, unknown> = {}) => ({
+    ...ids(),
+    action: { verb: 'executePackage', folder: 'F', project: 'P', package: 'Pkg.dtsx', use32bit: false, parameters: [], propertyOverrides: [], ...action }
+  })
+  const valid = (value: unknown) => ssisExecuteSchema.safeParse(value).success
+  it('accepts valid requests and rejects NUL characters in names, parameters, and property overrides', () => {
+    expect(valid(exec())).toBe(true)
+    for (const bad of [
+      { folder: 'F\u0000' },
+      { project: 'P\u0000' },
+      { package: 'Pkg\u0000.dtsx' },
+      { loggingLevel: 100, customizedLoggingLevel: 'C\u0000' },
+      { parameters: [{ objectType: 30, name: 'N\u0000', dataType: 'String', value: 'v' }] },
+      { parameters: [{ objectType: 30, name: 'N', dataType: 'String', value: 'v\u0000' }] },
+      { propertyOverrides: [{ path: '\\P\u0000', value: 'v', sensitive: false }] },
+      { propertyOverrides: [{ path: '\\P', value: 'v\u0000', sensitive: false }] }
+    ]) {
+      expect(valid(exec(bad)), JSON.stringify(bad)).toBe(false)
+    }
+  })
+})

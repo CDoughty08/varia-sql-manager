@@ -163,6 +163,15 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       closed: () => ended,
       subscribe: listener => this.options.connections.subscribe(listener)
     })
+    if (handle.getSnapshot().status === 'ended') {
+      ended = true
+      handle.dispose()
+      const runs = this.getSnapshot().runs.map(entry =>
+        entry.connectionId === connectionId && isActive(entry) ? { ...entry, phase: 'unknown' as const } : entry
+      )
+      this.publish({ runs })
+      return
+    }
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === ssisWatchedProbe && item.metrics)
       if (!sample?.metrics) return

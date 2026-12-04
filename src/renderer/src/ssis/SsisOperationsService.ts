@@ -544,6 +544,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       visible: () => owner.visible() && this.place(state.id)?.key === place.key,
       subscribe: listener => { const stopOwner = owner.subscribe(listener), stopSelf = this.subscribe(listener); return () => { stopOwner(); stopSelf() } }
     })
+    if (handle.getSnapshot().status === 'ended') {
+      handle.dispose()
+      if (state.liveExecution) this.patch(id, { liveExecution: undefined })
+      return
+    }
     const entry = {
       executionId: place.executionId,
       placeKey: place.key,
