@@ -13,8 +13,15 @@ const floors: Record<string, string> = {
   'app-builder-lib': '26.18.0',
   'electron-builder': '26.18.0',
   // GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f (Monaco's markdown hovers); 3.4.18 fixes a SAFE_FOR_TEMPLATES
-  // bypass and a clobbering-check property read.
-  dompurify: '3.4.18',
+  // bypass and a clobbering-check property read; 3.5.0 fixes GHSA-hrxw-jjj6-2g2j.
+  dompurify: '3.5.0',
+  // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh: builder-util's process spawning.
+  'cross-spawn': '7.1.0',
+  // GHSA-7c32-79xj-j3jp and the 7.x advisories: app-builder-lib's archives and Electron download. 8.x is promise-only, which
+  // app-builder-lib awaits; node-gyp's streamed header download would not work, but nothing here builds native modules.
+  tar: '8.0.2',
+  // GHSA-37g9-w4hg-h9qr: happy-dom's WebSocket.
+  ws: '8.23.0',
   // GHSA-4w7w-5xrc-9h26 and others: @electron/get's download path when electron installs.
   undici: '7.30.1'
 }
@@ -35,6 +42,10 @@ describe('dependency floors', () => {
       // undici 6 is node-gyp's, outside the 7.x advisories' ranges.
       for (const [path, { version }] of copies) if (!(name === 'undici' && parse(version!)[0] < 7)) expect(atLeast(version!, floor), `${path} ${version} < ${floor}`).toBe(true)
     }
+  })
+  it('has no production dependencies, so packaging never rebuilds native modules through node-gyp, which the tar 8 override breaks', () => {
+    const { dependencies } = JSON.parse(readFileSync('package.json', 'utf8')) as { dependencies?: Record<string, string> }
+    expect(Object.keys(dependencies ?? {})).toEqual([])
   })
   it('pins dompurify at or above its floor, with the override following the direct dependency', () => {
     const { overrides, devDependencies } = JSON.parse(readFileSync('package.json', 'utf8')) as { overrides: Record<string, string>; devDependencies: Record<string, string> }
