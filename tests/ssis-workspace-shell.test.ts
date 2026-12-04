@@ -1,0 +1,496 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ApiResult, ResultDescriptor, ResultsVisibilityParams } from '../src/shared/contracts'
+import { limits } from '../src/shared/ipc/wire/protocol'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { findConflicts } from '../src/shared/commands/conflicts'
+import { resolveKeybinding } from '../src/shared/commands/keybindings'
+import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveUpdateResult } from '../src/shared/live/schema'
+import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, resetPixiWorkspaceState, setWorkspaceHidden } from '../src/renderer/src/core/pixi-lifecycle'
+import { WindowRegistry } from '../src/renderer/src/core/windows'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { documentOwner, LiveService, type LiveOwner, type LiveSpec, type PageVisibility } from '../src/renderer/src/live/LiveService'
+import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
+import { ResultVisibilityService } from '../src/renderer/src/results/ResultVisibilityService'
+import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
+import { PaneService } from '../src/renderer/src/services/panes'
+import { WorkspaceService } from '../src/renderer/src/services/workspace'
+import TitleBar from '../src/renderer/src/TitleBar'
+import StartPage from '../src/renderer/src/ssis-studio/StartPage'
+import WorkspaceSwitcher from '../src/renderer/src/ssis-studio/WorkspaceSwitcher'
+import { workbenchFixture } from './fixtures/workbench'
+
+class FakeSettings extends SnapshotStore<{ readonly values: SettingsValues }> {
+  constructor(overrides: Partial<SettingsValues> = {}) {
+    super({ values: { ...defaultSettings, ...overrides } })
+  }
+  set(overrides: Partial<SettingsValues>): void {
+    this.publish({ values: { ...this.getSnapshot().values, ...overrides } })
+  }
+}
+
+interface FakeStream {
+  params: LiveSubscribeParams
+  onEvent: (event: LiveEvent, bytes: number) => void
+  updates: LivePatch[]
+  registered: boolean
+  ended: boolean
+  stream: LiveStream
+}
+
+function fakeLiveClient() {
+  const streams: FakeStream[] = []
+  return {
+    streams,
+    client: {
+      live(params: LiveSubscribeParams, onEvent: (event: LiveEvent, bytes: number) => void): LiveStream {
+        let settle!: (result: ApiResult<LiveEnd>) => void
+        const done = new Promise<ApiResult<LiveEnd>>(resolve => { settle = resolve })
+        const entry: FakeStream = {
+          params: structuredClone(params),
+          onEvent,
+          updates: [],
+          registered: false,
+          ended: false,
+          stream: {
+            subscriptionId: params.subscriptionId,
+            done,
+            update: patch => {
+              entry.updates.push(structuredClone(patch))
+              const probes = params.probes.map(p => {
+                const patched = patch.probes?.find(item => item.probe === p.probe)
+                const intervalMs = patched?.intervalMs ?? p.intervalMs
+                return { probe: p.probe, intervalMs, effectiveIntervalMs: intervalMs, paused: !!patch.paused }
+              })
+              return Promise.resolve({ ok: true as const, value: { applied: true, probes } } satisfies ApiResult<LiveUpdateResult>)
+            },
+            cancel: () => {
+              if (!entry.ended) { entry.ended = true; settle({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } }) }
+            },
+            ack: () => {}
+          }
+        }
+        streams.push(entry)
+        return entry.stream
+      },
+      open(descriptor: ResultDescriptor): ResultHandle {
+        return { key: { generation: descriptor.generation, resultId: descriptor.resultId }, getSnapshot: () => ({ state: 'complete' }) } as unknown as ResultHandle
+      },
+      release(_keys: readonly ResultKey[]): Promise<void> { return Promise.resolve() }
+    }
+  }
+}
+
+function openFakeStream(entry: FakeStream): void {
+  entry.registered = true
+  entry.onEvent({
+    type: 'live.opened',
+    source: entry.params.source,
+    seq: 0,
+    probes: entry.params.probes.map(probe => ({ probe: probe.probe, state: 'ok', intervalMs: probe.intervalMs, minIntervalMs: 1000, maxIntervalMs: 300_000 }))
+  }, 64)
+}
+
+function keyEvent(overrides: Partial<KeyDownEvent> = {}): KeyDownEvent & { prevented: boolean; stopped: boolean } {
+  const event = {
+    key: 'a', code: 'KeyA', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+    defaultPrevented: false, repeat: false, prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; this.defaultPrevented = true },
+    stopPropagation() { this.stopped = true },
+    ...overrides
+  }
+  return event
+}
+
+const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  resetPixiWorkspaceState()
+})
+
+afterEach(() => {
+  resetPixiWorkspaceState()
+})
+
+describe('WorkspaceService & settings gating', () => {
+  it('defaults to sql, toggles between sql and ssis, and falls back to sql when ssisStudio.enabled turns false', () => {
+    const settings = new FakeSettings({ 'ssisStudio.enabled': true })
+    const workspace = new WorkspaceService({ settings })
+    const hiddenEvents: boolean[] = []
+    workspace.sqlHidden.subscribe(() => hiddenEvents.push(workspace.sqlHidden.hidden()))
+
+    expect(workspace.active).toBe('sql')
+    expect(workspace.sqlHidden.hidden()).toBe(false)
+
+    expect(workspace.switchTo('ssis')).toBe(true)
+    expect(workspace.active).toBe('ssis')
+    expect(workspace.sqlHidden.hidden()).toBe(true)
+    expect(hiddenEvents).toEqual([true])
+
+    // Disabling ssisStudio.enabled forces an immediate return to SQL Workbench.
+    settings.set({ 'ssisStudio.enabled': false })
+    expect(workspace.active).toBe('sql')
+    expect(workspace.ssisEnabled).toBe(false)
+    expect(workspace.sqlHidden.hidden()).toBe(false)
+    expect(hiddenEvents).toEqual([true, false])
+    expect(workspace.switchTo('ssis')).toBe(false)
+    expect(workspace.toggle()).toBe('sql')
+    workspace.dispose()
+  })
+
+  it('wires workspace commands and context keys in the workbench', async () => {
+    const fixture = workbenchFixture()
+    try {
+      expect(fixture.context.getState().activeWorkspace).toBe('sql')
+      expect(fixture.context.getState().ssisStudioEnabled).toBe(true)
+      expect(fixture.commands.isToggled('workspace.switchSql')).toBe(true)
+      expect(fixture.commands.isToggled('workspace.switchSsis')).toBe(false)
+
+      await fixture.commands.execute('workspace.switchSsis', undefined, 'api')
+      expect(fixture.workspace.active).toBe('ssis')
+      expect(fixture.context.getState().activeWorkspace).toBe('ssis')
+      expect(fixture.commands.isToggled('workspace.switchSsis')).toBe(true)
+
+      await fixture.commands.execute('workspace.toggle', undefined, 'api')
+      expect(fixture.workspace.active).toBe('sql')
+      expect(fixture.context.getState().activeWorkspace).toBe('sql')
+    } finally {
+      fixture.dispose()
+    }
+  })
+})
+
+describe('KeybindingService workspace scoping', () => {
+  it('blocks SQL-only shortcuts while activeWorkspace is ssis, allows global/workspace shortcuts, and honors popout override', () => {
+    const executed: string[] = []
+    let activeWorkspace: 'sql' | 'ssis' = 'sql'
+    let windowOverride: 'sql' | 'ssis' | undefined
+
+    const keybindings = new KeybindingService({
+      platform: 'win32',
+      commands: { execute: id => { executed.push(id); return Promise.resolve(true) } },
+      context: { get: () => contextRecord('win32', { activeWorkspace, ssisStudioEnabled: true }) },
+      workspace: () => windowOverride ?? activeWorkspace,
+      modalOpen: () => false,
+      editorHasTextFocus: () => false
+    })
+
+    // F8 (window.explorer) is SQL-only: fires in SQL Workbench.
+    const f8Sql = keyEvent({ key: 'F8', code: 'F8' })
+    keybindings.handleKeyDown(f8Sql)
+    expect(f8Sql.prevented).toBe(true)
+    expect(executed).toEqual(['window.explorer'])
+
+    // Switch to SSIS Studio: F8 and Ctrl+R (SQL-only) must NOT fire or steal the key.
+    activeWorkspace = 'ssis'
+    const f8Ssis = keyEvent({ key: 'F8', code: 'F8' })
+    keybindings.handleKeyDown(f8Ssis)
+    expect(f8Ssis.prevented).toBe(false)
+    expect(executed).toEqual(['window.explorer'])
+
+    const ctrlRSsis = keyEvent({ key: 'r', code: 'KeyR', ctrlKey: true })
+    keybindings.handleKeyDown(ctrlRSsis)
+    expect(ctrlRSsis.prevented).toBe(false)
+    expect(executed).toEqual(['window.explorer'])
+
+    // Global commands (F1 command palette, Ctrl+Shift+W workspace toggle) STILL fire in SSIS Studio.
+    const toggleEv = keyEvent({ key: 'W', code: 'KeyW', ctrlKey: true, shiftKey: true })
+    keybindings.handleKeyDown(toggleEv)
+    expect(toggleEv.prevented).toBe(true)
+    expect(executed).toEqual(['window.explorer', 'workspace.toggle'])
+
+    const f1Ev = keyEvent({ key: 'F1', code: 'F1' })
+    keybindings.handleKeyDown(f1Ev)
+    expect(f1Ev.prevented).toBe(true)
+    expect(executed).toEqual(['window.explorer', 'workspace.toggle', 'workbench.showCommands'])
+
+    // Popout SQL window focused while main window is on SSIS Studio: override scopes keys back to SQL.
+    windowOverride = 'sql'
+    const f8Popout = keyEvent({ key: 'F8', code: 'F8' })
+    keybindings.handleKeyDown(f8Popout)
+    expect(f8Popout.prevented).toBe(true)
+    expect(executed).toEqual(['window.explorer', 'workspace.toggle', 'workbench.showCommands', 'window.explorer'])
+    keybindings.dispose()
+  })
+
+  it('allows an SSIS-scoped rule to share a chord with a SQL-only rule without conflict', () => {
+    const sqlRule = resolveKeybinding('window.explorer', { key: 'f8' }, 'win32')!
+    const ssisRule = resolveKeybinding('workspace.toggle', { key: 'f8', when: "activeWorkspace == 'ssis'" }, 'win32')!
+    expect(findConflicts([sqlRule, ssisRule], 'win32')).toEqual([])
+  })
+})
+
+describe('LiveService hidden workspace throttling', () => {
+  it('immediately throttles docked SQL live views to hiddenIntervalMs (30 s) when switching to SSIS Studio and keeps popped-out live windows active', async () => {
+    const settings = new FakeSettings({ 'liveData.pauseWhenHidden': false })
+    const workspace = new WorkspaceService({ settings })
+    const page: PageVisibility = { hidden: () => false, subscribe: () => () => {} }
+    const fake = fakeLiveClient()
+    const live = new LiveService({ client: fake.client, settings, page, workspaceHidden: workspace.sqlHidden })
+
+    const dockedOwner: LiveOwner = { key: 'docked:monitor', visible: () => true, popout: () => false, subscribe: () => () => {} }
+    const popoutOwner: LiveOwner = { key: 'popout:monitor', visible: () => true, popout: () => true, subscribe: () => () => {} }
+    const spec: LiveSpec = { connectionId: 'c1', source: 'activity', probes: [{ probe: 'activity.overview', intervalMs: 2000 }] }
+
+    const docked = live.open(spec, dockedOwner)
+    const popped = live.open(spec, popoutOwner)
+    openFakeStream(fake.streams[0])
+    openFakeStream(fake.streams[1])
+    await settle()
+
+    // Switch to SSIS Studio: docked SQL live view immediately throttles to hiddenIntervalMs (30_000 ms); popout stays untouched.
+    workspace.switchTo('ssis')
+    await settle()
+    expect(fake.streams[0].updates).toHaveLength(1)
+    expect(fake.streams[0].updates[0].probes).toEqual([{ probe: 'activity.overview', intervalMs: limits.live.hiddenIntervalMs }])
+    expect(fake.streams[1].updates).toHaveLength(0)
+
+    // Switch back to SQL Workbench: docked SQL live view immediately restores its original 2000 ms interval.
+    workspace.switchTo('sql')
+    await settle()
+    expect(fake.streams[0].updates).toHaveLength(2)
+    expect(fake.streams[0].updates[1].probes).toEqual([{ probe: 'activity.overview', intervalMs: 2000 }])
+    expect(fake.streams[1].updates).toHaveLength(0)
+
+    docked.dispose()
+    popped.dispose()
+    live.dispose()
+    workspace.dispose()
+  })
+
+  it('keeps documentOwner visible and marked popout when its tab is active in a popped-out editor group', () => {
+    const panes = new PaneService()
+    panes.set({ explorer: false, editor: false, results: false, messages: false, plan: false, statistics: false })
+    const documents = {
+      getSnapshot: () => ({ documents: [{ id: 't1', connectionId: 'c1' }], activeId: 't1', busy: false }),
+      get: (id: string) => id === 't1' ? { id: 't1', connectionId: 'c1' } : undefined,
+      subscribe: () => () => {}
+    } as unknown as Parameters<typeof documentOwner>[1]
+    const groups = {
+      getSnapshot: () => ({ activeGroup: 'g2', groups: [{ id: 'g2', active: 't1', documents: ['t1'], windowId: 'win-2' }] }),
+      subscribe: () => () => {}
+    } as unknown as Parameters<typeof documentOwner>[3]
+
+    const owner = documentOwner('t1', documents, panes, groups)
+    expect(owner.popout?.()).toBe(true)
+    expect(owner.visible()).toBe(true)
+    panes.dispose()
+  })
+})
+
+describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
+  it('uses visibility: hidden + pointer-events: none + inert (never display: none) and guards DockWorkspace against hidden or 0x0 flushes', () => {
+    const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\{\s*visibility:\s*hidden;\s*pointer-events:\s*none;\s*\}/)
+    expect(styles).not.toMatch(/\.workspace-layer[^{]*\{[^}]*display:\s*none/)
+
+    const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
+    expect(appSource).toContain('data-workspace="sql"')
+    expect(appSource).toContain('data-workspace="ssis"')
+    expect(appSource).toContain('inert={activeWorkspace !== \'sql\'}')
+    expect(appSource).toContain('inert={activeWorkspace !== \'ssis\'}')
+
+    const dockSource = readFileSync('src/renderer/src/DockWorkspace.tsx', 'utf8')
+    expect(dockSource).toContain('if (hiddenRef.current) return')
+    expect(dockSource).toContain('if (!api || api.width <= 0 || api.height <= 0) return')
+  })
+
+  it('pauses PixiJS surfaces inside a hidden workspace layer and leaves popout surfaces active', () => {
+    const sqlLayer = document.createElement('div')
+    sqlLayer.setAttribute('data-workspace', 'sql')
+    const sqlCanvasRoot = document.createElement('div')
+    sqlLayer.append(sqlCanvasRoot)
+    const popoutCanvasRoot = document.createElement('div')
+    document.body.append(sqlLayer, popoutCanvasRoot)
+
+    const sqlHooks = { pause: vi.fn(), resume: vi.fn() }
+    const popoutHooks = { pause: vi.fn(), resume: vi.fn() }
+    const subSql = registerPixiSurface(sqlCanvasRoot, sqlHooks)
+    const subPopout = registerPixiSurface(popoutCanvasRoot, popoutHooks)
+
+    expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(false)
+    setWorkspaceHidden('sql', true)
+    expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(true)
+    expect(sqlHooks.pause).toHaveBeenCalledTimes(1)
+    expect(popoutHooks.pause).not.toHaveBeenCalled()
+
+    setWorkspaceHidden('sql', false)
+    expect(isSurfaceWorkspaceHidden(sqlCanvasRoot)).toBe(false)
+    expect(sqlHooks.resume).toHaveBeenCalledTimes(1)
+    expect(popoutHooks.resume).not.toHaveBeenCalled()
+
+    subSql.dispose()
+    subPopout.dispose()
+    sqlLayer.remove()
+    popoutCanvasRoot.remove()
+  })
+
+  it('renders the Calm Pro empty StartPage with all four entry buttons, empty Recent state, and Toolchain Readiness cards', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const onOpenSolution = vi.fn()
+    const onNewProject = vi.fn()
+    const onImportSsisdb = vi.fn()
+    const onOpenStandalone = vi.fn()
+
+    act(() => {
+      root.render(createElement(StartPage, {
+        platform: 'win32',
+        liveConnectionCount: 2,
+        onOpenSolution,
+        onNewProject,
+        onImportSsisdb,
+        onOpenStandalone
+      }))
+    })
+
+    const text = host.textContent ?? ''
+    expect(text).toContain('SSIS Studio')
+    expect(text).toContain('Open Solution / Project')
+    expect(text).toContain('New SSIS Project')
+    expect(text).toContain('Import from SSISDB / .ispac')
+    expect(text).toContain('Open Standalone .dtsx')
+    expect(text).toContain('No recent solutions or projects yet')
+    expect(text).toContain('Local Toolchain & Runtime Readiness')
+    expect(text).toContain('.NET 11 SDK (MSBuild)')
+    expect(text).toContain('Varia.SsisHost (net48 x64)')
+    expect(text).toContain('2 live connections ready')
+
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.ssis-start-card'))
+    expect(buttons).toHaveLength(4)
+    act(() => { buttons[0].click(); buttons[1].click(); buttons[2].click(); buttons[3].click() })
+    expect(onOpenSolution).toHaveBeenCalledTimes(1)
+    expect(onNewProject).toHaveBeenCalledTimes(1)
+    expect(onImportSsisdb).toHaveBeenCalledTimes(1)
+    expect(onOpenStandalone).toHaveBeenCalledTimes(1)
+
+    act(() => { root.unmount() })
+    host.remove()
+  })
+
+  it('notifies ResultVisibilityService on workspace switch so hidden SQL grids leave visible results while popouts stay visible', async () => {
+    const settings = new FakeSettings({ 'ssisStudio.enabled': true })
+    const workspace = new WorkspaceService({ settings })
+    const sent: number[][] = []
+    const frames: (() => void)[] = []
+    const makeWin = () => ({
+      closed: false,
+      document: { visibilityState: 'visible' as DocumentVisibilityState, addEventListener: () => {}, removeEventListener: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }
+    })
+    const mainWin = makeWin() as unknown as Window
+    const popoutWin = makeWin() as unknown as Window
+    const windows = new WindowRegistry(mainWin)
+    const visibility = new ResultVisibilityService({
+      send: async (params: ResultsVisibilityParams) => { sent.push([...params.visible]); return { ok: true as const, value: { visible: params.visible.length, applied: true } } },
+      generation: () => 1,
+      windows,
+      mainWindow: mainWin,
+      source: '00000000-0000-4000-8000-000000000002',
+      frame: cb => { frames.push(cb) },
+      onGeneration: () => ({ dispose: () => {} }),
+      onBackendState: () => () => {},
+      onLayout: listener => workspace.subscribe(listener),
+      mainPage: { hidden: () => false, subscribe: () => () => {} }
+    })
+
+    let dockedVisible = true
+    const dockedEl = {
+      isConnected: true, clientWidth: 400, clientHeight: 200,
+      ownerDocument: { defaultView: mainWin },
+      checkVisibility: (opts?: { visibilityProperty?: boolean }) => opts?.visibilityProperty ? dockedVisible : true
+    } as unknown as Element
+    const popoutEl = {
+      isConnected: true, clientWidth: 400, clientHeight: 200,
+      ownerDocument: { defaultView: popoutWin },
+      checkVisibility: () => true
+    } as unknown as Element
+
+    const stopDocked = visibility.track({ generation: 1, resultId: 10 }, dockedEl)
+    const stopPopout = visibility.track({ generation: 1, resultId: 20 }, popoutEl)
+    await settle()
+    expect(sent.at(-1)).toEqual([10, 20])
+
+    // Switch to SSIS Studio: SQL layer becomes visibility: hidden -> docked grid drops out, popout stays visible.
+    dockedVisible = false
+    workspace.switchTo('ssis')
+    for (const cb of frames.splice(0)) cb()
+    await settle()
+    expect(sent.at(-1)).toEqual([20])
+
+    // Switch back to SQL Workbench: docked grid immediately returns to visible set.
+    dockedVisible = true
+    workspace.switchTo('sql')
+    for (const cb of frames.splice(0)) cb()
+    await settle()
+    expect(sent.at(-1)).toEqual([10, 20])
+
+    stopDocked.dispose()
+    stopPopout.dispose()
+    visibility.dispose()
+    workspace.dispose()
+  })
+
+  it('renders WorkspaceSwitcher inside macOS TitleBar with caption truncation hook and supports keyboard tab switching', () => {
+    const fixture = workbenchFixture({ platform: 'darwin' })
+    const workbench = { ...fixture, platform: 'darwin' as const } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(createElement(
+          WorkbenchProvider,
+          {
+            workbench,
+            children: createElement(TitleBar, {
+              title: 'Very Long Server And Database Connection Caption That Must Truncate Cleanly At 1024x768',
+              switcher: createElement(WorkspaceSwitcher)
+            })
+          }
+        ))
+      })
+
+      const header = host.querySelector('.title-bar')
+      expect(header?.getAttribute('data-platform')).toBe('darwin')
+      expect(host.querySelector('.title-bar-left')?.getAttribute('data-has-switcher')).toBe('true')
+      expect(host.querySelector('.title-bar-caption')?.textContent).toContain('Very Long Server')
+
+      const tablist = host.querySelector<HTMLDivElement>('.workspace-switcher[role="tablist"]')
+      const sqlTab = host.querySelector<HTMLButtonElement>('#workspace-tab-sql')
+      const ssisTab = host.querySelector<HTMLButtonElement>('#workspace-tab-ssis')
+      expect(tablist).not.toBeNull()
+      expect(sqlTab?.getAttribute('aria-selected')).toBe('true')
+      expect(ssisTab?.getAttribute('aria-selected')).toBe('false')
+
+      // ArrowRight switches from SQL Workbench to SSIS Studio.
+      act(() => {
+        tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+      })
+      expect(fixture.workspace.active).toBe('ssis')
+      expect(ssisTab?.getAttribute('aria-selected')).toBe('true')
+
+      // Home returns to SQL Workbench.
+      act(() => {
+        tablist!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      })
+      expect(fixture.workspace.active).toBe('sql')
+      expect(sqlTab?.getAttribute('aria-selected')).toBe('true')
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+})

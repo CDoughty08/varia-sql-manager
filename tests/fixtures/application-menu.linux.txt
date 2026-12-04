@@ -83,6 +83,9 @@
   {"id":"workbench.search","label":"Search…","registerAccelerator":false,"type":"normal","click":[["command","workbench.search"]]}
   {"id":"explorer.searchObjects","label":"Search Objects…","registerAccelerator":false,"type":"normal","click":[["command","explorer.searchObjects"]]}
   {"type":"separator"}
+  {"id":"workspace.switchSql","label":"SQL Workbench","registerAccelerator":false,"type":"checkbox","click":[["command","workspace.switchSql"]],"checkedAfterClick":false}
+  {"id":"workspace.switchSsis","label":"SSIS Studio","registerAccelerator":false,"type":"checkbox","click":[["command","workspace.switchSsis"]],"checkedAfterClick":false}
+  {"type":"separator"}
   {"id":"layout.save","label":"Save Layout…","registerAccelerator":false,"type":"normal","click":[["command","layout.save"]]}
   {"id":"layout.load","label":"Load Layout…","registerAccelerator":false,"type":"normal","click":[["command","layout.load"]]}
   {"id":"layout.reset","label":"Reset Layout","registerAccelerator":false,"type":"normal","click":[["command","layout.reset"]]}

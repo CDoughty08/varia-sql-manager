@@ -234,9 +234,10 @@ try {
   await expect(textbox()).toBeFocused()
   await page.keyboard.insertText('xyz')
   await expect.poll(editorText).toBe('xyz')
-  // Tab reaches the menubar too (Shift+Tab from the header's search box, which follows it), which then takes the same
-  // keys as after F10; Escape walks back to the search box.
-  const connectButton = searchBox(page)
+  // Tab reaches the menubar too (Shift+Tab from the header control that follows it — the workspace switcher when enabled,
+  // or the search box otherwise), which then takes the same keys as after F10; Escape walks back to that control.
+  const switcherTab = page.locator('.workspace-switcher [role="tab"][tabindex="0"]')
+  const connectButton = await switcherTab.count() > 0 ? switcherTab : searchBox(page)
   await connectButton.focus()
   await page.keyboard.press('Shift+Tab')
   await expect(menubarItem('File')).toBeFocused()
@@ -253,7 +254,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(connectButton).toBeFocused()
   // Tab and Shift+Tab also move on from the menubar in the page's order, as from any control: Shift+Tab from Edit wraps
-  // to the window's last control, and from there Tab reaches File and then the search box.
+  // to the window's last control, and from there Tab reaches File and then the next header control.
   await page.keyboard.press('Shift+Tab')
   await expect(menubarItem('File')).toBeFocused()
   await page.keyboard.press('ArrowRight')

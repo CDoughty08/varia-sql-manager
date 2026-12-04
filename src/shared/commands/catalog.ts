@@ -22,6 +22,7 @@ import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
 import { catalogPropertiesCommandEntries } from '../ssis/catalog-properties.ts'
 import { bothProviders, providerAllows, providersOf, type ProviderContext, type ProviderId } from '../providers.ts'
+import { workspaceIds, type WorkspaceId } from '../workspace.ts'
 import type { BackendMethod } from '../contracts'
 
 export type Category = 'File' | 'Edit' | 'View' | 'Query' | 'Connection' | 'Object Explorer' | 'Table Designer' | 'Database Properties' | 'Table Properties' | 'New Database' | 'Restore Database' | 'Integration Services' | 'Tools' | 'Activity Monitor' | 'Preferences' | 'Developer' | 'Help' | 'SQL Server Agent' | 'BigQuery'
@@ -108,10 +109,18 @@ export interface CommandDescriptor {
    * its engine; only a menu opened on an object checks it, and the method gate refuses another engine's request.
    */
   readonly providerContext?: 'own'
+  /**
+   * The workspaces whose keybindings may invoke this command; absent, SQL Workbench only (`['sql']`), so SQL-only keys
+   * never fire against a hidden SQL Workbench while SSIS Studio is active. Global shell commands declare `bothWorkspaces`.
+   */
+  readonly workspaces?: readonly WorkspaceId[]
 }
 
 /** Provider-neutral entries (editing, results, layout, help): they work the same for every engine. */
 const both = bothProviders
+/** Workspace-neutral entries (shell, palette, search, workspace switch, preferences, zoom, help): active in SQL and SSIS. */
+const bothWorkspaces: readonly WorkspaceId[] = workspaceIds
+const sqlOnlyWorkspace: readonly WorkspaceId[] = ['sql']
 const openFirst = 'Open a query first.'
 const tabKeys = 'documentTabFocus && !inputFocus'
 const noServer = 'No server is connected.'
@@ -213,40 +222,40 @@ export const commandCatalog = {
   },
   // Custom menus run the renderer's close flow; native menus show Electron's quit role. Exit and Quit pick their own mnemonic.
   'window.close': {
-    title: 'Close Window', palette: false, allowInModal: true, role: 'quit', platformTitles: { win32: 'Exit', linux: 'Quit' }, providers: both,
+    title: 'Close Window', palette: false, allowInModal: true, role: 'quit', platformTitles: { win32: 'Exit', linux: 'Quit' }, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'alt+f4', native: true }, { linux: 'ctrl+q', native: true }], menus: [{ menu: 'file', group: 'z_quit', order: 1, platforms: ['win32', 'linux'] }]
   },
   'edit.undo': {
-    title: 'Undo', category: 'Edit', icon: 'discard', allowInModal: true, providers: both,
+    title: 'Undo', category: 'Edit', icon: 'discard', allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+z', native: true }], menus: [{ menu: 'edit', group: '1_undo', order: 1, mnemonic: 'u' }, { menu: 'input.context', group: '1_undo', order: 1, mnemonic: 'u' }]
   },
   'edit.redo': {
-    title: 'Redo', category: 'Edit', icon: 'redo', allowInModal: true, providers: both,
+    title: 'Redo', category: 'Edit', icon: 'redo', allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+y', linux: 'ctrl+y', mac: 'mod+shift+z', native: true }, { win: 'ctrl+shift+z', linux: 'ctrl+shift+z', native: true }],
     menus: [{ menu: 'edit', group: '1_undo', order: 2, mnemonic: 'r' }, { menu: 'input.context', group: '1_undo', order: 2, mnemonic: 'r' }]
   },
   // Electron's roles: Chromium edits text fields and the editor's EditContext itself, so these keys are only labels here.
   'edit.cut': {
-    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both,
+    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+x', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 1, mnemonic: 't' }, { menu: 'editor.context', group: '3_clipboard', order: 1, mnemonic: 't' }, { menu: 'input.context', group: '2_clipboard', order: 1, mnemonic: 't' }]
   },
   'edit.copy': {
-    title: 'Copy', category: 'Edit', icon: 'copy', palette: false, allowInModal: true, role: 'copy', providers: both,
+    title: 'Copy', category: 'Edit', icon: 'copy', palette: false, allowInModal: true, role: 'copy', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+c', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 2, mnemonic: 'c' }, { menu: 'editor.context', group: '3_clipboard', order: 2, mnemonic: 'c' }, { menu: 'input.context', group: '2_clipboard', order: 2, mnemonic: 'c' }]
   },
   'edit.paste': {
-    title: 'Paste', category: 'Edit', icon: 'clippy', palette: false, allowInModal: true, role: 'paste', providers: both,
+    title: 'Paste', category: 'Edit', icon: 'clippy', palette: false, allowInModal: true, role: 'paste', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+v', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 3, mnemonic: 'p' }, { menu: 'editor.context', group: '3_clipboard', order: 3, mnemonic: 'p' }, { menu: 'input.context', group: '2_clipboard', order: 3, mnemonic: 'p' }]
   },
   'edit.delete': {
-    title: 'Delete', category: 'Edit', palette: false, allowInModal: true, role: 'delete', providers: both,
+    title: 'Delete', category: 'Edit', palette: false, allowInModal: true, role: 'delete', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'delete', native: true }], menus: [{ menu: 'edit', group: '2_clipboard', order: 4, mnemonic: 'd' }, { menu: 'input.context', group: '2_clipboard', order: 4, mnemonic: 'd' }]
   },
   'edit.selectAll': {
-    title: 'Select All', category: 'Edit', palette: false, allowInModal: true, role: 'selectAll', providers: both,
+    title: 'Select All', category: 'Edit', palette: false, allowInModal: true, role: 'selectAll', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+a', native: true }], menus: [{ menu: 'edit', group: '2_clipboard', order: 5, mnemonic: 'a' }, { menu: 'input.context', group: '3_select', order: 1, mnemonic: 'a' }]
   },
   'window.explorer': {
@@ -366,14 +375,32 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '2_cost', order: 1 }]
   },
   'workbench.showCommands': {
-    title: 'Show All Commands', palette: false, providers: both,
+    title: 'Show All Commands', palette: false, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+shift+p' }, { key: 'f1' }],
     menus: [{ menu: 'view', group: '0_palette', order: 1, title: 'Command Palette…', mnemonic: 'c' }, { menu: 'editor.context', group: '9_palette', order: 1, title: 'Command Palette…', mnemonic: 'a' }]
   },
   // Shift+F10 and the context-menu key open the focused element's context menu, in dialogs too (text fields).
   'workbench.showContextMenu': {
-    title: 'Show Context Menu', palette: false, allowInModal: true, precondition: '!quickInputVisible', providers: both,
+    title: 'Show Context Menu', palette: false, allowInModal: true, precondition: '!quickInputVisible', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'shift+f10', modal: true }, { win: 'contextmenu', linux: 'contextmenu', modal: true }]
+  },
+  'workspace.switchSql': {
+    title: 'Switch to SQL Workbench', category: 'View', icon: 'database', keywords: ['workspace', 'sql', 'workbench', 'switch'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.', toggled: "activeWorkspace == 'sql'",
+    providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '0_workspace', order: 1, title: 'SQL Workbench', mnemonic: 'w' }]
+  },
+  'workspace.switchSsis': {
+    title: 'Switch to SSIS Studio', category: 'View', icon: 'ssis-package', keywords: ['workspace', 'ssis', 'studio', 'switch', 'etl', 'dtsx'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.', toggled: "activeWorkspace == 'ssis'",
+    providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '0_workspace', order: 2, title: 'SSIS Studio', mnemonic: 'u' }]
+  },
+  'workspace.toggle': {
+    title: 'Toggle SQL Workbench / SSIS Studio', category: 'View', icon: 'ssis-workspace-switch', keywords: ['workspace', 'toggle', 'switch', 'sql', 'ssis', 'studio'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    providers: both, workspaces: bothWorkspaces,
+    keybindings: [{ key: 'mod+shift+w', when: 'ssisStudioEnabled' }]
   },
   'workbench.quickOpen': {
     title: 'Go to Query…', icon: 'go-to-file', precondition: 'hasActiveDocument', unavailableHint: 'No queries are open.', providers: both,
@@ -1199,42 +1226,42 @@ export const commandCatalog = {
   'preferences.setTheme': { title: 'Set Color Theme', category: 'Preferences', palette: false, providers: both },
   // SSMS's Tools › Options; ⌘, is the macOS settings key.
   'preferences.options': {
-    title: 'Options…', category: 'Preferences', icon: 'settings-gear', keywords: ['settings', 'scripting', 'ssms', 'preferences', 'timeout', 'font', 'tab', 'wrap'], providers: both,
+    title: 'Options…', category: 'Preferences', icon: 'settings-gear', keywords: ['settings', 'scripting', 'ssms', 'preferences', 'timeout', 'font', 'tab', 'wrap'], providers: both, workspaces: bothWorkspaces,
     keybindings: [{ mac: 'mod+,' }], menus: [{ menu: 'tools', group: '1_options', order: 1, mnemonic: 'o' }]
   },
   // The Options dialog's search box, as Visual Studio's Ctrl+E; the dialog is modal, so its key is too.
   'options.focusSearch': {
-    title: 'Search Options', category: 'Preferences', palette: false, allowInModal: true, providers: both,
+    title: 'Search Options', category: 'Preferences', palette: false, allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+e', when: 'optionsDialogFocus', modal: true }]
   },
   // Ctrl+Shift+= too: Electron's own Zoom In key (Ctrl++, ⌘+), which the menus used before they showed Ctrl+=.
   'view.zoomIn': {
-    title: 'Zoom In', category: 'View', icon: 'zoom-in', role: 'zoomIn', keybindings: [{ key: 'mod+=', native: true }, { key: 'mod+shift+=', native: true }], providers: both,
+    title: 'Zoom In', category: 'View', icon: 'zoom-in', role: 'zoomIn', keybindings: [{ key: 'mod+=', native: true }, { key: 'mod+shift+=', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '4_zoom', order: 1, mnemonic: 'i' }]
   },
   'view.zoomOut': {
-    title: 'Zoom Out', category: 'View', icon: 'zoom-out', role: 'zoomOut', keybindings: [{ key: 'mod+-', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 2, mnemonic: 'o' }], providers: both
+    title: 'Zoom Out', category: 'View', icon: 'zoom-out', role: 'zoomOut', keybindings: [{ key: 'mod+-', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 2, mnemonic: 'o' }], providers: both, workspaces: bothWorkspaces
   },
   'view.resetZoom': {
-    title: 'Reset Zoom', category: 'View', role: 'resetZoom', keybindings: [{ key: 'mod+0', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 3, mnemonic: 'z' }], providers: both
+    title: 'Reset Zoom', category: 'View', role: 'resetZoom', keybindings: [{ key: 'mod+0', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 3, mnemonic: 'z' }], providers: both, workspaces: bothWorkspaces
   },
   'view.toggleFullScreen': {
-    title: 'Toggle Full Screen', category: 'View', icon: 'screen-full', role: 'togglefullscreen', keybindings: [{ win: 'f11', linux: 'f11', mac: 'ctrl+meta+f', native: true }], providers: both,
+    title: 'Toggle Full Screen', category: 'View', icon: 'screen-full', role: 'togglefullscreen', keybindings: [{ win: 'f11', linux: 'f11', mac: 'ctrl+meta+f', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '4_zoom', order: 4, title: 'Full Screen', mnemonic: 'f' }]
   },
   // Toasts never take focus by themselves: this moves it to the newest, where Tab reaches its buttons and Escape dismisses it.
   'notifications.focus': {
-    title: 'Focus Notifications', category: 'View', icon: 'bell', keywords: ['toast', 'notification', 'message'], precondition: 'hasNotifications', providers: both,
+    title: 'Focus Notifications', category: 'View', icon: 'bell', keywords: ['toast', 'notification', 'message'], precondition: 'hasNotifications', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'There are no notifications.'
   },
   'notifications.clearAll': {
-    title: 'Clear All Notifications', category: 'View', icon: 'clear-all', keywords: ['toast', 'notification', 'dismiss'], precondition: 'hasNotifications', providers: both,
+    title: 'Clear All Notifications', category: 'View', icon: 'clear-all', keywords: ['toast', 'notification', 'dismiss'], precondition: 'hasNotifications', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'There are no notifications.'
   },
   // No key: Ctrl+R and ⌘R toggle the results pane, as in SSMS.
-  'developer.reloadWindow': { title: 'Reload Window', category: 'Developer', menus: [{ menu: 'view', group: 'z_developer', order: 1, mnemonic: 'e' }], providers: both },
+  'developer.reloadWindow': { title: 'Reload Window', category: 'Developer', menus: [{ menu: 'view', group: 'z_developer', order: 1, mnemonic: 'e' }], providers: both, workspaces: bothWorkspaces },
   'developer.toggleDevTools': {
-    title: 'Toggle Developer Tools', category: 'Developer', icon: 'tools', role: 'toggleDevTools', keybindings: [{ win: 'ctrl+shift+i', linux: 'ctrl+shift+i', mac: 'alt+meta+i', native: true }], providers: both,
+    title: 'Toggle Developer Tools', category: 'Developer', icon: 'tools', role: 'toggleDevTools', keybindings: [{ win: 'ctrl+shift+i', linux: 'ctrl+shift+i', mac: 'alt+meta+i', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: 'z_developer', order: 2, mnemonic: 'd' }]
   },
   'help.gettingStarted': {
@@ -1746,7 +1773,7 @@ export const commandCatalog = {
   // The header's search box: open queries, commands, and the servers' objects (Search Objects' search). SSMS 22's search box
   // (the Visual Studio shell's) is Ctrl+Q; Linux and macOS keep that key for quitting.
   'workbench.search': {
-    title: 'Search…', category: 'View', icon: 'search', keywords: ['find', 'objects', 'tables', 'goto', 'launch'], providers: both,
+    title: 'Search…', category: 'View', icon: 'search', keywords: ['find', 'objects', 'tables', 'goto', 'launch'], providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+q' }], menus: [{ menu: 'view', group: '0_palette', order: 3, mnemonic: 'a' }]
   },
   // Search Objects: a tab that searches a server's object index (names and module definitions), loaded in the tree or not.
@@ -1849,3 +1876,7 @@ export const commandAllowsProvider = (id: CommandId, keys: { readonly activeDocu
   const key = commandProviderKey(id, onObject)
   return key === undefined || providerAllows(commandProviders(id), keys[key])
 }
+/** The workspaces whose keybindings may invoke `id` (`workspaces`, or SQL Workbench only). */
+export const commandWorkspaces = (id: CommandId): readonly WorkspaceId[] => commandDescriptor(id).workspaces ?? sqlOnlyWorkspace
+/** Whether `id`'s keybindings apply while `workspace` is active. */
+export const commandAllowsWorkspace = (id: CommandId, workspace: WorkspaceId): boolean => commandWorkspaces(id).includes(workspace)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BackendHealth, BackendState, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
@@ -34,6 +34,10 @@ import UpdateStatus from './updates/UpdateStatus'
 import AboutDialog from './about/AboutDialog'
 import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
+import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
+import SsisStudioShell from './ssis-studio/Shell'
+import { setWorkspaceHidden } from './core/pixi-lifecycle'
+import { useCommandEnabled } from './core/useCommand'
 import { lostHint } from './query-context'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
@@ -102,6 +106,7 @@ export default function App() {
   const editorDialogs = useServiceSnapshot(workbench.editorDialogs)
   const { open: recoveryOpen } = useServiceSnapshot(workbench.recovery)
   const { values: settings } = useServiceSnapshot(workbench.settings)
+  const { active: activeWorkspace, ssisEnabled } = useServiceSnapshot(workbench.workspace)
   const shell = useServiceSnapshot(workbench.shellOptions)
   const toasts = useServiceSnapshot(workbench.notifications)
   const [explorerError, setExplorerError] = useState('')
@@ -156,7 +161,14 @@ export default function App() {
     return current?.active ?? current?.documents[0] ?? ''
   })
   const mainTitleTab = mainTitleTabId ? tabs.find(tab => tab.id === mainTitleTabId) : undefined
-  const windowTitle = mainTitleTab?.id ? `${mainTitleTab.dirty ? '* ' : ''}${mainTitleTab.name} — Varia SQL Manager` : 'Varia SQL Manager'
+  const windowTitle = activeWorkspace === 'ssis'
+    ? 'SSIS Studio — Varia SQL Manager'
+    : mainTitleTab?.id ? `${mainTitleTab.dirty ? '* ' : ''}${mainTitleTab.name} — Varia SQL Manager` : 'Varia SQL Manager'
+  const canConnect = useCommandEnabled('connection.connect')
+  useLayoutEffect(() => {
+    setWorkspaceHidden('sql', activeWorkspace !== 'sql')
+    setWorkspaceHidden('ssis', activeWorkspace !== 'ssis')
+  }, [activeWorkspace])
   const connection = connections.find(value => value.id === active.connectionId)
   // Disconnecting is no longer live: the output panes and status bar must not offer it as connected meanwhile.
   const liveConnection = isLiveConnection(connection) ? connection : undefined
@@ -416,9 +428,21 @@ export default function App() {
     setExplorerError('This connection has no verified target. Reconnect it before changing its state.')
   }
 
+  const ssisHeaderActions = <div className="header-toolbar" role="toolbar" aria-label="SSIS Studio actions">
+    <button type="button" className="ui-button icon-button" aria-label="Connect to Server" title="Connect to Server…" disabled={!canConnect}
+      onClick={() => void commands.execute('connection.connect', undefined, 'toolbar')}><Icon name="plug" /></button>
+    <button type="button" className="ui-button icon-button" aria-label="Options" title="Options…"
+      onClick={() => void commands.execute('preferences.options', undefined, 'toolbar')}><Icon name="settings-gear" /></button>
+  </div>
+
   return <div className="app">
-    <TitleBar title={windowTitle} center={<CommandCentre />} actions={shell.classicToolbar ? null : <StandardToolbar variant="header" />} />
-    {shell.classicToolbar && <StandardToolbar variant="classic" />}
+    <TitleBar
+      title={windowTitle}
+      switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
+      center={<CommandCentre />}
+      actions={activeWorkspace === 'ssis' ? ssisHeaderActions : (shell.classicToolbar ? null : <StandardToolbar variant="header" />)}
+    />
+    {activeWorkspace === 'sql' && shell.classicToolbar && <StandardToolbar variant="classic" />}
     <BackendBanner />
     {fileError && (fileKind === 'warning'
       ? <div className="global-error warning" role="status"><span>{fileError}</span><button aria-label="Dismiss file notice" onClick={() => files.clearError()}><Icon name="close" /></button></div>
@@ -427,27 +451,56 @@ export default function App() {
       ? <div className="global-error warning" role="status"><span>{commandError}</span><button aria-label="Dismiss warning" onClick={() => commands.clearError()}><Icon name="close" /></button></div>
       : <div className="global-error" role="alert"><span>{commandError}</span><button aria-label="Dismiss command error" onClick={() => commands.clearError()}><Icon name="close" /></button></div>)}
     <ThemeNotice />
-    <DockWorkspace ref={workspaceRef} explorer={<aside className="explorer"><ExplorerPane error={explorerError} activeConnectionId={liveConnection?.id} activeQueryId={isQuery ? active.id || undefined : undefined} /></aside>} editor={<main className="workspace">
-        {statusTop && statusBar}
-        {/* Editor groups: each with its tab strip, per-query bar inside SQL documents, and editor; designers, properties and monitors render in their own panels. */}
-        <EditorArea />
-        {!statusTop && statusBar}
-      </main>} results={<OutputPane pane="results" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
-      messages={<OutputPane pane="messages" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
-      plan={<OutputPane pane="plan" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
-      statistics={<OutputPane pane="statistics" tabId={active.id} query={isQuery} connected={activeConnected} />} />
+    <div className="workspace-stack">
+      <div
+        className="workspace-layer"
+        data-workspace="sql"
+        data-active={activeWorkspace === 'sql' ? 'true' : 'false'}
+        data-workspace-hidden={activeWorkspace !== 'sql' ? 'true' : undefined}
+        aria-hidden={activeWorkspace !== 'sql' || undefined}
+        inert={activeWorkspace !== 'sql'}
+      >
+        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={<aside className="explorer"><ExplorerPane error={explorerError} activeConnectionId={liveConnection?.id} activeQueryId={isQuery ? active.id || undefined : undefined} /></aside>} editor={<main className="workspace">
+            {statusTop && statusBar}
+            {/* Editor groups: each with its tab strip, per-query bar inside SQL documents, and editor; designers, properties and monitors render in their own panels. */}
+            <EditorArea />
+            {!statusTop && statusBar}
+          </main>} results={<OutputPane pane="results" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
+          messages={<OutputPane pane="messages" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
+          plan={<OutputPane pane="plan" tabId={active.id} query={isQuery} connected={activeConnected} hint={connection?.lost ? lostHint : undefined} />}
+          statistics={<OutputPane pane="statistics" tabId={active.id} query={isQuery} connected={activeConnected} />} />
+      </div>
+      {ssisEnabled && <div
+        className="workspace-layer"
+        data-workspace="ssis"
+        data-active={activeWorkspace === 'ssis' ? 'true' : 'false'}
+        data-workspace-hidden={activeWorkspace !== 'ssis' ? 'true' : undefined}
+        aria-hidden={activeWorkspace !== 'ssis' || undefined}
+        inert={activeWorkspace !== 'ssis'}
+      >
+        <SsisStudioShell active={activeWorkspace === 'ssis'} />
+      </div>}
+    </div>
     <OutputViewSync tabId={active.id} />
     <OutputAnnouncer tabId={active.id} />
     {/* Neutral until work runs: tinted while the active query executes, or while the backend is down. */}
-    <footer className="status-bar" aria-label="Status bar" data-state={backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'} style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}>
-      {compactConnection ? <>
-        {statusEnvironmentTag}
-        <span className="backend-status compact" title={backendTooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
-      </> : <>
+    <footer className="status-bar" aria-label="Status bar" data-state={backendDown ? 'error' : activeWorkspace === 'sql' && activeRunning ? 'executing' : activeWorkspace === 'sql' && !activeConnected ? 'disconnected' : 'ready'} style={{ borderTop: activeWorkspace === 'sql' && accent ? `2px solid ${accent}` : undefined }}>
+      {activeWorkspace === 'ssis' ? <>
         <span className="backend-status" title={backendTooltip}><span className={`status-dot ${backendState.status === 'ready' ? 'online' : ''}`} />{backendStatusText(backendState)}</span>
-        {statusEnvironmentTag}
+        <span className="ssis-status-segment"><span className="status-dot" aria-hidden="true" />{workbench.platform === 'win32' ? 'Varia.SsisHost · Standby' : 'Varia.Ssis.Core · Cross-Platform'}</span>
+        <span className="ssis-status-spacer" />
+        <span className="ssis-status-segment">SSIS Studio</span>
+        <UpdateStatus />
+      </> : <>
+        {compactConnection ? <>
+          {statusEnvironmentTag}
+          <span className="backend-status compact" title={backendTooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
+        </> : <>
+          <span className="backend-status" title={backendTooltip}><span className={`status-dot ${backendState.status === 'ready' ? 'online' : ''}`} />{backendStatusText(backendState)}</span>
+          {statusEnvironmentTag}
+        </>}
+        {!shell.queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus /><SsisExecutionStatus />
       </>}
-      {!shell.queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus /><SsisExecutionStatus />
     </footer>
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
     {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingMonitor(false) }} />}
