@@ -21,17 +21,19 @@ function OptOut({ label, scopes, checked, scope, onChecked, onScope }: {
   readonly label: string; readonly scopes: CostOptOutScopes | undefined; readonly checked: boolean; readonly scope: CostOptOutScope
   readonly onChecked: (checked: boolean) => void; readonly onScope: (scope: CostOptOutScope) => void
 }) {
-  const box = <label className="checkbox-label"><input type="checkbox" checked={checked} onChange={event => onChecked(event.target.checked)} /> {label}</label>
+  const noteId = useId()
+  const described = scopes ? { 'aria-describedby': noteId } : {}
+  const box = <label className="checkbox-label"><input type="checkbox" checked={checked} onChange={event => onChecked(event.target.checked)} {...described} /> {label}</label>
   if (!scopes) return box
   return <>
     <div className="bigquery-cost-opt-out">
       {box}
-      <select aria-label="Where Don't ask again applies" disabled={!checked} value={scope} onChange={event => onScope(event.target.value === 'connection' ? 'connection' : 'tab')}>
+      <select aria-label="Where Don't ask again applies" aria-describedby={noteId} disabled={!checked} value={scope} onChange={event => onScope(event.target.value === 'connection' ? 'connection' : 'tab')}>
         <option value="tab">{scopes.tab}</option>
         <option value="connection">{scopes.connection}</option>
       </select>
     </div>
-    <p className="field-note bigquery-cost-opt-out-note">{scopes.notes[scope]}</p>
+    <p id={noteId} className="field-note bigquery-cost-opt-out-note">{scopes.notes[scope]}</p>
   </>
 }
 

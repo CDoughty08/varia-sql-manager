@@ -346,7 +346,10 @@ export const commandCatalog = {
   // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
   'query.askBeforeCostlyQueries': {
     title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],
-    precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'", providers: ['bigquery'],
+    precondition: "activeTabCostPrompt == 'asks' || activeTabCostPrompt == 'skipped'", toggled: "activeTabCostPrompt == 'asks'",
+    // Every engine: a Cross-Engine tab's file view and T-SQL pane count as SQL Server, and the precondition already
+    // limits it to a tab with a BigQuery connection.
+    providers: ['sqlserver', 'bigquery'],
     unavailableHint: 'Connect this tab to BigQuery. If the cost prompt is off in Tools › Options or for the connection (its Advanced Properties), turn it on there first.',
     menus: [{ menu: 'query', group: '2_cost', order: 1 }]
   },

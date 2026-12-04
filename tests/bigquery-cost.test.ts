@@ -6,10 +6,11 @@ import { serializeCrossEngineSql } from '../src/shared/multi-query'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { formatBytes, formatDollars, processedFact } from '../src/shared/bigquery/cost'
 import { runSummary } from '../src/renderer/src/results/status'
-import { BigQueryCostService, costOptOut, dryRunMarkerOwner } from '../src/renderer/src/services/bigquery-cost'
+import { BigQueryCostService, costOptOut, dryRunMarkerOwner, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText, multiCostPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
+import { commandAllowsProvider } from '../src/shared/commands/catalog'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { executeMultiTab, MultiExecutePromptService } from '../src/renderer/src/services/multi-execute'
 import { documentFixture, TestModel } from './fixtures/documents'
@@ -385,25 +386,41 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     const saved = vi.fn(async () => ({ ok: true as const, value: true }))
     const optOut = costOptOut({ loadConnectionLibrary: async () => ({ ok: false, error: 'none' }), setBigQueryCostPrompt: saved })
     const costPrompts = new CostPromptService()
-    const dryRun = vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 20 * GiB } }))
+    const resultOwners = new Map<number, string>()
+    const connectionListeners = new Set<() => void>()
+    const publishConnections = () => { for (const listener of connectionListeners) listener() }
+    const bytesFor = new Map<string, number>()
+    const dryRun = vi.fn(async (req: { connectionId: string }) => ({ ok: true as const, value: { bytesProcessed: bytesFor.get(req.connectionId) ?? 20 * GiB } }))
     const settings = { get: (key: string) => settingValues[key], subscribe: () => () => {}, choose: async () => {} } as never
     const service = new BigQueryCostService({
       api: { bigQueryDryRun: dryRun as never },
       documents: f.documents,
-      connections: { get: id => connMap.get(id), isLive: id => connMap.has(id), subscribe: () => () => {} },
+      connections: { get: id => connMap.get(id) ?? [...connMap.values()].find(c => c.targetId === id), isLive: id => connMap.has(id), subscribe: listener => { connectionListeners.add(listener); return () => connectionListeners.delete(listener) } },
       settings,
       events: { subscribe: () => ({ dispose() {} }) },
       monaco: { MarkerSeverity: { Error: 8 } as typeof Monaco.MarkerSeverity, editor: { setModelMarkers: vi.fn() } },
       ask: (req, signal, stillAsks, onAnswer) => costPrompts.ask(req, signal, stillAsks, onAnswer),
-      optOut
+      optOut,
+      connectionForResult: (_tabId, resultId) => resultOwners.get(resultId)
     })
     const answerNext = async (answer: Parameters<CostPromptService['answer']>[1]) => {
-      await vi.waitFor(() => expect(costPrompts.getSnapshot().pending).toBeDefined())
-      const pending = costPrompts.getSnapshot().pending!
-      costPrompts.answer(pending.id, answer)
-      return pending.request
+      await vi.waitFor(() => expect(costPrompts.getSnapshot().pending ?? costPrompts.getSnapshot().pendingMulti).toBeDefined())
+      const { pending, pendingMulti } = costPrompts.getSnapshot()
+      costPrompts.answer((pending ?? pendingMulti)!.id, answer)
+      return pending ? pending.request : pendingMulti!.request
     }
-    return { f, service, costPrompts, saved, dryRun, answerNext, settings, connMap, optOut }
+    const multiDeps = (tabId: string, executeMulti = vi.fn(async () => {})) => ({
+      documents: f.documents,
+      connections: { get: (id: string) => connMap.get(id), isLive: (id: string) => connMap.has(id) },
+      queries: { isRunning: () => false, executeMulti, refuseReadOnly: vi.fn() },
+      settings,
+      api: { bigQueryDryRun: dryRun as never },
+      optOut: service.optOutForTab(tabId),
+      costPrompts,
+      multiExecutePrompts: new MultiExecutePromptService(),
+      notify: vi.fn()
+    })
+    return { f, service, costPrompts, saved, dryRun, bytesFor, answerNext, settings, connMap, optOut, multiDeps, publishConnections, resultOwners }
   }
 
   it('stops asking in that tab only, keeps the connection asking elsewhere, and saves nothing', async () => {
@@ -484,7 +501,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     const run = h.service.beforeScript(conn.id, { bytesProcessed: 20 * GiB })
     const request = await h.answerNext({ run: false })
     expect(request.tabScope).toBeUndefined()
-    expect(costPromptText(request).scopes).toBeUndefined()
+    expect(costPromptText(request as CostPromptRequest).scopes).toBeUndefined()
     await expect(run).resolves.toEqual({ run: false })
     h.service.dispose()
   })
@@ -497,17 +514,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
       targets: [{ targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' }]
     })
     const executeMulti = vi.fn(async () => {})
-    const deps = {
-      documents: h.f.documents,
-      connections: { get: (id: string) => h.connMap.get(id), isLive: (id: string) => h.connMap.has(id) },
-      queries: { isRunning: () => false, executeMulti, refuseReadOnly: vi.fn() },
-      settings: h.settings,
-      api: { bigQueryDryRun: h.dryRun as never },
-      optOut: h.service.optOutForTab(doc.id),
-      costPrompts: h.costPrompts,
-      multiExecutePrompts: new MultiExecutePromptService(),
-      notify: vi.fn()
-    }
+    const deps = h.multiDeps(doc.id, executeMulti)
     const run = executeMultiTab(doc.id, deps)
     const request = await h.answerNext({ run: true, dontAskAgain: true, scope: 'tab' })
     expect(request.tabScope).toBe(true)
@@ -518,6 +525,148 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     // The second run asks nothing.
     await expect(executeMultiTab(doc.id, deps)).resolves.toMatchObject({ status: 'executed' })
     expect(executeMulti).toHaveBeenCalledTimes(2)
+    h.service.dispose()
+  })
+
+  it('in a Cross-Engine tab, covers every BigQuery target that asks, not only the one over the threshold', async () => {
+    const sql = { id: '00000000-0000-4000-8000-000000000001', server: 'sql-1', database: 'Sales', serverVersion: '16.0', generation: 1, providerId: 'sqlserver', options: { provider: 'sqlserver', server: 'sql-1', database: 'Sales', authentication: 'sql', trustServerCertificate: true } } as LiveConnection
+    const over = bq(1), under = bq(2)
+    const h = harness([sql, over, under])
+    h.bytesFor.set(under.id, GiB)
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1 FROM dbo.Orders', bigQuerySql: 'SELECT 2',
+      targets: [
+        { targetId: '00000000-0000-4000-8000-000000000010', connectionId: sql.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: bqUuid(10), connectionId: over.id, database: 'ds', enabled: true, provider: 'bigquery' },
+        { targetId: bqUuid(20), connectionId: under.id, database: 'ds', enabled: true, provider: 'bigquery' }
+      ]
+    })
+    const executeMulti = vi.fn(async () => {})
+    const deps = h.multiDeps(doc.id, executeMulti)
+    const run = executeMultiTab(doc.id, deps)
+    const request = await h.answerNext({ run: true, dontAskAgain: true, scope: 'tab' })
+    expect(request.tabScope).toBe(true)
+    await expect(run).resolves.toMatchObject({ status: 'executed' })
+    expect(h.saved).not.toHaveBeenCalled()
+    expect(h.service.skipsInTab(doc.id, over.id)).toBe(true)
+    expect(h.service.skipsInTab(doc.id, under.id)).toBe(true)
+    // The menu and the chip agree: the tab no longer asks.
+    expect(h.service.tabPrompt(doc.id)).toBe('skipped')
+    expect(h.service.asksAboveThreshold(doc.id)).toBe('tab')
+    // The target that was under the threshold goes over; the tab still does not ask.
+    h.bytesFor.set(under.id, 30 * GiB)
+    await expect(executeMultiTab(doc.id, deps)).resolves.toMatchObject({ status: 'executed' })
+    expect(h.costPrompts.getSnapshot().pendingMulti).toBeUndefined()
+    expect(executeMulti).toHaveBeenCalledTimes(2)
+    h.service.dispose()
+  })
+
+  it('survives a reconnect, a disconnect and connect, and a target turned off and on', () => {
+    const target = bqUuid(90)
+    const before = { ...bq(1), targetId: target } as LiveConnection
+    const after = { ...bq(2), server: 'proj-1', targetId: target } as LiveConnection
+    const h = harness([before])
+    const tab = h.f.documents.create('a.sql', 'SELECT 1', 'ds', before.id)
+    h.f.documents.update(tab.id, { targetId: target })
+    h.service.toggleTabPrompt(tab.id)
+    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
+    // A reconnect: the connection publishes its new id first, and the document follows later.
+    h.connMap.delete(before.id)
+    h.connMap.set(after.id, after)
+    h.publishConnections()
+    h.f.documents.update(tab.id, { connectionId: after.id })
+    expect(h.service.skipsInTab(tab.id, after.id)).toBe(true)
+    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
+    // A disconnect clears the document's connection but keeps its target; connecting again keeps the choice.
+    h.f.documents.update(tab.id, { connectionId: undefined })
+    h.f.documents.update(tab.id, { connectionId: after.id })
+    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
+    // Another target ends it.
+    const other = { ...bq(3), targetId: bqUuid(91) } as LiveConnection
+    h.connMap.set(other.id, other)
+    h.f.documents.update(tab.id, { connectionId: other.id, targetId: other.targetId })
+    h.f.documents.update(tab.id, { connectionId: after.id, targetId: target })
+    expect(h.service.tabPrompt(tab.id)).toBe('asks')
+
+    // A multi-server target turned off and on keeps the choice.
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'same', provider: 'bigquery', sql: 'SELECT 9',
+      targets: [{ targetId: target, connectionId: after.id, database: 'ds', enabled: true, provider: 'bigquery' }, { targetId: other.targetId, connectionId: other.id, database: 'ds', enabled: true, provider: 'bigquery' }]
+    })
+    h.service.toggleTabPrompt(doc.id)
+    h.f.documents.updateMultiTarget(doc.id, 1, { enabled: false })
+    h.f.documents.updateMultiTarget(doc.id, 1, { enabled: true })
+    expect(h.service.tabPrompt(doc.id)).toBe('skipped')
+    expect(h.service.asksAboveThreshold(doc.id)).toBe('tab')
+    h.service.dispose()
+  })
+
+  it('survives a reconnect that merges the target into an equal one, and a tab that had no target', () => {
+    const before = { ...bq(1), targetId: bqUuid(90) } as LiveConnection
+    const merged = { ...bq(2), server: 'proj-1', options: before.options, targetId: bqUuid(91) } as LiveConnection
+    const h = harness([before])
+    const tab = h.f.documents.create('a.sql', 'SELECT 1', 'ds', before.id)
+    h.service.toggleTabPrompt(tab.id)
+    // The canonical target replaces both the id and the target; the project and account stay.
+    h.connMap.delete(before.id)
+    h.connMap.set(merged.id, merged)
+    h.publishConnections()
+    h.f.documents.update(tab.id, { connectionId: merged.id, targetId: merged.targetId })
+    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
+    h.service.dispose()
+  })
+
+  it('honours the choice for a sort or filter in a multi-server tab whose targets are all turned off', async () => {
+    const one = bq(1)
+    const h = harness([one])
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'same', provider: 'bigquery', sql: 'SELECT 9',
+      targets: [{ targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' }]
+    })
+    h.service.toggleTabPrompt(doc.id)
+    h.f.documents.updateMultiTarget(doc.id, 0, { enabled: false })
+    h.resultOwners.set(7, one.id)
+    await expect(h.service.beforeRemote(doc.id, { resultId: 7, generation: 1, kind: 'view', sort: [] })).resolves.toEqual({ bytesProcessed: 20 * GiB })
+    expect(h.costPrompts.getSnapshot().pending).toBeUndefined()
+    h.service.dispose()
+  })
+
+  it('is available in a Cross-Engine tab whose file view or T-SQL pane counts as SQL Server', () => {
+    expect(commandAllowsProvider('query.askBeforeCostlyQueries', { activeDocumentProvider: 'sqlserver', explorerSelectionProvider: '' })).toBe(true)
+    expect(commandAllowsProvider('query.askBeforeCostlyQueries', { activeDocumentProvider: 'bigquery', explorerSelectionProvider: '' })).toBe(true)
+  })
+
+  it('shows the chip asking on a multi-server tab once a target that asks joins after the choice', () => {
+    const one = bq(1), two = bq(2)
+    const h = harness([one, two])
+    const doc = h.f.documents.openMultiQuery({
+      mode: 'same', provider: 'bigquery', sql: 'SELECT 9',
+      targets: [{ targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' }]
+    })
+    h.service.toggleTabPrompt(doc.id)
+    expect(h.service.asksAboveThreshold(doc.id)).toBe('tab')
+    h.f.documents.setMultiTargets(doc.id, [
+      { targetId: bqUuid(10), connectionId: one.id, database: 'ds', enabled: true, provider: 'bigquery' },
+      { targetId: bqUuid(20), connectionId: two.id, database: 'ds', enabled: true, provider: 'bigquery' }
+    ])
+    expect(h.service.tabPrompt(doc.id)).toBe('asks')
+    expect(h.service.asksAboveThreshold(doc.id)).toBe(true)
+    h.service.dispose()
+  })
+
+  it('honours and records the tab choice for a sort or filter of a windowed result', async () => {
+    const conn = bq(1)
+    const h = harness([conn])
+    const tab = h.f.documents.create('a.sql', 'SELECT 1', 'ds', conn.id)
+    const remote = { resultId: 1, generation: 1, kind: 'view' as const, sort: [] }
+    const first = h.service.beforeRemote(tab.id, remote)
+    const request = await h.answerNext({ run: true, dontAskAgain: true, scope: 'tab' })
+    expect(request.tabScope).toBe(true)
+    await expect(first).resolves.toEqual({ bytesProcessed: 20 * GiB })
+    expect(h.service.tabPrompt(tab.id)).toBe('skipped')
+    await expect(h.service.beforeRemote(tab.id, remote)).resolves.toEqual({ bytesProcessed: 20 * GiB })
+    expect(h.costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(h.saved).not.toHaveBeenCalled()
     h.service.dispose()
   })
 

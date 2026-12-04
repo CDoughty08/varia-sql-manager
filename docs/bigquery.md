@@ -635,11 +635,14 @@ Messages).
     It is a preference, not part of which entry the connection is or of its target.
 
     **Don't ask again in this tab.** On a query tab, Don't ask again has a scope dropdown beside it, which waits for the box:
-    **in this tab** (the default) or **for** the connection's name (the saved choice above; a multi-server or Cross-Engine
-    prompt says **for these N projects** when several are over). The note under the row says how long the chosen scope
+    **in this tab** (the default) or **for *connection*** (the saved choice above, named after the connection; a
+    multi-server or Cross-Engine prompt says **for these N projects** when several are over). The note under the row says how long the chosen scope
     lasts, and the next prompt's dropdown starts on the scope chosen last this session. In this tab is kept in memory
-    only (`BigQueryCostService.tabSkips`): it covers that tab's connection, or every flagged target of a multi-server or
-    Cross-Engine tab, and ends when the tab closes, the app restarts, or the tab stops running on that connection.
+    only (`BigQueryCostService.tabSkips`): it covers that tab's connection, or every BigQuery target of a multi-server or
+    Cross-Engine tab that still asks (not only the flagged ones), and ends when the tab closes, the app restarts, or the
+    tab moves to another connection (or the target is removed); one with the same project and account counts as the
+    same connection, as for the saved choice. A reconnect, a disconnect and connect again, or turning a target off and on
+    keeps it, and so does turning the connection's own prompt off and on again in Advanced Properties.
     Other tabs keep asking. Over the threshold, a tab that does not ask (for either reason) shows a muted bell on its
     chip, whose tooltip says why. **Query › Ask Before Costly Queries in This Tab** (also in the palette) is ticked
     while the tab asks: unticking it is the same choice, made before the first costly run, and ticking it asks again.
