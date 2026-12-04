@@ -387,7 +387,13 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     {state.lastExecutionId !== undefined && !state.executing && <div className="ssis-notice" role="status">
       <Icon name="pass" />
       <span className="ssis-notice-text">Started execution {state.lastExecutionId}.</span>
-      <button type="button" className="ssis-tool" onClick={() => operations.openExecution(state.connectionId, state.lastExecutionId!)}>Open live monitor</button>
+      <button type="button" className="ssis-tool" disabled={state.disconnected} onClick={() => {
+        try {
+          operations.openExecution(state.connectionId, state.lastExecutionId!)
+        } catch (error) {
+          commands.reportError(error instanceof Error ? error.message : 'Could not open SSIS execution.')
+        }
+      }}>Open live monitor</button>
     </div>}
   </>
 

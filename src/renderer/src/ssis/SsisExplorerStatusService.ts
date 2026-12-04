@@ -83,6 +83,7 @@ interface ExplorerView {
   stopping: number
   pending: number
   rows: SsisPackageStatusRow[]
+  rowsDirty: boolean
   readSeq: number
   ended: boolean
   final: boolean
@@ -256,6 +257,7 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       stopping: 0,
       pending: 0,
       rows: [],
+      rowsDirty: true,
       readSeq: 0,
       ended: false,
       final: false
@@ -278,10 +280,12 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
       }
       const entry = sample.tables?.find(t => t.table === 0)
       const table = handle.table(ssisExplorerProbe, 0)
-      if (table && (!entry?.diff || entry.diff.added + entry.diff.removed + entry.diff.changed > 0)) {
+      if (table && (view.rowsDirty || !entry?.diff || entry.diff.added + entry.diff.removed + entry.diff.changed > 0)) {
+        view.rowsDirty = true
         const seq = ++view.readSeq
         void readRows(table, ssisLimits.explorerPackages).then(({ rows }) => {
           if (this.views.get(connectionId) !== view || view.readSeq !== seq) return
+          view.rowsDirty = false
           view.rows = rows.map(row => ({
             folder: row[0] ?? '',
             project: row[1] ?? '',
@@ -293,7 +297,10 @@ export class SsisExplorerStatusService extends SnapshotStore<SsisExplorerStatusS
             lastFailed: cellBit(row[7] ?? null)
           }))
           this.schedulePublish()
-        }, onUnexpectedError)
+        }, () => {
+          // A revision released before getWindow finished: keep rowsDirty true so the next tick retries regardless of diff.
+          if (this.views.get(connectionId) === view && view.readSeq === seq) view.rowsDirty = true
+        })
       }
       if (metricsChanged || !this.getSnapshot().servers.has(connectionId)) this.schedulePublish()
     })

@@ -561,7 +561,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     }))
     expect(fixture.operations.get(docId)?.liveExecution).toMatchObject({ errorCount: 3, warningCount: 4, totalRows: 42000 })
 
-    // Settled tick pauses polling, triggers static refresh, and closes cleanly once final status arrives (no zombie resubscribe!).
+    // Settled tick pauses probe (without user-pause flash), triggers static refresh, and closes cleanly once final status arrives (no zombie resubscribe!).
     currentStatus = 7
     h.emitTick({
       type: 'live.tick',
@@ -574,11 +574,78 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
         status: [{ id: 'status', value: 7 }, { id: 'settled', value: 1 }]
       }]
     })
-    expect(h.paused).toBe(true)
+    expect(h.setProbe).toHaveBeenCalledWith(executionLiveProbe, { paused: true })
+    expect(fixture.operations.pausable(docId)).toBe(false)
     await vi.waitFor(() => expect(fixture.operations.executionHandle(docId)).toBeUndefined())
     expect(h.disposed).toBe(true)
     expect(fixture.operations.get(docId)?.liveExecution).toBeUndefined()
     expect(liveHandles).toHaveLength(1)
+    fixture.dispose()
+  })
+
+  it('retries failed SsisExplorerStatusService readRows on the next zero-diff tick instead of staying stale', async () => {
+    const conn = liveConn('srv-retry-read')
+    let handle!: ReturnType<typeof fakeLiveHandle>
+    const service = new SsisExplorerStatusService({
+      connections: { getSnapshot: () => [conn], subscribe: () => () => {} },
+      live: { open: () => { handle = fakeLiveHandle(); return handle as unknown as LiveHandle } },
+      settings: { getSnapshot: () => ({ values: { 'liveData.explorerStatus': true } as never }), subscribe: () => () => {} },
+      visibility: { get: () => true, subscribe: () => () => {} }
+    })
+    const failingTable: LiveTable = {
+      ...fakeTable([['Finance', 'Warehouse', 'Load.dtsx', '2', '200', '1', '3', '0']]),
+      handle: { getWindow: vi.fn().mockRejectedValueOnce(new Error('revision released')) } as unknown as LiveTable['handle']
+    }
+    handle.setTable(ssisExplorerProbe, 0, failingTable)
+    handle.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [1, 0, 0], tables: [{ table: 0, revision: 1, descriptor: dummyDesc, diff: { added: 1, removed: 0, changed: 0 } }] }] })
+    await Promise.resolve()
+    expect(service.runningExecutionId(conn.id, 'Finance', 'Warehouse', 'Load.dtsx')).toBeUndefined()
+
+    // Next tick has diff = 0, but rowsDirty must force a retry and recover the row.
+    handle.setTable(ssisExplorerProbe, 0, fakeTable([['Finance', 'Warehouse', 'Load.dtsx', '2', '200', '1', '3', '0']]))
+    handle.emitTick({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: ssisExplorerProbe, costMs: 1, effectiveIntervalMs: 10000, metrics: [1, 0, 0], tables: [{ table: 0, revision: 2, descriptor: dummyDesc, diff: { added: 0, removed: 0, changed: 0 } }] }] })
+    await vi.waitFor(() => expect(service.runningExecutionId(conn.id, 'Finance', 'Warehouse', 'Load.dtsx')).toBe(200))
+    service.dispose()
+  })
+
+  it('refreshes static places when filters change during the live-execution settle handoff', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-settle-filter')
+    fixture.connect(conn)
+    const runModel = (status: number) => ({
+      overview: { id: 101, folder: 'Finance', project: 'Warehouse', package: 'Load.dtsx', status, started: '2026-05-01T10:00:00Z', now: '2026-05-01T10:00:05Z', executedAs: 'sa', caller: 'sa', use32bit: false },
+      counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+    })
+    let call = 0
+    let resolveSecond!: (value: { ok: true; value: { model: ReturnType<typeof runModel>; elapsedMs: number } }) => void
+    fixture.api.executionSsis.mockImplementation(() => {
+      call++
+      if (call === 1) return Promise.resolve({ ok: true, value: { model: runModel(2), elapsedMs: 5 } })
+      if (call === 2) return new Promise(resolve => { resolveSecond = resolve })
+      return Promise.resolve({ ok: true, value: { model: runModel(7), elapsedMs: 5 } })
+    })
+    const liveHandles: ReturnType<typeof fakeLiveHandle>[] = []
+    vi.spyOn(fixture.live, 'open').mockImplementation(spec => {
+      const h = fakeLiveHandle()
+      if (spec.source === 'ssis.execution') liveHandles.push(h)
+      return h as unknown as LiveHandle
+    })
+
+    const docId = fixture.operations.openExecution(conn.id, 101)
+    await vi.waitFor(() => expect(liveHandles).toHaveLength(1))
+    const h = liveHandles[0]!
+    // Trigger settle: starts static refresh #2 (still in flight).
+    h.emitTick({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: executionLiveProbe, costMs: 1, effectiveIntervalMs: 2000, status: [{ id: 'status', value: 7 }, { id: 'settled', value: 1 }] }] })
+    expect(call).toBe(2)
+
+    // User changes filter to Errors (120) during the settle reload: must call places.refresh with [120] instead of dead live setArgs!
+    fixture.operations.setRunFilters(docId, { types: [120] })
+    expect(h.setArgs).not.toHaveBeenCalled()
+    expect(call).toBe(3)
+    expect(fixture.api.executionSsis).toHaveBeenLastCalledWith(expect.objectContaining({ executionId: 101, types: [120] }))
+    resolveSecond({ ok: true, value: { model: runModel(7), elapsedMs: 5 } })
+    await vi.waitFor(() => expect(fixture.operations.executionHandle(docId)).toBeUndefined())
     fixture.dispose()
   })
 

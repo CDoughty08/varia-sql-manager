@@ -220,7 +220,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly stopFollowing: () => void
   private readonly stopPlaces: () => void
   private readonly handles = new Map<string, LiveHandle>()
-  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; tasksSeq: number; flowsSeq: number; countsSeq: number; settledTriggered: boolean }>()
+  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
@@ -407,7 +407,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const source = change.source === undefined ? place.source : change.source ?? undefined
     const next: SsisPlace = { kind: 'execution', key: place.key, executionId: place.executionId, ...types ? { types } : {}, ...source ? { source } : {}, ...place.view ? { view: place.view } : {} }
     this.patch(id, { trail: updatePlace(state.trail, () => next) })
-    const execHandle = this.executionHandle(id)
+    const execView = this.execViews.get(id)
+    const execHandle = execView && !execView.settledTriggered ? this.executionHandle(id) : undefined
     if (execHandle) execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
     else if (this.live(id)) this.options.places.refresh(place.key, next.types, next.source)
   }
@@ -538,6 +539,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       tasksSeq: 0,
       flowsSeq: 0,
       countsSeq: 0,
+      tasksDirty: true,
+      flowsDirty: true,
+      countsDirty: true,
       settledTriggered: false
     }
     const stopWatch = handle.subscribe(() => {
@@ -586,39 +590,52 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       const tasksTable = handle.table(executionLiveProbe, 1)
       const dataFlowsTable = handle.table(executionLiveProbe, 2)
       const countsTable = handle.table(executionLiveProbe, 3)
-      const tasksChanged = sample.tables?.some(t => t.table === 1 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.tasks
-      const flowsChanged = sample.tables?.some(t => t.table === 2 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.dataFlows
-      const countsChanged = sample.tables?.some(t => t.table === 3 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.counts
+      const tasksChanged = entry.tasksDirty || sample.tables?.some(t => t.table === 1 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.tasks
+      const flowsChanged = entry.flowsDirty || sample.tables?.some(t => t.table === 2 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.dataFlows
+      const countsChanged = entry.countsDirty || sample.tables?.some(t => t.table === 3 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.counts
       if (tasksTable && tasksChanged) {
+        entry.tasksDirty = true
         const seq = ++entry.tasksSeq
         void readRows(tasksTable, ssisLimits.executionTasks).then(r => {
           if (this.execViews.get(id) !== entry || entry.tasksSeq !== seq) return
+          entry.tasksDirty = false
           const current = this.get(id)?.liveExecution
           if (!current || current.executionId !== place.executionId) return
           this.patch(id, { liveExecution: { ...current, tasks: parseTasksRows(r.rows) } })
-        }, onUnexpectedError)
+        }, () => {
+          if (this.execViews.get(id) === entry && entry.tasksSeq === seq) entry.tasksDirty = true
+        })
       }
       if (dataFlowsTable && flowsChanged) {
+        entry.flowsDirty = true
         const seq = ++entry.flowsSeq
         void readRows(dataFlowsTable, ssisLimits.executionDataFlows).then(r => {
           if (this.execViews.get(id) !== entry || entry.flowsSeq !== seq) return
+          entry.flowsDirty = false
           const current = this.get(id)?.liveExecution
           if (!current || current.executionId !== place.executionId) return
           this.patch(id, { liveExecution: { ...current, dataFlows: parseDataFlowRows(r.rows) } })
-        }, onUnexpectedError)
+        }, () => {
+          if (this.execViews.get(id) === entry && entry.flowsSeq === seq) entry.flowsDirty = true
+        })
       }
       if (countsTable && countsChanged) {
+        entry.countsDirty = true
         const seq = ++entry.countsSeq
         void readRows(countsTable, 64).then(r => {
           if (this.execViews.get(id) !== entry || entry.countsSeq !== seq) return
+          entry.countsDirty = false
           const current = this.get(id)?.liveExecution
           if (!current || current.executionId !== place.executionId) return
           this.patch(id, { liveExecution: { ...current, counts: parseCountRows(r.rows) } })
-        }, onUnexpectedError)
+        }, () => {
+          if (this.execViews.get(id) === entry && entry.countsSeq === seq) entry.countsDirty = true
+        })
       }
       if (settled && !entry.settledTriggered) {
         entry.settledTriggered = true
-        handle.setUserPaused(true)
+        handle.setProbe(executionLiveProbe, { paused: true })
+        this.publishContext()
         const activePlace = this.place(id)
         if (activePlace?.kind === 'execution' && activePlace.key === place.key && this.live(id)) {
           this.options.places.refresh(activePlace.key, activePlace.types, activePlace.source)
@@ -679,9 +696,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const end = this.ended(id)
     return !!end && !end.missing
   }
-  /** Pause applies while the active view (list or live execution run page) runs: an ended one reads nothing to pause. */
+  /** Pause applies while the active view (list or live execution run page) runs: an ended or settling one reads nothing to pause. */
   pausable(id: string): boolean {
     const place = this.place(id)
+    if (place?.kind === 'execution' && this.execViews.get(id)?.settledTriggered) return false
     const handle = place?.kind === 'execution' ? this.executionHandle(id) : this.handles.get(id)
     const status = handle?.getSnapshot().status
     return this.live(id) && status !== undefined && status !== 'ended'
