@@ -133,8 +133,15 @@ internal static class GoogleSqlScanner
             int? target = null;
             Token? previous = null;
             int? immediate = null;
+            // IMMEDIATE's operand and the token after it: a string literal followed by nothing, USING or INTO is run as it is.
+            Token? operand = null, following = null;
             foreach (var token in statement)
             {
+                if (immediate is { } after && token.Start >= after)
+                {
+                    if (operand is null) operand = token;
+                    else following ??= token;
+                }
                 if (target is { } depth && token.Depth == depth && IsChar(sql, token, '=')) target = null;
                 if (token.Kind == Kind.Word && Is(sql, token, "SET")) target = token.Depth;
                 else if (token.Kind == Kind.Word && previous is { } before && Is(sql, before, "EXECUTE") && Is(sql, token, "IMMEDIATE")) immediate ??= token.Start + token.Length;
@@ -149,11 +156,14 @@ internal static class GoogleSqlScanner
                 }
                 previous = token;
             }
-            // EXECUTE IMMEDIATE may set them from its string, which the tokens skip: the text after IMMEDIATE up to the next
-            // statement is searched, and naming the project there counts as assigning it (no default dataset is always accepted).
+            // EXECUTE IMMEDIATE may set them from its string, which the tokens skip: naming the project there counts as assigning
+            // it (no default dataset is always accepted). A lone literal is searched alone; SQL from a variable, a concatenation
+            // or FORMAT may come from any string in the script, so the whole text is searched then.
             if (immediate is { } from)
             {
-                var span = sql.AsSpan(from, (index + 1 < statements.Count ? statements[index + 1][0].Start : sql.Length) - from);
+                var literal = operand is { Kind: Kind.Other } text && sql.AsSpan(text.Start, text.Length).IndexOfAny('\'', '"') is >= 0 and <= 2
+                    && (following is not { } next || next.Kind == Kind.Word && (Is(sql, next, "USING") || Is(sql, next, "INTO")));
+                var span = literal ? sql.AsSpan(operand!.Value.Start, operand.Value.Length) : sql.AsSpan();
                 if (span.Contains("@@dataset_project_id", StringComparison.OrdinalIgnoreCase)) { mentions = true; setsProject = true; }
                 else if (span.Contains("@@dataset_id", StringComparison.OrdinalIgnoreCase)) mentions = true;
             }

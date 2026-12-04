@@ -1021,6 +1021,9 @@ describe('BigQuery session state (docs/bigquery.md, Session defaults)', () => {
     const first = f.queries.resetBigQueryDefaults(f.tab.id)
     expect(f.queries.getSnapshot()[f.tab.id]?.resettingBigQuery).toBe(true)
     expect(await f.queries.resetBigQueryDefaults(f.tab.id)).toBeUndefined()
+    // A run started meanwhile (the backend queues it behind the Reset) keeps the Reset marked in flight.
+    await f.queries.execute(f.tab.id)
+    expect(f.queries.getSnapshot()[f.tab.id]?.resettingBigQuery).toBe(true)
     pending.resolve({ ok: true, value: { tempTables: [], tempTableCount: 0, transaction: 'none' } })
     expect(await first).toBeUndefined()
     expect(reset).toHaveBeenCalledOnce()

@@ -278,10 +278,10 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 - **Session defaults.** A session's `SET @@dataset_project_id` and `SET @@dataset_id` last for the session. BigQuery then
   refuses any job whose default dataset is in another project than the session's, so a query sent with the tab's Dataset
   box goes without it while the session's project differs (Messages says so), as does a script that assigns
-  `@@dataset_project_id` itself (as a SET target, or anywhere in an `EXECUTE IMMEDIATE` script's strings; reading it in
-  an expression does not count); the dry run follows the
+  `@@dataset_project_id` itself (as a SET target, or in the string an `EXECUTE IMMEDIATE` runs: its literal, or any string in
+  the script when it runs a variable or an expression; reading it in an expression does not count); the dry run follows the
   same rule. After a query whose text names either variable (outside strings and comments, or in an `EXECUTE IMMEDIATE`
-  script's strings), the run reads both back in the session (`SELECT @@dataset_project_id, @@dataset_id`,
+  string as above), the run reads both back in the session (`SELECT @@dataset_project_id, @@dataset_id`,
   free) before it releases the session, and Messages says what changed. The session's `@@dataset_id` takes precedence
   over the tab's Dataset box. Values read in an earlier session (expired or ended) are dropped with it.
 

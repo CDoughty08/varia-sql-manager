@@ -29,8 +29,11 @@ internal static partial class BigQuerySessionChecks
         check(GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\"; SELECT 1") == (true, true)
             && GoogleSqlScanner.SessionDefaults("execute immediate 'SET @@DATASET_ID = \"d\"'") == (true, false)
             && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE 'SELECT 1'; SELECT * FROM t WHERE p = @@dataset_project_id") == (true, false)
-            && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE 'SELECT 1'; SELECT '@@dataset_project_id'") == (false, false),
-            "EXECUTE IMMEDIATE naming the defaults in its own string makes the run read them back, and naming the project leaves out the default dataset; other statements' strings and reads do not");
+            && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE 'SELECT 1'; SELECT '@@dataset_project_id'") == (false, false)
+            && GoogleSqlScanner.SessionDefaults("DECLARE q STRING DEFAULT \"SET @@dataset_project_id = 'other'\"; EXECUTE IMMEDIATE q;") == (true, true)
+            && GoogleSqlScanner.SessionDefaults("DECLARE q STRING DEFAULT 'SET @@dataset_id = \"d\"'; EXECUTE IMMEDIATE 'SELECT 1; ' || q") == (true, false)
+            && GoogleSqlScanner.SessionDefaults("EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\" USING 1 AS n; SELECT 2") == (true, true),
+            "EXECUTE IMMEDIATE naming the defaults in its own string makes the run read them back, and naming the project leaves out the default dataset; other statements' strings and reads do not, unless it runs a variable or an expression: " + string.Join(" ", new[] { "EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\"; SELECT 1", "execute immediate 'SET @@DATASET_ID = \"d\"'", "EXECUTE IMMEDIATE 'SELECT 1'; SELECT * FROM t WHERE p = @@dataset_project_id", "EXECUTE IMMEDIATE 'SELECT 1'; SELECT '@@dataset_project_id'", "DECLARE q STRING DEFAULT \"SET @@dataset_project_id = 'other'\"; EXECUTE IMMEDIATE q;", "DECLARE q STRING DEFAULT 'SET @@dataset_id = \"d\"'; EXECUTE IMMEDIATE 'SELECT 1; ' || q", "EXECUTE IMMEDIATE \"SET @@dataset_project_id = 'x'\" USING 1 AS n; SELECT 2" }.Select(GoogleSqlScanner.SessionDefaults)));
         check(GoogleSqlScanner.SessionDefaults("SELECT 1 -- SET @@dataset_project_id = 'x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT 'SET @@dataset_project_id = x'") == (false, false)
             && GoogleSqlScanner.SessionDefaults("SELECT dataset_project_id FROM t") == (false, false)
