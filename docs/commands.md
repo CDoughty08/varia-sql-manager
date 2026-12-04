@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (518)
+## Commands (520)
 
 ### File
 
@@ -572,6 +572,8 @@ keys it uses are listed below.
 
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
+| Toggle Session Mode | `query.toggleBigQuerySessionMode` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy` | — |
+| Reset Session Default Project and Dataset | `query.resetBigQuerySessionDefaults` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !activeDocumentIsMultiServer && !queryRunning` | — |
 | Job History | `bigquery.jobHistory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job History |
 | Open Results | `bigquery.openJobResults` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanOpenResults` | BigQuery Job History context menu › Open Results |
 | Re-attach | `bigquery.reattachJob` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanReattach` | BigQuery Job History context menu › Re-attach |

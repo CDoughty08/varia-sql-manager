@@ -138,6 +138,15 @@ describe('dry-run diagnostics', () => {
     expect(f.markers).toHaveBeenLastCalledWith(expect.anything(), dryRunMarkerOwner, [])
     expect(f.service.status(f.tab.id)?.label).toBe('BigQuery: no issues')
   })
+  it('dry-runs a Fresh each run tab outside its session, as its next run will be', async () => {
+    const f = fixture()
+    f.docs.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+    f.model.edit('SELECT * FROM orders')
+    f.replies.push(estimate(GiB))
+    f.tick()
+    await f.settle()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledWith({ connectionId, sql: 'SELECT * FROM orders', dataset: 'sales' })
+  })
   it("marks a refused query at BigQuery's [line:column], on the word there", async () => {
     const f = fixture()
     f.model.edit('SELECT\n  SUM(order_totl) AS revenue\nFROM orders')

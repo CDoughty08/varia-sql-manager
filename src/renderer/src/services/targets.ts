@@ -1,4 +1,4 @@
-import { isQueryDocument, type MultiDocumentTarget, type QueryDocument } from '../documents'
+import { isQueryDocument, type BigQueryMode, type MultiDocumentTarget, type QueryDocument } from '../documents'
 import type { ConnectionService } from './connections'
 import { isBigQueryConnection, isLiveConnection } from './connection-availability'
 import type { DocumentService } from './documents'
@@ -131,6 +131,31 @@ export class TargetService {
       if (note) this.queries.sessionNote?.(tabId, note)
       this.update(tabId, { database: dataset })
     })
+  }
+  /**
+   * The Session chip's switch (docs/bigquery.md, Session defaults): Fresh each run ends the tab's BigQuery session first,
+   * asking as a location switch does about a running query, a held job or an open transaction (Don't Switch keeps the
+   * session and the mode); back to In a session only changes the mode, and the next run opens a session.
+   */
+  async setBigQueryMode(tabId: string, mode: BigQueryMode): Promise<boolean> {
+    const document = this.documents.get(tabId)
+    if (!document || !isQueryDocument(document) || document.multiMode) return false
+    if (mode === 'session' || document.bigQueryMode === mode) { this.documents.update(tabId, { bigQueryMode: mode }); return true }
+    if (this.documents.getSnapshot().busy) { this.files.reportError('The query was not switched to Fresh each run: wait for the current task to finish, then switch again.'); return false }
+    let switched = false
+    await this.runDocumentTask(async () => {
+      const connectionId = this.documents.get(tabId)?.connectionId
+      const plan = await this.queries.confirmSessions('freshMode', [tabId])
+      if (!plan || this.documents.get(tabId)?.connectionId !== connectionId) return
+      if (connectionId) {
+        const note = await this.documents.endSession(tabId, plan.get(tabId))
+        this.queries.sessionEnded?.(tabId)
+        if (note) this.queries.sessionNote?.(tabId, note)
+      }
+      this.documents.update(tabId, { bigQueryMode: mode })
+      switched = true
+    })
+    return switched
   }
   /** Bind existing documents only by the exact handle that created them; useful at the connect orchestration seam. */
   rememberConnection(connectionId: string, targetId: string): void {

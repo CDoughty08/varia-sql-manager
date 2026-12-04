@@ -1,4 +1,4 @@
-import { multiQueryTargetStatuses, type ConnectionInfo, type MessageEntry, type MultiQueryMode, type MultiQueryOptions, type MultiQueryTarget, type QueryEvent, type QueryMultiResult, type QueryResult, type VariaApi } from '../../../shared/contracts'
+import { multiQueryTargetStatuses, type BigQuerySessionInfo, type ConnectionInfo, type MessageEntry, type MultiQueryMode, type MultiQueryOptions, type MultiQueryTarget, type QueryEvent, type QueryMultiResult, type QueryResult, type VariaApi } from '../../../shared/contracts'
 import type { JobsWithoutTabReview, RestoredJob } from '../../../shared/bigquery/jobs'
 import type { BigQueryPreviewTarget } from '../../../shared/bigquery/objects'
 import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
@@ -11,7 +11,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { applyMultiOutcomes, applyTargetStateEvent, initialMultiTargetStates, type MultiResultsSink, type MultiTargetIdentity, type MultiTargetLiveState } from '../results/multi-results-contract'
 import type { OutputViewName } from '../results/ResultsService'
-import { isQueryDocument, type SessionNotice } from '../documents'
+import { isQueryDocument, runsFresh, type SessionNotice } from '../documents'
 import { DocumentService } from './documents'
 import { ClientStatisticsService } from '../statistics/ClientStatisticsService'
 import type { PlanExecutionContext, RetainedPlansService } from '../plans/RetainedPlansService'
@@ -73,14 +73,26 @@ export interface QueryProvenance { readonly queryId: string; readonly connection
 export interface QueryState {
   /** The tab's BigQuery jobs it holds without following them, newest last: re-attached once its connection is live. */
   readonly jobs?: readonly TabJob[]
+  /** A BigQuery tab's session as its last run (or Reset) reported it, on the connection it ran on: the query bar's Session
+   *  chip and Dataset override show it (docs/bigquery.md, Session defaults). */
+  readonly bigQuerySession?: { readonly connectionId: string; readonly info: BigQuerySessionInfo }
+  /** A Reset of the BigQuery session's defaults in flight: Reset waits for it rather than sending another. */
+  readonly resettingBigQuery?: true
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string } }
-export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob'>>
+export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
+const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
+const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
 /** The last reported session only belongs to a tab while it is still on that live connection. */
 export function liveQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): { spid: number; login?: string } | undefined {
   const session = query?.session
   if (connection && !connection.lost && session?.connectionId === connection.id && session.spid !== undefined)
     return { spid: session.spid, login: session.login }
+}
+/** A BigQuery tab's session info, only while the tab is on the live connection it was reported on. */
+export function liveBigQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): BigQuerySessionInfo | undefined {
+  const session = query?.bigQuerySession
+  if (connection && !connection.lost && session?.connectionId === connection.id) return session.info
 }
 /** How each tab's session ends after the user answered: its open transaction committed or rolled back first, or its
  *  BigQuery job left running or cancelled. Tabs it does not name have nothing to end. */
@@ -198,6 +210,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** BigQuery's estimate and cost prompts before a run (BigQueryCostService.beforeExecute); resolves whether to run. */
   private costGate?: CostGate
   /** Runs waiting on the cost gate, which Cancel stops before anything is sent: the tab goes back as it was at once. */
+  /** Tabs with a Reset of their BigQuery session's defaults in flight: the guard itself, apart from the state's mark, which
+   *  run starts and restores rebuild. */
+  private readonly resetting = new Set<string>()
   private readonly gated = new Map<string, { readonly queryId: string; readonly stop: AbortController; readonly before: QueryState | undefined }>()
   /** Each tab's re-attaches tried, by job and connection generation: a job is re-attached once per connection. */
   private readonly attachTried = new Map<string, Map<string, number>>()
@@ -312,7 +327,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         delete next[tabId]
       } else {
         // As it was, but with the session as it is now: one that ended while the run waited stays ended.
-        const restored = gated.before ? { ...gated.before, session: current.session } : current.session ? { session: current.session } : undefined
+        const { session, bigQuerySession, resettingBigQuery } = current
+        const now: QueryState = { ...session ? { session } : {}, ...bigQuerySession ? { bigQuerySession } : {}, ...resettingBigQuery ? { resettingBigQuery } : {} }
+        const kept = gated.before ? withoutResetMark(gated.before) : undefined
+        const restored = kept ? { ...withoutSession(kept), ...now } : Object.keys(now).length ? now : undefined
         if (restored) next[tabId] = restored
         else delete next[tabId]
       }
@@ -642,7 +660,39 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.statistics.sessionEnded(id)
     this.locations.delete(id)
     const state = this.getSnapshot()[id]
-    if (state?.session) this.update(id, { ...state, session: undefined })
+    if (state?.session || state?.bigQuerySession) this.update(id, { ...state, session: undefined, bigQuerySession: undefined })
+  }
+  /**
+   * Reset in the query bar: sets the tab's BigQuery session's @@dataset_project_id and @@dataset_id back to NULL, so the
+   * tab's Dataset box applies again. Resolves with an error sentence, or undefined once the session reported back.
+   */
+  async resetBigQueryDefaults(tabId: string): Promise<string | undefined> {
+    const document = this.documents.get(tabId), connectionId = document?.connectionId
+    const reset = this.api.bigQueryResetSessionDefaults
+    if (!document || !connectionId || !reset) return 'The query is not connected.'
+    if (this.getSnapshot()[tabId]?.running) return 'Wait for the query to finish, then reset.'
+    // A double click, or the palette while one is in flight: the first Reset answers for both.
+    if (this.resetting.has(tabId)) return undefined
+    this.resetting.add(tabId)
+    this.update(tabId, { ...this.getSnapshot()[tabId], resettingBigQuery: true })
+    let response: Awaited<ReturnType<NonNullable<QueryApi['bigQueryResetSessionDefaults']>>>
+    try { response = await reset({ connectionId, sessionId: tabId }) } catch (failure) { return errorText(failure) } finally { this.resetDone(tabId) }
+    if (this.disposed || this.documents.get(tabId)?.connectionId !== connectionId) return undefined
+    if (!response.ok) {
+      if (response.code === 'SESSION_CLOSED' || response.code === 'SESSION_LOST') this.sessionEnded(tabId)
+      return response.error
+    }
+    const state = this.getSnapshot()[tabId]
+    if (state) this.update(tabId, { ...state, bigQuerySession: { connectionId, info: response.value } })
+    return undefined
+  }
+  private resetDone(tabId: string): void {
+    this.resetting.delete(tabId)
+    const state = this.getSnapshot()[tabId]
+    if (!state?.resettingBigQuery) return
+    const { resettingBigQuery: _done, ...rest } = state
+    if (Object.values(rest).some(value => value !== undefined)) this.update(tabId, rest)
+    else { const next = { ...this.getSnapshot() }; delete next[tabId]; this.publish(next) }
   }
   /** What Tools › Options and the connection's Advanced properties ask of an execution; `stopOnError` only when on. Rows
    *  are bounded by the backend's memory budget, and by Options' limit on rows kept when one is set (0 is none); with
@@ -959,10 +1009,15 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if ((preview || attach) && connection.providerId !== 'bigquery') return
     const { sql, startLine, startColumn } = attach ? { sql: '', startLine: 1, startColumn: 1 } : this.documents.getExecuteText(tabId)
     if (!attach && !sql.trim()) return
-    const queryId = crypto.randomUUID(), before = this.getSnapshot()[tabId], previous = before?.session
+    const queryId = crypto.randomUUID(), before = this.getSnapshot()[tabId], previous = before?.session, previousBigQuery = before?.bigQuerySession
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     const bigQuery = connection.providerId === 'bigquery'
+    // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
+    // choice; neither stamps the tab's mode).
+    // The setting names how new tabs run: a tab keeps the mode of its first run, so changing it later never leaves a session
+    // behind a tab that has started running fresh (or the reverse).
+    if (bigQuery && !attach && !preview && !document.bigQueryMode) this.documents.update(tabId, { bigQueryMode: runsFresh(document, this.settings()['queryExecution.bigQuery.queryMode']) ? 'fresh' : 'session' })
     const sqlServerOnly: { includeActualPlan?: boolean; includeLivePlan?: boolean; includeClientStatistics?: boolean } = bigQuery ? {} : document
     // Reserve before the first await so repeated commands cannot start a second script.
     const livePlan = sqlServerOnly.includeLivePlan ? { queryId, connectionId: connection.id } : undefined
@@ -973,7 +1028,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const held = before?.jobs?.filter(job => job.jobId !== attach?.jobId)
     const reported = new Map<string, TabJob>()
     // A re-attached job has run since it was created, which the job prompt names.
-    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId), sqlScope = sql === this.documents.getModel(tabId)?.getValue() ? 'document' as const : 'selection' as const
@@ -993,6 +1048,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
     // earlier text's.
+    // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
+    const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
     const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql) : undefined
     if (estimateBytes !== undefined) {
       const current = this.getSnapshot()[tabId]
@@ -1020,7 +1077,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, follow)
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
-        ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {} })
+        ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {} })
       if (response.ok) summary = response.value
       else { error = response.error; code = response.code }
     } catch (failure) { error = errorText(failure) }
@@ -1086,7 +1143,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const kept = jobs.filter(job => !job.detached && job.state === 'running' && (!held?.includes(job) || job.jobId === attach?.jobId))
       if (kept.length) this.heldBySession.set(tabId, new Map([...[...sessionHeld ?? []].slice(-sessionPromptLimits.jobIds * 8), ...kept.map(job => [job.jobId, this.attachKey(job, connection)] as const)]))
     }
-    this.update(tabId, { summary, error, session: liveSession, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
+    // The session as the run left it: a run in it reports it; a run outside it (Fresh each run, or Job History's Open Results)
+    // leaves it as it was, and a failure that ended it, or a summary that says no session is open, clears it.
+    // Left as it was means as it is now: a session that ended while the run went on (a switch to Fresh each run, Leave it
+    // running) stays ended.
+    const currentBigQuery = this.getSnapshot()[tabId]?.bigQuerySession
+    const reportedBigQuery = summary?.bigQuerySession ? { connectionId: connection.id, info: summary.bigQuerySession }
+      : fresh || attach?.adopt === false || preview || summary?.status === 'superseded' ? currentBigQuery : summary || sessionGone.has(code) ? undefined : currentBigQuery
+    const bigQuerySession = this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId) && reportedBigQuery?.connectionId === connection.id ? reportedBigQuery : undefined
+    // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
+    // the setting says for new tabs.
+    if (attach && bigQuerySession && !this.documents.get(tabId)?.bigQueryMode) this.documents.update(tabId, { bigQueryMode: 'session' })
+    this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
     // A job that carries on in BigQuery is never unseen: the tab says so, and re-attaches once its connection is back.
     // A re-attach that failed for a passing reason on a live connection is not one whose connection went away.
     const lost = jobs.filter(job => !job.detached && job.state === 'running' && !held?.includes(job) && !keptFailed.includes(job) && (job.jobId !== attach?.jobId || backendGone.has(lostCode)))

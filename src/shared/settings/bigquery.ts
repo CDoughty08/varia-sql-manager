@@ -47,6 +47,12 @@ export const bigQuerySettings = [
     description: 'Dollars beside every byte figure (the estimate, the Results status, Messages and the prompts), at the US on-demand rate. Projects that use reserved capacity are not billed per byte; Bytes only leaves the dollars out.'
   },
   {
+    key: 'queryExecution.bigQuery.queryMode', page: 'queryExecution.bigQuery.sessions', label: 'New query tabs run', type: 'enum', default: 'session', varia: true,
+    values: [{ value: 'session', label: 'In a session' }, { value: 'fresh', label: 'Fresh each run' }],
+    keywords: ['bigquery', 'session', 'fresh', 'temp tables', 'dataset_project_id', 'dataset_id', 'variables', 'studio'],
+    description: 'In a session keeps a BigQuery query tab\'s temp tables, SET system variables (such as @@dataset_project_id) and transaction from one Execute to the next, until the tab closes. Fresh each run starts every Execute clean, as the BigQuery console does: nothing one run creates or sets is there for the next. The Session chip in the query bar switches one tab; a tab reopened after a restart takes this setting, unless it re-attaches to a job running in its session.'
+  },
+  {
     key: 'queryExecution.bigQuery.closeRunningJob', page: 'queryExecution.bigQuery.sessions', label: 'When a closing query holds a running job', type: 'enum', default: 'ask', varia: true,
     values: [{ value: 'ask', label: 'Ask' }, { value: 'cancel', label: 'Cancel the job' }, { value: 'leave', label: 'Leave it running' }],
     keywords: ['bigquery', 'job', 'close', 'cancel', 'leave running', 'detach', 'quit'],

@@ -63,6 +63,44 @@ internal sealed partial class SqlService
     /// <summary>A script child's rows failed to read: the query fails, where a failed listing only stops the early reads.</summary>
     private sealed class ChildReadFailure(Exception inner) : Exception(inner.Message, inner);
 
+    /// <summary>How long reading the session's defaults back may take before the run ends without them.</summary>
+    internal static TimeSpan DefaultsReadLimit = TimeSpan.FromSeconds(15);
+
+    internal const string DefaultDatasetSkippedForScript = "This script sets @@dataset_project_id, so it was sent without the tab's default dataset: BigQuery refuses a default dataset in another project than the session's.";
+    internal const string DefaultsUnread = "Varia could not read this tab's BigQuery session defaults (@@dataset_project_id and @@dataset_id) after the query, so the query bar may not show them; the next query in this tab reads them before it runs.";
+
+    internal static string DefaultsUnreadBefore(string dataset) =>
+        "Varia could not read this tab's BigQuery session defaults before the query (an earlier run may have set @@dataset_project_id without Varia reading it back), so it was sent without the tab's default dataset (" + dataset + ").";
+
+    internal static string DefaultDatasetSkipped(string? sessionProject, string dataset) =>
+        "This query was sent without the tab's default dataset (" + dataset + "): the tab's BigQuery session resolves names in "
+        + (sessionProject is null ? "another project" : "project " + sessionProject) + ", and BigQuery refuses a default dataset in another project. Reset the session's project to use the Dataset box again.";
+
+    /// <summary>What Messages says when a query changed the session's default project or dataset (docs/bigquery.md, Session defaults).</summary>
+    internal static IEnumerable<string> DefaultsNotes((string? Project, string? Dataset, bool ProjectSet) before, (string? Project, string? Dataset, bool ProjectSet) after, string billing)
+    {
+        if (before.ProjectSet != after.ProjectSet || !string.Equals(before.Project, after.Project, StringComparison.Ordinal))
+        {
+            if (!after.ProjectSet) yield return "This tab's BigQuery session no longer sets a default project: names resolve in " + billing + " again.";
+            else if (after.Project is null) yield return "This tab's BigQuery session now resolves names in another project (@@dataset_project_id). Jobs still bill to " + billing + ".";
+            else yield return "This tab's BigQuery session now resolves names in project " + after.Project + " (@@dataset_project_id). Jobs still bill to " + billing + "."
+                + (string.Equals(after.Project, billing, StringComparison.Ordinal) ? "" : " The tab's Dataset box is not sent while the session's project differs.");
+        }
+        if (!string.Equals(before.Dataset, after.Dataset, StringComparison.Ordinal))
+            yield return after.Dataset is null ? "This tab's BigQuery session no longer sets a default dataset."
+                : "This tab's BigQuery session's default dataset is now " + after.Dataset + " (@@dataset_id); it takes precedence over the tab's Dataset box.";
+    }
+
+    /// <summary>bigquery.resetSessionDefaults (docs/bigquery.md, Session defaults): the tab's session on this connection only.</summary>
+    private Task<BigQuerySessionInfo> ResetSessionDefaultsAsync(BigQueryResetDefaultsArgs args, CancellationToken token)
+    {
+        if (!Guid.TryParse(args.SessionId, out _)) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
+        var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        if (bigQuery.FindSession(args.SessionId) is not { } session || session.Connection != connection) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+        if (bigQueryTabs.ContainsKey(args.SessionId)) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
+        return bigQuery.ResetDefaultsAsync(args.SessionId, token);
+    }
+
     private static string TransactionName(BigQueryTransaction state) => state switch { BigQueryTransaction.Open => "open", BigQueryTransaction.Unknown => "unknown", _ => "none" };
 
     /// <summary>The attachment of each job query.attach follows, so a second attach takes the first's over (superseded).</summary>
@@ -85,6 +123,9 @@ internal sealed partial class SqlService
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
+        // Whether the script names the session's default project or dataset (read back after it runs) or assigns the project
+        // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
+        var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
         if (attach is null && BigQueryErrors.IsLegacySql(args.Sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
         if (args.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed is outside its supported range.");
         // Checked before any job runs, so a bad setting costs nothing.
@@ -94,7 +135,10 @@ internal sealed partial class SqlService
         var cap = connection.Options.MaximumBytesBilled ?? args.MaximumBytesBilled;
 
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
-        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation) { Detachable = true, ReadsOutside = attach is { AdoptSession: false } };
+        // Fresh each run (NoSession) and an attach that does not adopt run outside the tab's session, on a session object of their
+        // own that never holds a BigQuery session: a close detaches them (Leave it running) or cancels them (Cancel the job).
+        var outside = attach is { AdoptSession: false } || args.NoSession && attach is null;
+        var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation) { Detachable = true, ReadsOutside = outside };
         if (!Register(args.QueryId, running)) throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
         // Ended completes only once the tab is free (bigQueryTabs, the session's queue), so an attach that superseded this one
         // and waits for it never finds the tab still busy.
@@ -141,9 +185,8 @@ internal sealed partial class SqlService
             Unregister();
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
-        // An attach that does not adopt the job's session (Open results while another tab uses it) reads outside the tab's
-        // session, so the tab never shares another tab's queue.
-        var session = attach is { AdoptSession: false } ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        // Outside the tab's session (above), a run never shares another tab's queue.
+        var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         var messages = new QueryMessages(events.Message);
@@ -172,6 +215,9 @@ internal sealed partial class SqlService
         var queued = false;
         // The job ran in a session (it carried the id, or created the session), so its statements count for the transaction.
         var sessionJob = false;
+        // BigQuery refused the job or never created it: none of its statements ran.
+        var nothingRan = false;
+        var refusedScript = false;
         var startState = BigQueryTransaction.None;
         // The finished job's statements were applied to the session's transaction.
         var tracked = false;
@@ -409,10 +455,35 @@ internal sealed partial class SqlService
                 location = await TabLocationAsync(session, connection, dataset, token);
                 PrepareNames(args.Sql, args.StartLine);
             }
+            var staleNoted = false;
+            // An earlier run named the defaults and stopped before Varia read them: read them now, while this run holds the
+            // queue, so this job goes with a default dataset BigQuery accepts. Free; Stop or the limit leave them stale.
+            if (attach is null && !outside && session.Id is not null && session.DefaultsStale)
+            {
+                var before = (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(DefaultsReadLimit);
+                bool read;
+                try { read = await bigQuery.ReadDefaultsAsync(session, limit.Token); }
+                catch (Exception) when (!token.IsCancellationRequested) { read = false; }
+                if (read) foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
+                else if (session.DefaultsStaleProject && dataset is not null)
+                {
+                    messages.Add(DefaultsUnreadBefore(dataset));
+                    staleNoted = true;
+                }
+            }
+            var defaultNoted = staleNoted;
             for (var attempt = 1; attach is null; attempt++)
             {
                 sessionJob = session.Id is not null;
                 startState = session.Transaction;
+                var defaultDataset = BigQueryService.DefaultDatasetFor(project, dataset, session, defaultsUse.SetsProject);
+                if (dataset is not null && defaultDataset is null && !defaultNoted)
+                {
+                    defaultNoted = true;
+                    messages.Add(defaultsUse.SetsProject ? DefaultDatasetSkippedForScript : DefaultDatasetSkipped(session.DefaultProject, dataset));
+                }
                 var job = new Job
                 {
                     JobReference = new JobReference { ProjectId = project, JobId = jobId, Location = location },
@@ -424,10 +495,10 @@ internal sealed partial class SqlService
                         Query = new JobConfigurationQuery
                         {
                             Query = args.Sql, UseLegacySql = false,
-                            DefaultDataset = dataset is null ? null : new DatasetReference { ProjectId = project, DatasetId = dataset },
+                            DefaultDataset = defaultDataset,
                             MaximumBytesBilled = cap,
                             // The tab's first job creates its session (emulator mode has none); later jobs carry its id.
-                            CreateSession = session.Id is null && !bigQuery.Environment.Emulator ? true : null,
+                            CreateSession = session.Id is null && !bigQuery.Environment.Emulator && !args.NoSession ? true : null,
                             ConnectionProperties = session.Id is { } id ? [new ConnectionProperty { Key = "session_id", Value = id }] : null
                         }
                     }
@@ -453,6 +524,8 @@ internal sealed partial class SqlService
                     if (refused is not null)
                     {
                         session.ActiveJob = false;
+                        // A script DONE with its error by the time the insert answers may already have run statements (a SET).
+                        refusedScript = BigQueryService.StatementOf(inserted.Statistics) == "SCRIPT" || inserted.Statistics?.NumChildJobs > 0;
                         throw refused;
                     }
                     break;
@@ -530,6 +603,15 @@ internal sealed partial class SqlService
                     else if (children is not null && listedAll)
                         session.Transaction = children.Aggregate(startState, (state, child) => BigQueryService.Apply(state, child.StatementType, child.Error is not null || !child.Done));
                     else session.Transaction = BigQueryTransaction.Unknown;
+                    // The temp tables its statements created or dropped, for the query bar's Session chip.
+                    if (!script)
+                    {
+                        if (jobFailed is null && finished.Statistics?.Query is { DdlTargetTable: { } ddl } stats && BigQueryService.SessionTempTable(ddl.DatasetId, ddl.TableId) is { } temp)
+                            session.TrackTempTable(temp, stats.DdlOperationPerformed);
+                    }
+                    else if (children is not null)
+                        foreach (var child in children)
+                            if (child is { Done: true, Error: null, TempTable: { } temp }) session.TrackTempTable(temp, child.Ddl);
                 }
                 tracked = true;
                 events.Job(JobEvent(project, jobId, location, "done", startState));
@@ -597,6 +679,7 @@ internal sealed partial class SqlService
             // No job of this run is left in BigQuery (refused, or never created): a close during the slow work below (the
             // location lookup) ends the session as usual rather than leave it for a job.
             if (!created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException) session.ActiveJob = false;
+            nothingRan = !created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException && !refusedScript;
             if (childFailed && sent && !complete)
             {
                 bigQuery.CancelJob(connection, project, jobId, location);
@@ -670,7 +753,6 @@ internal sealed partial class SqlService
         finally
         {
             watch.Stop();
-            Unregister(end: false);
             foreach (var set in sets.Where(set => set.IsOpen))
             {
                 set.Complete();
@@ -678,6 +760,33 @@ internal sealed partial class SqlService
             }
             // Its sets are final now: Load into memory may take one.
             if (budget is not null) budget.Executing = false;
+            // A finished job that named the session's defaults: they are read back while the run still holds the queue, so the
+            // next job is sent with a default dataset BigQuery accepts, and Messages says what changed.
+            if (queued && defaultsUse.Mentions && complete && sessionJob && session.Id is not null && session.Tail is null)
+            {
+                var before = (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet);
+                // Stop and the run's timeout end the read too.
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(DefaultsReadLimit);
+                bool read;
+                // Ended by Stop, the limit or a Disconnect (whatever it throws then): the query's outcome stands, the cleanup below
+                // still runs, and Messages says the defaults went unread.
+                try { read = await bigQuery.ReadDefaultsAsync(session, limit.Token); }
+                catch (Exception) { read = false; }
+                if (read)
+                {
+                    foreach (var note in DefaultsNotes(before, (session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet), project)) messages.Add(note);
+                }
+                else
+                {
+                    session.MarkDefaultsStale(defaultsUse.SetsProject);
+                    messages.Add(DefaultsUnread);
+                }
+            }
+            // Stopped or failed before the read (a script stopped after its SET ran): the next job reads them first.
+            else if (queued && defaultsUse.Mentions && sent && !nothingRan && sessionJob && session.Id is not null) session.MarkDefaultsStale(defaultsUse.SetsProject);
+            // Only now: the run stays registered through the read above, so Stop reaches it.
+            Unregister(end: false);
             if (queued)
             {
                 session.StopActive = null;
@@ -714,7 +823,10 @@ internal sealed partial class SqlService
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
-            IndexStale: search.StaleMarkOf(args.ConnectionId));
+            IndexStale: search.StaleMarkOf(args.ConnectionId),
+            // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
+            // A session the tab let go of while the run went on (closed with Leave it running) is no longer the tab's.
+            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session ? BigQueryService.Info(session) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

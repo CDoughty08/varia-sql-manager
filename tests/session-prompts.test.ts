@@ -29,7 +29,7 @@ describe('session prompts', () => {
     it.each(matrix)(`${action}: %s`, (_situation, tabs, expected) => {
       expect(needsSessionPrompt(tabs)).toBe(expected !== undefined)
       const labels = action === 'disconnect' ? expected?.map(answer => answer.replace('and Close=', 'and Disconnect='))
-        : action === 'switchLocation' ? expected?.map(answer => answer.replace('and Close=', 'and Switch=').replace('Keep Running=', "Don't Switch=")) : expected
+        : action === 'switchLocation' || action === 'freshMode' ? expected?.map(answer => answer.replace('and Close=', 'and Switch=').replace('Keep Running=', "Don't Switch=")) : expected
       expect(answers(action, tabs)).toEqual(labels)
       const prompt = sessionPrompt({ action, tabs })
       if (!prompt) return

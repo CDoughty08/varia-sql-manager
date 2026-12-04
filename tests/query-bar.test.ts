@@ -18,6 +18,7 @@ import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } fro
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { TargetService } from '../src/renderer/src/services/targets'
+import { sessionCommandArgs } from '../src/renderer/src/BigQuerySessionChip'
 
 // Server rendering reads a store through getServerSnapshot, which the services leave to their client snapshot.
 vi.mock('react', async original => {
@@ -265,6 +266,43 @@ describe('query bar', () => {
       ]
     })
     expect(render(createElement(QueryBar, { tabId: crossTab.id }))).toContain('data-connection-accent="" style="--query-bar-accent:var(--varia-connection-purple)"')
+  })
+  it('shows a BigQuery tab\'s Session chip, and the session\'s own default project in place of the Dataset box with Reset', () => {
+    const { connections, documents, queries, render, settings, commands } = fixture()
+    connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'acme-billing', authentication: 'applicationDefault' } as never)
+    const tab = documents.create('weekly.sql', 'SELECT 1', 'sales', 'bq')
+    const plain = render(createElement(QueryBar, { tabId: tab.id }))
+    expect(plain).toContain('class="ui-button bigquery-session-chip"')
+    expect(plain).toContain('aria-label="Session"')
+    expect(plain).toContain('aria-label="Query dataset"')
+    expect(plain).not.toContain('query-session-override')
+    const info = { defaultProject: 'acme-analytics', defaultProjectSet: true as const, tempTables: ['recent_orders', 'dim_cache'], tempTableCount: 2, transaction: 'none' as const }
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'bq', info } } })
+    const changed = render(createElement(QueryBar, { tabId: tab.id }))
+    expect(changed).toContain('data-changed=""')
+    expect(changed).toContain('aria-label="Session: 3 kept"')
+    expect(changed).toContain('aria-label="Session default: acme-analytics.&lt;no default dataset&gt;"')
+    expect(changed).toContain('aria-label="Reset session default project and dataset (acme-analytics.&lt;no default dataset&gt;)"')
+    expect(changed).not.toContain('aria-label="Query dataset"')
+    // A session reported on another connection is not this tab's.
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'other', info } } })
+    expect(render(createElement(QueryBar, { tabId: tab.id }))).toContain('aria-label="Query dataset"')
+    // Fresh each run: a dashed chip, and the Dataset box as it is.
+    settings.choose('queryExecution.bigQuery.queryMode', 'fresh')
+    const fresh = render(createElement(QueryBar, { tabId: tab.id }))
+    expect(fresh).toContain('data-fresh=""')
+    expect(fresh).toContain('aria-label="Fresh each run"')
+    // A session state left over from before the switch never overrides a Fresh tab's Dataset box: its jobs carry no session.
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'bq', info } } })
+    const stale = render(createElement(QueryBar, { tabId: tab.id }))
+    expect(stale).toContain('aria-label="Query dataset"')
+    expect(stale).not.toContain('query-session-override')
+    expect(stale).toContain('aria-label="Fresh each run"')
+    // The palette does not offer Reset on a Fresh tab: there is no session to reset.
+    const args = sessionCommandArgs(tab.id, true, false)
+    expect(commands.isEnabled('query.resetBigQuerySessionDefaults', args)).toBe(false)
+    settings.choose('queryExecution.bigQuery.queryMode', 'session')
+    expect(commands.isEnabled('query.resetBigQuerySessionDefaults', args)).toBe(true)
   })
   it('gives each database its exact name as the option\'s value, spaces and all', () => {
     const { connections, documents, render } = fixture()

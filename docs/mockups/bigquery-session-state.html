@@ -1,0 +1,1252 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-density="compact">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Varia SQL Manager — BigQuery Session State Mockup</title>
+<style>
+/* ============================================================================
+   VARIA SQL MANAGER — CALM PRO DESIGN TOKENS
+   Exact parity with src/shared/theme/palette.ts & src/shared/theme/metrics.ts
+   ============================================================================ */
+:root {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+
+  /* Compact density (default) */
+  --h-header: 40px;
+  --h-bar: 36px;
+  --h-doc-tab: 40px;
+  --h-control: 26px;
+  --h-row: 22px;
+  --h-status: 24px;
+  --grid-row: 20px;
+  --grid-head: 22px;
+  --rad-sm: 4px;
+  --rad-lg: 8px;
+  --rad-pill: 999px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Varia Dark */
+  --canvas: #16181d;
+  --panel: #16181d;
+  --sidebar: #111317;
+  --chrome: #111317;
+  --raised: #1c1f25;
+  --overlay: #1d2026;
+  --input: #101216;
+  --hover: #262a32;
+  --active: #30343e;
+  --selection: #21273b;
+  --selection-strong: #29314f;
+  --accent-surface: #232842;
+  --text-selection: #2f3b66;
+
+  --text: #d9dce3;
+  --text-strong: #f5f6f8;
+  --text-secondary: #bcc1cb;
+  --text-tertiary: #a3a9b5;
+  --text-muted: #9298a4;
+  --text-accent: #bcc5ff;
+
+  --border: #262a31;
+  --border-subtle: #1f2228;
+  --border-strong: #2e323a;
+  --separator: #30343c;
+  --control-border: #3a404d;
+  --control-border-hover: #525a6c;
+  --input-border: #3a404d;
+  --tonal-fill: rgba(255, 255, 255, 0.045);
+  --tonal-fill-hover: rgba(255, 255, 255, 0.08);
+  --tree-guide: #232730;
+
+  --accent: #8f9cff;
+  --accent-hover: #a8b2ff;
+  --on-accent: #0e1230;
+  --focus: #8f9cff;
+
+  --error: #f39a9a;
+  --error-surface: #3a1d22;
+  --error-surface-text: #f6bcc1;
+  --warning: #e4bb6a;
+  --warning-surface: #33291a;
+  --warning-surface-text: #f0d49e;
+  --success: #74d19c;
+  --success-surface: rgba(116, 209, 156, 0.14);
+  --success-text: #a6e8bf;
+
+  --icon: #a3a9b5;
+  --icon-muted: #7f8694;
+  --icon-folder: #bfa878;
+
+  --red: #e66767;
+  --orange: #e09358;
+  --yellow: #d8bf5e;
+  --green: #6fbf8a;
+  --blue: #6ea4ea;
+  --purple: #ab95ea;
+  --chg: #5b9cf0;
+
+  --red-pill-bg: rgba(230, 103, 103, 0.16);
+  --red-pill-border: rgba(230, 103, 103, 0.38);
+  --red-pill-text: #f6b2b2;
+  --blue-pill-bg: rgba(110, 164, 234, 0.16);
+  --blue-pill-border: rgba(110, 164, 234, 0.36);
+  --blue-pill-text: #b7d3fa;
+  --green-pill-bg: rgba(111, 191, 138, 0.14);
+  --green-pill-border: rgba(111, 191, 138, 0.36);
+  --green-pill-text: #a6e8bf;
+  --purple-pill-bg: rgba(171, 149, 234, 0.16);
+  --purple-pill-border: rgba(171, 149, 234, 0.36);
+  --purple-pill-text: #d4c5fa;
+
+  --syn-kw: #93a4ff;
+  --syn-str: #9fd4a9;
+  --syn-cmt: #868e9b;
+  --syn-num: #e8b97d;
+  --syn-fn: #d4a9f2;
+  --syn-op: #9ea6b4;
+
+  --grid-alt: rgba(217, 220, 227, 0.02);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.52);
+  --shadow-menu: 0 4px 14px rgba(0, 0, 0, 0.48);
+  --backdrop: rgba(10, 12, 16, 0.7);
+
+  --lab-bg: #0b0d11;
+  --lab-surface: #12151c;
+  --lab-card: #161922;
+  --lab-border: #232836;
+}
+
+[data-theme="light"] {
+  --canvas: #ffffff;
+  --panel: #ffffff;
+  --sidebar: #f7f8fa;
+  --chrome: #f7f8fa;
+  --raised: #f1f3f6;
+  --overlay: #ffffff;
+  --input: #ffffff;
+  --hover: #dfe2e7;
+  --active: #d6dae0;
+  --selection: #e7ebfc;
+  --selection-strong: #d9e0fb;
+  --accent-surface: #dde1f9;
+  --text-selection: #c8d2fa;
+
+  --text: #1c1f26;
+  --text-strong: #0a0c10;
+  --text-secondary: #3a404b;
+  --text-tertiary: #4d5461;
+  --text-muted: #5c6370;
+  --text-accent: #3240b0;
+
+  --border: #e3e6eb;
+  --border-subtle: #eceef2;
+  --border-strong: #d4d8df;
+  --separator: #dcdfe5;
+  --control-border: #c2c8d4;
+  --control-border-hover: #9aa3b4;
+  --input-border: #c2c8d4;
+  --tonal-fill: rgba(15, 23, 42, 0.04);
+  --tonal-fill-hover: rgba(15, 23, 42, 0.075);
+  --tree-guide: #e2e5ec;
+
+  --accent: #4453d0;
+  --accent-hover: #3744b8;
+  --on-accent: #ffffff;
+  --focus: #4453d0;
+
+  --error: #b42229;
+  --error-surface: #fdecec;
+  --error-surface-text: #8f1d24;
+  --warning: #875800;
+  --warning-surface: #fff5dc;
+  --warning-surface-text: #6b4400;
+  --success: #146f3b;
+  --success-surface: rgba(20, 111, 59, 0.11);
+  --success-text: #0f5a2f;
+
+  --icon: #4d5461;
+  --icon-muted: #6b7280;
+  --icon-folder: #8a6d33;
+
+  --red: #c42b3c;
+  --orange: #b45309;
+  --yellow: #8f6b00;
+  --green: #2e7d4f;
+  --blue: #2563a8;
+  --purple: #7a4bbf;
+  --chg: #2a78d6;
+
+  --red-pill-bg: rgba(196, 43, 60, 0.1);
+  --red-pill-border: rgba(196, 43, 60, 0.34);
+  --red-pill-text: #a11c2b;
+  --blue-pill-bg: rgba(37, 99, 168, 0.1);
+  --blue-pill-border: rgba(37, 99, 168, 0.32);
+  --blue-pill-text: #1c4e8a;
+  --green-pill-bg: rgba(46, 125, 79, 0.1);
+  --green-pill-border: rgba(46, 125, 79, 0.32);
+  --green-pill-text: #146f3b;
+  --purple-pill-bg: rgba(122, 75, 191, 0.1);
+  --purple-pill-border: rgba(122, 75, 191, 0.32);
+  --purple-pill-text: #6234a8;
+
+  --syn-kw: #3442c2;
+  --syn-str: #2c7440;
+  --syn-cmt: #636a76;
+  --syn-num: #965700;
+  --syn-fn: #8338b4;
+  --syn-op: #575e6b;
+
+  --grid-alt: rgba(28, 31, 38, 0.022);
+  --shadow-popover: 0 8px 24px rgba(16, 24, 40, 0.16);
+  --shadow-menu: 0 4px 12px rgba(16, 24, 40, 0.14);
+  --backdrop: rgba(28, 31, 38, 0.32);
+
+  --lab-bg: #eef1f6;
+  --lab-surface: #f8f9fc;
+  --lab-card: #ffffff;
+  --lab-border: #d8dde6;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--text);
+  background: var(--lab-bg);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font-family: inherit; color: inherit; }
+button { cursor: pointer; background: transparent; border: 0; padding: 0; }
+button:disabled { cursor: default; opacity: 0.42; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 1.5px solid var(--focus); outline-offset: -1px; }
+svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+svg.ic.sm { width: 13px; height: 13px; }
+svg.ic.xs { width: 11px; height: 11px; }
+.tabular { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* ============================================================================
+   LAB CONTROL SHELL (NOT PART OF VARIA CHROME)
+   ============================================================================ */
+.lab-shell { min-height: 100vh; display: flex; flex-direction: column; }
+.lab-topbar {
+  position: sticky; top: 0; z-index: 900;
+  background: var(--lab-surface);
+  border-bottom: 1px solid var(--lab-border);
+  padding: 7px 14px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+.lab-brand { display: flex; align-items: center; gap: 8px; margin-right: 4px; }
+.lab-brand-mark {
+  width: 24px; height: 24px; border-radius: 6px;
+  background: var(--accent-surface); color: var(--accent);
+  display: grid; place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.lab-brand-title { font-weight: 600; font-size: 13px; color: var(--text-strong); letter-spacing: -0.01em; }
+.lab-brand-sub { font-size: 11px; color: var(--text-muted); padding: 1px 6px; border-radius: 99px; background: var(--tonal-fill); border: 1px solid var(--lab-border); }
+.lab-seg {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 6px;
+  background: var(--lab-bg); border: 1px solid var(--lab-border);
+}
+.lab-seg button {
+  height: 24px; padding: 0 9px; border-radius: 4px;
+  font-size: 11.5px; font-weight: 500; color: var(--text-muted); white-space: nowrap;
+  transition: background 90ms var(--ease), color 90ms var(--ease);
+}
+.lab-seg button:hover { color: var(--text-strong); }
+.lab-seg button.is-active { background: var(--selection-strong); color: var(--text-accent); font-weight: 600; }
+.lab-spacer { flex: 1; }
+.lab-subbar {
+  background: color-mix(in srgb, var(--lab-surface) 75%, var(--lab-bg));
+  border-bottom: 1px solid var(--lab-border);
+  padding: 5px 14px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+  font-size: 11.5px; color: var(--text-muted);
+}
+.lab-subbar b { color: var(--text-secondary); font-weight: 600; }
+.lab-hint-kbd {
+  display: inline-flex; align-items: center; padding: 0 5px; height: 17px;
+  border-radius: 3px; font-size: 10.5px; font-family: var(--font-mono);
+  background: var(--lab-card); border: 1px solid var(--lab-border); color: var(--text-secondary);
+}
+
+.wb-viewport {
+  flex: 1; display: flex; justify-content: center;
+  padding: 12px 14px 18px; overflow-x: auto;
+}
+.wb-window {
+  position: relative;
+  width: 100%; max-width: 1440px; min-width: 980px;
+  height: calc(100vh - 108px); min-height: 680px; max-height: 860px;
+  background: var(--canvas); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  overflow: hidden; display: flex; flex-direction: column;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.38);
+}
+
+/* ============================================================================
+   1. TITLE BAR
+   ============================================================================ */
+.wb-titlebar {
+  height: var(--h-header); flex-shrink: 0;
+  background: var(--chrome); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; padding: 0 0 0 10px; gap: 8px; user-select: none;
+}
+.wb-tb-left { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.wb-brand-icon { width: 24px; height: 24px; display: grid; place-items: center; color: var(--accent); margin-right: 2px; }
+.wb-menus { display: flex; align-items: center; gap: 1px; }
+.wb-menus button { height: 26px; padding: 0 7px; border-radius: var(--rad-sm); font-size: 12px; color: var(--text-secondary); }
+.wb-menus button:hover { background: var(--hover); color: var(--text-strong); }
+.wb-tb-center { flex: 1; display: flex; justify-content: center; min-width: 160px; }
+.wb-cmd-centre {
+  width: min(400px, 100%); height: var(--h-control); padding: 0 8px 0 10px;
+  border-radius: var(--rad-sm); background: var(--input); border: 1px solid var(--input-border);
+  color: var(--text-muted); display: flex; align-items: center; gap: 7px; font-size: 12px;
+}
+.wb-cmd-centre:hover { border-color: var(--control-border-hover); color: var(--text-secondary); }
+.wb-cmd-centre span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 18px; padding: 0 5px; border-radius: 3px;
+  font-size: 10.5px; font-weight: 500; color: var(--text-muted);
+  background: var(--tonal-fill); border: 1px solid var(--separator);
+}
+.wb-tb-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding-right: 4px; }
+.wb-tb-sep { width: 1px; height: 15px; background: var(--separator); margin: 0 4px; }
+.wb-icon-btn {
+  position: relative; width: 26px; height: 26px; border-radius: var(--rad-sm);
+  display: inline-grid; place-items: center; color: var(--icon);
+}
+.wb-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text-strong); }
+.wb-icon-btn.is-active { background: var(--selection); color: var(--text-accent); }
+.wb-win-controls { display: flex; align-items: stretch; height: 100%; margin-left: 6px; }
+.wb-win-controls span { width: 40px; display: grid; place-items: center; color: var(--text-muted); font-size: 11px; }
+.wb-win-controls span:hover { background: var(--hover); color: var(--text-strong); }
+.wb-win-controls span.win-close:hover { background: #c42b1c; color: #fff; }
+
+/* ============================================================================
+   2. MAIN SPLIT (OBJECT EXPLORER + WORKSPACE)
+   ============================================================================ */
+.wb-main-split { flex: 1; min-height: 0; display: flex; position: relative; }
+
+/* OBJECT EXPLORER */
+.wb-oe {
+  width: 274px; min-width: 220px; max-width: 420px; flex-shrink: 0;
+  background: var(--sidebar); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; min-height: 0; position: relative;
+}
+.wb-oe-header {
+  height: var(--h-doc-tab); flex-shrink: 0;
+  display: flex; align-items: center; gap: 2px; padding: 0 6px 0 11px;
+  border-bottom: 1px solid var(--border);
+}
+.wb-oe-title { flex: 1; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-tertiary); }
+.wb-oe-tools { display: flex; align-items: center; gap: 1px; }
+.wb-oe-search-row {
+  height: var(--h-bar); flex-shrink: 0; padding: 0 8px;
+  border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px;
+}
+.wb-oe-search-box {
+  flex: 1; min-width: 0; height: var(--h-control);
+  display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px;
+  border-radius: var(--rad-sm); background: var(--input); border: 1px solid var(--input-border);
+  color: var(--text-muted);
+}
+.wb-oe-search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 12px; color: var(--text); }
+.wb-oe-search-box input::placeholder { color: var(--text-muted); }
+
+/* Multi-select active banner inside Explorer (appears when 2+ top-level servers are Ctrl+clicked) */
+.oe-multi-bar {
+  display: none; align-items: center; gap: 6px;
+  padding: 5px 8px; font-size: 11.5px;
+  background: var(--accent-surface);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  color: var(--text-accent);
+}
+.oe-multi-bar.is-visible { display: flex; }
+.oe-multi-bar .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.oe-multi-bar button {
+  height: 20px; padding: 0 7px; border-radius: 3px; font-size: 11px; font-weight: 600;
+}
+.oe-multi-bar .btn-go { background: var(--accent); color: var(--on-accent); }
+.oe-multi-bar .btn-go:hover { background: var(--accent-hover); }
+.oe-multi-bar .btn-clear { color: var(--text-secondary); }
+.oe-multi-bar .btn-clear:hover { background: var(--hover); color: var(--text-strong); }
+
+.wb-oe-tree { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; user-select: none; }
+
+/* 44px Server Cards (exact match to workbench-polish.html) */
+.oe-server-card {
+  position: relative; height: 44px; padding: 4px 8px 4px 7px;
+  border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--raised) 52%, var(--sidebar));
+  display: flex; flex-direction: column; justify-content: center;
+  cursor: pointer; transition: background 80ms var(--ease), opacity 100ms var(--ease);
+}
+.oe-server-card:hover { background: var(--hover); }
+.oe-server-card.has-card-tint {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--card-accent) 9%, transparent) 0%, transparent 72%), color-mix(in srgb, var(--raised) 48%, var(--sidebar));
+  border-top-color: color-mix(in srgb, var(--card-accent) 34%, var(--border));
+  border-bottom-color: color-mix(in srgb, var(--card-accent) 24%, var(--border));
+}
+.oe-server-card.has-card-tint:hover {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--card-accent) 14%, transparent) 0%, transparent 76%), var(--hover);
+}
+.oe-server-card.is-selected {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 80%), var(--selection) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.oe-server-card.is-primary-selected {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 82%), var(--selection-strong) !important;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.oe-server-card.is-locked {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+.oe-server-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.oe-server-check {
+  width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
+  border: 1px solid var(--control-border); display: none; place-items: center;
+  background: var(--input); color: var(--on-accent); font-size: 10px; font-weight: 700;
+}
+.wb-oe.has-multi .oe-server-check { display: grid; }
+.oe-server-card.is-selected .oe-server-check { background: var(--accent); border-color: var(--accent); }
+.oe-server-card.is-locked .oe-server-check { opacity: 0.45; }
+.oe-server-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oe-server-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; padding-left: 20px; font-size: 11px; color: var(--text-muted); min-width: 0; }
+.oe-server-host { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oe-lock-tag {
+  font-size: 10px; padding: 0 4px; height: 15px; line-height: 14px; border-radius: 3px;
+  background: var(--tonal-fill); border: 1px solid var(--border-strong); color: var(--text-muted);
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+}
+.oe-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--success); }
+
+/* Tree children */
+.oe-row {
+  height: var(--h-row); display: flex; align-items: center; gap: 4px; padding-right: 8px;
+  font-size: 12.5px; color: var(--text); cursor: pointer; white-space: nowrap;
+}
+.oe-row:hover { background: var(--hover); }
+.oe-indent { position: relative; display: inline-block; width: 14px; height: 100%; flex-shrink: 0; }
+.oe-indent::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px; background: var(--tree-guide); }
+.oe-chev { width: 14px; height: 14px; display: grid; place-items: center; color: var(--icon-muted); flex-shrink: 0; }
+.oe-ic { width: 15px; height: 15px; display: grid; place-items: center; color: var(--icon); flex-shrink: 0; }
+.oe-folder-ic { color: var(--icon-folder); }
+.oe-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.oe-count { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.wb-oe-footer {
+  height: 26px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-muted);
+  background: var(--chrome);
+}
+
+/* ENVIRONMENT PILLS */
+.env-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 16px; padding: 0 5px; border-radius: 3px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  white-space: nowrap; flex-shrink: 0;
+}
+.env-pill.prod { background: var(--red-pill-bg); color: var(--red-pill-text); border: 1px solid var(--red-pill-border); }
+.env-pill.stage { background: var(--blue-pill-bg); color: var(--blue-pill-text); border: 1px solid var(--blue-pill-border); }
+.env-pill.dev { background: var(--green-pill-bg); color: var(--green-pill-text); border: 1px solid var(--green-pill-border); }
+.env-pill.mixed { background: var(--purple-pill-bg); color: var(--purple-pill-text); border: 1px solid var(--purple-pill-border); }
+
+/* SPLITTERS */
+.wb-splitter-v { width: 4px; flex-shrink: 0; cursor: col-resize; background: transparent; margin: 0 -2px; z-index: 5; }
+.wb-splitter-v:hover, .wb-splitter-v.is-dragging { background: var(--focus); opacity: 0.65; }
+.wb-splitter-h { height: 5px; flex-shrink: 0; cursor: row-resize; background: var(--border); z-index: 5; }
+.wb-splitter-h:hover, .wb-splitter-h.is-dragging { background: var(--focus); }
+
+/* ============================================================================
+   3. RIGHT WORKSPACE (TABS + QUERY BAR + EDITOR + OUTPUT PANE)
+   ============================================================================ */
+.wb-right { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+/* DOCUMENT TABS */
+.wb-tab-shelf {
+  height: var(--h-doc-tab); background: var(--chrome); border-bottom: 1px solid var(--border);
+  display: flex; align-items: stretch; flex-shrink: 0; overflow-x: auto; scrollbar-width: none;
+}
+.wb-tab-shelf::-webkit-scrollbar { display: none; }
+.wb-doc-tab {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  padding: 0 8px 0 10px; min-width: 160px; max-width: 240px;
+  border-right: 1px solid var(--border); border-top: 2px solid transparent;
+  color: var(--text-muted); background: transparent; cursor: pointer; flex-shrink: 0; user-select: none;
+}
+.wb-doc-tab:hover { background: var(--hover); color: var(--text); }
+.wb-doc-tab.is-active { background: var(--canvas); color: var(--text-strong); border-top-color: var(--accent); }
+.wb-doc-tab.has-prod.is-active { border-top-color: var(--red); }
+.wb-doc-tab.has-mixed.is-active { border-top-color: var(--purple); }
+.wb-tab-body { display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1; gap: 1px; }
+.wb-tab-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.wb-tab-name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-doc-tab.is-active .wb-tab-name { font-weight: 600; }
+.wb-tab-meta-row { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-tab-close { width: 18px; height: 18px; border-radius: 3px; display: grid; place-items: center; color: var(--text-muted); flex-shrink: 0; }
+.wb-tab-close:hover { background: var(--active); color: var(--text-strong); }
+
+/* QUERY BAR */
+.wb-querybar {
+  position: relative; height: var(--h-bar); flex-shrink: 0;
+  display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  background: var(--canvas); border-bottom: 1px solid var(--border); font-size: 12px;
+}
+.wb-querybar.has-prod-tint {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--red) 7%, transparent) 0%, transparent 45%), var(--canvas);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--red) 35%, transparent);
+}
+.wb-querybar.has-mixed-tint {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--purple) 9%, transparent) 0%, transparent 50%), var(--canvas);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--purple) 40%, transparent);
+}
+.wb-exec-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--h-control); padding: 0 10px; border-radius: var(--rad-sm);
+  background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600;
+}
+.wb-exec-btn:hover { background: var(--accent-hover); }
+.wb-exec-btn.is-running {
+  background: var(--error-surface); color: var(--error-surface-text);
+  border: 1px solid color-mix(in srgb, var(--error) 45%, transparent);
+}
+.wb-exec-btn .exec-kbd {
+  font-size: 10px; font-weight: 600; padding: 0 4px; height: 15px; line-height: 14px;
+  border-radius: 3px; border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+}
+.wb-qb-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: var(--h-control); padding: 0 8px; border-radius: var(--rad-sm);
+  font-size: 12px; color: var(--text-secondary); border: 1px solid transparent; white-space: nowrap;
+}
+.wb-qb-btn:hover:not(:disabled) { background: var(--hover); color: var(--text-strong); }
+.wb-qb-btn.is-tonal { background: var(--tonal-fill); border-color: var(--border); }
+.wb-qb-btn.is-tonal:hover:not(:disabled) { background: var(--tonal-fill-hover); border-color: var(--control-border); }
+.wb-qb-btn.is-active { background: var(--selection); color: var(--text-accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 500; }
+.wb-qb-sep { width: 1px; height: 16px; background: var(--separator); margin: 0 2px; }
+.wb-bq-cost-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border-radius: var(--rad-pill); background: var(--tonal-fill); border: 1px solid var(--border);
+  font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums;
+}
+.wb-bq-cost-chip b { color: var(--text-strong); font-weight: 600; }
+
+/* Multi-Server Target Pill in Query Bar */
+.wb-target-pill {
+  margin-left: auto; position: relative;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--h-control); padding: 0 8px; border-radius: var(--rad-sm);
+  background: var(--input); border: 1px solid var(--input-border);
+  font-size: 12px; color: var(--text); white-space: nowrap;
+}
+.wb-target-pill:hover { border-color: var(--control-border-hover); background: var(--raised); }
+.wb-target-pill.is-open { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.swatch-stack { display: inline-flex; align-items: center; }
+.swatch-stack span {
+  width: 8px; height: 8px; border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--input);
+}
+.swatch-stack span + span { margin-left: -2px; }
+
+/* EDITOR AREA */
+.wb-editor-section {
+  height: 205px; min-height: 110px; max-height: 440px; flex-shrink: 0;
+  display: flex; flex-direction: column; background: var(--canvas); position: relative;
+}
+.wb-dual-editors { flex: 1; min-height: 0; display: flex; }
+.wb-editor-col { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; transition: box-shadow 90ms var(--ease); }
+.wb-editor-col + .wb-editor-col { border-left: 1px solid var(--border-strong); }
+.wb-editor-col.is-drop-ok { box-shadow: inset 0 0 0 2px var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--canvas)); }
+.wb-editor-col.is-drop-bad { box-shadow: inset 0 0 0 2px var(--error); }
+.wb-editor-subhead {
+  min-height: 28px; flex-shrink: 0; padding: 3px 8px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  background: var(--chrome); border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px; color: var(--text-muted);
+}
+.wb-editor-subhead strong { color: var(--text-secondary); font-weight: 600; }
+.wb-editor-subhead .lang-tag {
+  margin-left: auto; padding: 0 5px; height: 16px; line-height: 15px; border-radius: 3px;
+  background: var(--tonal-fill); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 10px;
+}
+.ed-target-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 4px 0 6px;
+  border-radius: var(--rad-sm); background: var(--panel); border: 1px solid var(--border-strong);
+  color: var(--text-strong); font-size: 11px; font-weight: 500;
+}
+.ed-target-chip .chip-db { color: var(--text-muted); font-weight: 400; }
+.ed-target-chip button {
+  width: 14px; height: 14px; border-radius: 2px; display: grid; place-items: center; color: var(--text-muted);
+}
+.ed-target-chip button:hover { background: var(--hover); color: var(--text-strong); }
+.ed-add-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px;
+  border-radius: var(--rad-sm); border: 1px dashed var(--control-border);
+  background: transparent; color: var(--text-accent); font-size: 11px; font-weight: 500;
+}
+.ed-add-btn:hover { background: var(--selection); border-style: solid; border-color: var(--accent); }
+.ed-add-btn.is-empty {
+  background: var(--warning-surface); border-style: solid; border-color: color-mix(in srgb, var(--warning) 50%, transparent);
+  color: var(--warning-surface-text); font-weight: 600;
+}
+.vpop-sec-head {
+  display: flex; align-items: center; gap: 6px; padding: 4px 2px 2px;
+  font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted);
+}
+.trow.is-unchecked { opacity: 0.72; background: var(--chrome); }
+.trow.is-unchecked:hover { opacity: 1; background: var(--raised); }
+.wb-monaco {
+  flex: 1; min-height: 0; overflow: auto;
+  display: flex; padding: 8px 0;
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 19px;
+  background: var(--canvas);
+}
+.wb-gutter {
+  width: 44px; flex-shrink: 0; text-align: right; padding-right: 12px;
+  color: var(--text-muted); opacity: 0.6; user-select: none; font-variant-numeric: tabular-nums;
+}
+.wb-code { flex: 1; min-width: 0; padding-right: 14px; white-space: pre; color: var(--text); }
+.wb-code .line { min-height: 19px; padding: 0 4px; border-radius: 2px; }
+.wb-code .line.is-active { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.wb-code .line.is-err { background: color-mix(in srgb, var(--error) 14%, transparent); }
+.squiggly-err {
+  text-decoration: underline wavy var(--error);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+.ed-guard-strip {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  padding: 4px 9px; font-size: 11px; line-height: 15px;
+  background: var(--error-surface); color: var(--error-surface-text);
+  border-bottom: 1px solid color-mix(in srgb, var(--error) 40%, var(--border));
+}
+.ed-guard-strip button {
+  margin-left: auto; padding: 1px 7px; height: 19px; border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--error) 45%, transparent);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error-surface-text); font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.ed-guard-strip button:hover { background: color-mix(in srgb, var(--error) 22%, transparent); }
+.env-pill.err { background: var(--error-surface); color: var(--error-surface-text); border: 1px solid color-mix(in srgb, var(--error) 45%, transparent); }
+.kw { color: var(--syn-kw); font-weight: 500; }
+.str { color: var(--syn-str); }
+.cmt { color: var(--syn-cmt); font-style: italic; }
+.num { color: var(--syn-num); }
+.fn { color: var(--syn-fn); }
+.op { color: var(--syn-op); }
+
+/* ============================================================================
+   5. STATUS BAR
+   ============================================================================ */
+.wb-statusbar {
+  height: var(--h-status); flex-shrink: 0;
+  background: var(--chrome); border-top: 1px solid var(--border);
+  padding: 0 10px; display: flex; align-items: center; gap: 12px;
+  font-size: 11px; color: var(--text-muted); user-select: none; font-variant-numeric: tabular-nums;
+}
+.wb-statusbar.is-running { background: var(--accent-surface); color: var(--text-accent); }
+.wb-statusbar .sb-sep { width: 1px; height: 12px; background: var(--separator); }
+.wb-statusbar .sb-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.wb-statusbar .sb-item { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ============================================================================
+   6. OVERLAYS: CONTEXT MENU, POPOVERS, RUN MODE DIALOG, TOAST
+   ============================================================================ */
+.vmenu {
+  position: absolute; z-index: 80; min-width: 235px; padding: 4px 0;
+  background: var(--overlay); color: var(--text);
+  border: 1px solid var(--separator); border-radius: var(--rad-sm);
+  box-shadow: var(--shadow-menu); font-size: 12px; user-select: none; display: none;
+}
+.vmenu.is-open { display: block; }
+.vmenu button {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 12px 0 9px;
+  text-align: left; color: var(--text);
+}
+.vmenu button:hover:not(:disabled) { background: var(--selection-strong); color: var(--text-strong); }
+.vmenu button.is-primary-item { font-weight: 600; color: var(--text-strong); }
+.vmenu button small { margin-left: auto; color: var(--text-muted); font-size: 11px; }
+.vmenu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--separator); }
+.vmenu .mh { padding: 3px 10px 4px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+
+/* Target Picker Popover & Compare Popover */
+.vpopover {
+  position: absolute; z-index: 70; width: 360px;
+  background: var(--overlay); border: 1px solid var(--control-border);
+  border-radius: 6px; box-shadow: var(--shadow-popover); display: none;
+  font-size: 12px; overflow: hidden;
+}
+.vpopover.is-open { display: block; }
+.vpop-head {
+  padding: 8px 10px; background: var(--chrome); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.vpop-head strong { font-size: 12px; color: var(--text-strong); }
+.vpop-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; max-height: 290px; overflow-y: auto; }
+.vpop-foot {
+  padding: 7px 10px; background: var(--chrome); border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+}
+.trow {
+  display: flex; align-items: center; gap: 7px; padding: 4px 6px;
+  border-radius: var(--rad-sm); border: 1px solid var(--border); background: var(--panel);
+}
+.trow select {
+  margin-left: auto; height: 22px; padding: 0 6px; border-radius: 3px;
+  background: var(--input); border: 1px solid var(--input-border); font-size: 11.5px; color: var(--text);
+}
+
+/* Modal Dialog (Run Mode Prompt) */
+.modal-scrim {
+  position: absolute; inset: 0; z-index: 90; background: var(--backdrop);
+  display: none; place-items: center; padding: 16px;
+}
+.modal-scrim.is-open { display: grid; }
+.vdialog {
+  width: min(560px, 100%); max-height: calc(100% - 20px);
+  background: var(--overlay); border: 1px solid var(--control-border);
+  border-radius: var(--rad-lg); box-shadow: 0 20px 56px rgba(0, 0, 0, 0.62);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.vdialog-head {
+  height: 38px; padding: 0 10px 0 14px; background: var(--chrome); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px;
+}
+.vdialog-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-strong); flex: 1; }
+.vdialog-body { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 11px; }
+.vdialog-foot {
+  padding: 10px 14px; background: var(--chrome); border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.mode-card {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  border-radius: 6px; border: 1px solid var(--border-strong); background: var(--panel);
+  cursor: pointer; transition: border-color 90ms var(--ease), background 90ms var(--ease);
+}
+.mode-card:hover:not(.is-disabled) { border-color: var(--control-border-hover); background: var(--raised); }
+.mode-card.is-picked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selection) 72%, var(--panel));
+}
+.mode-card.is-disabled { opacity: 0.52; cursor: not-allowed; background: var(--chrome); }
+.mode-card input[type="radio"] { margin: 2px 0 0; accent-color: var(--accent); }
+.mode-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mode-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mode-card-head strong { font-size: 12.5px; color: var(--text-strong); }
+.mode-pill {
+  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+  border: 1px solid var(--border-strong); color: var(--text-secondary); background: var(--tonal-fill);
+}
+.mode-pill.ok { border-color: color-mix(in srgb, var(--success) 45%, transparent); color: var(--success-text); background: var(--success-surface); }
+.mode-pill.warn { border-color: color-mix(in srgb, var(--warning) 45%, transparent); color: var(--warning-surface-text); background: var(--warning-surface); }
+.mode-desc { font-size: 12px; color: var(--text-secondary); line-height: 17px; }
+.mode-caveat { font-size: 11px; color: var(--text-muted); line-height: 15px; }
+.dialog-checks { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; font-size: 12px; color: var(--text-secondary); }
+.dialog-checks label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.dialog-checks input { accent-color: var(--accent); margin: 0; }
+.btn-v {
+  height: var(--h-control); padding: 0 11px; border-radius: var(--rad-sm); font-size: 12px; font-weight: 500;
+  border: 1px solid var(--control-border); background: var(--raised); color: var(--text);
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.btn-v:hover:not(:disabled) { background: var(--hover); border-color: var(--control-border-hover); color: var(--text-strong); }
+.btn-v.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn-v.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+/* Toast inside workbench */
+.vtoast {
+  position: absolute; right: 14px; bottom: 34px; z-index: 95;
+  max-width: 380px; padding: 8px 12px; border-radius: 6px;
+  background: var(--overlay); border: 1px solid var(--control-border);
+  box-shadow: var(--shadow-popover); font-size: 12px; color: var(--text);
+  display: none; align-items: center; gap: 8px;
+}
+.vtoast.is-open { display: flex; }
+
+/* ============================================================================
+   BIGQUERY SESSION STATE MOCK (new pieces)
+   ============================================================================ */
+.wb-window { max-height: 820px; }
+.wb-oe { width: 236px; }
+.wb-editor-section { height: 214px; }
+.wb-output { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); position: relative; }
+.otabs { height: 30px; flex-shrink: 0; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: var(--chrome); border-bottom: 1px solid var(--border); }
+.otabs button { padding: 0 10px; font-size: 12px; color: var(--text-muted); border-bottom: 2px solid transparent; }
+.otabs button.is-active { color: var(--text-strong); border-bottom-color: var(--accent); font-weight: 600; }
+.msgs { flex: 1; overflow: auto; padding: 8px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 19px; color: var(--text-secondary); }
+.msgs .m-dim { color: var(--text-muted); }
+.msgs .m-note { color: var(--text-accent); }
+.msgs .m-note b { color: var(--text-strong); font-weight: 600; }
+
+/* Query bar: connection group (mirrors QueryBar.tsx .query-connection) */
+.qc { margin-left: auto; display: inline-flex; align-items: center; gap: 0; height: var(--h-control); border: 1px solid var(--input-border); border-radius: var(--rad-sm); background: var(--input); font-size: 12px; position: relative; }
+.qc > * { height: 100%; }
+.qc-sw { width: 3px; background: var(--blue); border-radius: 3px 0 0 3px; }
+.qc-sel { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px 0 7px; color: var(--text); white-space: nowrap; }
+.qc-sel:hover { background: var(--raised); }
+.qc-sel .chev { color: var(--icon-muted); }
+.qc-div { width: 1px; background: var(--input-border); }
+.qc-db-ic { color: var(--icon); }
+.qc.is-override { border-color: color-mix(in srgb, var(--accent) 60%, var(--input-border)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent); }
+.ovr-proj {
+  display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px 0 5px; border-radius: 3px;
+  background: var(--accent-surface); color: var(--text-accent); font-weight: 600; font-size: 11.5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.ovr-sep { color: var(--text-muted); }
+.qc-reset { width: 22px; display: grid; place-items: center; color: var(--text-accent); border-left: 1px solid color-mix(in srgb, var(--accent) 35%, var(--input-border)); }
+.qc-reset:hover { background: var(--accent-surface); }
+
+/* Session chip */
+.sess-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 7px;
+  border-radius: var(--rad-pill); background: var(--tonal-fill); border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--text-secondary); white-space: nowrap;
+}
+.sess-chip:hover { background: var(--tonal-fill-hover); border-color: var(--control-border); color: var(--text-strong); }
+.sess-chip.is-changed { background: var(--accent-surface); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text-accent); }
+.sess-chip.is-changed b { color: var(--text-strong); }
+.sess-chip.is-fresh { border-style: dashed; color: var(--text-tertiary); }
+.sess-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.sess-chip .count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 700; display: inline-grid; place-items: center; }
+.sess-chip.is-open { box-shadow: 0 0 0 1px var(--accent); }
+
+/* Editor strip (option C) */
+.ed-info-strip {
+  display: flex; align-items: center; gap: 7px; flex: none;
+  padding: 4px 9px; font-size: 11.5px; line-height: 16px;
+  background: var(--accent-surface); color: var(--text-accent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+.ed-info-strip b { color: var(--text-strong); font-weight: 600; }
+.ed-info-strip .mono { font-size: 11px; }
+.ed-info-strip .grow { flex: 1; min-width: 0; }
+.strip-btn { height: 19px; padding: 0 8px; border-radius: 3px; font-size: 11px; font-weight: 600; color: var(--text-accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); white-space: nowrap; }
+.strip-btn:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.strip-x { width: 19px; height: 19px; border-radius: 3px; display: grid; place-items: center; color: var(--text-accent); }
+.strip-x:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* Gutter marker for the statement that changed session state */
+.wb-gutter .gm { position: relative; }
+.wb-gutter .gm::after { content: ""; position: absolute; right: -9px; top: 5px; width: 6px; height: 9px; border-radius: 1px; background: var(--accent); }
+.inlay { margin-left: 14px; padding: 0 6px; border-radius: 3px; font-family: var(--font-ui); font-size: 11px; color: var(--text-accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* Tab meta row override marker */
+.tab-ovr { color: var(--text-accent); font-weight: 600; }
+.wb-doc-tab.has-session-ovr.is-active { border-top-color: var(--accent); }
+.tab-sess-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+
+/* Status bar */
+.sb-ovr { color: var(--text-accent); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.sb-ovr .ovr-proj { height: 16px; font-size: 10.5px; }
+
+/* Session popover */
+.sp { width: 380px; }
+.sp .vpop-body { gap: 0; padding: 4px 0; max-height: none; }
+.sp-row { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 8px; padding: 6px 12px; }
+.sp-row + .sp-row { border-top: 1px solid var(--border-subtle); }
+.sp-row .ic { color: var(--icon); }
+.sp-row.is-changed .ic { color: var(--accent); }
+.sp-k { font-size: 12px; color: var(--text-strong); }
+.sp-v { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
+.sp-v .mono { font-size: 11px; }
+.sp-v .was { text-decoration: line-through; opacity: .75; }
+.link-btn { font-size: 11.5px; color: var(--text-accent); padding: 2px 6px; border-radius: 3px; white-space: nowrap; }
+.link-btn:hover { background: var(--selection); }
+.seg2 { display: inline-flex; padding: 2px; gap: 2px; border-radius: 5px; background: var(--input); border: 1px solid var(--input-border); }
+.seg2 button { height: 22px; padding: 0 10px; border-radius: 3px; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+.seg2 button.is-on { background: var(--selection-strong); color: var(--text-accent); font-weight: 600; }
+.sp-mode { padding: 8px 12px 9px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--chrome) 60%, var(--overlay)); display: flex; flex-direction: column; gap: 6px; }
+.sp-mode .mode-caveat { margin: 0; }
+.sp-sec { padding: 6px 12px 2px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+
+/* Dataset popover (option A) */
+.dp { width: 320px; }
+.dp-note { padding: 8px 10px; font-size: 11.5px; line-height: 16px; color: var(--text-accent); background: var(--accent-surface); border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)); display: flex; gap: 7px; }
+.dp-note b { color: var(--text-strong); }
+.dp-list { padding: 4px 0; }
+.dp-list .opt { height: 24px; display: flex; align-items: center; gap: 7px; padding: 0 10px; font-size: 12px; }
+.dp-list .opt:hover { background: var(--selection-strong); }
+.dp-list .opt.is-sel { background: var(--selection); color: var(--text-strong); }
+.dp-list .grp { padding: 5px 10px 2px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); font-weight: 600; }
+.dp-foot { padding: 6px 8px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--chrome); }
+
+/* Notes panel beside the window */
+.wb-viewport { gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.wb-bq-cost-chip, .wb-exec-btn { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 1400px) { .notes { width: 100%; max-width: 1440px; max-height: none; } }
+.notes {
+  width: 340px; flex-shrink: 0; align-self: stretch; max-height: 820px; overflow: auto;
+  background: var(--lab-card); border: 1px solid var(--lab-border); border-radius: 8px; padding: 14px 16px;
+  font-size: 12.5px; line-height: 18px; color: var(--text-secondary);
+}
+.notes h2 { margin: 0 0 4px; font-size: 14px; color: var(--text-strong); }
+.notes h3 { margin: 14px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.notes p { margin: 0 0 8px; }
+.notes ul { margin: 0 0 8px; padding-left: 16px; }
+.notes li { margin: 2px 0; }
+.notes .verdict { padding: 7px 9px; border-radius: 6px; background: var(--accent-surface); color: var(--text-accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.notes .verdict b { color: var(--text-strong); }
+.notes code { font-family: var(--font-mono); font-size: 11.5px; padding: 0 3px; border-radius: 3px; background: var(--tonal-fill); }
+.pros { color: var(--success); } .cons { color: var(--warning); }
+.lab-seg .grp-lbl { font-size: 10.5px; color: var(--text-muted); padding: 0 6px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+</style>
+</head>
+<body>
+<div class="lab-shell">
+  <div class="lab-topbar">
+    <div class="lab-brand">
+      <div class="lab-brand-mark"><svg class="ic" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5M5.2 8.5V7M7 8.5V5.6M8.8 8.5V6.6"/></svg></div>
+      <span class="lab-brand-title">Varia · BigQuery session state</span>
+      <span class="lab-brand-sub">Mock · not built</span>
+    </div>
+    <div class="lab-seg" role="group" aria-label="Indicator options" id="sceneSegA">
+      <span class="grp-lbl">Indicator</span>
+      <button type="button" data-scene="today">Today</button>
+      <button type="button" data-scene="A">A · Dataset box</button>
+      <button type="button" data-scene="B">B · Session chip</button>
+      <button type="button" data-scene="C">C · Editor strip</button>
+      <button type="button" data-scene="D">D · Ambient</button>
+      <button type="button" data-scene="AB">A + B (recommended)</button>
+    </div>
+    <div class="lab-seg" role="group" aria-label="Mode scenes" id="sceneSegB">
+      <span class="grp-lbl">Mode</span>
+      <button type="button" data-scene="M1">Mode switch</button>
+      <button type="button" data-scene="M2">Fresh each run</button>
+      <button type="button" data-scene="M3">Leaving a session</button>
+    </div>
+    <div class="lab-spacer"></div>
+    <div class="lab-seg" role="group" aria-label="Theme">
+      <button type="button" data-theme-btn="dark" class="is-active">Varia Dark</button>
+      <button type="button" data-theme-btn="light">Varia Light</button>
+    </div>
+  </div>
+  <div class="lab-subbar" id="subbar"></div>
+
+  <div class="wb-viewport">
+    <div class="wb-window" id="wbWindow">
+      <header class="wb-titlebar">
+        <div class="wb-tb-left">
+          <div class="wb-brand-icon"><svg class="ic" viewBox="0 0 16 16"><path d="M13.5 4c0 .97-2.46 1.75-5.5 1.75S2.5 4.97 2.5 4 4.96 2.25 8 2.25s5.5.78 5.5 1.75ZM2.5 4v8c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75V4M5.5 7.5 8 11.5l2.5-4"/></svg></div>
+          <nav class="wb-menus"><button>File</button><button>Edit</button><button>View</button><button>Query</button><button>Tools</button><button>Window</button><button>Help</button></nav>
+        </div>
+        <div class="wb-tb-center">
+          <button type="button" class="wb-cmd-centre"><svg class="ic sm" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search commands, servers, objects…</span><span class="wb-kbd">F1</span></button>
+        </div>
+        <div class="wb-tb-actions">
+          <button class="wb-icon-btn"><svg class="ic" viewBox="0 0 16 16"><path d="M4.5 2h5l3 3v9h-8V2ZM9.5 2v3h3M8 7.5v4M6 9.5h4"/></svg></button>
+          <span class="wb-tb-sep"></span>
+          <button class="wb-icon-btn"><svg class="ic" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9"/></svg></button>
+        </div>
+        <div class="wb-win-controls" aria-hidden="true"><span>&#x2014;</span><span>&#x25A1;</span><span class="win-close">&#x2715;</span></div>
+      </header>
+
+      <div class="wb-main-split">
+        <aside class="wb-oe">
+          <div class="wb-oe-header"><span class="wb-oe-title">Object Explorer</span></div>
+          <div class="wb-oe-search-row"><div class="wb-oe-search-box"><svg class="ic sm" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg><input placeholder="Filter connections…" /></div></div>
+          <div class="wb-oe-tree" id="oeTree"></div>
+          <div class="wb-oe-footer"><span>1 connection</span><span>BigQuery</span></div>
+        </aside>
+        <main class="wb-right">
+          <div class="wb-tab-shelf" id="tabs"></div>
+          <div class="wb-querybar" id="qb"></div>
+          <section class="wb-editor-section" id="editor"></section>
+          <div class="wb-splitter-h"></div>
+          <section class="wb-output" id="output"></section>
+        </main>
+        <div class="vpopover" id="pop"></div>
+      </div>
+      <footer class="wb-statusbar" id="sb"></footer>
+      <div class="modal-scrim" id="scrim"><div class="vdialog" role="dialog" aria-modal="true" id="dlg"></div></div>
+    </div>
+    <aside class="notes" id="notes"></aside>
+  </div>
+</div>
+
+<script>
+const I = {
+  play: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5-7-4.5Z"/></svg>',
+  chev: '<svg class="ic xs chev" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>',
+  chevR: '<svg class="ic xs" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg>',
+  db: '<svg class="ic sm qc-db-ic" viewBox="0 0 16 16"><path d="M12.5 4c0 .83-2 1.5-4.5 1.5S3.5 4.83 3.5 4 5.5 2.5 8 2.5s4.5.67 4.5 1.5ZM3.5 4v8c0 .83 2 1.5 4.5 1.5s4.5-.67 4.5-1.5V4M3.5 8c0 .83 2 1.5 4.5 1.5s4.5-.67 4.5-1.5"/></svg>',
+  bq: '<svg class="ic sm" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5M5.2 8.5V7M7 8.5V5.6M8.8 8.5V6.6"/></svg>',
+  sess: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 0 1 9-3.5M13.2 8a5.2 5.2 0 0 1-9 3.5M11.8 2.3v2.2H9.6M4.2 13.7v-2.2h2.2"/></svg>',
+  fresh: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M8 2.5v2M8 11.5v2M2.5 8h2M11.5 8h2M4.1 4.1l1.4 1.4M10.5 10.5l1.4 1.4M11.9 4.1l-1.4 1.4M5.5 10.5l-1.4 1.4"/></svg>',
+  reset: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M3 8a5 5 0 1 0 1.5-3.5M3 2.5v3h3"/></svg>',
+  x: '<svg class="ic xs" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  info: '<svg class="ic sm" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.2v3.6M8 5.2v.1"/></svg>',
+  proj: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M2.5 4.5h4l1.2 1.5h5.8v6.5h-11Z"/></svg>',
+  table: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11ZM2.5 6.5h11M6.5 6.5v6"/></svg>',
+  vari: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M5 3c-1.5 1.5-1.5 8.5 0 10M11 3c1.5 1.5 1.5 8.5 0 10M6.8 6l2.4 4M9.2 6l-2.4 4"/></svg>',
+  tx: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M3 5.5h8.5l-2-2M13 10.5H4.5l2 2"/></svg>',
+  clock: '<svg class="ic sm" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>',
+  file: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M4.5 2h5l3 3v9h-8V2ZM9.5 2v3h3"/></svg>',
+  folder: '<svg class="ic sm" viewBox="0 0 16 16"><path d="M2 4.5h4l1.2 1.5H14v6.5H2Z"/></svg>',
+}
+
+const BILL = 'acme-billing', OVR = 'acme-analytics', DS = 'sales'
+
+const SCENES = {
+  today: { label: 'Today', sub: 'The script below ran at 14:02. Line 1 changed where unqualified names resolve, yet the query bar, tab and status bar still say <b>acme-billing · sales</b>. Worse, with a dataset chosen the next Execute is refused by BigQuery (see notes).' },
+  A: { label: 'A', sub: 'The <b>Dataset box</b> shows the effective default: a session project prefix, outlined in iris, with a reset button. Click the box to see its menu.', pop: 'dataset' },
+  B: { label: 'B', sub: 'A <b>Session chip</b> beside the cost chip counts what the session holds that a fresh run would not. Click it for the popover (opened here).', pop: 'session' },
+  C: { label: 'C', sub: 'A persistent <b>editor strip</b> under the query bar while the session differs from the connection, plus a gutter marker on the statement that changed it.' },
+  D: { label: 'D', sub: '<b>Ambient only:</b> the tab meta row and status bar carry the override; nothing in the query bar changes.' },
+  AB: { label: 'A + B', sub: 'Recommended: the Dataset box tells the truth (A) and the Session chip holds everything else (B), including the mode switch. Status bar follows A.' },
+  M1: { label: 'Mode switch', sub: 'The mode lives in the Session chip\'s popover (and the palette: <b>BigQuery: Toggle Session Mode</b>). Session stays the default; Options sets the default for new tabs.', pop: 'session', mode: 'session' },
+  M2: { label: 'Fresh each run', sub: 'A tab in <b>Fresh each run</b> mode: no BigQuery session, so SET, temp tables and variables last for one Execute only. The chip reads Fresh and the line-1 SET is noted as run-scoped.', mode: 'fresh' },
+  M3: { label: 'Leaving a session', sub: 'Switching to Fresh ends the session, so it asks first when there is something to lose: the open transaction uses the existing Commit / Roll Back box (decision 54).', dialog: true },
+}
+
+let scene = 'AB'
+let popOpen = null
+
+function hasA() { return scene === 'A' || scene === 'AB' || scene === 'M1' }
+function hasB() { return ['B', 'AB', 'M1', 'M2', 'M3'].includes(scene) }
+function fresh() { return scene === 'M2' }
+function override() { return scene !== 'M2' }
+
+function renderOE() {
+  document.getElementById('oeTree').innerHTML = `
+    <div class="oe-server-card has-card-tint" style="--card-accent: var(--blue)">
+      <div class="oe-server-top"><span class="oe-dot"></span><span class="oe-server-name">${BILL}</span><span class="env-pill dev">Dev</span></div>
+      <div class="oe-server-sub"><span class="oe-server-host">BigQuery · analyst@example.com</span></div>
+    </div>
+    ${[['Datasets', true, 1, 'folder'], [DS, true, 2, 'db'], ['Tables', false, 3, 'folder'], ['marketing', false, 2, 'db'], ['Starred Projects', true, 1, 'folder'], [OVR, false, 2, 'proj']].map(([n, open, d, ic]) => `
+      <div class="oe-row">${'<span class="oe-indent"></span>'.repeat(d - 1)}<span class="oe-chev">${open ? I.chev : I.chevR}</span><span class="oe-ic ${ic === 'folder' ? 'oe-folder-ic' : ''}">${ic === 'db' ? I.db : ic === 'proj' ? I.proj : I.folder}</span><span class="oe-lbl">${n}</span></div>`).join('')}`
+}
+
+function renderTabs() {
+  const ovr = override() && (scene === 'D' || hasA())
+  document.getElementById('tabs').innerHTML = `
+    <div class="wb-doc-tab is-active ${ovr ? 'has-session-ovr' : ''}">
+      <span class="oe-ic">${I.bq}</span>
+      <div class="wb-tab-body">
+        <div class="wb-tab-title-row"><span class="wb-tab-name">weekly_orders.sql</span>${scene === 'D' ? '<span class="tab-sess-dot" title="Session differs from the connection"></span>' : ''}</div>
+        <div class="wb-tab-meta-row">${BILL} · ${scene === 'D' || ovr ? `<span class="tab-ovr">${OVR}</span>.${DS}` : DS}${fresh() ? ' · fresh each run' : ''}</div>
+      </div>
+      <span class="wb-tab-close">${I.x}</span>
+    </div>
+    <div class="wb-doc-tab"><span class="oe-ic">${I.bq}</span><div class="wb-tab-body"><div class="wb-tab-title-row"><span class="wb-tab-name">Query 2</span></div><div class="wb-tab-meta-row">${BILL} · marketing</div></div><span class="wb-tab-close">${I.x}</span></div>`
+}
+
+function sessionChip() {
+  if (fresh()) return `<button class="sess-chip is-fresh ${popOpen === 'session' ? 'is-open' : ''}" data-pop="session" title="Fresh each run: no session is kept between Executes">${I.fresh}<span>Fresh each run</span></button>`
+  return `<button class="sess-chip is-changed ${popOpen === 'session' ? 'is-open' : ''}" data-pop="session" title="This tab's BigQuery session holds ${scene === 'M3' ? 4 : 3} things a fresh run would not">${I.sess}<span>Session</span><span class="count">${scene === 'M3' ? 4 : 3}</span></button>`
+}
+
+function renderQB() {
+  const a = hasA() && override()
+  const ds = a
+    ? `<span class="qc-sel" data-pop="dataset" title="Default dataset: ${OVR}.${DS}\nProject set by SET @@dataset_project_id (line 1, 14:02); billing stays ${BILL}">${I.db}<span class="ovr-proj">${I.sess}${OVR}</span><span class="ovr-sep">.</span><span>${DS}</span>${I.chev}</span><button class="qc-reset" title="Reset to the connection's project (${BILL})">${I.reset}</button>`
+    : `<span class="qc-sel" ${hasA() ? 'data-pop="dataset"' : ''}>${I.db}<span>${DS}</span>${I.chev}</span>`
+  document.getElementById('qb').innerHTML = `
+    <button class="wb-exec-btn">${I.play}<span>Execute</span><span class="exec-kbd">F5</span></button>
+    <span class="wb-bq-cost-chip" style="border-radius:3px;height:20px">All</span>
+    <span class="wb-qb-sep"></span>
+    <span class="wb-bq-cost-chip">Est. <b>1.2 GB</b> · $0.01</span>
+    ${hasB() ? sessionChip() : ''}
+    <div class="qc ${a ? 'is-override' : ''}">
+      <span class="qc-sw"></span>
+      <span class="qc-sel"><span class="env-pill dev" style="height:15px">Dev</span><span>${BILL}</span>${I.chev}</span>
+      <span class="qc-div"></span>
+      ${ds}
+    </div>`
+}
+
+function renderEditor() {
+  const marker = scene === 'C'
+  const lines = [
+    `<span class="kw">SET</span> @@dataset_project_id <span class="op">=</span> <span class="str">'${OVR}'</span>;${marker ? `<span class="inlay">session: unqualified names → ${OVR}</span>` : fresh() ? '<span class="inlay">this run only</span>' : ''}`,
+    ``,
+    `<span class="kw">CREATE TEMP TABLE</span> recent_orders <span class="kw">AS</span>`,
+    `<span class="kw">SELECT</span> order_id, customer_id, total`,
+    `<span class="kw">FROM</span> ${DS}.orders                <span class="cmt">-- resolves to ${fresh() ? OVR : OVR}.${DS}.orders</span>`,
+    `<span class="kw">WHERE</span> order_date <span class="op">&gt;=</span> <span class="fn">DATE_SUB</span>(<span class="fn">CURRENT_DATE</span>(), <span class="kw">INTERVAL</span> <span class="num">7</span> <span class="kw">DAY</span>);`,
+    ``,
+    `<span class="kw">SELECT</span> customer_id, <span class="fn">SUM</span>(total) <span class="kw">AS</span> spend <span class="kw">FROM</span> recent_orders <span class="kw">GROUP BY</span> <span class="num">1</span>;`,
+  ]
+  const strip = scene === 'C' ? `
+    <div class="ed-info-strip">${I.info}<span class="grow">This tab's session resolves unqualified names in <b>${OVR}</b>, not ${BILL} <span class="mono">(SET @@dataset_project_id, line 1, 14:02)</span>. Jobs still bill to ${BILL}.</span>
+      <button class="strip-btn">Reset to ${BILL}</button><button class="strip-btn">End Session…</button><button class="strip-x" title="Hide until the session changes again">${I.x}</button></div>` : ''
+  document.getElementById('editor').innerHTML = `${strip}
+    <div class="wb-monaco">
+      <div class="wb-gutter">${lines.map((_, i) => `<div class="${marker && i === 0 ? 'gm' : ''}">${i + 1}</div>`).join('')}</div>
+      <div class="wb-code">${lines.map((l, i) => `<div class="line ${i === 7 ? 'is-active' : ''}">${l || ' '}</div>`).join('')}</div>
+    </div>`
+}
+
+function renderOutput() {
+  const note = fresh()
+    ? `<div class="m-note">SET @@dataset_project_id applied to this run only (fresh each run). The next Execute starts from <b>${BILL}</b>.</div>`
+    : `<div class="m-note">Session default project is now <b>${OVR}</b> (was ${BILL}). Unqualified names resolve there until reset or the session ends; jobs still bill to ${BILL}.</div>`
+  document.getElementById('output').innerHTML = `
+    <div class="otabs"><button>Results 1</button><button class="is-active">Messages</button></div>
+    <div class="msgs">
+      <div class="m-dim">14:02:11  Job bquxjob_5c1f… started in US${fresh() ? '' : ' (session)'}</div>
+      <div>Statement 1: SET</div>
+      ${note}
+      <div>Statement 2: CREATE TEMP TABLE · 4,812 rows</div>
+      <div>Statement 3: SELECT · 1,207 rows</div>
+      <div class="m-dim">Completed in 3.4 s · 1.18 GB processed · billed to ${BILL}</div>
+    </div>`
+}
+
+function renderSB() {
+  const ovr = override() && (hasA() || scene === 'D')
+  document.getElementById('sb').innerHTML = `
+    <span class="sb-item"><span class="oe-dot"></span>Connected</span><span class="sb-sep"></span>
+    <span class="sb-item">Project ${BILL}</span><span class="sb-sep"></span>
+    <span class="sb-item">analyst@example.com</span><span class="sb-sep"></span>
+    ${ovr ? `<span class="sb-item sb-ovr" title="Set in this tab's session">Dataset <span class="ovr-proj">${OVR}</span>.${DS}</span>` : `<span class="sb-item">Dataset ${DS}</span>`}
+    ${fresh() ? '<span class="sb-sep"></span><span class="sb-item">Fresh each run</span>' : ''}
+    <span class="sb-right"><span class="sb-item">BigQuery: no issues</span><span class="sb-item">Ln 8, Col 1</span><span class="sb-item">GoogleSQL</span></span>`
+}
+
+function renderPop() {
+  const pop = document.getElementById('pop')
+  pop.className = 'vpopover'
+  if (!popOpen) { pop.innerHTML = ''; return }
+  pop.classList.add('is-open')
+  if (popOpen === 'dataset') {
+    pop.classList.add('dp')
+    pop.style.cssText = 'top: 78px; right: 10px;'
+    pop.innerHTML = `
+      <div class="dp-note">${I.info}<span>Session project <b>${OVR}</b> came from <span class="mono">SET @@dataset_project_id</span> at 14:02. Datasets listed are ${OVR}'s.</span></div>
+      <div class="dp-list">
+        <div class="opt">&lt;no default dataset&gt;</div>
+        <div class="grp">${OVR}</div>
+        <div class="opt">${I.db}finance</div><div class="opt is-sel">${I.db}${DS}</div><div class="opt">${I.db}web_events</div>
+      </div>
+      <div class="dp-foot"><button class="link-btn">${I.reset} Reset project to ${BILL}</button><span class="mode-caveat">Runs SET @@dataset_project_id = NULL</span></div>`
+  } else {
+    pop.classList.add('sp')
+    pop.style.cssText = `top: 78px; left: ${236 + 250}px;`
+    const isFresh = fresh()
+    pop.innerHTML = `
+      <div class="vpop-head"><strong>${isFresh ? 'Fresh each run' : 'Tab session'}</strong><span class="mode-caveat">${isFresh ? 'No session kept' : 'US · started 13:48 · idle ends in 24 h'}</span></div>
+      <div class="vpop-body">
+        ${isFresh ? `<div class="sp-row"><span>${I.info}</span><div><div class="sp-k">Every Execute starts clean</div><div class="sp-v">SET, temp tables, variables and transactions last for one run, like BigQuery Studio's default.</div></div><span></span></div>` : `
+        <div class="sp-sec">Differs from the connection</div>
+        <div class="sp-row is-changed">${I.proj}<div><div class="sp-k">Default project</div><div class="sp-v"><span class="mono">${OVR}</span> · <span class="was mono">${BILL}</span> · line 1, 14:02</div></div><button class="link-btn">Reset</button></div>
+        <div class="sp-row is-changed">${I.table}<div><div class="sp-k">Temp tables</div><div class="sp-v"><span class="mono">recent_orders</span>, <span class="mono">dim_cache</span> · billed as storage</div></div><button class="link-btn">Drop…</button></div>
+        <div class="sp-row is-changed">${I.vari}<div><div class="sp-k">Variables</div><div class="sp-v"><span class="mono">cutoff DATE</span></div></div><span></span></div>
+        <div class="sp-sec">Same as the connection</div>
+        <div class="sp-row">${I.db}<div><div class="sp-k">Default dataset</div><div class="sp-v"><span class="mono">${DS}</span> (Dataset box)</div></div><span></span></div>
+        <div class="sp-row">${I.tx}<div><div class="sp-k">Transaction</div><div class="sp-v">None open</div></div><span></span></div>`}
+      </div>
+      <div class="sp-mode">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span class="sp-k" style="font-size:11.5px">Mode for this tab</span>
+          <div class="seg2"><button class="${isFresh ? '' : 'is-on'}">Session</button><button class="${isFresh ? 'is-on' : ''}">Fresh each run</button></div>
+        </div>
+        <p class="mode-caveat">${isFresh ? 'Session keeps state between Executes. New tabs follow Options › BigQuery › Query mode (Session).' : 'Fresh each run ends this session now (asks first when temp tables or a transaction would be lost).'}</p>
+      </div>
+      <div class="vpop-foot">${isFresh ? '' : '<button class="btn-v">End Session…</button>'}<button class="btn-v" data-close>Close</button></div>`
+  }
+}
+
+function renderDialog() {
+  const scrim = document.getElementById('scrim')
+  scrim.classList.toggle('is-open', !!SCENES[scene].dialog)
+  document.getElementById('dlg').innerHTML = `
+    <div class="vdialog-head"><h3>Switch weekly_orders.sql to Fresh each run?</h3><button class="wb-tab-close">${I.x}</button></div>
+    <div class="vdialog-body">
+      <div class="mode-desc">This ends the tab's BigQuery session. These go with it:</div>
+      <div class="sp-row is-changed" style="padding:4px 0">${I.table}<div><div class="sp-k">2 temp tables</div><div class="sp-v"><span class="mono">recent_orders</span>, <span class="mono">dim_cache</span></div></div><span></span></div>
+      <div class="sp-row is-changed" style="padding:4px 0">${I.proj}<div><div class="sp-k">Session default project</div><div class="sp-v"><span class="mono">${OVR}</span> returns to <span class="mono">${BILL}</span></div></div><span></span></div>
+      <div class="sp-row is-changed" style="padding:4px 0;border-top:1px solid var(--border-subtle)">${I.tx}<div><div class="sp-k">An open transaction</div><div class="sp-v">3 statements since BEGIN TRANSACTION at 13:55</div></div><span class="mode-pill warn">Open</span></div>
+      <div class="mode-caveat">Each Execute will then run on its own, as BigQuery Studio does by default. Switch back at any time from the Session chip.</div>
+    </div>
+    <div class="vdialog-foot"><button class="btn-v">Cancel</button><div style="display:flex;gap:6px"><button class="btn-v">Roll Back and Switch</button><button class="btn-v primary">Commit and Switch</button></div></div>`
+}
+
+const NOTES = `
+  <h2>Two questions</h2>
+  <p>1. How to show that a tab's session no longer matches its connection. 2. Whether to add a per-tab mode that starts each Execute fresh.</p>
+  <div class="verdict"><b>Recommendation:</b> A + B for the indicator; yes to a <b>Fresh each run</b> mode, kept in B's popover, with Session as the default.</div>
+
+  <h3>What the indicator must say</h3>
+  <p><code>@@dataset_project_id</code> changes where <i>unqualified</i> names resolve. Jobs still bill to the connection's project, so the indicator says "names resolve in", never "billing" or "destination".</p>
+
+  <h3>A · Dataset box</h3>
+  <ul><li class="pros">+ Fixes the box that is wrong today; it is where people look for "where does <code>orders</code> go".</li>
+  <li class="pros">+ One-click reset.</li><li class="cons">− Covers only the default project and dataset (<code>@@dataset_id</code> would update the box too).</li></ul>
+
+  <h3>B · Session chip</h3>
+  <ul><li class="pros">+ Covers all session state: project, temp tables (billed as storage), variables, transaction.</li>
+  <li class="pros">+ Natural home for End Session and the mode switch.</li><li class="cons">− The count alone does not say <i>which</i> project; needs A or a click.</li></ul>
+
+  <h3>C · Editor strip</h3>
+  <ul><li class="pros">+ Impossible to miss; names the statement and time.</li><li class="cons">− Takes an editor row for as long as the session lasts; feels like a warning for a deliberate act.</li></ul>
+
+  <h3>D · Ambient</h3>
+  <ul><li class="pros">+ Zero new chrome.</li><li class="cons">− Status bar and tab meta are easy to miss; this is roughly today's problem.</li></ul>
+
+  <p>Every option also adds the Messages line ("Session default project is now …").</p>
+
+  <h3>Fresh each run</h3>
+  <ul>
+    <li>Per tab, saved with the tab (hot exit). Options sets the default for new tabs; Session ships as the default.</li>
+    <li>Fresh runs send no session id, so no Commit / Roll Back on close, no location switch prompt, and no temp-table storage left behind. A transaction must begin and end inside one script.</li>
+    <li>Switching to Fresh ends the session: it asks only when temp tables or a transaction would be lost (M3). Switching back starts a new session on the next Execute.</li>
+    <li>Palette: <b>BigQuery: Toggle Session Mode</b>; no default shortcut.</li>
+  </ul>
+
+  <h3>Checked on a real project (2026-12-03)</h3>
+  <ul>
+    <li><b>It is a bug today, not only a missing cue.</b> Once a session has <code>@@dataset_project_id</code> set, BigQuery refuses any job whose default dataset is in another project: "If default_project ID is set, it must be equal to default_dataset's project ID". Varia always sends the Dataset box in the billing project, so with a dataset chosen every later Execute fails, even <code>SELECT 1</code>. The same happens mid-script: a <code>SET</code> followed by a query in one Execute fails at the query. Only <code>&lt;no default dataset&gt;</code> works, which is why it seemed fine.</li>
+    <li><b>Session <code>@@dataset_id</code> wins over the job's default dataset</b>, silently: a later Execute resolves unqualified tables in the session's dataset, whatever the Dataset box says.</li>
+    <li><b>Reading is clean.</b> <code>SELECT @@dataset_project_id, @@dataset_id</code> returns only what the session SET, not the job's default dataset, and costs 0 bytes. Expressions are allowed (<code>SET @@dataset_project_id = CONCAT(x, '-data')</code>), so reading it from the script alone is not enough.</li>
+    <li><b>Reset works:</b> <code>SET @@dataset_project_id = NULL</code> and <code>SET @@dataset_id = NULL</code> both return to the connection's defaults, and the Dataset box works again.</li>
+  </ul>
+
+  <h3>What that means for the design</h3>
+  <ul>
+    <li>A is required, not optional: while the session holds a project, the Dataset box must list that project's datasets and send the default dataset in that project (or none). Varia must not send one that BigQuery will refuse.</li>
+    <li>The Dataset box shows session <code>@@dataset_id</code> too, because that is what wins.</li>
+    <li>After a job whose script contains <code>SET @@dataset</code>, run the 0-byte read in the session to learn the actual value.</li>
+    <li>A script that sets <code>@@dataset_project_id</code> while the Dataset box names another project's dataset gets an editor warning before it runs, in both modes.</li>
+  </ul>`
+
+function render() {
+  document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('is-active', b.dataset.scene === scene))
+  document.getElementById('subbar').innerHTML = `<span><b>${SCENES[scene].label}:</b></span><span>${SCENES[scene].sub}</span>`
+  renderOE(); renderTabs(); renderQB(); renderEditor(); renderOutput(); renderSB(); renderPop(); renderDialog()
+  document.getElementById('notes').innerHTML = NOTES
+}
+
+document.addEventListener('click', e => {
+  const s = e.target.closest('[data-scene]')
+  if (s) { scene = s.dataset.scene; popOpen = SCENES[scene].pop || null; render(); return }
+  const t = e.target.closest('[data-theme-btn]')
+  if (t) { document.documentElement.dataset.theme = t.dataset.themeBtn; document.querySelectorAll('[data-theme-btn]').forEach(b => b.classList.toggle('is-active', b === t)); return }
+  if (e.target.closest('[data-close]')) { popOpen = null; renderPop(); renderQB(); return }
+  const p = e.target.closest('[data-pop]')
+  if (p) { popOpen = popOpen === p.dataset.pop ? null : p.dataset.pop; renderPop(); renderQB(); return }
+  if (!e.target.closest('.vpopover')) { if (popOpen) { popOpen = null; renderPop(); renderQB() } }
+  if (e.target.closest('#scrim .btn-v, #scrim .wb-tab-close')) { document.getElementById('scrim').classList.remove('is-open') }
+})
+
+popOpen = SCENES[scene].pop || null
+render()
+</script>
+</body>
+</html>
