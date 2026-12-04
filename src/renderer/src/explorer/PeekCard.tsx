@@ -502,7 +502,7 @@ export function PeekBody({
     // A promoted tab lives in the Query editor pane, so its widgets hide with that pane; the card floats outside every pane.
     const made = new PeekEditor({ monaco: workbench.monaco, create: container => createQueryEditor(workbench, container, { ...peekEditorUse, inEditorPane }),
       modelOptions: settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions })
-    const unsubscribe = workbench.settings?.subscribe(() => made.refreshModelOptions())
+    const unsubscribe = workbench.settings?.subscribe?.(() => made.refreshModelOptions())
     setEditor(made)
     return () => { unsubscribe?.(); made.dispose() }
   }, [workbench, inEditorPane])

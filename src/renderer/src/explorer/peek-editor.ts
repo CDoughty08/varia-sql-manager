@@ -124,7 +124,7 @@ export class PeekEditor implements Disposable {
 
   /** Reapplies model options (indentation and bracket pair colorization) when Tools › Options changes. */
   refreshModelOptions(): void {
-    if (this.disposed || !this.shown || !this.options.modelOptions) return
+    if (this.disposed || !this.shown || !this.options.modelOptions || this.shown.model.isDisposed?.()) return
     this.shown.model.updateOptions(this.options.modelOptions())
   }
 

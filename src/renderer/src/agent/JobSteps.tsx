@@ -97,10 +97,13 @@ function StepCommandEditor({ owner, epoch, stepKey: key, value, subsystem, conne
     const element = host.current
     if (!element) return
     instance.current = createQueryEditor(workbench, element, { compact: true, ariaLabel: label, contextKey: stepEditorContextKey, inEditorPane: false })
-    const unsubscribe = workbench.settings?.subscribe(() => {
+    const syncModelOptions = () => {
+      if (!workbench.settings) return
       const opts = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
-      for (const entry of models.current.values()) if (!entry.model.isDisposed()) entry.model.updateOptions(opts)
-    })
+      for (const entry of models.current.values()) if (!entry.model.isDisposed?.()) entry.model.updateOptions(opts)
+    }
+    syncModelOptions()
+    const unsubscribe = workbench.settings?.subscribe?.(syncModelOptions)
     return () => { unsubscribe?.(); instance.current?.dispose(); instance.current = undefined }
   // The editor lives as long as the section; each step gets its own model below, which outlives it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
