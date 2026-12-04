@@ -7,6 +7,7 @@ import { monacoAdvancedSettings } from '../src/shared/settings/monaco-advanced'
 import { shortcutLock } from '../src/shared/commands/shortcut-rules'
 import { EventBus } from '../src/renderer/src/core/events'
 import { DocumentService, settingsDocumentOptions } from '../src/renderer/src/services/documents'
+import { PeekEditor } from '../src/renderer/src/explorer/peek-editor'
 import { EditorOptionsService, type MonacoEditorOptions } from '../src/renderer/src/services/editor-options'
 import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
 import { draftFrom } from '../src/renderer/src/settings/options-form'
@@ -292,6 +293,23 @@ describe('Monaco Advanced editor options', () => {
     documents.refreshOptions()
     expect(queryModel.getOptions().bracketPairColorizationOptions.enabled).toBe(true)
     expect(plainModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
+
+    // Already-open PeekEditor models also refresh bracket colorization live via refreshModelOptions().
+    const slot = document.createElement('div')
+    document.body.append(slot)
+    cleanups.push(() => slot.remove())
+    const peekEditor = new PeekEditor({
+      monaco: monaco as never,
+      create: el => ({ instance: monaco.editor.create(el, { model: null }) as never, contains: () => false, setVisible: () => {}, dispose: () => {} }),
+      modelOptions: settingsDocumentOptions(() => service.getSnapshot().values).modelOptions
+    })
+    cleanups.push(() => peekEditor.dispose())
+    peekEditor.show(slot, { key: 'dbo.t', text: 'SELECT (1)', connectionId: 'c1' })
+    const peekModel = peekEditor.instance!.getModel()!
+    expect(peekModel.getOptions().bracketPairColorizationOptions.enabled).toBe(true)
+    patch({ 'textEditor.monaco.bracketPairColorization': false })
+    peekEditor.refreshModelOptions()
+    expect(peekModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
   })
 
   it('keeps Join Lines unlocked for custom shortcuts on Windows and Linux while locked on macOS', () => {
@@ -410,13 +428,15 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
     act(() => { minimapChip.click() })
     expect(descTitle()).toBe('Show minimap')
 
-    // Live Preview button exposes aria-expanded + aria-controls and toggles the section.
+    // Live Preview disclosure button uses aria-expanded (never conflicting aria-pressed) and omits dangling aria-controls when collapsed.
     const toggle = host.querySelector<HTMLButtonElement>('.options-monaco-preview-toggle')!
+    expect(toggle.getAttribute('aria-pressed')).toBeNull()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(toggle.getAttribute('aria-controls')).toBe('monaco-advanced-preview')
     expect(host.querySelector('#monaco-advanced-preview')).not.toBeNull()
     act(() => { toggle.click() })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.getAttribute('aria-controls')).toBeNull()
     expect(host.querySelector('#monaco-advanced-preview')).toBeNull()
 
     // Searching and navigating back via the breadcrumb resets the stale section chip to All.

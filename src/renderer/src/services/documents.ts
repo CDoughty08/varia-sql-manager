@@ -833,8 +833,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     const provider = kind ? undefined : (connectionId ? this.options.provider?.(connectionId) : undefined) ?? given
     extra = provider && provider !== 'sqlserver' ? { ...rest, provider } : rest
     const model = this.createModel(text, documentUri(id), documentInfo({ kind, provider: extra.provider }).language)
-    if (this.options.modelOptions) model.updateOptions(this.options.modelOptions())
-    if (plain) model.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
+    const modelOptions = this.options.modelOptions?.()
+    if (plain) model.updateOptions({ ...modelOptions, bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
+    else if (modelOptions) model.updateOptions(modelOptions)
     // Before the saved version is read: setting the line ending is a change, though not one Undo reverts.
     if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
     const targetId = !kind && connectionId ? this.options.target?.(connectionId) : undefined

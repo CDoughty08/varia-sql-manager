@@ -109,6 +109,14 @@ function GoogleSqlReadOnlyEditor({ text, inEditorPane = true }: { readonly text:
     }
   }, [text, workbench, inEditorPane])
 
+  useEffect(() => {
+    const unsubscribe = workbench.settings?.subscribe(() => {
+      const model = modelRef.current?.model
+      if (model && !model.isDisposed()) model.updateOptions(settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions())
+    })
+    return () => { unsubscribe?.() }
+  }, [workbench])
+
   useEffect(() => () => {
     const host = hostRef.current
     hostRef.current = undefined

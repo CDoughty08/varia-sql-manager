@@ -891,8 +891,8 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+k mod+u', native: true }], menus: [{ menu: 'edit.advanced', group: '3_comment', order: 2, mnemonic: 'n' }]
   },
   // Monaco line operations and multi-cursor / occurrence-replacement actions (F1 palette + Edit › Advanced).
-  // Keys colliding with SSMS/Varia (Ctrl+Enter, Ctrl+Shift+L, Ctrl+K Ctrl+X, Ctrl+[, Ctrl+L) stay with Varia; their
-  // Monaco actions remain runnable from F1 and remappable in Options › Shortcuts.
+  // Keys colliding with SSMS/Varia (Ctrl+Enter, Ctrl+Shift+L, Ctrl+K Ctrl+X, Ctrl+K Ctrl+L, Ctrl+[) stay with Varia;
+  // catalogued colliding actions remain runnable from F1 and remappable in Options › Shortcuts.
   'edit.moveLinesUp': {
     title: 'Move Line Up', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'alt+up', native: true }], menus: [{ menu: 'edit.advanced', group: '6_lines', order: 1 }]

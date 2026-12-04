@@ -620,6 +620,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-preview-surface { position: relative; flex: 1; min-width: 0; padding: var(--varia-space-1) 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); line-height: var(--varia-line-md); overflow-x: auto; color: var(--varia-foreground); }
 .monaco-preview-ruler { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--varia-panel-border); pointer-events: none; }
 .monaco-preview-line { display: flex; align-items: stretch; white-space: pre; padding-right: 12px; }
+.monaco-preview-surface .monaco-preview-line { min-width: max-content; }
 .monaco-preview-line.has-line-hl .monaco-preview-code { background: var(--varia-editor-lineHighlightBackground); }
 .monaco-preview-line.has-gutter-hl .monaco-preview-ln,
 .monaco-preview-line.has-gutter-hl .monaco-preview-fold { background: var(--varia-editor-lineHighlightBackground); }
@@ -680,6 +681,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-preview .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); }
 .monaco-preview .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); }
 .monaco-preview .sql-num { color: var(--sql-num, var(--varia-charts-purple)); }
+@media (forced-colors: active) {
+  .monaco-preview-live-dot, .monaco-preview-ruler, .monaco-preview-tick, .monaco-preview-caret, .monaco-preview-mm-bar { forced-color-adjust: none; background: CanvasText; }
+  .monaco-preview-caret.is-block-outline { background: transparent; box-shadow: none; outline: 1px solid CanvasText; }
+  .monaco-preview-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .monaco-preview-shl, .monaco-preview-whl { box-shadow: none; outline: 1px solid Highlight; }
+  .monaco-preview-line.has-line-hl .monaco-preview-code,
+  .monaco-preview-line.has-gutter-hl .monaco-preview-ln,
+  .monaco-preview-line.has-gutter-hl .monaco-preview-fold { border-top: 1px solid CanvasText; border-bottom: 1px solid CanvasText; }
+  .monaco-preview-code.has-bguide { box-shadow: none; border-left: 1px solid CanvasText; }
+  .monaco-preview-bguide-nested { box-shadow: none; border-bottom: 1px solid CanvasText; }
+  .monaco-preview-slider { border: 1px solid CanvasText; background: transparent; opacity: 1; }
+  .monaco-preview-mm-bar.is-hl, .monaco-preview-tick { background: Highlight; }
+}
 /* Dense PropertyGrid (Scripting, Commands, Editor Tab & Status Bar, Table Designer). */
 .options-list { flex: 1; min-width: 0; padding: 4px 0 8px; }
 .options-category { height: 22px; line-height: 22px; padding: 0 12px; font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2897,9 +2911,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .environment-field input { flex: 1; min-width: 0; }
 .chip-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 10px; border: 1px solid var(--varia-chip-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.chip[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
+.chip[aria-pressed="true"], .chip[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 /* An on chip stays filled under the pointer, so the click that turned it on shows at once, as a key press does. */
-.chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+.chip[aria-pressed="true"]:hover:not(:disabled), .chip[aria-expanded="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .chip-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 /* A pane toolbar's chips (ChipGroup dense): shorter than its controls, tighter, never wrapping their label. */
 .chip-group.dense { gap: var(--varia-space-0); }
@@ -2936,8 +2950,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .tile[data-tone] { border-width: 2px; box-shadow: none; }
   .chip { border-color: ButtonText; }
   /* Kept out of forcing, an on chip and the live dot must set every colour they show, hovered and focused too. */
-  .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .chip[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  .chip[aria-pressed="true"], .chip[aria-pressed="true"]:hover:not(:disabled),
+  .chip[aria-expanded="true"], .chip[aria-expanded="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .chip[aria-pressed="true"]:focus-visible, .chip[aria-expanded="true"]:focus-visible { outline-color: CanvasText; }
   .live-dot, .skeleton-row::before { forced-color-adjust: none; background: CanvasText; }
   /* The pulse ring is the theme colour, so the dot holds still: its word still says it is live. */
   .live-pill[data-state="live"] .live-dot { animation: none; }

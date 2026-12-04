@@ -697,7 +697,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                       <button type="button" className="chip" aria-pressed={monacoSection === 'all'} onClick={() => setMonacoSection('all')}>All ({shownRows.length})</button>
                       {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={monacoSection === group.label} onClick={() => setMonacoSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
                     </div>
-                    <button type="button" className="chip options-monaco-preview-toggle" aria-pressed={showMonacoPreview} aria-expanded={showMonacoPreview} aria-controls="monaco-advanced-preview" onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
+                    <button type="button" className="chip options-monaco-preview-toggle" aria-expanded={showMonacoPreview} aria-controls={showMonacoPreview ? 'monaco-advanced-preview' : undefined} onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
                   </div>
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
