@@ -80,6 +80,8 @@ export const contextKeys = {
   activeDocumentIsDesigner: { type: 'boolean', scope: 'state', description: 'The active document is a table designer.' },
   activeDocumentIsSsisCatalog: { type: 'boolean', scope: 'state', description: 'The active document is Catalog Properties (SSISDB › Properties).' },
   activeDocumentIsSsis: { type: 'boolean', scope: 'state', description: 'The active document is the properties of an SSIS Catalog folder, project, package or environment.' },
+  activeDocumentIsSsisExecute: { type: 'boolean', scope: 'state', description: 'The active document is Execute Package for an SSIS Catalog package.' },
+  ssisPackageRunning: { type: 'boolean', scope: 'state', description: 'The selected SSIS Catalog package in Object Explorer currently has a running or pending execution.' },
   activeDocumentIsSsisOperations: { type: 'boolean', scope: 'state', description: "The active document is Integration Services: the catalog's operations, a package's runs or a run's page." },
   ssisPlace: { type: 'enum', scope: 'state', values: ['list', 'package', 'execution', ''], description: 'What the active Integration Services document shows: list, package or execution (empty outside it).' },
   ssisCanGoBack: { type: 'boolean', scope: 'state', description: 'The active Integration Services document has a place to go Back to.' },
@@ -239,6 +241,7 @@ export const contextKeys = {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...nodeStatuses],
     description: "The status badge of the Object Explorer node the menu is for ('disabled', 'unavailable', 'readOnly' or 'noAccess'), or '' for none."
   },
+  explorerPackageRunning: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The SSIS Catalog package the menu is for currently has a running or pending execution.' },
   explorerServerEngine: {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...serverEngines],
     description: "The kind of server the Object Explorer node the menu is for is on: 'box', 'managedInstance' or 'cloud', or '' for the empty area."

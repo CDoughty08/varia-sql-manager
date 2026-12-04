@@ -39,7 +39,7 @@ internal static class SsisChecks
     {
         var catalog = SsisCatalog.Current;
         var explorer = ExplorerCatalog.Current;
-        check(catalog.CatalogDatabase == "SSISDB" && catalog.Views.SequenceEqual(["catalog", "folder", "project", "package", "environment", "packages"])
+        check(catalog.CatalogDatabase == "SSISDB" && catalog.Views.SequenceEqual(["catalog", "folder", "project", "package", "packageExecute", "environment", "packages"])
             && catalog.Views.All(view => explorer.Kind(catalog.KindOf(view)!) is { } kind && kind.Scope.StartsWith("ssis", StringComparison.Ordinal))
             && catalog.KindOf("run") is null, "the embedded SSIS catalogue loads, and each view describes one of Object Explorer's SSIS kinds");
         check(catalog.Features.SequenceEqual(SsisFeatures.Names) && catalog.Limit("packageName") == explorer.KindOf("ssisPackage").MaxName && catalog.Limit("name") == ExplorerRefs.MaxIdentifier,
@@ -68,7 +68,7 @@ internal static class SsisChecks
         var lists = SsisCatalog.Current.Views.ToDictionary(view => view, view => SsisSql.Statements(view, render).Count(statement => statement.List));
         var unmarked = SsisCatalog.Current.Views.SelectMany(view => SsisSql.Statements(view, render).Where(statement => !statement.List && statement.Text.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
             .Select(statement => view + ": " + statement.Text)).ToList();
-        check(lists is { Count: 6 } && lists["catalog"] == 2 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
+        check(lists is { Count: 7 } && lists["catalog"] == 2 && lists["folder"] == 0 && lists["project"] == 6 && lists["package"] == 1 && lists["packageExecute"] >= 4 && lists["environment"] == 1 && lists["packages"] == 1 && unmarked.Count == 0
             && SsisSql.Describe("project", render) == string.Join("\n", SsisSql.Statements("project", render).Select(statement => statement.Text)),
             "each describe view marks every statement that lists rows (the catalog's properties and customized logging levels, a project's packages, parameters, references, environments, bindings and binding variables, a package's parameters, an environment's variables, the catalog's packages), so the lint bounds each one: "
             + string.Join("; ", unmarked));

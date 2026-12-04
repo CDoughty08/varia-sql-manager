@@ -45,13 +45,14 @@ describe('SSIS catalogue', () => {
     expect(json).not.toMatch(/32bit|32-bit/i)
   })
   it('describes each view\'s own SSIS kind, and probes each feature through a catalog object', () => {
-    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'environment', 'packages'])
+    expect(describeViews).toEqual(['catalog', 'folder', 'project', 'package', 'packageExecute', 'environment', 'packages'])
     for (const view of describeViews) {
       expect(nodeKinds, view).toContain(describeTargets[view])
       expect(kindScope(describeTargets[view]).startsWith('ssis'), view).toBe(true)
     }
-    // Each object view describes its own kind; the packages view lists the whole catalog's packages.
-    expect(unique(describeViews.filter(view => view !== 'packages').map(view => describeTargets[view]))).toBe(true)
+    expect(describeTargets).toEqual({ catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', packageExecute: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog' })
+    // Each object view describes its own kind; packages lists the whole catalog's packages and packageExecute reads a package's execute options.
+    expect(unique(describeViews.filter(view => view !== 'packages' && view !== 'packageExecute').map(view => describeTargets[view]))).toBe(true)
     expect(describeTargets.packages).toBe('ssisCatalog')
     expect(Object.keys(ssisFeatureSources)).toEqual([...ssisFeatures])
     for (const source of Object.values(ssisFeatureSources)) expect(source).toMatch(/^catalog\.[a-z_]+(\.[a-z_]+)?$/)
@@ -91,11 +92,17 @@ describe('SSIS catalogue', () => {
     expect(ssisErrorRetryable).toMatchObject({ CATALOG_EXISTS: false, CLR_REQUIRED: false })
   })
   it('declares each ssis.execute verb with its steps, procedures and gates, Stop Operation first', () => {
-    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference'])
+    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference', 'executePackage'])
     // Configure Catalog calls configure_catalog once per changed property: a step per writable property, compared with the describe's revision.
     expect(ssisActions.configureCatalog).toMatchObject({ title: 'Configure Catalog', procedures: ['configure_catalog'], revision: true, windowsAuthOnBox: true, scope: 'catalog' })
     expect(ssisActions.configureCatalog.steps).toEqual(catalogPropertySpecs.filter(spec => spec.writable).map(spec => `Set ${spec.label}`))
     expect(ssisActions.stopOperation).toEqual({ title: 'Stop Operation', steps: ['Stop the operation'], procedures: ['stop_operation'], revision: false, windowsAuthOnBox: true, scope: 'catalog' })
+    expect(ssisActions.executePackage).toEqual({
+      title: 'Execute Package',
+      steps: ['Create the execution', 'Set parameter values', 'Set property overrides', 'Start the execution'],
+      procedures: ['create_execution', 'set_execution_parameter_value', 'set_execution_property_override_value', 'start_execution'],
+      revision: false, windowsAuthOnBox: true, scope: 'catalog'
+    })
     // Create Catalog runs in master and calls none of the catalog's procedures (they do not exist yet); a sysadmin SQL Server
     // login may run it, as in SSMS.
     expect(ssisActions.createCatalog).toEqual({

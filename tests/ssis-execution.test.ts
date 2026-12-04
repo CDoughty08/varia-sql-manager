@@ -377,8 +377,9 @@ describe('The Integration Services document', () => {
     await settled()
     expect(place(tab)).toMatchObject({ kind: 'package', package: 'Empty.dtsx' })
     expect(operations.get(tab)?.notice?.text).toContain('no runs of Empty.dtsx')
-    for (const command of ['ssis.packageExecutions', 'ssis.lastRun'] as const)
-      expect(commandDescriptor(command).menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost")
+    expect(commandDescriptor('ssis.packageExecutions').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost")
+    expect(commandDescriptor('ssis.lastRun').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost && !explorerPackageRunning")
+    expect(commandDescriptor('ssis.currentExecution').menus?.find(menu => menu.menu === 'explorer.context')?.when).toBe("explorerNode == 'ssisPackage' && !explorerServerLost && explorerPackageRunning")
   })
   it('says a purged execution as a value and drops what it showed, and keeps a page on a lost connection', async () => {
     const { operations, api, place, ssisPlaces, connections, requests } = document()

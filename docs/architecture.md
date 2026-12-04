@@ -853,8 +853,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `SsisSql.WriteTemplates` calling only their verb's procedures (`SsisSql.LintWrite`), no outer transaction,
     `LOCK_TIMEOUT -1` until Stop, whose reply waits and lists completed steps (`AnswersStop`). A verb SSISDB refuses to
     SQL logins answers `WINDOWS_AUTH_REQUIRED` on a box server before connecting.
-  - The catalog database name comes only from internal `SsisOptions.CatalogDatabase`, never a request; there is no 32-bit
-    runtime option.
+  - The catalog database name comes only from internal `SsisOptions.CatalogDatabase`, never a request; `executePackage` supports
+    `@use32bitruntime` while omitting `SYNCHRONIZED` (kept only as a commented snippet in the T-SQL Script drawer).
   - Server verbs (Create Catalog) are the SSIS DDL path: same rules in `master`, commands only from
     `SsisCreateSql.ServerCommands(verb)` (`SsisCreateSql.Lint`: dynamic SQL only where SQL Server takes a literal, from
     `QUOTENAME` or `REPLACE(… COLLATE Latin1_General_BIN2, N'''', N'''''')`), database name from the catalogue or internal

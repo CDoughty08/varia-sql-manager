@@ -15,6 +15,10 @@ internal static partial class SsisFixtureChecks
     private static partial Regex Table();
     [GeneratedRegex(@"CREATE VIEW \[catalog\]\.\[(\w+)\]")]
     private static partial Regex View();
+    [GeneratedRegex(@"\[catalog\]\.\[(\w+)\]\s+AS\s+(\w+)")]
+    private static partial Regex CatalogAlias();
+    [GeneratedRegex(@"\b(\w+)\.(?:\[(\w+)\]|(\w+))")]
+    private static partial Regex AliasColumn();
 
     public static void Run(Action<bool, string> check)
     {
@@ -86,10 +90,10 @@ internal static partial class SsisFixtureChecks
         var code = string.Join("\n", procedures.Split('\n').Select(line => line.Contains("--", StringComparison.Ordinal) ? line[..line.IndexOf("--", StringComparison.Ordinal)] : line));
         var names = Procedure().Matches(procedures).Select(match => match.Groups[1].Value).ToList();
         var stubs = names.Where(name => !name.StartsWith("varia_", StringComparison.Ordinal)).ToList();
-        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["configure_catalog", "create_environment_reference", "create_execution", "delete_environment_reference", "set_execution_parameter_value", "start_execution", "stop_operation"])
+        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["configure_catalog", "create_environment_reference", "create_execution", "delete_environment_reference", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution", "stop_operation"])
             && stubs.All(shape.Procedures.ContainsKey) && stubs.All(shape.SqlAuthRefused.Contains)
             && names.Where(name => name.StartsWith("varia_", StringComparison.Ordinal)).Order(StringComparer.Ordinal).SequenceEqual(["varia_fake_finish", "varia_fake_run", "varia_fake_seed"]),
-            "the fake stubs configure_catalog, create_environment_reference, create_execution, delete_environment_reference, set_execution_parameter_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
+            "the fake stubs configure_catalog, create_environment_reference, create_execution, delete_environment_reference, set_execution_parameter_value, set_execution_property_override_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
         // Each stub refuses SQL Server authentication before it checks anything else, as the real procedure does; only the real
         // stop_operation checks for a null id (27100) first, before internal.prepare_stop refuses.
         string Body(string name)
@@ -114,5 +118,35 @@ internal static partial class SsisFixtureChecks
             && tables.Where(name => !name.StartsWith("varia_", StringComparison.Ordinal)).Concat(views).Order(StringComparer.Ordinal).SequenceEqual(shape.Views.Keys.Order(StringComparer.Ordinal))
             && views.SequenceEqual(["event_messages"]) && tables.Where(name => name.StartsWith("varia_", StringComparison.Ordinal)).SequenceEqual(["varia_event_messages"]),
             "schema.sql is generated from the newest manifest entry, one table per catalog view, except catalog.event_messages, a view of operation_messages LEFT JOIN varia_event_messages as the real one is");
+
+        // Every [catalog].[view] AS alias column referenced by Execute Package & live SSIS SQL matches manifest.json (catches PascalCase columns like worker_agents.[IsEnabled]).
+        var catalog = Varia.Backend.Ssis.SsisCatalog.Current;
+        var allFeatures = new Varia.Backend.Ssis.SsisFeatures(true, true, true, true, true, true);
+        var batches = new (string Name, string Sql)[]
+        {
+            ("packageExecute", Varia.Backend.Ssis.SsisSql.Describe("packageExecute", new Varia.Backend.Ssis.SsisRender(17, allFeatures))),
+            ("execution", string.Join("\n", Varia.Backend.Ssis.SsisSql.Execution(catalog).Select(s => s.Text))),
+            ("executionLive", Varia.Backend.Live.LiveSql.ExecutionLive(catalog)),
+            ("ssisExplorerStatus", Varia.Backend.Live.LiveSql.SsisExplorerStatus()),
+            ("ssisWatchedRuns", Varia.Backend.Live.LiveSql.SsisWatchedRuns(catalog))
+        };
+        var missingColumns = new List<string>();
+        foreach (var (batchName, sql) in batches)
+        {
+            foreach (var stmt in sql.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match m in CatalogAlias().Matches(stmt)) aliases[m.Groups[2].Value] = m.Groups[1].Value;
+                foreach (Match m in AliasColumn().Matches(stmt))
+                {
+                    var alias = m.Groups[1].Value;
+                    var col = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+                    if (!aliases.TryGetValue(alias, out var viewName)) continue;
+                    if (!shape.Views.TryGetValue(viewName, out var cols) || !cols.Any(c => string.Equals(c.Name, col, StringComparison.Ordinal)))
+                        missingColumns.Add($"{batchName}: [catalog].[{viewName}].[{col}]");
+                }
+            }
+        }
+        check(missingColumns.Count == 0, "Execute Package and live SSIS queries reference only exact manifest.json column names: " + string.Join(", ", missingColumns));
     }
 }

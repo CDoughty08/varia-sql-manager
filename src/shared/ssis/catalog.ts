@@ -218,19 +218,26 @@ export const ssisFeatureSources: { readonly [F in SsisFeature]: string } = {
   checkSchemaVersion: 'catalog.check_schema_version'
 }
 
-/** What ssis.describe reads, and the tree kind each view describes. Later views (run, configure, permissions, …) append. */
+/** What ssis.describe reads, and the tree kind each view describes. Later views (configure, permissions, …) append. */
 export const describeViews = [
   'catalog',
   'folder',
   'project',
   'package',
+  'packageExecute',
   'environment',
   'packages'
 ] as const
 export type SsisDescribeView = typeof describeViews[number]
 export const describeTargets: { readonly [V in SsisDescribeView]: NodeKind } = {
-  catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog'
+  catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', packageExecute: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog'
 }
+
+/** SSIS parameter data types accepted by catalog.set_execution_parameter_value (internal.data_type_mapping). */
+export const ssisParameterDataTypes = [
+  'Boolean', 'Byte', 'SByte', 'Int16', 'Int32', 'Int64', 'UInt32', 'UInt64', 'Single', 'Double', 'Decimal', 'DateTime', 'String'
+] as const
+export type SsisParameterDataType = typeof ssisParameterDataTypes[number]
 
 /** `validation_status` of a project, package or reference: the catalog writes 'N' when it deploys one (the fake catalog's
  *  procedures do as the real ones). Other codes are shown as the catalog stores them until a real catalog records them. */
@@ -409,7 +416,17 @@ export const ssisActions = {
   addReference: { title: 'Add Reference', steps: ['Add the environment reference'], procedures: ['create_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
   /** Project Properties › References › Remove: catalog.delete_environment_reference. Parameters bound to its variables keep
    *  their binding (SSISDB does not unbind them). */
-  removeReference: { title: 'Remove Reference', steps: ['Remove the environment reference'], procedures: ['delete_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' }
+  removeReference: { title: 'Remove Reference', steps: ['Remove the environment reference'], procedures: ['delete_environment_reference'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** SSMS's Execute Package: create an execution, set overridden parameters and system options, set property overrides, and start it
+   *  asynchronously so Varia can stream live progress and Stop Operation remains immediate. */
+  executePackage: {
+    title: 'Execute Package',
+    steps: ['Create the execution', 'Set parameter values', 'Set property overrides', 'Start the execution'],
+    procedures: ['create_execution', 'set_execution_parameter_value', 'set_execution_property_override_value', 'start_execution'],
+    revision: false,
+    windowsAuthOnBox: true,
+    scope: 'catalog'
+  }
 } as const satisfies { readonly [verb: string]: SsisActionSpec }
 export type SsisActionVerb = keyof typeof ssisActions
 export const ssisActionVerbs = Object.keys(ssisActions) as SsisActionVerb[]
@@ -608,7 +625,19 @@ export const ssisLimits = {
    *  of the package's last succeeded runs before this one, as many, read up to executionMessages task rows. */
   executionRuns: 30,
   /** The package step (ssis.packageRuns): the newest runs of one package it lists (more set `truncated`). */
-  packageRuns: 1_000
+  packageRuns: 1_000,
+  /** Maximum parameter overrides in one Execute Package request. */
+  executeParameters: 256,
+  /** Maximum property overrides in one Execute Package request. */
+  executePropertyOverrides: 128,
+  /** Maximum UTF-16 code units in an Execute Package property override path. */
+  propertyPath: 1_024,
+  /** Maximum data flow component rows read from catalog.execution_data_statistics for one run. */
+  executionDataFlows: 1_000,
+  /** Maximum active SSIS executions watched by the status bar at once per connection. */
+  watchedExecutions: 3,
+  /** Maximum package status rows returned by the Object Explorer live status probe. */
+  explorerPackages: 2_000
 } as const
 /** The package page's run history choices (Settings › integrationServices.runHistoryRuns, and the chart's Runs control): the
  *  newest this many runs, or every run the page read. */
@@ -635,6 +664,7 @@ export function ssisCatalogJson(): string {
     `  "finalStatuses": ${line(finalStatuses)},`,
     `  "limits": ${line(ssisLimits)},`,
     `  "loggingLevels": ${line(loggingLevels)},`,
+    `  "messageSourceTypes": ${line(messageSourceTypes)},`,
     `  "messageTypes": ${line(messageTypes)},`,
     `  "openStatuses": ${line(openStatuses)},`,
     `  "operationKinds": ${line(operationKinds.map(kind => ({ kind, ...operationKindSpecs[kind] })))},`,

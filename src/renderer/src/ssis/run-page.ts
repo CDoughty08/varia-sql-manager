@@ -5,7 +5,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import { parameterObjectTypes, succeededStatus } from '../../../shared/ssis/catalog.ts'
 import { durationText, executionRunning, executionSeconds, messageColumns, secondsBetween, statusLabel, usualSeconds } from '../../../shared/ssis/execution.ts'
-import type { SsisExecutionMessage, SsisExecutionModel, SsisExecutionOverview, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../../shared/ssis/schema.ts'
+import type { SsisExecutionDataFlow, SsisExecutionMessage, SsisExecutionModel, SsisExecutionOverview, SsisExecutionParameter, SsisExecutionTask, SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import { ssisTime } from './properties-view'
 
 /** A message's text as a cell shows and copies it: line breaks and tabs kept (a package's error spans lines), other control
@@ -49,6 +49,28 @@ export function parametersTable(parameters: readonly SsisExecutionParameter[]): 
     columns: [{ name: 'Parameter' }, { name: 'Value' }, { name: 'Type' }, { name: 'Scope' }, { name: 'From' }, { name: 'Required' }],
     rows: parameters.map(parameter => [displayText(parameter.name), parameterValue(parameter), parameter.dataType, parameterObjectTypes.find(type => type.code === parameter.objectType)?.label ?? `Type ${parameter.objectType}`,
       parameterSource(parameter), parameter.required ? 'Yes' : 'No'])
+  }
+}
+
+/** Data flow row-count statistics from catalog.execution_data_statistics. */
+export function dataFlowsTable(dataFlows: readonly SsisExecutionDataFlow[]): LocalTableData {
+  return {
+    columns: [
+      { name: 'Task' },
+      { name: 'Data flow path' },
+      { name: 'Source' },
+      { name: 'Destination' },
+      { name: 'Rows written', kind: 'number' },
+      { name: 'Buffers', kind: 'number' }
+    ],
+    rows: dataFlows.map(flow => [
+      displayText(flow.task),
+      displayText(flow.path),
+      displayText(flow.sourceComponent),
+      displayText(flow.destinationComponent),
+      String(flow.rowsSent),
+      String(flow.buffers)
+    ])
   }
 }
 
@@ -188,35 +210,43 @@ export interface TimelineRow {
   readonly width?: number
   readonly usualEnd?: number
   readonly duration: string
-  /** "+40 s", "−12 s", "failed", or nothing. */
+  /** "+40 s", "−12 s", "failed", "64 %", "running", or nothing. */
   readonly delta: string
   readonly slower: boolean
   readonly failed: boolean
+  readonly running: boolean
+  readonly percentComplete?: number
   readonly runs: number
 }
 const instant = (iso?: string) => { const ms = iso ? Date.parse(iso) : NaN; return Number.isFinite(ms) ? ms : undefined }
-/** The task timeline over the run: from its start to the last end among its tasks, its own end and the usual ends. */
+/** The task timeline over the run: from its start to the last end among its tasks, its own end (or server now while running) and the usual ends. */
 export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>): readonly TimelineRow[] {
   const starts = model.tasks.map(task => instant(task.started)).filter((value): value is number => value !== undefined)
   const origin = instant(model.overview.started) ?? (starts.length ? Math.min(...starts) : undefined)
+  const serverNow = instant(model.overview.now)
+  const runOpen = executionRunning(model.overview.status)
   const ends = model.tasks.flatMap(task => {
     const start = instant(task.started)
-    return [instant(task.ended), start !== undefined && task.usualMs !== undefined ? start + task.usualMs : undefined]
+    return [instant(task.ended), task.running ? serverNow : undefined, start !== undefined && task.usualMs !== undefined ? start + task.usualMs : undefined]
   }).filter((value): value is number => value !== undefined)
-  const finish = Math.max(origin ?? 0, instant(model.overview.ended) ?? 0, ...ends)
+  const finish = Math.max(origin ?? 0, instant(model.overview.ended) ?? (runOpen ? (serverNow ?? 0) : 0), ...ends)
   const span = origin === undefined ? 0 : Math.max(1, finish - origin)
   const at = (ms: number) => Math.min(1, Math.max(0, (ms - origin!) / span))
   return model.tasks.map((task: SsisExecutionTask) => {
     const start = instant(task.started), end = instant(task.ended)
+    const running = !!task.running && runOpen
     const depth = Math.max(0, task.path.split('\\').filter(Boolean).length - 1)
     const placed = origin !== undefined && start !== undefined
-    const delta = task.durationMs !== undefined && task.usualMs !== undefined ? Math.round((task.durationMs - task.usualMs) / 1000) : undefined
+    const effectiveEnd = running ? (serverNow ?? start) : (end ?? (start !== undefined ? start + (task.durationMs ?? 0) : undefined))
+    const liveMs = running && start !== undefined && serverNow !== undefined ? Math.max(0, serverNow - start) : task.durationMs
+    const delta = !running && task.durationMs !== undefined && task.usualMs !== undefined ? Math.round((task.durationMs - task.usualMs) / 1000) : undefined
     return {
-      path: task.path, name: task.name, depth, runs: task.runs, failed: task.failed,
-      ...placed ? { left: at(start), width: Math.max(0, at(end ?? start + (task.durationMs ?? 0)) - at(start)) } : {},
+      path: task.path, name: task.name, depth, runs: task.runs, failed: task.failed, running,
+      ...task.percentComplete !== undefined ? { percentComplete: task.percentComplete } : {},
+      ...placed ? { left: at(start), width: Math.max(0, at(effectiveEnd ?? start) - at(start)) } : {},
       ...placed && task.usualMs !== undefined ? { usualEnd: at(start + task.usualMs) } : {},
-      duration: task.durationMs === undefined ? '' : durationText(Math.round(task.durationMs / 1000)),
-      delta: task.failed ? 'failed' : delta === undefined || delta === 0 ? '' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`,
+      duration: liveMs === undefined ? '' : durationText(Math.round(liveMs / 1000)),
+      delta: task.failed ? 'failed' : running ? (task.percentComplete !== undefined ? `${task.percentComplete} %` : 'running') : delta === undefined || delta === 0 ? '' : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} s`,
       slower: delta !== undefined && delta > 0
     }
   })

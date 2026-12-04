@@ -16,7 +16,7 @@ internal sealed class SsisCatalog
         return Parse(stream);
     });
 
-    private sealed record CodeJson(int Code, string Label, string? Tone = null, int? Since = null);
+    private sealed record CodeJson(int Code, string Label, string? Event = null, string? Tone = null, int? Since = null);
     private sealed record ErrorJson(string Code, bool Retryable);
     private sealed record ViewJson(string View, string Kind);
     private sealed record ActionJson(string Verb, string Title, List<string> Steps, List<string> Procedures, bool Revision, bool WindowsAuthOnBox, string Scope);
@@ -27,7 +27,7 @@ internal sealed class SsisCatalog
     private sealed record EditorJson(string Kind, int? Min = null, int? Max = null, string? Unit = null, List<CodeJson>? Choices = null);
     private sealed record PropertyJson(string Name, string Label, string Section, string Description, EditorJson Editor, bool Writable, string? Locked = null, bool? Hidden = null);
     private sealed record CatalogJson(int Version, List<ActionJson> Actions, string CatalogDatabase, List<PropertyJson> CatalogProperties, CreateJson CreateCatalog, List<ErrorJson> Errors, List<string> Features, List<int> FinalStatuses,
-        Dictionary<string, long> Limits, List<CodeJson> LoggingLevels, List<CodeJson> MessageTypes, List<int> OpenStatuses, List<KindJson> OperationKinds, List<CodeJson> OperationStatuses,
+        Dictionary<string, long> Limits, List<CodeJson> LoggingLevels, List<CodeJson>? MessageSourceTypes, List<CodeJson> MessageTypes, List<int> OpenStatuses, List<KindJson> OperationKinds, List<CodeJson> OperationStatuses,
         List<OperationTile> OperationTiles, List<CodeJson> OperationTypes,
         List<CodeJson> ParameterObjectTypes, RunCountJson RunCountTypes, List<int> StoppableOperationTypes, int SucceededStatus, List<ViewJson> Views);
 
@@ -60,7 +60,10 @@ internal sealed class SsisCatalog
         OperationTiles = json.OperationTiles;
         OperationTypes = json.OperationTypes.ToDictionary(row => row.Code, row => row.Label);
         ParameterObjectTypes = json.ParameterObjectTypes.ToDictionary(row => row.Code, row => row.Label);
+        MessageSourceTypes = (json.MessageSourceTypes ?? []).ToDictionary(row => row.Code, row => row.Label);
         MessageTypes = json.MessageTypes.ToDictionary(row => row.Code, row => row.Label);
+        MessageEvents = json.MessageTypes.Where(row => row.Event is not null).ToDictionary(row => row.Code, row => row.Event!);
+        MessageTones = json.MessageTypes.Where(row => row.Tone is not null && row.Tone != "info").ToDictionary(row => row.Code, row => row.Tone!);
         ErrorMessageTypes = json.RunCountTypes.Errors;
         WarningMessageTypes = json.RunCountTypes.Warnings;
         SucceededStatus = json.SucceededStatus;
@@ -94,7 +97,10 @@ internal sealed class SsisCatalog
     public IReadOnlyList<OperationTile> OperationTiles { get; }
     public IReadOnlyDictionary<int, string> OperationTypes { get; }
     public IReadOnlyDictionary<int, string> ParameterObjectTypes { get; }
+    public IReadOnlyDictionary<int, string> MessageSourceTypes { get; }
     public IReadOnlyDictionary<int, string> MessageTypes { get; }
+    public IReadOnlyDictionary<int, string> MessageEvents { get; }
+    public IReadOnlyDictionary<int, string> MessageTones { get; }
     /// <summary>The message types the package step counts as a run's errors, and as its warnings.</summary>
     public IReadOnlyList<int> ErrorMessageTypes { get; }
     public IReadOnlyList<int> WarningMessageTypes { get; }

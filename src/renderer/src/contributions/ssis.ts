@@ -16,7 +16,7 @@ import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } f
  * only connected one. A package's Executions and Last Execution open it at the package's runs or its newest run. The document's own
  * commands (Open, Back, Forward, Refresh, …) act on the document whose menu or header runs them (`tabId`), else the active one.
  */
-export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
+export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, ssisExecute, ssisExplorer, ssisPlaces, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'ssisExecute' | 'ssisExplorer' | 'ssisPlaces' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const connectionFor = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -34,6 +34,28 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     const target = node && !node.lost && node.kind === 'ssisPackage' && node.ref.type === 'object' ? node.ref.object : undefined
     return node && target?.name && target.ssisFolder && target.ssisProject && connections.isLiveSqlServer(node.connectionId)
       ? { connectionId: node.connectionId, folder: target.ssisFolder, project: target.ssisProject, name: target.name } : undefined
+  }
+  // Execute Package also applies to the active Package Properties document or an Operations package/execution page.
+  const executablePackageOf = (args?: CommandArgs) => {
+    const fromTree = packageOf(args)
+    if (fromTree) return fromTree
+    if (args?.target) return undefined
+    const activeId = args?.tabId ?? documents.getSnapshot().activeId
+    if (!activeId) return undefined
+    const prop = ssisProperties.get(activeId)
+    if (prop && prop.kind === 'ssisPackage' && !prop.disconnected && !prop.gone && prop.target.ssisFolder && prop.target.ssisProject && prop.target.name && connections.isLiveSqlServer(prop.connectionId)) {
+      return { connectionId: prop.connectionId, folder: prop.target.ssisFolder, project: prop.target.ssisProject, name: prop.target.name }
+    }
+    const op = operations.get(activeId)
+    if (op?.connectionId && connections.isLiveSqlServer(op.connectionId)) {
+      const place = operations.place(activeId)
+      if (place?.kind === 'package') return { connectionId: op.connectionId, folder: place.folder, project: place.project, name: place.package }
+      if (place?.kind === 'execution') {
+        const overview = ssisPlaces.run(place.key)?.model?.overview
+        if (overview) return { connectionId: op.connectionId, folder: overview.folder, project: overview.project, name: overview.package }
+      }
+    }
+    return undefined
   }
   const onPackage = (action: (target: NonNullable<ReturnType<typeof packageOf>>) => unknown) => ({
     when: (args?: CommandArgs) => !!packageOf(args),
@@ -139,8 +161,39 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     }, id => operations.executionSelected(id))),
     commands.register('ssis.goBack', on(id => operations.step(id, -1), id => operations.canGoBack(id))),
     commands.register('ssis.goForward', on(id => operations.step(id, 1), id => operations.canGoForward(id))),
+    commands.register('ssis.executePackage', {
+      when: args => !!executablePackageOf(args),
+      run: args => {
+        const target = executablePackageOf(args)
+        if (!target) return
+        ssisExecute.open({ connectionId: target.connectionId, folder: target.folder, project: target.project, package: target.name })
+        documents.focusActive()
+      }
+    }),
+    commands.register('ssis.runExecutePackage', {
+      when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisExecutePackage' && ssisExecute.canExecute(id) },
+      run: async args => { const id = args?.tabId ?? documents.getSnapshot().activeId; if (id) await ssisExecute.execute(id) }
+    }),
+    commands.register('ssis.refreshExecutePackage', {
+      when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisExecutePackage' && ssisExecute.canRefresh(id) },
+      run: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; if (id) ssisExecute.refresh(id) }
+    }),
     commands.register('ssis.packageExecutions', onPackage(target => operations.openPackage(target.connectionId, target.folder, target.project, target.name))),
-    commands.register('ssis.lastRun', onPackage(target => operations.openLastRun(target.connectionId, target.folder, target.project, target.name)))
+    commands.register('ssis.lastRun', onPackage(target => operations.openLastRun(target.connectionId, target.folder, target.project, target.name))),
+    commands.register('ssis.currentExecution', {
+      when: args => {
+        const target = packageOf(args)
+        return !!target && ssisExplorer.runningExecutionId(target.connectionId, target.folder, target.project, target.name) !== undefined
+      },
+      run: args => {
+        const target = packageOf(args)
+        if (!target) return
+        const runningId = ssisExplorer.runningExecutionId(target.connectionId, target.folder, target.project, target.name)
+        if (runningId !== undefined) operations.openExecution(target.connectionId, runningId)
+        else operations.openLastRun(target.connectionId, target.folder, target.project, target.name)
+        documents.focusActive()
+      }
+    })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

@@ -125,6 +125,9 @@ import { NewDatabaseService } from '../new-database/NewDatabaseService'
 import { RestoreService } from '../restore/RestoreService'
 import { SsisOperationsService } from '../ssis/SsisOperationsService'
 import { SsisPlacesService } from '../ssis/SsisPlacesService'
+import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
+import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
+import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
@@ -318,6 +321,12 @@ export interface Workbench extends Disposable {
   readonly operations: SsisOperationsService
   /** The Integration Services document's package and run pages' reads, kept per history step. */
   readonly ssisPlaces: SsisPlacesService
+  /** Execute Package documents: parameters, connection managers, logging/Scale Out and T-SQL ScriptDrawer. */
+  readonly ssisExecute: SsisExecutePackageService
+  /** Object Explorer's live SSIS chips (running counts, package progress, last-failed badges). */
+  readonly ssisExplorer: SsisExplorerStatusService
+  /** Status bar watcher for SSIS executions started from Varia. */
+  readonly ssisWatched: SsisWatchedService
   /** BigQuery Job History: each BigQuery connection's document, its filters, details and row actions. */
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
@@ -462,6 +471,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // A database's menu follows its live state (Take Offline greys once a sample shows it offline), not only its listing.
   const explorerRuntime = explorer.useStatus(explorerStatus)
   const ssisTree = new SsisTreeProbe({ explorer, live, settings, events, explorerVisible: { visible: () => panes.getSnapshot().explorer, subscribe: panes.subscribe, popout: () => panes.location('explorer') === 'window' } })
+  const ssisExplorer = new SsisExplorerStatusService({
+    connections, live, settings, events,
+    visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe, popout: () => panes.location('explorer') === 'window' }
+  })
   const agentTree = new AgentTreeLive({ explorer, live, settings, events, explorerVisible: { visible: () => panes.getSnapshot().explorer, subscribe: panes.subscribe, popout: () => panes.location('explorer') === 'window' } })
   // A job's menu follows its live enabled state as its row does (Enable Job once a read shows it disabled elsewhere).
   const explorerJobs = explorer.useJobStatus(agentTree)
@@ -629,6 +642,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
+  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisExecute = new SsisExecutePackageService({
+    api, documents, files, connections, targetIdOf,
+    onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
+    onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
+    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
+  })
   const jobHistory = new JobHistoryService({
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
@@ -790,6 +810,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     updates,
     activity: activity.context,
     ssis: operations.context,
+    ssisExplorer,
+    ssisPackageRunning: () => {
+      const node = explorer.menuNode(explorer.getSnapshot().selected)
+      const obj = node?.kind === 'ssisPackage' && node.ref.type === 'object' ? node.ref.object : undefined
+      return !!(node && obj?.ssisFolder && obj.ssisProject && obj.name && ssisExplorer.runningExecutionId(node.connectionId, obj.ssisFolder, obj.ssisProject, obj.name) !== undefined)
+    },
     jobHistory: jobHistory.context,
     tabCostPrompts: bigQueryCost.tabPrompts,
     editorGroups,
@@ -954,6 +980,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     activity,
     operations,
     ssisPlaces,
+    ssisExecute,
+    ssisExplorer,
+    ssisWatched,
     jobHistory,
     jobActivity,
     logViewer,
@@ -1024,6 +1053,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       objectSearch.dispose()
       operations.dispose()
       ssisPlaces.dispose()
+      ssisWatched.dispose()
       jobHistory.dispose()
       jobActivity.dispose()
       logViewer.dispose()
@@ -1040,6 +1070,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       activity.dispose()
       // Before the client: its views cancel their subscriptions while the port is still there.
       ssisTree.dispose()
+      ssisExplorer.dispose()
       explorerJobs.dispose()
       agentTree.dispose()
       explorerRuntime.dispose()
@@ -1052,6 +1083,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       designers.dispose()
       ssisFocus.dispose()
       ssisProperties.dispose()
+      ssisExecute.dispose()
       ssisCatalogProperties.dispose()
       properties.dispose()
       newDatabase.dispose()

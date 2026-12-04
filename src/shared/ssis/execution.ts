@@ -110,12 +110,12 @@ export const messageColumns: readonly { readonly title: string; readonly value: 
   { title: 'Package', value: message => message.package ?? '' }
 ]
 
-export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.packageExecutions' | 'ssis.lastRun'
+export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface ExecutionCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file'
+  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -129,8 +129,8 @@ const packageNode = "explorerNode == 'ssisPackage' && !explorerServerLost"
 /**
  * Open on an execution's row in the Integration Services document's list (its menu, a double-click, Enter), which drills to the
  * run's page in place; Back and Forward walk the places the document has shown (also the mouse's back and forward buttons,
- * src/shared/commands/gestures.ts); a package's Executions and Last Execution on its Object Explorer menu open the document at the
- * package's runs or its newest run. A job's History opens a run's page from its SSIS step's link.
+ * src/shared/commands/gestures.ts); a package's Execute…, Executions and Last Execution (or Current Live Execution while running)
+ * on its Object Explorer menu open the Execute Package tab or the Integration Services document.
  */
 export function executionCommandEntries(): { readonly [K in ExecutionCommandId]: ExecutionCommandEntry } {
   return {
@@ -149,15 +149,33 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
       precondition: 'activeDocumentIsSsisOperations && ssisCanGoForward', unavailableHint: 'Go back in Integration Services first.',
       keybindings: [{ win: 'alt+right', linux: 'alt+right', mac: 'mod+]', when: inDocument }]
     },
+    'ssis.executePackage': {
+      title: 'Execute Package…', category: 'Integration Services', icon: 'play', keywords: ['ssis', 'execute', 'run', 'start', 'package', 'parameters', 'environment'],
+      precondition: "backendReady && (ssisVerbPackageProperties == 'enabled' || activeDocumentIsSsis || activeDocumentIsSsisOperations)", unavailableHint: 'Select an SSIS Catalog package in Object Explorer.',
+      menus: [{ menu: 'explorer.context', group: '1_operations', order: 1, title: 'Execute…', mnemonic: 'e', when: packageNode }]
+    },
+    'ssis.runExecutePackage': {
+      title: 'Execute Package', category: 'Integration Services', icon: 'play', keywords: ['ssis', 'execute', 'run', 'start', 'package'],
+      precondition: 'backendReady && activeDocumentIsSsisExecute', unavailableHint: 'Open an Execute Package document first.'
+    },
+    'ssis.refreshExecutePackage': {
+      title: 'Refresh Execute Package', category: 'Integration Services', icon: 'refresh', keywords: ['ssis', 'refresh', 'reload', 'package', 'parameters'],
+      precondition: 'backendReady && activeDocumentIsSsisExecute', unavailableHint: 'Open an Execute Package document first.'
+    },
     'ssis.packageExecutions': {
       title: 'Package Executions', category: 'Integration Services', icon: 'history', keywords: ['ssis', 'package', 'executions', 'runs', 'history', 'report'],
       precondition: "backendReady && ssisVerbPackageProperties == 'enabled'", unavailableHint: 'Select an SSIS Catalog package in Object Explorer.',
-      menus: [{ menu: 'explorer.context', group: '1_operations', order: 1, title: 'Executions', mnemonic: 'x', when: packageNode }]
+      menus: [{ menu: 'explorer.context', group: '1_operations', order: 2, title: 'Executions', mnemonic: 'x', when: packageNode }]
     },
     'ssis.lastRun': {
       title: 'Package Last Execution', category: 'Integration Services', icon: 'go-to-file', keywords: ['ssis', 'package', 'last', 'latest', 'execution', 'messages'],
       precondition: "backendReady && ssisVerbPackageProperties == 'enabled'", unavailableHint: 'Select an SSIS Catalog package in Object Explorer.',
-      menus: [{ menu: 'explorer.context', group: '1_operations', order: 2, title: 'Last Execution', mnemonic: 'u', when: packageNode }]
+      menus: [{ menu: 'explorer.context', group: '1_operations', order: 3, title: 'Last Execution', mnemonic: 'u', when: `${packageNode} && !explorerPackageRunning` }]
+    },
+    'ssis.currentExecution': {
+      title: 'Current Live Execution', category: 'Integration Services', icon: 'pulse', keywords: ['ssis', 'package', 'running', 'live', 'current', 'execution', 'messages'],
+      precondition: "backendReady && ssisVerbPackageProperties == 'enabled' && ssisPackageRunning", unavailableHint: 'Select a running SSIS Catalog package in Object Explorer.',
+      menus: [{ menu: 'explorer.context', group: '1_operations', order: 4, title: 'Current Live Execution', mnemonic: 'u', when: `${packageNode} && explorerPackageRunning` }]
     }
   }
 }

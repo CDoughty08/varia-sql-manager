@@ -460,6 +460,10 @@ internal sealed record ActivityLiveArgs(List<ActivityFilterDto?>? Filters = null
 /// no filter. Live/SsisOperations.cs re-checks every member and bound.</summary>
 internal sealed record SsisOperationsLiveArgs(string[]? Kinds = null, int[]? Statuses = null, string? Folder = null, string? Project = null, string? Package = null, bool? Prefix = null,
     string? Caller = null, int? WindowHours = null, int? Limit = null);
+/// <summary>ssis.execution's args (src/shared/ssis/schema.ts SsisExecutionLiveArgs): follows one active execution.</summary>
+internal sealed record SsisExecutionLiveArgs(long ExecutionId, int[]? Types = null, string? Source = null);
+/// <summary>ssis.watched's args (src/shared/ssis/schema.ts SsisWatchedLiveArgs): watched execution ids for the status bar.</summary>
+internal sealed record SsisWatchedLiveArgs(long[]? Watch = null);
 
 /// <summary>explorer.children: refs are flat records (no polymorphic converters), validated by ExplorerRefs against the catalogue.</summary>
 /// <summary>GroupBySchema: Group by Schema is on (true only), for a database and the folders below it.</summary>
@@ -1269,28 +1273,55 @@ internal sealed record SsisProjectModel(string View, long Id, string Folder, str
     List<SsisEnvironmentChoiceDto> Environments, List<SsisBindingDto> Bindings, List<SsisBindingVariableDto> BindingVariables, bool Truncated);
 internal sealed record SsisPackageModel(string View, long Id, string Folder, string Project, string Name, string? Description, int FormatVersion, string Version, string? VersionComments,
     bool EntryPoint, string ValidationStatus, string? Validated, List<SsisParameterDto> Parameters, bool Truncated);
+internal sealed record SsisEnvironmentVariablePreviewDto(string EnvironmentFolder, string Environment, string Name, string Type, bool Sensitive, string? Value);
+internal sealed record SsisCustomizedLoggingLevelDto(string Name, string? Description);
+internal sealed record SsisPackageExecuteModel(string View, long Id, string Folder, string Project, string Name, string? Description, bool EntryPoint, string Auth, bool Cloud,
+    bool ScaleOutSupported, long? ScaleOutWorkers, int? DefaultLoggingLevel, List<SsisParameterDto> ProjectParameters, List<SsisParameterDto> PackageParameters,
+    List<SsisReferenceDto> References, List<SsisEnvironmentVariablePreviewDto> EnvironmentVariables, List<SsisCustomizedLoggingLevelDto> CustomizedLoggingLevels, bool Truncated);
 internal sealed record SsisVariableDto(string Name, string Type, string? Description, bool Sensitive, string? Value);
 internal sealed record SsisPackageIndexRowDto(string Folder, string Project, string Name, bool EntryPoint);
 /// <summary>The packages view: every package the login may read, in path order. It has no revision.</summary>
 internal sealed record SsisPackagesModel(string View, List<SsisPackageIndexRowDto> Packages, bool Truncated);
 internal sealed record SsisEnvironmentModel(string View, long Id, string Folder, string Name, string? Description, string CreatedBy, string Created, List<SsisVariableDto> Variables, bool Truncated);
+internal sealed record SsisExecuteParameterDto(int ObjectType, string Name, string DataType, string Value, bool? Sensitive = null)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("ObjectType = ").Append(ObjectType).Append(", Name = ").Append(Name).Append(", DataType = ").Append(DataType)
+            .Append(", Value = <redacted>, Sensitive = ").Append(Sensitive);
+        return true;
+    }
+}
+internal sealed record SsisPropertyOverrideDto(string Path, string Value, bool Sensitive)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Path = ").Append(Path).Append(", Value = <redacted>, Sensitive = ").Append(Sensitive);
+        return true;
+    }
+}
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
-/// Create Catalog's Password is the catalog's encryption password: the request is sensitive, and the record never prints it.</summary>
+/// Sensitive fields (Password, Parameters, PropertyOverrides) are never printed.</summary>
 internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
-    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null)
+    string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null,
+    string? Package = null, bool? Use32bit = null, bool? RunInScaleOut = null, bool? UseAnyWorker = null, int? RetryCount = null, int? LoggingLevel = null,
+    string? CustomizedLoggingLevel = null, bool? DumpOnError = null, bool? DumpOnEvent = null, string? DumpEventCode = null,
+    List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
-            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId).Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties");
+            .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId)
+            .Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties")
+            .Append(", Parameters = ").Append(Parameters?.Count ?? 0).Append(", PropertyOverrides = ").Append(PropertyOverrides?.Count ?? 0);
         return true;
     }
 }
 /// <summary>ssis.execute: Revision is a describe's, only for a verb that takes one.</summary>
 internal sealed record SsisExecuteArgs(string ConnectionId, string RequestId, SsisActionDto Action, string? Revision = null);
-/// <summary>The steps the write ran, in order (none when it was refused first), or Error.</summary>
-internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null);
+/// <summary>The steps the write ran, in order (none when it was refused first), optional ExecutionId for executePackage, or Error.</summary>
+internal sealed record SsisExecuteResult(List<ActionStepDto> Steps, long ElapsedMs, SsisError? Error = null, long? ExecutionId = null);
 /// <summary>ssis.catalogSetup (src/shared/ssis/schema.ts): what Create Catalog's dialog reads.</summary>
 internal sealed record SsisCatalogSetupArgs(string ConnectionId, string RequestId);
 /// <summary>What Create Catalog will do on the server: SsisCatalogSetup in src/shared/ssis/schema.ts.</summary>
@@ -1305,13 +1336,16 @@ internal sealed record SsisExecutionOverviewDto(long Id, string Folder, string P
 internal sealed record SsisExecutionMessageDto(long? Id, string Time, int Type, int? SourceType, string? Source, string? Package, string? Event, string? Path, int? Code, string Message);
 internal sealed record SsisMessageCountDto(int Type, long Count);
 /// <summary>SsisExecutionTask in src/shared/ssis/schema.ts.</summary>
-internal sealed record SsisExecutionTaskDto(string Path, string Name, string? Started, string? Ended, long? DurationMs, long Runs, bool Failed, long? UsualMs);
+internal sealed record SsisExecutionTaskDto(string Path, string Name, string? Started, string? Ended, long? DurationMs, long Runs, bool Failed, long? UsualMs, bool? Running = null, int? PercentComplete = null);
+/// <summary>SsisExecutionDataFlow in src/shared/ssis/schema.ts.</summary>
+internal sealed record SsisExecutionDataFlowDto(string Task, string Path, string SourceComponent, string DestinationComponent, long RowsSent, long Buffers);
 /// <summary>SsisExecutionParameter in src/shared/ssis/schema.ts; Value is null for a sensitive parameter.</summary>
 internal sealed record SsisExecutionParameterDto(int ObjectType, string Name, string DataType, string? Value, bool Sensitive, bool Required, bool ValueSet, bool RuntimeOverride);
 /// <summary>SsisPackageRun in src/shared/ssis/schema.ts.</summary>
 internal sealed record SsisPackageRunDto(long Id, int Status, string? Created, string? Started, string? Ended, string? Caller = null, long? Errors = null, long? Warnings = null);
 internal sealed record SsisExecutionModel(SsisExecutionOverviewDto Overview, List<SsisMessageCountDto> Counts, List<int>? Types, string? Source, List<SsisExecutionMessageDto> Messages, bool Truncated,
-    List<SsisExecutionTaskDto> Tasks, bool TasksTruncated, List<SsisExecutionParameterDto> Parameters, List<SsisPackageRunDto> Runs, long? Newer, SsisExecutionMessageDto? FirstError = null);
+    List<SsisExecutionTaskDto> Tasks, bool TasksTruncated, List<SsisExecutionParameterDto> Parameters, List<SsisPackageRunDto> Runs, long? Newer, SsisExecutionMessageDto? FirstError = null,
+    List<SsisExecutionDataFlowDto>? DataFlows = null);
 internal sealed record SsisExecutionResult(SsisExecutionModel? Model, long ElapsedMs, SsisError? Error = null);
 /// <summary>ssis.packageRuns (src/shared/ssis/schema.ts SsisPackageRunsRequest): one package's newest runs.</summary>
 internal sealed record SsisPackageRunsArgs(string ConnectionId, string RequestId, string Folder, string Project, string Package);

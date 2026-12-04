@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { ObjectRef } from '../explorer/refs.ts'
 import { objectRefSchema } from '../explorer/schema.ts'
 import {
-  catalogPropertyValueChars, describeTargets, describeViews, messageTypes, operationKinds, operationStatuses, ssisActions, ssisLimits, writableCatalogProperties, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisErrorCode, type SsisFeature
+  catalogPropertyValueChars, describeTargets, describeViews, loggingLevels, messageTypes, operationKinds, operationStatuses, ssisActions, ssisLimits, ssisParameterDataTypes, writableCatalogProperties, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisErrorCode, type SsisFeature
 } from './catalog.ts'
 import type { ActionStep } from '../actions/schema.ts'
 import { catalogPropertyAccepts } from './catalog-properties.ts'
@@ -31,8 +31,41 @@ export interface SsisConfigureCatalog { readonly verb: 'configureCatalog'; reado
 export interface SsisAddReference { readonly verb: 'addReference'; readonly folder: string; readonly project: string; readonly type: 'R' | 'A'; readonly environmentFolder: string; readonly environment: string }
 /** Remove Reference: the reference's id (`catalog.environment_references.reference_id`) and the project it must belong to. */
 export interface SsisRemoveReference { readonly verb: 'removeReference'; readonly folder: string; readonly project: string; readonly referenceId: number }
+/** One runtime parameter override for Execute Package (project 20 or package 30). Sensitive values are never logged. */
+export interface SsisExecuteParameter {
+  readonly objectType: 20 | 30
+  readonly name: string
+  readonly dataType: string
+  readonly value: string
+  readonly sensitive?: boolean
+}
+/** One property override for Execute Package (catalog.set_execution_property_override_value). */
+export interface SsisPropertyOverride {
+  readonly path: string
+  readonly value: string
+  readonly sensitive: boolean
+}
+/** Execute Package: create, configure and start an asynchronous SSISDB package execution. */
+export interface SsisExecutePackage {
+  readonly verb: 'executePackage'
+  readonly folder: string
+  readonly project: string
+  readonly package: string
+  readonly referenceId?: number
+  readonly use32bit: boolean
+  readonly runInScaleOut?: boolean
+  readonly useAnyWorker?: boolean
+  readonly retryCount?: number
+  readonly loggingLevel?: number
+  readonly customizedLoggingLevel?: string
+  readonly dumpOnError?: boolean
+  readonly dumpOnEvent?: boolean
+  readonly dumpEventCode?: string
+  readonly parameters: readonly SsisExecuteParameter[]
+  readonly propertyOverrides: readonly SsisPropertyOverride[]
+}
 /** What ssis.execute runs, by verb (src/shared/ssis/catalog.ts `ssisActions`); later verbs join the union. */
-export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisConfigureCatalog | SsisAddReference | SsisRemoveReference
+export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisConfigureCatalog | SsisAddReference | SsisRemoveReference | SsisExecutePackage
 /** `revision` is a describe's, for a verb that changes what a document showed (`ssisActions[verb].revision`); others refuse it. */
 export interface SsisExecuteRequest { readonly connectionId: string; readonly requestId: string; readonly action: SsisAction; readonly revision?: string }
 
@@ -46,6 +79,50 @@ export const wellFormed = (value: string): boolean => !/[\uD800-\uDBFF](?![\uDC0
 // libraries; SQL Server's own policy decides the rest.
 const catalogPassword = z.string().min(1).refine(value => value.length <= ssisLimits.catalogPassword, `At most ${ssisLimits.catalogPassword} UTF-16 code units.`).refine(value => !value.includes('\0'), 'The password cannot contain a NUL character.')
   .refine(wellFormed, 'The password holds a broken character (half of a surrogate pair).')
+const boundedText = (max: number) => z.string().refine(value => value.length <= max, `At most ${max} UTF-16 code units.`).refine(value => !value.includes('\0'), 'Text cannot contain a NUL character.').refine(wellFormed, 'Text holds a broken character (half of a surrogate pair).')
+const loggingLevelCodes = loggingLevels.map(level => level.code)
+const ssisExecuteParameterSchema = z.object({
+  objectType: z.union([z.literal(20), z.literal(30)]),
+  name: catalogName.refine(wellFormed, 'Invalid parameter name.'),
+  dataType: z.enum(ssisParameterDataTypes),
+  value: boundedText(ssisLimits.value),
+  sensitive: z.boolean().optional()
+}).strict() satisfies z.ZodType<SsisExecuteParameter>
+const ssisPropertyOverrideSchema = z.object({
+  path: z.string().min(1).max(ssisLimits.propertyPath).refine(value => !value.includes('\0') && wellFormed(value), 'Invalid property path.'),
+  value: boundedText(ssisLimits.value),
+  sensitive: z.boolean()
+}).strict() satisfies z.ZodType<SsisPropertyOverride>
+const ssisExecutePackageSchema = z.object({
+  verb: z.literal('executePackage'),
+  folder: catalogName,
+  project: catalogName,
+  package: z.string().min(1).max(ssisLimits.packageName).refine(value => !value.includes('\0'), 'A package name cannot contain a NUL character.'),
+  referenceId: operationId.optional(),
+  use32bit: z.boolean(),
+  runInScaleOut: z.boolean().optional(),
+  useAnyWorker: z.boolean().optional(),
+  retryCount: z.number().int().min(0).max(100).optional(),
+  loggingLevel: z.number().int().refine(code => loggingLevelCodes.includes(code), 'Unknown logging level.').optional(),
+  customizedLoggingLevel: catalogName.optional(),
+  dumpOnError: z.boolean().optional(),
+  dumpOnEvent: z.boolean().optional(),
+  dumpEventCode: z.string().min(1).max(256).refine(value => !value.includes('\0') && wellFormed(value), 'Invalid dump event code.').optional(),
+  parameters: z.array(ssisExecuteParameterSchema).max(ssisLimits.executeParameters),
+  propertyOverrides: z.array(ssisPropertyOverrideSchema).max(ssisLimits.executePropertyOverrides)
+}).strict().superRefine((value, ctx) => {
+  if (value.runInScaleOut && value.useAnyWorker === false) {
+    ctx.addIssue({ code: 'custom', path: ['useAnyWorker'], message: 'useAnyWorker must be true when no specific Scale Out workers are assigned.' })
+  }
+  if (value.loggingLevel === 100 && !value.customizedLoggingLevel) ctx.addIssue({ code: 'custom', path: ['customizedLoggingLevel'], message: 'Select a customized logging level.' })
+  if (value.loggingLevel !== 100 && value.customizedLoggingLevel !== undefined) ctx.addIssue({ code: 'custom', path: ['customizedLoggingLevel'], message: 'Customized logging level applies only when logging level is Custom (100).' })
+  const seenParams = new Set<string>()
+  for (const param of value.parameters) {
+    const key = `${param.objectType}:${param.name.toLowerCase()}`
+    if (seenParams.has(key)) { ctx.addIssue({ code: 'custom', path: ['parameters'], message: `Duplicate parameter override: ${param.name}.` }); break }
+    seenParams.add(key)
+  }
+}) satisfies z.ZodType<SsisExecutePackage>
 export const ssisActionSchema = z.discriminatedUnion('verb', [
   z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
   z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
@@ -57,7 +134,8 @@ export const ssisActionSchema = z.discriminatedUnion('verb', [
   }).strict(),
   z.object({ verb: z.literal('addReference'), folder: catalogName, project: catalogName, type: z.enum(['R', 'A']), environmentFolder: catalogName, environment: catalogName }).strict()
     .refine(action => action.type === 'A' || action.environmentFolder === action.folder, { path: ['environmentFolder'], message: 'A relative reference is to an environment in the project\'s own folder.' }),
-  z.object({ verb: z.literal('removeReference'), folder: catalogName, project: catalogName, referenceId: operationId }).strict()
+  z.object({ verb: z.literal('removeReference'), folder: catalogName, project: catalogName, referenceId: operationId }).strict(),
+  ssisExecutePackageSchema
 ]) satisfies z.ZodType<SsisAction>
 export const ssisExecuteSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), action: ssisActionSchema, revision: z.string().length(ssisLimits.revision).regex(/^[0-9a-f]+$/).optional()
@@ -121,6 +199,27 @@ export const ssisExecutionSchema = z.object({
     .refine(distinct, 'Each type may be named once.').optional(),
   source: z.string().min(1).max(ssisLimits.executionMessageChars).optional()
 }).strict() satisfies z.ZodType<SsisExecutionRequest>
+
+/** Args for the `ssis.execution` live source: follows one running execution's overview, live tasks, data flows and messages. */
+export interface SsisExecutionLiveArgs {
+  readonly executionId: number
+  readonly types?: readonly number[]
+  readonly source?: string
+}
+export const ssisExecutionLiveArgsSchema = z.object({
+  executionId: operationId,
+  types: z.array(z.number().int().refine(code => messageTypeCodes.includes(code), 'Unknown message type.')).min(1).max(messageTypeCodes.length)
+    .refine(distinct, 'Each type may be named once.').optional(),
+  source: z.string().min(1).max(ssisLimits.executionMessageChars).optional()
+}).strict() satisfies z.ZodType<SsisExecutionLiveArgs>
+
+/** Args for the `ssis.watched` live source: up to `ssisLimits.watchedExecutions` execution ids watched by the status bar. */
+export interface SsisWatchedLiveArgs {
+  readonly watch: readonly number[]
+}
+export const ssisWatchedLiveArgsSchema = z.object({
+  watch: z.array(operationId).min(1).max(ssisLimits.watchedExecutions).refine(distinct, 'Each execution may be watched once.')
+}).strict() satisfies z.ZodType<SsisWatchedLiveArgs>
 
 /** One package's runs, newest first (ssis.packageRuns: the Integration Services document's package step). */
 export interface SsisPackageRunsRequest { readonly connectionId: string; readonly requestId: string; readonly folder: string; readonly project: string; readonly package: string }
@@ -241,6 +340,38 @@ export interface SsisEnvironmentModel {
   readonly variables: readonly { readonly name: string; readonly type: string; readonly description?: string; readonly sensitive: boolean; readonly value?: string }[]
   readonly truncated: boolean
 }
+export interface SsisEnvironmentVariablePreview {
+  readonly environmentFolder: string
+  readonly environment: string
+  readonly name: string
+  readonly type: string
+  readonly sensitive: boolean
+  readonly value?: string
+}
+export interface SsisCustomizedLoggingLevel {
+  readonly name: string
+  readonly description?: string
+}
+export interface SsisPackageExecuteModel {
+  readonly view: 'packageExecute'
+  readonly id: number
+  readonly folder: string
+  readonly project: string
+  readonly name: string
+  readonly description?: string
+  readonly entryPoint: boolean
+  readonly auth: 'sql' | 'integrated' | 'entra'
+  readonly cloud: boolean
+  readonly scaleOutSupported: boolean
+  readonly scaleOutWorkers?: number
+  readonly defaultLoggingLevel?: number
+  readonly projectParameters: readonly SsisParameter[]
+  readonly packageParameters: readonly SsisParameter[]
+  readonly references: readonly { readonly id: number; readonly type: 'R' | 'A'; readonly folder?: string; readonly environment: string; readonly validationStatus: string }[]
+  readonly environmentVariables: readonly SsisEnvironmentVariablePreview[]
+  readonly customizedLoggingLevels: readonly SsisCustomizedLoggingLevel[]
+  readonly truncated: boolean
+}
 /** One package in the packages view, by where it lives. */
 export interface SsisPackageIndexRow { readonly folder: string; readonly project: string; readonly name: string; readonly entryPoint: boolean }
 /** Every package the login may read across the catalog, in path order (the Agent SSIS step's picker). It has no revision. */
@@ -249,7 +380,7 @@ export interface SsisPackagesModel {
   readonly packages: readonly SsisPackageIndexRow[]
   readonly truncated: boolean
 }
-export type SsisModel = SsisCatalogModel | SsisFolderModel | SsisProjectModel | SsisPackageModel | SsisEnvironmentModel | SsisPackagesModel
+export type SsisModel = SsisCatalogModel | SsisFolderModel | SsisProjectModel | SsisPackageModel | SsisPackageExecuteModel | SsisEnvironmentModel | SsisPackagesModel
 /** One describe: the model and its `revision` (a hash of what a later write depends on), or `error`. */
 export interface SsisDescribeResult {
   readonly model?: SsisModel
@@ -307,7 +438,20 @@ export interface SsisExecutionTask {
   readonly runs: number
   /** One of its runs failed (`execution_result` 1). */
   readonly failed: boolean
+  /** True while the executable has logged PreExecute/Progress and not yet PostExecute or statistics. */
+  readonly running?: boolean
+  /** Latest progress percentage (0-100) reported by Progress events, if any. */
+  readonly percentComplete?: number
   readonly usualMs?: number
+}
+/** Aggregated row count per data flow path (`catalog.execution_data_statistics`). */
+export interface SsisExecutionDataFlow {
+  readonly task: string
+  readonly path: string
+  readonly sourceComponent: string
+  readonly destinationComponent: string
+  readonly rowsSent: number
+  readonly buffers: number
 }
 /** One parameter value the run used (`catalog.execution_parameter_values`); a sensitive parameter's value is never read. */
 export interface SsisExecutionParameter {
@@ -354,6 +498,8 @@ export interface SsisExecutionModel {
   readonly newer?: number
   /** The execution's earliest error message across all messages, regardless of message filters or truncation. */
   readonly firstError?: SsisExecutionMessage
+  /** Data flow row counts (`catalog.execution_data_statistics`). */
+  readonly dataFlows?: readonly SsisExecutionDataFlow[]
 }
 export interface SsisPackageRunsModel {
   readonly folder: string
@@ -403,5 +549,7 @@ export interface SsisCatalogSetupResult {
 export interface SsisExecuteResult {
   readonly steps: readonly ActionStep[]
   readonly elapsedMs: number
+  /** Created execution id for `executePackage`. */
+  readonly executionId?: number
   readonly error?: SsisError
 }

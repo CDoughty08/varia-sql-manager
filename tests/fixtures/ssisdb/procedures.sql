@@ -161,6 +161,41 @@ BEGIN
 END
 GO
 
+CREATE PROCEDURE [catalog].[set_execution_property_override_value]
+    @execution_id bigint,
+    @property_path nvarchar(4000),
+    @property_value nvarchar(max),
+    @sensitive bit
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @execution_id IS NULL OR @property_path IS NULL OR @sensitive IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @status int = (SELECT [status] FROM [catalog].[executions] WHERE [execution_id] = @execution_id);
+    IF @status IS NULL
+    BEGIN
+        RAISERROR(27103, 16, 1, @execution_id) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @status <> 1
+    BEGIN
+        RAISERROR(27224, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[execution_property_override_values] ([execution_id], [property_path], [property_value], [sensitive])
+    VALUES (@execution_id, @property_path, CASE WHEN @sensitive = 1 THEN NULL ELSE @property_value END, @sensitive);
+    RETURN 0;
+END
+GO
+
 -- The real start_execution moves the execution to Pending (5) and hands it to ISServerExec, which sets Running (2); with
 -- nothing to run, the fake goes straight to Running.
 CREATE PROCEDURE [catalog].[start_execution]

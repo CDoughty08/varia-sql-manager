@@ -33,8 +33,8 @@ interface PlaceRead<M> {
 export interface SsisRunState extends PlaceRead<SsisExecutionModel> {
   readonly kind: 'execution'
   readonly executionId: number
-  /** The messages' and parameters' grid views (scroll, widths, selection, sort), mutated by the grids. */
-  readonly grids: { readonly messages: GridViewState; readonly parameters: GridViewState }
+  /** The messages', data flows' and parameters' grid views (scroll, widths, selection, sort), mutated by the grids. */
+  readonly grids: { readonly messages: GridViewState; readonly dataFlows: GridViewState; readonly parameters: GridViewState }
 }
 export interface SsisPackageState extends PlaceRead<SsisPackageRunsModel> {
   readonly kind: 'package'
@@ -76,7 +76,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined): void {
     const state = this.run(key)
     if (state && state.connectionId === connectionId && state.executionId === executionId) return
-    this.put({ kind: 'execution', key, connectionId, executionId, loading: false, gone: false, grids: { messages: emptyGrid(), parameters: emptyGrid() } })
+    this.put({ kind: 'execution', key, connectionId, executionId, loading: false, gone: false, grids: { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
     void this.read(key, types, source)
   }
   /** A package page shown: read it unless its read is kept on this connection. */

@@ -80,6 +80,9 @@ import { TableDesignerService } from '../../src/renderer/src/designer/TableDesig
 import { SsisPropertiesService } from '../../src/renderer/src/ssis/SsisPropertiesService'
 import { CatalogPropertiesService } from '../../src/renderer/src/ssis/CatalogPropertiesService'
 import { SsisPlacesService } from '../../src/renderer/src/ssis/SsisPlacesService'
+import { SsisExecutePackageService } from '../../src/renderer/src/ssis/SsisExecutePackageService'
+import { SsisExplorerStatusService } from '../../src/renderer/src/ssis/SsisExplorerStatusService'
+import { SsisWatchedService } from '../../src/renderer/src/ssis/SsisWatchedService'
 import { ssisContribution } from '../../src/renderer/src/contributions/ssis'
 import { DatabasePropertiesService } from '../../src/renderer/src/properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../../src/renderer/src/properties/TablePropertiesService'
@@ -500,6 +503,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     startAgent: vi.fn<AgentOverviewFixes['startAgent']>()
   }
   const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
+  const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
+  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisExecute = new SsisExecutePackageService({
+    api, documents, files, connections, targetIdOf,
+    onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
+    onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }
+  })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
@@ -538,6 +548,12 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     updates,
     activity: activity.context,
     ssis: operations.context,
+    ssisExplorer,
+    ssisPackageRunning: () => {
+      const node = explorer.menuNode(explorer.getSnapshot().selected)
+      const obj = node?.kind === 'ssisPackage' && node.ref.type === 'object' ? node.ref.object : undefined
+      return !!(node && obj?.ssisFolder && obj.ssisProject && obj.name && ssisExplorer.runningExecutionId(node.connectionId, obj.ssisFolder, obj.ssisProject, obj.name) !== undefined)
+    },
     jobHistory: jobHistory.context,
     activeElement
   })
@@ -627,6 +643,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisExecute,
+    ssisExplorer,
+    ssisWatched,
     properties,
     tableProperties,
     newDatabase,
@@ -764,6 +783,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorDialogs.dispose()
     shellOptions.dispose()
     settings.dispose()
+    ssisWatched.dispose()
+    ssisExplorer.dispose()
+    ssisExecute.dispose()
     notifications.dispose()
     updates.dispose()
     releaseNotes.dispose()
@@ -813,6 +835,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisExecute,
+    ssisExplorer,
+    ssisWatched,
     properties,
     tableProperties,
     newDatabase,
