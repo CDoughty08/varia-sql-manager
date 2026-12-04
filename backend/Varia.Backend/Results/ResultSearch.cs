@@ -3,9 +3,10 @@ using System.Text;
 
 namespace Varia.Backend.Results;
 
-/// <summary>What one results.search found: the rows it searched, every match among them (Total), and a run of matches in
-/// row order (Rows[k], Columns[k]) with First, the number of matches before the run's first.</summary>
-internal sealed record SearchOutcome(long Searched, long Total, long First, long[] Rows, int[] Columns, bool Approximate);
+/// <summary>What one results.search found: the rows it searched, every match among them (Total), a run of matches in
+/// row order (Rows[k], Columns[k]) with First, the number of matches before the run's first, and every distinct column
+/// that held at least one match across the whole result (MatchedColumns, ascending).</summary>
+internal sealed record SearchOutcome(long Searched, long Total, long First, long[] Rows, int[] Columns, bool Approximate, int[] MatchedColumns);
 
 /// <summary>
 /// Finds the cells of a stored result whose grid text contains a search text, over its sealed pages, in base order or
@@ -47,13 +48,14 @@ internal static class ResultSearcher
 
     /// <summary>What one run of positions found: its matches, and the ones a run of the outcome may take, in whole rows
     /// (forward the first from FromRow, backward the last before it, each to MaxMatches as the whole search keeps them).</summary>
-    private sealed class Part
+    private sealed class Part(int columnCount)
     {
         public long Total, Before;
         /// <summary>Elsewhere: a truncated cell did not match in a row that neither matched nor needs a recheck.</summary>
         public bool Approximate, Stopped, Elsewhere;
         /// <summary>Positions a narrowed search passed over in this run.</summary>
         public long Skipped;
+        public readonly bool[] ColumnHits = new bool[columnCount];
         public readonly List<long> Rows = [];
         public readonly List<int> Columns = [];
         /// <summary>Where each kept row's matches begin (backward only), from <see cref="Head"/>.</summary>
@@ -133,13 +135,14 @@ internal static class ResultSearcher
         if (rooms is not null) slots = Math.Min(slots, PackedSlots);
         void Read(int run)
         {
-            var part = parts[run] = new Part();
+            var part = parts[run] = new Part(columns);
             using var source = new Source(pages, columns, slots, rooms);
             Scan(part, source, view, matchers, From(run), From(run + 1), text.Length, fromRow, backward, maxMatches, token, stopped, plan, skips);
         }
         threads.For(runs, Read);
         long total = 0, before = 0, first = -1;
         var approximate = false;
+        var columnHits = new bool[columns];
         var keptRows = new List<long>();
         var keptColumns = new List<int>();
         var rowStarts = new List<int>();
@@ -147,6 +150,7 @@ internal static class ResultSearcher
         {
             if (part.Stopped) return null;
             approximate |= part.Approximate;
+            for (var c = 0; c < columns; c++) if (part.ColumnHits[c]) columnHits[c] = true;
             if (plan is not null) { plan.Elsewhere |= part.Elsewhere; plan.Skipped += part.Skipped; }
             before += part.Before;
             if (!backward)
@@ -170,13 +174,14 @@ internal static class ResultSearcher
             }
             total += part.Total;
         }
-        if (!backward) return new SearchOutcome(rows, total, first < 0 ? total : first, [.. keptRows], [.. keptColumns], approximate);
+        var matchedColumns = MatchedColumnsOf(columnHits);
+        if (!backward) return new SearchOutcome(rows, total, first < 0 ? total : first, [.. keptRows], [.. keptColumns], approximate, matchedColumns);
         // The oldest rows go while the rows after them still hold maxMatches.
         var head = 0;
         while (rowStarts.Count - head > 1 && keptRows.Count - rowStarts[head + 1] >= maxMatches) head++;
         var start = rowStarts.Count == 0 ? 0 : rowStarts[head];
         var kept = keptRows.Count - start;
-        return new SearchOutcome(rows, total, before - kept, keptRows.GetRange(start, kept).ToArray(), keptColumns.GetRange(start, kept).ToArray(), approximate);
+        return new SearchOutcome(rows, total, before - kept, keptRows.GetRange(start, kept).ToArray(), keptColumns.GetRange(start, kept).ToArray(), approximate, matchedColumns);
     }
 
     private static void Scan(Part part, Source source, ResultView? view, Matcher?[] matchers, long from, long to, int textLength, long fromRow, bool backward, int maxMatches, CancellationToken token, Func<bool>? stopped, Narrowing? plan, byte[]? skips)
@@ -242,6 +247,7 @@ internal static class ResultSearcher
                 if (missed && !recheck) part.Elsewhere = true;
                 continue;
             }
+            foreach (var c in found) part.ColumnHits[c] = true;
             part.Total += found.Count;
             if (position < fromRow) part.Before += found.Count;
             if (!backward)
@@ -289,13 +295,14 @@ internal static class ResultSearcher
             using var rooms = PageRooms.Over(pages, matchers.Length, () => new RequestException("TOO_LARGE", TooLarge), plan is null ? null : () => plan.YieldMemo(set));
             void Read(int run)
             {
-                var part = parts[run] = new Kept(backward, maxMatches);
+                var part = parts[run] = new Kept(backward, maxMatches, matchers.Length);
                 using var source = new Source(pages, matchers.Length, PackedSlots, rooms);
                 ScanPages(part, source, at, matchers, From(run), From(run + 1), textLength, fromRow, token, stopped, plan, skips);
             }
             threads.For(runs, Read);
             long total = 0, before = 0;
             var approximate = false;
+            var columnHits = new bool[matchers.Length];
             List<(long Position, int[] Columns)> rows = [];
             foreach (var part in parts)
             {
@@ -303,6 +310,7 @@ internal static class ResultSearcher
                 total += part.Total;
                 before += part.Before;
                 approximate |= part.Approximate;
+                for (var c = 0; c < columnHits.Length; c++) if (part.ColumnHits[c]) columnHits[c] = true;
                 if (plan is not null) { plan.Elsewhere |= part.Elsewhere; plan.Skipped += part.Skipped; }
                 rows.AddRange(part.Rows);
             }
@@ -320,18 +328,19 @@ internal static class ResultSearcher
             foreach (var (position, columns) in chosen)
                 foreach (var column in columns) { keptRows[k] = position; keptColumns[k++] = column; }
             var first = backward ? before - count : count == 0 ? total : before;
-            return new SearchOutcome(order.Length, total, first, keptRows, keptColumns, approximate);
+            return new SearchOutcome(order.Length, total, first, keptRows, keptColumns, approximate, MatchedColumnsOf(columnHits));
         }
         finally { set.ReturnWork(bytes); }
     }
 
     /// <summary>What one run of a page-order search found: its matches, and the rows the outcome may take, by view position
     /// (a heap whose top is the row to give up first: the last forward, the first backward).</summary>
-    private sealed class Kept(bool backward, int maxMatches)
+    private sealed class Kept(bool backward, int maxMatches, int columnCount)
     {
         public long Total, Before;
         public bool Approximate, Stopped, Elsewhere;
         public long Skipped;
+        public readonly bool[] ColumnHits = new bool[columnCount];
         public bool Backward => backward;
         private readonly PriorityQueue<(long Position, int[] Columns), long> heap = new();
         private int count;
@@ -411,11 +420,23 @@ internal static class ResultSearcher
                 if (missed && !recheck) part.Elsewhere = true;
                 continue;
             }
+            foreach (var c in found) part.ColumnHits[c] = true;
             part.Total += found.Count;
             if (position < fromRow) part.Before += found.Count;
             if (part.Backward ? position >= fromRow : position < fromRow) continue;
             if (!part.Beyond(position)) part.Add(position, found);
         }
+    }
+
+    private static int[] MatchedColumnsOf(bool[] hits)
+    {
+        var count = 0;
+        for (var c = 0; c < hits.Length; c++) if (hits[c]) count++;
+        if (count == 0) return [];
+        var columns = new int[count];
+        var at = 0;
+        for (var c = 0; c < hits.Length; c++) if (hits[c]) columns[at++] = c;
+        return columns;
     }
 
     private static void Compact(List<long> rows, List<int> columns, List<int> rowStarts, ref int head, ref int start)

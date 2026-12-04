@@ -1108,7 +1108,7 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
     return value instanceof Uint8Array ? '0x' + Buffer.from(value).toString('hex').toUpperCase() : String(value)
   }
   let total = 0, before = 0
-  const kept = []
+  const kept = [], hitColumns = new Set()
   for (let row = 0; row < rows; row++) {
     const cells = source.rowAt(row), found = []
     for (let column = 0; column < columns; column++) {
@@ -1117,6 +1117,7 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
       if (shown !== null && shown.toLowerCase().includes(needle)) found.push(column)
     }
     if (!found.length) continue
+    for (const column of found) hitColumns.add(column)
     if (!backward && row >= fromRow && kept.length < maxMatches) {
       if (kept.length === 0) before = total
       for (const column of found) kept.push([row, column])
@@ -1132,7 +1133,8 @@ function searchResult(source, { text, fromRow, maxMatches, backward }) {
     total += found.length
   }
   const first = backward ? kept.length ? total - kept.length - countFrom(source, needle, display, fromRow, rows) : 0 : kept.length ? before : total
-  return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete: source.complete && (source.sealed ?? source.complete), approximate: false }
+  const matchedColumns = [...hitColumns].sort((a, b) => a - b)
+  return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete: source.complete && (source.sealed ?? source.complete), approximate: false, matchedColumns }
 }
 /** Matches at or after `fromRow` (a backward run's first counts the matches before it). */
 function countFrom(source, needle, display, fromRow, rows) {
