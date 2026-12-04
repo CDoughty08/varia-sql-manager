@@ -106,6 +106,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
         staleIn = id;
     }
     public void DefaultsRead() { staleIn = null; staleProject = false; }
+    public void ClearStaleProject() => staleProject = false;
 
     /// <summary>The most temp table names a session keeps; more are counted, not named.</summary>
     public const int MaxTempTables = 256;
@@ -357,7 +358,9 @@ internal sealed partial class BigQueryService
     internal static BigQuerySessionInfo Info(BigQueryTabSession session)
     {
         var names = session.TempTables.Take(BigQuerySessionInfo.MaxNames).ToList();
-        return new(session.DefaultProject, session.DefaultDataset, session.DefaultProjectSet ? true : null, names, session.TempTables.Count + session.UnnamedTempTables,
+        // A project held back as stale shows as one set that Varia could not read, as the Dataset box is not sent meanwhile.
+        var unknown = session.DefaultsStaleProject;
+        return new(unknown ? null : session.DefaultProject, session.DefaultDataset, unknown || session.DefaultProjectSet ? true : null, names, session.TempTables.Count + session.UnnamedTempTables,
             session.Transaction switch { BigQueryTransaction.Open => "open", BigQueryTransaction.Unknown => "unknown", _ => "none" });
     }
 
@@ -393,6 +396,8 @@ internal sealed partial class BigQueryService
                     if (BigQueryJobException.Of(done) is { } failed) throw failed;
                     // Kept as each SET lands, so a Reset cut short or failing later still sends the Dataset box where it may.
                     session.SetDefaults(null, sql == BigQuerySql.ResetDefaultProject ? session.DefaultDataset : null, false);
+                    // The project is known to be unset now: nothing an earlier run may have set holds the Dataset box back.
+                    if (sql == BigQuerySql.ResetDefaultProject) session.ClearStaleProject();
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && error is not RequestException)
                 {

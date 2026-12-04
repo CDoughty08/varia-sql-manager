@@ -179,7 +179,7 @@ internal static partial class BigQuerySessionChecks
         bq.Release(bq.Jobs[haltedId]);
         var reads = bq.DefaultReads.Count();
         var afterHalt = await harness.Execute(halted, "SELECT 1");
-        check(haltResult?.Status == "cancelled" && haltResult.BigQuerySession is { DefaultProjectSet: null, DefaultProject: null }
+        check(haltResult?.Status == "cancelled" && haltResult.BigQuerySession is { DefaultProjectSet: true, DefaultProject: null }
             && afterHalt.Result?.Status == "completed" && bq.DefaultReads.Count() == reads + 1 && DefaultProjectOf(bq.UserInserts.Last()) is null
             && Says(afterHalt.Result, "now resolves names in project other-proj") && afterHalt.Result.BigQuerySession is { DefaultProject: "other-proj" },
             $"after a run stopped past its SET of the project, the next query reads the defaults first and runs: {haltResult?.Status} {afterHalt.Code} {afterHalt.Result?.Status} {Texts(afterHalt.Result?.Messages ?? [])}");
@@ -199,6 +199,32 @@ internal static partial class BigQuerySessionChecks
             && afterRefused.Result?.Status == "completed" && bq.DefaultReads.Count() == readsBefore && DefaultProjectOf(bq.UserInserts.Last()) == "varia-alpha"
             && !Says(afterRefused.Result, "no longer sets a default project"),
             $"a SET refused at insert leaves the session's defaults alone: {refusedRun.Result?.Status} {afterRefused.Result?.Status} {bq.DefaultReads.Count() - readsBefore} {Texts(afterRefused.Result?.Messages ?? [])}");
+
+        // A script DONE with its error by the time the insert answers may have run its SET: the next query reads the defaults first.
+        var scriptTab = Tab();
+        await harness.Execute(scriptTab, "SELECT 1");
+        const string failedScript = "SET @@dataset_project_id = 'other-proj'; SELECT * FROM missing";
+        bq.Scripts[failedScript] = [("SET", null), ("SELECT", Failure("notFound", "Not found: Table missing"))];
+        bq.FailAtInsert.Add(failedScript);
+        var scriptRun = await harness.Execute(scriptTab, failedScript);
+        bq.FailAtInsert.Remove(failedScript);
+        var scriptReads = bq.DefaultReads.Count();
+        var afterScript = await harness.Execute(scriptTab, "SELECT 1");
+        check(scriptRun.Result?.Status == "failed" && afterScript.Result?.Status == "completed" && bq.DefaultReads.Count() == scriptReads + 1 && DefaultProjectOf(bq.UserInserts.Last()) is null,
+            $"a script failed at insert that may have run its SET leaves the defaults to be read first: {scriptRun.Result?.Status} {afterScript.Code} {afterScript.Result?.Status} {Texts(afterScript.Result?.Messages ?? [])}");
+
+        // Reset sets the project back even when its read-back fails: the Dataset box is no longer held back for the stale project.
+        var resetTab = Tab();
+        await harness.Execute(resetTab, "SELECT 1");
+        bq.FailAtInsert.Add(failedScript);
+        await harness.Execute(resetTab, failedScript);
+        bq.FailAtInsert.Remove(failedScript);
+        bq.DefaultsError = Failure("accessDenied", "Access Denied");
+        var resetStale = await harness.Call("bigquery.resetSessionDefaults", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sessionId"] = resetTab });
+        bq.DefaultsError = null;
+        var resetDry = await harness.Call("bigquery.dryRun", new JsonObject { ["connectionId"] = harness.ConnectionId, ["sql"] = "SELECT 1", ["sessionId"] = resetTab });
+        check(resetStale.Code == "ok" && resetStale.Result is BigQuerySessionInfo { DefaultProjectSet: null } && resetDry.Code == "ok" && DefaultProjectOf(bq.DryRuns.Last()) == "varia-alpha",
+            $"after Reset the stale project no longer holds back the Dataset box: {resetStale.Code} {resetStale.Message} {resetDry.Code}");
     }
 
     static async Task SessionInfoAsync(Action<bool, string> check, JsonObject key)

@@ -157,7 +157,8 @@ internal sealed class CrossEngineRunner(SqlService service, IReadOnlySqlValidato
         BigQueryEstimate estimate;
         try
         {
-            estimate = await bigQuery.EstimateAsync(connection, bigQuerySql, token, dataset: dataset, location: location);
+            // Estimated as it will run: a script that assigns @@dataset_project_id goes without the default dataset.
+            estimate = await bigQuery.EstimateAsync(connection, bigQuerySql, token, dataset: GoogleSqlScanner.SessionDefaults(bigQuerySql).SetsProject ? null : dataset, location: location);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

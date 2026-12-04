@@ -70,7 +70,7 @@ internal sealed partial class SqlService
     internal const string DefaultsUnread = "Varia could not read this tab's BigQuery session defaults (@@dataset_project_id and @@dataset_id) after the query, so the query bar may not show them; the next query in this tab reads them before it runs.";
 
     internal static string DefaultsUnreadBefore(string dataset) =>
-        "Varia could not read this tab's BigQuery session defaults before the query, after an earlier run that may have set @@dataset_project_id stopped first, so it was sent without the tab's default dataset (" + dataset + ").";
+        "Varia could not read this tab's BigQuery session defaults before the query (an earlier run may have set @@dataset_project_id without Varia reading it back), so it was sent without the tab's default dataset (" + dataset + ").";
 
     internal static string DefaultDatasetSkipped(string? sessionProject, string dataset) =>
         "This query was sent without the tab's default dataset (" + dataset + "): the tab's BigQuery session resolves names in "
@@ -214,6 +214,7 @@ internal sealed partial class SqlService
         var sessionJob = false;
         // BigQuery refused the job or never created it: none of its statements ran.
         var nothingRan = false;
+        var refusedScript = false;
         var startState = BigQueryTransaction.None;
         // The finished job's statements were applied to the session's transaction.
         var tracked = false;
@@ -520,6 +521,8 @@ internal sealed partial class SqlService
                     if (refused is not null)
                     {
                         session.ActiveJob = false;
+                        // A script DONE with its error by the time the insert answers may already have run statements (a SET).
+                        refusedScript = BigQueryService.StatementOf(inserted.Statistics) == "SCRIPT" || inserted.Statistics?.NumChildJobs > 0;
                         throw refused;
                     }
                     break;
@@ -672,8 +675,8 @@ internal sealed partial class SqlService
             if (error is ChildReadFailure read) error = read.InnerException!;
             // No job of this run is left in BigQuery (refused, or never created): a close during the slow work below (the
             // location lookup) ends the session as usual rather than leave it for a job.
-            nothingRan = !created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException;
-            if (nothingRan) session.ActiveJob = false;
+            if (!created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException) session.ActiveJob = false;
+            nothingRan = !created && BigQueryService.NeverCreated(error) || created && !complete && error is BigQueryJobException && !refusedScript;
             if (childFailed && sent && !complete)
             {
                 bigQuery.CancelJob(connection, project, jobId, location);

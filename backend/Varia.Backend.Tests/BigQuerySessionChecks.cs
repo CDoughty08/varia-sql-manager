@@ -183,6 +183,8 @@ internal static partial class BigQuerySessionChecks
                     Jobs[child.Id] = child;
                     if (error is not null) { job.Error = error.DeepClone(); break; }
                 }
+                // A script BigQuery has already finished, failed, by the time the insert answers (its children ran first).
+                if (job.Error is not null && FailAtInsert.Contains(job.Sql)) job.State = "DONE";
             }
             else
             {

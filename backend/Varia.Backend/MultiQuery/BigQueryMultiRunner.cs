@@ -207,7 +207,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
     {
         try
         {
-            var estimate = await bigQuery.EstimateAsync(connection, ctx.Sql, token, dataset: dataset, location: location);
+            // Estimated as it will run: a script that assigns @@dataset_project_id goes without the default dataset.
+            var estimate = await bigQuery.EstimateAsync(connection, ctx.Sql, token, dataset: GoogleSqlScanner.SessionDefaults(ctx.Sql).SetsProject ? null : dataset, location: location);
             return (true, estimate, null);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
