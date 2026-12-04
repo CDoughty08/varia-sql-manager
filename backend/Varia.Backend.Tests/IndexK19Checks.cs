@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// K19 checks (docs/index-tiering-plan.md, Known gaps to close, Evicting and loading parts -> Resource sets):
+/// Resource set and BigQuery floor checks (docs/search-index.md, Evicting and loading parts -> Resource sets):
 /// 1. Resource sets retained charged in memory for 10 minutes after last release when saving is off (injectable clock),
 ///    reused on reconnect within that window, and retired after it with charge and pooled texts drained.
 /// 2. Resource sets saved where a store saves, dropped from memory on last release, and reloaded from the store on reconnect

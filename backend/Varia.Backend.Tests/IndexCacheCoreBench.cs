@@ -7,7 +7,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-3a-2 cache core benchmarks (docs/index-tiering-plan.md, T-3a-2 and D17), run by hand (not part of checks):
+/// Cache core benchmarks (docs/search-index.md, Evicting and loading parts), run by hand (not part of checks):
 /// <list type="number">
 /// <item><b>Eviction throughput &amp; latency over 5,000 small Stored units</b>: fills to near the limit, then measures
 /// (i) bulk <see cref="ObjectSearchService.EvictBytes"/> throughput (50% lower-tier pressure and full drain to stubs),

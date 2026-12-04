@@ -1838,7 +1838,7 @@ internal sealed partial class IndexStore : IDisposable
     }
 
     /// <summary>
-    /// The coordinator's rule for a save (T-1b, whole units; docs/index-tiering-plan.md, Generations):
+    /// The coordinator's rule for a save (whole units; docs/search-index.md, Generations):
     /// <list type="number">
     /// <item>a number at or below the slot's last mark or its droppedAt is dropped: DDL or the source moved after the read began
     /// (<paramref name="begun"/>, the number as taken, compared here: <see cref="Begun"/>);</item>
@@ -4252,7 +4252,7 @@ internal sealed partial class IndexStore : IDisposable
     /// <summary>Current open store epoch (0 when closed, not saving, or between open/replacement epochs): used by part loads to detect epoch fencing.</summary>
     internal long CurrentEpoch { get { lock (gate) return CurrentLocked()?.At.Epoch ?? 0; } }
 
-    /// <summary>Page-aware disk-room prediction for the deleted-cold-part rule (docs/index-tiering-plan.md, Use and the sweep):
+    /// <summary>Page-aware disk-room prediction for the deleted-cold-part rule (docs/search-index.md, Use and the sweep):
     /// true when <paramref name="fallbackBytes"/> (or the unit's recorded <c>last_bytes</c>) is predicted to fit in free room or by
     /// pushing out unheld units and held units unused for at least 10 minutes; false when <c>names_too_large</c> or larger than the
     /// disk limit or everything on disk was used within 10 minutes.</summary>
@@ -5002,7 +5002,7 @@ internal sealed partial class IndexStore : IDisposable
             && found.Kind == unit.Kind && found.Database == unit.Database && found.Dataset == unit.Dataset ? found : null;
     }
 
-    /// <summary>Over-cap startup step 2 (docs/index-tiering-plan.md, Startup): fetches the inline <c>unit_names</c> blocks for a
+    /// <summary>Over-cap startup step 2 (docs/search-index.md, Startup): fetches the inline <c>unit_names</c> blocks for a
     /// batch of single-block units in one read transaction by <c>(unit, generation)</c>. Returns the indices in
     /// <paramref name="batch"/> whose row was missing (replaced or deleted since the header query) and those whose
     /// <c>unit_names.block</c> was oversized or non-blob damage (for which <see cref="DamageWork"/> is queued).</summary>

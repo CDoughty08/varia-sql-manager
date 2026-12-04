@@ -23,7 +23,7 @@ internal enum PartLoadOutcome : byte
 
 /// <summary>
 /// Cold-part loading by generation, adopting newer generations, the deleted-cold-part rule, and BigQuery's per-connection
-/// single-unit read coordinator (docs/index-tiering-plan.md, Evicting and loading parts, Storage -> Generations / Use and the sweep).
+/// single-unit read coordinator (docs/search-index.md, Evicting and loading parts, Storage -> Generations / Use and the sweep).
 /// </summary>
 internal sealed partial class ObjectSearchService
 {
@@ -94,7 +94,7 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>
     /// Ensures every cold part of <paramref name="unitKey"/> (Names, Children, Definitions, and optionally SQL Server Listing)
-    /// is hot before a rebuild begins (docs/index-tiering-plan.md, Work that needs a cold part). Never runs the deleted-cold-part
+    /// is hot before a rebuild begins (docs/search-index.md, Work that needs a cold part). Never runs the deleted-cold-part
     /// single-unit reader (the caller falls back to a whole read instead). Returns <c>Ready = true</c> only when the returned copy
     /// is <see cref="DatabaseIndex.FullyHot"/> (and has <c>Extra</c> when <paramref name="needListing"/> is true).
     /// </summary>
@@ -209,7 +209,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Computes the free room admission can make by evicting, for memory-retry gates (docs/index-tiering-plan.md, Work that needs
+    /// Computes the free room admission can make by evicting, for memory-retry gates (docs/search-index.md, Work that needs
     /// a cold part): <c>min(limit / 2, limit - effectiveFloor - stubs - forced - unevictable - buildsInFlight - queuedWrites)</c>,
     /// capped by <c>budget.Free + evictable + creditUnevictable - effectiveFloor</c> so unledgered budget charges (reservations,
     /// pending details, or forced test holds) and cutoff floors (<see cref="ObjectIndexLimits.NamesReserveBytes"/> /
@@ -909,7 +909,7 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>
-    /// Deleted-cold-part rule (docs/index-tiering-plan.md, Use and the sweep; Damage; Larger than disk limit):
+    /// Deleted-cold-part rule (docs/search-index.md, Use and the sweep; Damage; Larger than disk limit):
     /// a cold part whose disk rows are gone stays left out until used. A use reads the unit whole from the server only when:
     /// <list type="number">
     /// <item>not flagged <c>names_too_large</c>;</item>

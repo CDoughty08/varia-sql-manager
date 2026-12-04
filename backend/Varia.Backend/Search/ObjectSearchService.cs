@@ -771,7 +771,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                     PulseLocked(state);
                 }
             }
-            // Two-step tiered startup plan (docs/index-tiering-plan.md, Startup): pre-lists saved units once, prioritizes active/tab
+            // Two-step tiered startup plan (docs/search-index.md, Startup): pre-lists saved units once, prioritizes active/tab
             // databases then recency (UsedAt desc) on over-cap scopes, and disposes any unused Names reservations at the end of the build.
             using var startupPlan = await PrepareSqlStartupPlanAsync(args.ConnectionId, state, listed, definitions, source.Token);
             // Order database verification by (active/tab priority, UsedAt desc, original listing index) while preserving original indices for SkipList.

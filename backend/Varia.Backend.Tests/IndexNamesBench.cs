@@ -9,7 +9,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// The Names tier's bytes per object (docs/index-tiering-plan.md, decision D1), run by hand: what one Names entry costs the
+/// The Names tier's bytes per object (docs/search-index.md, Tiers), run by hand: what one Names entry costs the
 /// budget with its records, text slots, pooled names and, for BigQuery, its fact slot and pooled facts' texts. A SQL Server
 /// database of the 300k bench database's shape (docs/testing.md) with longer, realistic names is read by the real
 /// <see cref="DatabaseReader"/> from a synthetic batch, and a live database too when one is named (with its columns, so the split

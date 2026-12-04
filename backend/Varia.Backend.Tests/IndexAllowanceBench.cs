@@ -8,7 +8,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// Decision D4's measurement (docs/index-tiering-plan.md), run by hand against the 300k bench database (docs/testing.md): one
+/// The build allowance's measurement (docs/search-index.md, Building inside the limit), run by hand against the 300k bench database (docs/testing.md): one
 /// database read whole by the real <see cref="DatabaseReader"/>, at the default index memory limit and again at a limit it
 /// can't reach, printing what the read charged at its peak and at the end, what it cut, and the process's peak working set,
 /// beside D4's build allowance (<c>min(limit / 4, 256 MiB)</c>) and the read-alone ceiling (<c>min(limit / 2, limit</c> less

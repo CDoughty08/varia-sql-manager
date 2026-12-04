@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Varia.Backend.Search;
 
-/// <summary>A unit's sections in the saved index (docs/index-tiering-plan.md, Sections and blocks). Each is stored as blocks, one
+/// <summary>A unit's sections in the saved index (docs/search-index.md, Sections and blocks). Each is stored as blocks, one
 /// row each, so any section, range or block is read on its own. The number is part of every block's nonce and associated data.</summary>
 internal enum IndexSection : byte
 {
@@ -179,7 +179,7 @@ internal sealed record IndexUnitSummary
 }
 
 /// <summary>
-/// A unit's content as the saved index's sections and blocks (docs/index-tiering-plan.md, Sections and blocks): the codec under
+/// A unit's content as the saved index's sections and blocks (docs/search-index.md, Sections and blocks): the codec under
 /// the store's sealing (<see cref="IndexStore"/>), which replaces the per-unit file format. <see cref="Encode"/> writes the unit's
 /// sections in order through an <see cref="IIndexBlockSink"/>; <see cref="Decode"/> reads a whole unit back through an
 /// <see cref="IIndexBlockSource"/>, checking everything a search or a lookup relies on before a table exists and charging before

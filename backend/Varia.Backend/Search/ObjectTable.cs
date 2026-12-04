@@ -85,7 +85,7 @@ internal sealed class ObjectTable
     /// <summary>Whether this table is its unit's with the Definitions tier evicted: no entry has a definition in memory.</summary>
     public bool DefinitionsCold { get; }
 
-    /// <summary>This table without the tiers named (docs/index-tiering-plan.md, Evicting and loading parts): the Names entries and the
+    /// <summary>This table without the tiers named (docs/search-index.md, Evicting and loading parts): the Names entries and the
     /// Names text range keep their numbers, so a part loaded again attaches with matching numbers. Children drops the detail children,
     /// the details and the Children text range; Definitions drops every entry's definition and the Definitions text range. Only a table
     /// laid out by tier (<see cref="TextsTiered"/>) splits; the copy owns new arrays, so the dropped parts are freed once nothing
@@ -125,7 +125,7 @@ internal sealed class ObjectTable
     public int NameTextCount { get; }
     public int ChildTextEnd { get; }
     /// <summary>Whether the texts are in their tiers' ranges: a table a builder made. One loaded from a file keeps the file's order
-    /// until the store writes the tiers' (docs/index-tiering-plan.md, T-1b); its entries are laid out by tier either way.</summary>
+    /// until the store writes the tiers' (docs/search-index.md, Sections and blocks); its entries are laid out by tier either way.</summary>
     public bool TextsTiered => NameTextCount >= 0;
 
     /// <summary>Per-tier structural bytes for this table and optional <paramref name="facts"/> (excluding listing <c>Extra</c> and

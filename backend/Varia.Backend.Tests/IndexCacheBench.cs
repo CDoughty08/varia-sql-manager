@@ -7,7 +7,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-1c disk-cache benchmarks (docs/index-tiering-plan.md, D3), run by hand:
+/// Disk-cache benchmarks (docs/search-index.md, Use and the sweep), run by hand:
 /// <list type="number">
 /// <item><b>Sweep &amp; vacuum on a 2 GiB store</b> with random 32-byte unit ids: single-tx SQL sweep latency, deferred batched
 /// delete latency, <c>PRAGMA incremental_vacuum(128)</c> per-step and total latency, idle <c>wal_checkpoint(TRUNCATE)</c>, and

@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 namespace Varia.Backend.Tests;
 
 /// <summary>
-/// T-3a-2 store-copies rules (docs/index-tiering-plan.md, Tiers: Refused for disk space; Storage: Generations, Use and the
+/// Store-copies rules (docs/search-index.md, Tiers: Refused for disk space; Storage: Generations, Use and the
 /// sweep, Damage; Clear, key reset and saving off):
 /// <list type="number">
 /// <item>Disk copy gone for held copies on sweep push-out, block damage hint row, and damaged-file replacement (delivered off-gate);</item>

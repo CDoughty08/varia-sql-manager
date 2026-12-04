@@ -26,7 +26,7 @@ internal sealed record IndexedObject(string Kind, string Folder, string? Schema,
 
 /// <summary>One database's objects as one read of its catalog left them; replaced whole by the next read. Its tiers (Names,
 /// Children, Definitions, Listing) are immutable siblings (<see cref="IndexTierHold"/>) that readers lease and eviction swaps out in
-/// place, under this read's gate, never through a put (docs/index-tiering-plan.md, Tiers are immutable and leased).</summary>
+/// place, under this read's gate, never through a put (docs/search-index.md, Tiers are immutable and leased).</summary>
 internal sealed class DatabaseIndex
 {
     private readonly object gate = new();
@@ -523,7 +523,7 @@ internal sealed class DatabaseIndex
 
     /// <summary>The lookup arrays, built on the first lookup and charged to <paramref name="budget"/> (or consumed from the caller's
     /// up-front <paramref name="reservation"/>) until the database is dropped; <paramref name="built"/> is told when this call built
-    /// them. Split by tier (docs/index-tiering-plan.md, Lookups are split by tier): the name index of top-level objects is the Names
+    /// them. Split by tier (docs/search-index.md, Lookups are split by tier): the name index of top-level objects is the Names
     /// tier's, so an object is found with Children cold, and the children and foreign-key index is the Children tier's, dropped when
     /// it is evicted and built on first use after it attaches. With <paramref name="over"/>, answers null unless the arrays are this
     /// read's current table's (a caller that leased an older table scans it). Never joins <see cref="IndexAdmissionQueue"/> or waits:
@@ -596,7 +596,7 @@ internal sealed class DatabaseIndex
         }
     }
 
-    // ---- Tiers: leases, eviction in place, attaching a loaded part (docs/index-tiering-plan.md, Evicting and loading parts) ----
+    // ---- Tiers: leases, eviction in place, attaching a loaded part (docs/search-index.md, Evicting and loading parts) ----
 
     /// <summary>The unit's stub (made when it is first held, and kept whatever is evicted). Takes no lock, so the store may read it
     /// under its own gate.</summary>
@@ -708,7 +708,7 @@ internal sealed class DatabaseIndex
         lock (gate) return (table, namesHold is null);
     }
 
-    /// <summary>Whether every part it is meant to have is hot (Listing apart, docs/index-tiering-plan.md, "Fully hot" leaves out the
+    /// <summary>Whether every part it is meant to have is hot (Listing apart, docs/search-index.md, "Fully hot" leaves out the
     /// listing): what Clear, a re-announce and a re-offer require.</summary>
     public bool FullyHot
     {
@@ -1157,7 +1157,7 @@ internal static class IndexMemory
 }
 
 /// <summary>
-/// The index memory shares for a given limit (docs/index-tiering-plan.md, What the limit covers &amp; D4).
+/// The index memory shares for a given limit (docs/search-index.md, What the limit covers).
 /// At the 512 MiB minimum (and default): 128 MiB build allowance (16 MiB held back for pending details, 112 MiB net, 56 MiB
 /// write-queue cap), 32 MiB interactive reserve, 16 MiB cold-scan scratch, and names cap up to 256 MiB.
 /// At 1 GiB: 256 MiB build allowance (240 MiB net, 120 MiB write-queue cap), 32 MiB reserve, 16 MiB scratch, names cap up to 512 MiB.
@@ -1621,7 +1621,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
         !Disposed && (ReferenceEquals(server, value) || ReferenceEquals(agent, value) || ReferenceEquals(ssis, value) || databases.TryGetValue(value.Key, out var held) && ReferenceEquals(held, value));
 
     /// <summary>Evicts <paramref name="tier"/> of <paramref name="value"/> in place, under this index's gate and the read's, when this
-    /// index still holds it (docs/index-tiering-plan.md, In place, never through Put): nothing is put, so nothing is saved. Answers
+    /// index still holds it (docs/search-index.md, In place, never through Put): nothing is put, so nothing is saved. Answers
     /// what it gave back now, and whether it evicted anything.</summary>
     internal (long Freed, bool Evicted) Evict(DatabaseIndex value, IndexLedgerTier tier, bool skipLeased = false, bool requireEvictable = false)
     {

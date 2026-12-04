@@ -39,7 +39,7 @@ function backendProblem(rid, projectDir) {
   // A package update that raises it again must be a decision, not a surprise.
   if (rid.startsWith('linux-')) {
     const needs = glibcNeeded(join(dir, native))
-    if (needs && compareVersions(needs, glibcFloor) > 0) return `The published SQL backend's ${native} in ${where} needs glibc ${needs}, above the documented floor of ${glibcFloor}. Pick a SQLite native built for glibc ${glibcFloor} or older, or raise the floor in build/backend-check.cjs and docs/index-tiering-plan.md.`
+    if (needs && compareVersions(needs, glibcFloor) > 0) return `The published SQL backend's ${native} in ${where} needs glibc ${needs}, above the documented floor of ${glibcFloor}. Pick a SQLite native built for glibc ${glibcFloor} or older, or raise the floor in build/backend-check.cjs and docs/search-index.md.`
   }
   return null
 }

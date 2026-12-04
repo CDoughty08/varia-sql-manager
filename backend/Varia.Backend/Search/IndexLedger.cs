@@ -109,7 +109,7 @@ internal sealed class IndexLedgerEntry(string connectionId, string unitId, Index
 internal readonly record struct IndexLedgerVictim(IndexLedgerEntry Entry, IndexLedgerTier Tier, long Stamp, long StructuralBytes);
 
 /// <summary>
-/// Service-wide recency ledger for held index units and tiers (docs/index-tiering-plan.md, Evicting and loading parts).
+/// Service-wide recency ledger for held index units and tiers (docs/search-index.md, Evicting and loading parts).
 /// <para>Lock discipline: <see cref="gate"/> is completely independent of every other lock in the backend — it is NEVER held
 /// while taking <c>State.Gate</c>, <c>ConnectionIndex.gate</c>, <c>DatabaseIndex.gate</c>, <c>ResourceCatalog.gate</c>,
 /// <c>StringPool.gate</c>, <c>IndexStore.gate</c>, or <c>IndexAdmissionQueue.gate</c>, and vice versa.
