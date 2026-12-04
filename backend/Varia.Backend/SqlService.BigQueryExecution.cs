@@ -802,7 +802,7 @@ internal sealed partial class SqlService
         // The connection's own dataset pairs with its location from one snapshot, as bigquery.setDefaultDataset may change both.
         var bound = connection.Binding;
         var own = dataset is not null && string.Equals(dataset, bound.Options.Dataset, StringComparison.Ordinal);
-        var datasetLocation = own ? null : await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
+        var datasetLocation = own ? (bound.Options.Location is null ? bound.Location : null) : await bigQuery.ResolveDatasetLocationAsync(connection, dataset, token);
         if (session?.Id is not null && session.Location is { } sessionLocation)
         {
             if (datasetLocation is not null && !string.Equals(datasetLocation, sessionLocation, StringComparison.OrdinalIgnoreCase))

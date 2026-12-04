@@ -453,30 +453,36 @@ export class ConnectionOpenService {
   private async rebindBigQueryDataset(owner: Owned, receipt: Receipt, requested: string | undefined, pinned: boolean): Promise<boolean> {
     const dataset = requested || undefined
     const handle = { id: owner.info.id, generation: owner.info.generation }, binding = this.reuse.binding(handle)
-    if (!binding || binding.options.provider !== 'bigquery' || (binding.options.dataset || undefined) === dataset && !owner.datasetDrift) return false
+    const key = handleKey(handle), current = () => this.deps.generation() === handle.generation && this.handles.get(key) === owner && !owner.fenced && !owner.closing
+    // A handle disconnected while this connect waited for its turn: nothing to settle.
+    if (!binding || !current()) throw cancelled()
+    if (binding.options.provider !== 'bigquery') return false
+    const same = (binding.options.dataset || undefined) === dataset
+    // Drift is re-sent only by a turn free to change the handle; one that is not settles on main's own dataset.
+    if (same && (!owner.datasetDrift || !owner.accepted)) return false
     if (receipt.controller.signal.aborted) throw cancelled()
     // A pinned target matched this handle on its own dataset; a change since (a stopped connect's) is not its to undo.
-    if (pinned && (binding.options.dataset || undefined) !== dataset) throw new BackendError('BUSY', 'This connection changed its default dataset meanwhile. Connect again.')
+    if (pinned && !same) throw new BackendError('BUSY', 'This connection changed its default dataset meanwhile. Connect again.')
     // A receipt delivered before the change would hand the renderer the old dataset after the change event it ignored.
     if (!owner.accepted || [...owner.receipts].some(id => id !== receipt.id && this.receipts.get(id)?.state === 'delivered'))
       throw new BackendError('BUSY', 'Wait for this connection to finish opening before changing its default dataset.')
     if (!this.deps.setBigQueryDataset) throw new BackendError('BACKEND_ERROR', 'This connection cannot change its default dataset.')
     // Until main records the answer the backend may hold either dataset (a deadline can answer before the change lands);
     // the next turn re-sends, which is harmless when nothing changed.
+    const pin = this.deps.authentication.resolve(binding.targetId)
+    if (!pin?.expectedPrincipal) throw cancelled()
     owner.datasetDrift = true
-    const key = handleKey(handle), current = () => this.deps.generation() === handle.generation && this.handles.get(key) === owner && !owner.fenced && !owner.closing
     // A handle a disconnect closed meanwhile is refused by dispatch as not BigQuery's: that is this connect cancelled.
     const answer = await this.deps.setBigQueryDataset(handle, dataset).catch(error => { throw current() ? error : cancelled() })
     if ((answer.dataset || undefined) !== dataset) throw new BackendError('BACKEND_ERROR', 'The default dataset could not be changed.')
-    if (this.deps.generation() !== handle.generation || this.handles.get(key) !== owner || owner.fenced || owner.closing || !this.reuse.rebindDataset(handle, dataset)) throw cancelled()
-    owner.datasetDrift = false
+    if (!current() || this.deps.authentication.resolve(binding.targetId) !== pin || !this.reuse.rebindDataset(handle, dataset)) throw cancelled()
     this.deps.authentication.rebindDataset(binding.targetId, dataset)
-    const pin = this.deps.authentication.resolve(binding.targetId), options = this.reuse.binding(handle)?.options
-    if (!pin?.expectedPrincipal || !options) throw cancelled()
+    const options = this.reuse.binding(handle)!.options
     const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, ...pin.credential ? { credential: pin.credential } : {} })
     owner.info = Object.freeze({ ...owner.info, database: dataset ?? '' })
     owner.initialization = Promise.resolve(owner.info)
     this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: handle.generation, changes: [{ targetId: binding.targetId, handle, revision: ++owner.bindingEventRevision, options, authentication }] }))
+    owner.datasetDrift = false
     return true
   }
 

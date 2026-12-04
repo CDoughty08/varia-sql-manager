@@ -30,7 +30,7 @@
 #### Workbench
 
 - **Varia stays in front when the Connect dialog closes:** A successful Connect could leave the main window behind other apps on Windows, as if it had minimized. When a dialog's window closes while it is active, the Varia window you were in (usually the main window) now takes focus back first ([Popout windows](docs/popout-windows.md)).
-- **Connect opens on a new connection:** Opening Connect from the toolbar, File menu or palette now starts a new connection with the default settings rather than the last connection's; choose an entry in History to connect to it again. Reconnect, and Execute on a tab that remembers its connection, still open with their server filled in; Execute on a tab with no connection opens a new connection for the tab's engine ([Connections and Object Explorer](docs/connections-explorer.md#reusing-a-target)).
+- **Connect opens on a new connection:** Opening Connect from the toolbar, File menu or palette now starts a new connection with the default settings rather than the last connection's; choose an entry in History to connect to it again. Reconnect, and Execute on a tab that remembers its connection, still open with their server filled in; Execute on a tab with no connection opens a new connection for the tab's engine, and Activity Monitor one for SQL Server ([Connections and Object Explorer](docs/connections-explorer.md#reusing-a-target)).
 - **No duplicate root flickers when connecting again:** Connecting to a connection that is already open in Object Explorer no longer shows a second root for a moment; the dialog closes and the existing root is selected ([Connections and Object Explorer](docs/connections-explorer.md#reusing-a-target)).
 
 #### Google BigQuery
