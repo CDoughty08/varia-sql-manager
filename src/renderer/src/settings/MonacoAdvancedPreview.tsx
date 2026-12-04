@@ -30,7 +30,8 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   const ligatures = draft['textEditor.monaco.fontLigatures'] === true
   const viewWhitespace = draft['textEditor.sql.viewWhiteSpace'] === true
   const renderWhitespace = viewWhitespace ? 'all' : String(draft['textEditor.monaco.renderWhitespace'] ?? 'none')
-  const rulerColumn = Number(draft['textEditor.monaco.rulerColumn']) || 0
+  const rawRulerColumn = Number(draft['textEditor.monaco.rulerColumn'])
+  const rulerColumn = Number.isFinite(rawRulerColumn) && rawRulerColumn > 0 ? Math.min(240, Math.trunc(rawRulerColumn)) : 0
   const indentGuides = draft['textEditor.monaco.indentGuides'] === true
   const activeIndentGuide = indentGuides && draft['textEditor.monaco.highlightActiveIndentGuide'] === true
   const bracketGuides = String(draft['textEditor.monaco.bracketPairGuides'] ?? 'off')

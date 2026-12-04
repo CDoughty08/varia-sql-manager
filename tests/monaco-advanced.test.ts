@@ -376,9 +376,11 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
     expect(caret.classList.contains('is-blink-phase')).toBe(true)
     expect(caret.style.width).toBe('5px')
 
-    // Ruler column uses dynamic calc() without clamping 120 down to 580px.
+    // Ruler column uses dynamic calc() without clamping 120 down to 580px, while clamping out-of-range transient drafts to 240.
     const ruler = host.querySelector('.monaco-preview-ruler') as HTMLElement
     expect(ruler.style.left).toContain('120ch')
+    const overflowHost = mount(createElement(MonacoAdvancedPreview, { draft: draftFrom({ ...defaultSettings, 'textEditor.monaco.rulerColumn': 99999 }) }))
+    expect((overflowHost.querySelector('.monaco-preview-ruler') as HTMLElement).style.left).toContain('240ch')
 
     // Selection whitespace renders a whitespace marker inside the selected span, and `all` bracket guides mark nested calls.
     expect(host.querySelector('.monaco-preview-sel .monaco-preview-ws')).not.toBeNull()
