@@ -46,7 +46,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
-        "ssisStudio.setSecret"
+        "ssisStudio.setSecret",
+        "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -548,7 +549,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
         "ssisStudio.openSolution" or "ssisStudio.openProject" or "ssisStudio.createProject" or "ssisStudio.closeSolution"
             or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
-            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret" => RequestLane.SsisStudio,
+            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
+            or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
+            or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,

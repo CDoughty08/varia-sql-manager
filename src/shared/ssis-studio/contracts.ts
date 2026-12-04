@@ -1,5 +1,6 @@
 // Shared contracts for SSIS Studio (renderer <-> main opaque-handle API & main-only Varia.Backend RPCs).
 // Erasable TypeScript where imported by Node scripts.
+import type { SsisStudioExpressionMainMethods } from './expressions.ts'
 
 export const ssisTargetVersions = ['SQLServer2019', 'SQLServer2022', 'SQLServer2025'] as const
 export type SsisTargetServerVersion = typeof ssisTargetVersions[number]
@@ -275,7 +276,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult

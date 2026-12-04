@@ -1512,3 +1512,137 @@ internal sealed record SsisStudioCloseSolutionResult(bool Closed);
 internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
 internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
 internal sealed record SsisStudioSetSecretResult(bool Stored);
+
+// PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
+internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
+internal sealed record SsisStudioProjectParamWriteDto(
+    string? Id,
+    string Name,
+    string? PreviousName,
+    int DataType,
+    bool Sensitive,
+    bool Required,
+    string? Value,
+    bool ClearSecret,
+    string? Description);
+internal sealed record SsisStudioSaveProjectParamsArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string? ProtectionLevel,
+    List<SsisStudioProjectParamWriteDto> Parameters);
+internal sealed record SsisStudioProjectParamDto(
+    string Id,
+    string Name,
+    int DataType,
+    string DataTypeName,
+    bool Sensitive,
+    bool Required,
+    bool HasValue,
+    string? Value,
+    string Description);
+internal sealed record SsisStudioProjectParamsResult(
+    string ProjectKey,
+    string ProtectionLevel,
+    bool RequiresPassword,
+    bool Locked,
+    List<SsisStudioProjectParamDto> Parameters);
+
+internal sealed record SsisStudioGetPackageVariablesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioVariableWriteDto(
+    string? DtsId,
+    string ScopeId,
+    string Namespace,
+    string Name,
+    int DataType,
+    string? Value,
+    bool Sensitive,
+    bool ClearSecret,
+    bool ReadOnly,
+    bool RaiseChangedEvent,
+    bool EvaluateAsExpression,
+    string? Expression);
+internal sealed record SsisStudioSavePackageVariablesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath,
+    string? ProjectKey,
+    List<SsisStudioVariableWriteDto> Variables);
+internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path);
+internal sealed record SsisStudioVariableDto(
+    string Id,
+    string DtsId,
+    string ScopeId,
+    string ScopeName,
+    string ScopeKind,
+    string Namespace,
+    string Name,
+    int DataType,
+    string DataTypeName,
+    string SsisType,
+    string? Value,
+    bool HasValue,
+    bool Sensitive,
+    bool ReadOnly,
+    bool RaiseChangedEvent,
+    bool EvaluateAsExpression,
+    string Expression,
+    string? EvaluatedPreview,
+    string? EvaluationError);
+internal sealed record SsisStudioSystemVariableDto(
+    string Name,
+    string DataTypeName,
+    string SsisType,
+    string PreviewValue,
+    string Description);
+internal sealed record SsisStudioParamRefDto(
+    string Name,
+    string DataTypeName,
+    string SsisType,
+    bool Sensitive,
+    string? PreviewValue);
+internal sealed record SsisStudioPackageVariablesResult(
+    string PackageName,
+    string ProtectionLevel,
+    List<SsisStudioScopeDto> Scopes,
+    List<SsisStudioVariableDto> Variables,
+    List<SsisStudioSystemVariableDto> SystemVariables,
+    List<SsisStudioParamRefDto> ProjectParameters,
+    List<SsisStudioParamRefDto> PackageParameters);
+
+internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
+internal sealed record SsisStudioEvaluateExpressionArgs(
+    string SolutionSessionId,
+    string Expression,
+    string? RootPath = null,
+    string? PackagePath = null,
+    string? ProjectPath = null,
+    string? ProjectKey = null,
+    string? ScopeId = null,
+    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null);
+internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
+internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
+internal sealed record SsisStudioExprRefDto(
+    string Token,
+    string Namespace,
+    string Name,
+    bool IsColumn,
+    string DataType,
+    bool Sensitive,
+    string? ResolvedValue,
+    bool IsOverride);
+internal sealed record SsisStudioEvaluateExpressionResult(
+    bool Valid,
+    string ResultType,
+    string? ResultValue,
+    bool IsNull,
+    List<SsisStudioExprTokenDto> Tokens,
+    List<SsisStudioExprDiagnosticDto> Diagnostics,
+    List<SsisStudioExprRefDto> ReferencedVariables);
