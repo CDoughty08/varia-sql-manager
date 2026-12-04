@@ -907,10 +907,12 @@ describe('ResultsPortHost', () => {
   it('forwards a search answer only when its matches are in order, inside the rows searched and on the side of the row asked', async () => {
     const { host, port, searches } = fixture()
     host.own([descriptor(7)])
-    const answer = { rows: 10, total: 3, first: 0, matchRows: [2, 2, 5], matchColumns: [0, 3, 1], complete: true, approximate: false }
+    const answer = { rows: 10, total: 3, first: 0, matchRows: [2, 2, 5], matchColumns: [0, 3, 1], complete: true, approximate: false, matchedColumns: [0, 1, 3] }
     const bad = [
       { ...answer, matchColumns: [0, 3] }, { ...answer, matchRows: [2, 5, 2] }, { ...answer, matchColumns: [3, 0, 1] }, { ...answer, matchRows: [2, 2, 10] },
-      { ...answer, matchRows: [1, 2, 5] }, { ...answer, first: 1 }, { ...answer, extra: 1 }, { ...answer, total: -1 }, { ...answer, matchColumns: [0, 3, 4096] }
+      { ...answer, matchRows: [1, 2, 5] }, { ...answer, first: 1 }, { ...answer, extra: 1 }, { ...answer, total: -1 }, { ...answer, matchColumns: [0, 3, 4096] },
+      { ...answer, matchedColumns: [3, 1, 0] }, { ...answer, matchedColumns: [0, 1, 1] }, { ...answer, matchedColumns: [0, 1] }, { ...answer, matchedColumns: [0, 1, 3, 4096] },
+      { ...answer, total: 0, matchRows: [], matchColumns: [], matchedColumns: [0] }
     ]
     for (const [index] of [...bad, answer].entries()) port().send({ t: 'search', rid: index + 1, generation: 1, resultId: 7, text: 'a', fromRow: 2, maxMatches: 10 })
     port().send({ t: 'search', rid: 20, generation: 1, resultId: 7, text: 'a', fromRow: 5, maxMatches: 10, backward: true })

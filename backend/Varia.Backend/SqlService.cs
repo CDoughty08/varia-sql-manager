@@ -2395,7 +2395,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (set.Revision != revision) throw RemoteRefused();
         if (found is null && view is null) throw Unavailable(args.ResultId);
         if (found is null || (view is not null && !store.HasView(view))) throw ViewClosed();
-        return new ResultsSearchResult(found.Searched, found.Total, found.First, found.Rows, found.Columns, complete, found.Approximate);
+        return new ResultsSearchResult(found.Searched, found.Total, found.First, found.Rows, found.Columns, complete, found.Approximate, found.MatchedColumns);
     }
 
     /// <summary>results.profile: a column profile (ColumnProfiler) of a result's sealed rows or a view's, off the frame loop,

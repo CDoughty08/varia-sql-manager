@@ -3,7 +3,7 @@ import { focusInRun } from '../src/renderer/src/grid/GridView'
 import { cellKey } from '../src/renderer/src/grid/marks'
 import { ResultError, type ResultHandle, type SearchOptions } from '../src/renderer/src/results/ResultClient'
 import { entryOf, type EntryKey, type GridSort, type ResultSetEntry, type TabResults } from '../src/renderer/src/results/ResultsService'
-import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
+import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchCountTitle, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
 import type { ResultColumn, ResultDescriptor, ResultsSearchResult } from '../src/shared/contracts'
 import { manualTimers } from './fixtures/workbench'
 
@@ -20,7 +20,8 @@ function backendOf(matches: readonly (readonly [number, number])[], rows: number
       for (const row of rowsOf(matches.filter(([row]) => row < fromRow)).reverse()) { if (kept.length >= max) break; kept = [...matches.filter(([at]) => at === row), ...kept] }
     }
     const first = kept.length ? matches.indexOf(kept[0]) : o.backward ? 0 : matches.filter(([row]) => row < fromRow).length
-    return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete, approximate: false }
+    const matchedColumns = [...new Set(matches.map(([, column]) => column))].sort((a, b) => a - b)
+    return { rows, total, first, matchRows: kept.map(([row]) => row), matchColumns: kept.map(([, column]) => column), complete, approximate: false, matchedColumns }
   }
 }
 
@@ -666,5 +667,91 @@ describe('windowed results skipped by search', () => {
     expect(search().skipped).toBeUndefined()
     advance(announceDelayMs)
     expect(search().announcement).not.toMatch(/was not searched/)
+  })
+})
+
+describe('both mode (column names and cell values)', () => {
+  it('matches column names and cells, dims only columns with neither, steps headers then cells per grid, and reports the breakdown', async () => {
+    const { service, set, show, answerAll, search } = fixture()
+    // Grid 1: col 0 (OrderStatus) matches name + cell; col 1 (Name) matches neither -> dimmed; col 2 (Reason) matches cell only -> kept (2)
+    // Grid 2: col 0 (StatusCode) matches name; col 1 (Region) matches neither -> dimmed
+    show([
+      set(0, ['OrderStatus', 'Name', 'Reason'], [[0, 0], [2, 2]]),
+      set(1, ['StatusCode', 'Region'], [[1, 0]])
+    ])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    // While backend cell searches are still running, grid 1's column match is immediately match 0 and non-name columns are not prematurely dimmed.
+    expect(search()).toMatchObject({ mode: 'both', status: 'searching', current: 0, revealEntry: 'e1' })
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 2, 2])
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+
+    await answerAll()
+    // Total = 2 column hits (e1:col0, e2:col0) + 3 cell hits (e1:(0,0), e1:(2,2), e2:(1,0)) = 5.
+    expect(search()).toMatchObject({ status: 'done', total: 5, columnHits: 2, cellHits: 3, current: 0, revealEntry: 'e1' })
+    expect(searchCount(search(), String)).toBe('1 of 5')
+    expect(searchCountTitle(search(), '1 of 5', String)).toBe('1 of 5 (2 columns, 3 cells)')
+    // Dimming: 1 = name hit, 2 = cell-only hit (undimmed), 0 = neither (dimmed).
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 0, 2])
+    expect([...search().marks.get('e2')!.columns!]).toEqual([1, 0])
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+    expect(search().marks.get('e1')!.current).toBeUndefined()
+
+    // Stepping visits e1 header -> e1 cell (0,0) -> e1 cell (2,2) -> e2 header -> e2 cell (1,0) -> wraps to e1 header.
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 1, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.currentColumn).toBeUndefined()
+    expect(search().marks.get('e1')!.current).toEqual({ row: 0, column: 0 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 2, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.current).toEqual({ row: 2, column: 2 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 3, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBe(0)
+    expect(search().marks.get('e2')!.current).toBeUndefined()
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 4, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBeUndefined()
+    expect(search().marks.get('e2')!.current).toEqual({ row: 1, column: 0 })
+
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 0, revealEntry: 'e1' })
+    expect(search().marks.get('e1')!.currentColumn).toBe(0)
+  })
+
+  it('keeps columns with cell matches beyond maxMatches undimmed and fetches subsequent runs when stepping in both mode', async () => {
+    const { service, set, show, answerAll, search, searches } = fixture({ maxMatches: 1 })
+    // Match 0 is on row 1 col 0; match 1 (outside first run) is on row 5 col 2; match 2 is on row 8 col 0. Col 1 has no matches at all.
+    show([set(0, ['alpha', 'beta', 'gamma'], [[1, 0], [5, 2], [8, 0]], 10)])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'gamma', true)
+    await answerAll()
+    // Col 2 matched by name (1), col 0 matched by cell (2), col 1 has neither (0 -> dimmed).
+    expect([...search().marks.get('e1')!.columns!]).toEqual([2, 0, 1])
+    expect(search()).toMatchObject({ total: 4, columnHits: 1, cellHits: 3, current: 0 })
+    // Step 1 -> cell (1, 0) in first run; step 2 -> cell (5, 2) triggers forward ensureRun.
+    service.step('t1', 1)
+    expect(search().marks.get('e1')!.current).toEqual({ row: 1, column: 0 })
+    service.step('t1', 1)
+    expect(searches.at(-1)).toMatchObject({ fromRow: 2, o: { backward: false } })
+    await answerAll()
+    expect(search().marks.get('e1')!.current).toEqual({ row: 5, column: 2 })
+  })
+
+  it('keeps column matches and avoids dimming columns on a windowed BigQuery grid in both mode', async () => {
+    const { service, searches, set, show, settle, search } = fixture()
+    show([set(0, ['OrderStatus', 'Total'], [[0, 0]])])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'status', true)
+    searches.shift()!.reject(new ResultError('REMOTE_RESULT', 'This result is windowed in BigQuery.'))
+    await settle()
+    expect(search()).toMatchObject({ status: 'done', total: 1, columnHits: 1, cellHits: 0, skipped: true })
+    // Unsearched windowed grid keeps non-name columns undimmed (2) because cell matches are unknown.
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 2])
+    expect(searchCount(search(), String)).toBe('1 of 1+')
+    expect(searchCountTitle(search(), '1 of 1+', String)).toContain('windowed in BigQuery')
   })
 })

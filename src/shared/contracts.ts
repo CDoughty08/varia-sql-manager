@@ -653,8 +653,8 @@ export interface ResultsSearchParams { resultId: number; text: string; fromRow: 
 /** `rows` searched (the rows sealed so far, or the view's); `total` matches among them; the run's matches as
  *  (`matchRows[k]`, `matchColumns[k]`) in row then column order, `first` the matches before the run's first (when it is empty,
  *  those before `fromRow`). `complete`: those rows were all the result's; `approximate`: a truncated value was searched by
- *  its stored prefix. */
-export interface ResultsSearchResult { rows: number; total: number; first: number; matchRows: number[]; matchColumns: number[]; complete: boolean; approximate: boolean }
+ *  its stored prefix. `matchedColumns`: every distinct column that held at least one match across the searched rows, ascending. */
+export interface ResultsSearchResult { rows: number; total: number; first: number; matchRows: number[]; matchColumns: number[]; complete: boolean; approximate: boolean; matchedColumns?: number[] }
 /** results.profile: up to `limits.profile.maxColumns` distinct columns of a result, through its view when `viewId` is
  *  given; no columns answers only the rows' byte sizes. */
 export interface ResultsProfileParams { resultId: number; columns: number[]; viewId?: number }

@@ -10,7 +10,7 @@ import { columnTitle } from '../grid/selection'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
 import { entryOf, isSummaryActive } from './ResultsService'
-import { searchBoxKeyAction, searchCount, skippedText, type SearchMode } from './search'
+import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
 import { formatCount } from './status'
 
 interface Choice<T> { readonly mode: T; readonly label: string; readonly hint: string; readonly title: string; readonly command?: CommandId }
@@ -28,10 +28,11 @@ const sortTextChoices: readonly Choice<ViewSortMode>[] = [
   { mode: 'bytes', label: 'Bytes', hint: 'Byte length (DATALENGTH)', title: 'Sort text and binary values by their length in bytes (DATALENGTH)', command: 'output.sortTextByBytes' }
 ]
 
-/** What the search box searches: cell values (in the backend) or column names. */
-const searchModes: readonly { readonly mode: SearchMode; readonly label: string; readonly title: string; readonly icon: 'list-flat' | 'symbol-field' }[] = [
-  { mode: 'values', label: 'Data', title: 'Data: search cell values, comparing text by each column collation', icon: 'list-flat' },
-  { mode: 'columns', label: 'Columns', title: 'Columns: search column names only', icon: 'symbol-field' }
+/** What the search box searches: cell values (in the backend), column names, or both. */
+const searchModes: readonly { readonly mode: SearchMode; readonly label: string; readonly title: string; readonly icon: 'search-cells' | 'search-columns' | 'table'; readonly placeholder: string; readonly ariaLabel: string }[] = [
+  { mode: 'values', label: 'Cells', title: 'Cells: search cell values, comparing text by each column collation', icon: 'search-cells', placeholder: 'Search cells', ariaLabel: 'Search results' },
+  { mode: 'columns', label: 'Columns', title: 'Columns: search column names only', icon: 'search-columns', placeholder: 'Search column names', ariaLabel: 'Search column names' },
+  { mode: 'both', label: 'Both', title: 'Both: search column names and cell values', icon: 'table', placeholder: 'Search cells & columns', ariaLabel: 'Search cells and columns' }
 ]
 
 /**
@@ -65,22 +66,24 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
     ;(grids.find(grid => grid.dataset.paneFocus === 'selected') ?? grids[0])?.focus()
   }
   const count = searchCount(search, formatCount)
-  const columns = search.mode === 'columns'
-  const placeholder = columns ? 'Search column names' : 'Search all results'
+  const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
   return <div className="results-search" data-mode={search.mode} data-disabled={disabled || undefined}>
     <Icon name="search" className="results-search-icon" />
     {/* The field is at least as wide as its placeholder, drawn unseen beside the input (data-placeholder), so the whole
         placeholder shows in every font; the toolbar folds its groups rather than narrow it, until none is left to fold. */}
-    <span className="results-search-field" data-placeholder={placeholder}>
-      <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} aria-label={columns ? 'Search column names' : 'Search results'} placeholder={placeholder}
+    <span className="results-search-field" data-placeholder={modeSpec.placeholder}>
+      <input ref={inputRef} type="text" spellCheck={false} maxLength={1024} disabled={disabled} aria-label={modeSpec.ariaLabel} placeholder={modeSpec.placeholder}
         value={search.text} title={disabled ? 'Select a result grid to search' : search.approximate ? 'Some long values were searched only as far as they were stored.' : undefined}
         onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
     </span>
+    {!disabled && search.text && <button type="button" className="results-search-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
+      onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
     {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
-    <span className="results-search-count" title={search.error || (search.skipped ? [count, skippedText].filter(Boolean).join('. ') : count) || undefined}>{count}</span>
+    <span className="results-search-count" title={searchCountTitle(search, count, formatCount)}>{count}</span>
     <span className="visually-hidden" role="status" aria-live="polite">{search.announcement}</span>
-    <button type="button" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
-    <button type="button" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={disabled || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
+    <span className="results-search-sep" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Search in">
       {/* Icons only, as the Show toggles: the toolbar must still fit the output pane of a 1024 px window. */}
       {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={disabled} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}

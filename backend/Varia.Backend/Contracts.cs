@@ -333,8 +333,9 @@ internal sealed record ResultsSearchArgs(uint ResultId, string Text, long FromRo
 /// <summary>Rows is how many rows were searched (the rows sealed so far, or the view's); Total counts every match among them;
 /// MatchRows[k] and MatchColumns[k] are the run's matches in row then column order, First the matches before the run's
 /// first (when it is empty, those before FromRow). Complete says the rows searched were all the result's; Approximate that
-/// a truncated value was searched by its stored prefix.</summary>
-internal sealed record ResultsSearchResult(long Rows, long Total, long First, long[] MatchRows, int[] MatchColumns, bool Complete, bool Approximate);
+/// a truncated value was searched by its stored prefix. MatchedColumns lists every distinct column that held a match
+/// across the searched rows, ascending.</summary>
+internal sealed record ResultsSearchResult(long Rows, long Total, long First, long[] MatchRows, int[] MatchColumns, bool Complete, bool Approximate, int[] MatchedColumns);
 /// <summary>results.profile: aggregates for 0 to 32 distinct columns over a result's rows, or its view's (ViewId); 0 columns
 /// answers only the rows' byte sizes.</summary>
 internal sealed record ResultsProfileArgs(uint ResultId, int[] Columns, uint? ViewId = null);

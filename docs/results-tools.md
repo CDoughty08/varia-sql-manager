@@ -89,7 +89,8 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
   result's caption takes them off one at a time.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
-  Its **Columns** mode searches column names instead and fades the columns that do not match.
+  Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
+  and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -477,10 +478,10 @@ only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so th
 widths.
 
 The toolbar fits its own pane, so a docked or popped-out Results panel folds like a narrow window. Tools give way in
-order: **Tabs**; the search box's magnifier, Previous and Next (Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
+order: **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
 padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
-group. The search field keeps its placeholder ("Search all results" or "Search column names") and narrows last. Below
-400 px, the tools move to a second row so the search field, **Data**, **Columns**, **⋯**, and **Close Results** stay
+group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below
+400 px, the tools move to a second row so the search field, **Cells**, **Columns**, **Both**, **⋯**, and **Close Results** stay
 available beside the pane's other controls. A short pane's Pivot builder drops its explanations so **Build Pivot** stays
 whole.
 
