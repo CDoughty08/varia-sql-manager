@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
 import { googleSqlLanguage } from '../src/renderer/src/languages/googlesql'
 import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
-import { agentJobStepFacts, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
+import { agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -305,7 +305,7 @@ describe('Agent and SSISDB search details', () => {
   it('fetches Agent job step details and populates the step command as definition, cancelling cleanly on switch', async () => {
     const { api, connections, searches, scriptingOptions, timers, fakeTimers, newId, settle } = (() => {
       const base = setup()
-      const describeObject = vi.fn(async () => ok({
+      const describeObject = vi.fn(async (_params: { requestId: string }) => ok({
         agentJobDocument: {
           login: 'sa', sysadmin: true, platform: 'windows' as const, categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true },
           job: { jobId: 'j1', name: 'Nightly', enabled: true, description: 'ETL job', category: 'ETL', owner: 'sa', emailLevel: 0 as const, emailOperator: '', pageLevel: 0 as const, pageOperator: '', netSendLevel: 0 as const, netSendOperator: '', eventLogLevel: 0 as const, deleteLevel: 0 as const, created: '2026-01-01T00:00:00', modified: '2026-01-02T00:00:00', version: 1, startStepId: 1 },
@@ -313,13 +313,13 @@ describe('Agent and SSISDB search details', () => {
         }
       }))
       const cancelObjectActions = vi.fn(async () => ok({ cancelled: 1 }))
-      const describeSsis = vi.fn(async () => ok({
+      const describeSsis = vi.fn(async (_params: { requestId: string }) => ok({
         model: {
           view: 'package' as const, id: 1, folder: 'Finance', project: 'BillingETL', name: 'Load.dtsx', formatVersion: 8, version: '1.0', entryPoint: true, validationStatus: 'N', truncated: false,
           parameters: [{ name: 'SecretKey', dataType: 'String', required: true, sensitive: true, valueType: 'V' as const, valueSet: true, value: 'SHOULD_NEVER_DISPLAY' }]
         }, elapsedMs: 1
       }))
-      const packageRunsSsis = vi.fn(async () => ok({ model: { folder: 'Finance', project: 'BillingETL', package: 'Load.dtsx', runs: [{ id: 101, status: 7, errors: 0, warnings: 1 }], truncated: false, now: '2026-01-01T00:00:00Z' }, elapsedMs: 1 }))
+      const packageRunsSsis = vi.fn(async (_params: { requestId: string }) => ok({ model: { folder: 'Finance', project: 'BillingETL', package: 'Load.dtsx', runs: [{ id: 101, status: 7, errors: 0, warnings: 1 }], truncated: false, now: '2026-01-01T00:00:00Z' }, elapsedMs: 1 }))
       const cancelSsis = vi.fn(async () => ok({ cancelled: 1 }))
       const fullApi = { ...base.api, describeObject, cancelObjectActions, describeSsis, packageRunsSsis, cancelSsis }
       let live = [{ id: connectionId }]
@@ -358,12 +358,60 @@ describe('Agent and SSISDB search details', () => {
     const pkgDetails = service.getSnapshot().documents.tab!
     expect(pkgDetails.ssis?.status).toBe('ready')
     expect(pkgDetails.ssisRuns?.status).toBe('ready')
-    // Sensitive parameters and variables are ALWAYS masked even if a value were somehow passed.
+    // Sensitive parameters and variables are ALWAYS masked even if a value were somehow passed, and validation status is human-readable.
     if (pkgDetails.ssis?.status === 'ready' && pkgDetails.ssis.value.view === 'package') {
       const table = ssisParametersTable(pkgDetails.ssis.value.parameters)
       expect(table.rows[0]?.[3]).toBe(sensitiveMask)
       expect(JSON.stringify(table)).not.toContain('SHOULD_NEVER_DISPLAY')
+      expect(ssisModelFacts(pkgDetails.ssis.value, pkgHit)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: 'Validation', value: 'Not validated' })
+      ]))
     }
+
+    // Disabled Agent jobs, alerts, operators and proxies remain scriptable (status 'disabled' is not a catalog subtype).
+    for (const kind of ['agentJob', 'agentAlert', 'agentOperator', 'agentProxy'] as const) {
+      expect(scriptable({ object: { kind, name: 'DisabledItem' }, folder: 'agentJobs', label: 'DisabledItem', subtype: 'disabled' }), kind).toBe(true)
+    }
+
+    // Operator details filter jobs to those notifying the selected operator only.
+    const opDetails = agentOperatorDetails({
+      login: 'sa', sysadmin: true, platform: 'windows', mail: { checked: true, sysadmin: true }, alerts: [], notifications: [],
+      operator: { id: 1, name: 'DBA Team', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 0, weekday: { start: 0, end: 0 }, saturday: { start: 0, end: 0 }, sunday: { start: 0, end: 0 } },
+      jobs: [
+        { id: 'j1', name: 'Nightly', email: 'DBA Team', page: 'dba team', netSend: '' },
+        { id: 'j2', name: 'OtherJob', email: 'On Call', page: '', netSend: '' }
+      ]
+    })
+    expect(opDetails.jobsTable?.rows).toEqual([['Nightly', 'E-mail, Pager']])
+
+    // Numeric table columns carry kind: 'number' and SSIS references format validation status.
+    expect(agentJobStepsTable({ login: 'sa', sysadmin: true, platform: 'windows', categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true }, steps: [] }).columns[0]).toEqual({ name: '#', kind: 'number' })
+    expect(ssisRunsTable({ folder: 'F', project: 'P', package: 'Pkg.dtsx', runs: [], truncated: false, now: '2026-01-01T00:00:00Z' }).columns.filter(c => c.kind === 'number').map(c => c.name)).toEqual(['Execution', 'Errors', 'Warnings'])
+    expect(ssisReferencesTable({ view: 'project', id: 1, folder: 'Finance', name: 'Loads', formatVersion: 1, deployedBy: 'sa', deployed: '2026-01-01T00:00:00Z', created: '2026-01-01T00:00:00Z', versionLsn: 1, validationStatus: 'N', packages: [], parameters: [], references: [{ id: 1, type: 'R', environment: 'Test', validationStatus: 'N' }], truncated: false }).rows[0]?.[3]).toBe('Not validated')
+
+    // Switching away while describeObject / describeSsis + packageRunsSsis are in flight actually cancels them.
+    let resolveAgent: ((v: ApiResult<unknown>) => void) | undefined
+    let resolveSsis: ((v: ApiResult<unknown>) => void) | undefined
+    let resolveRuns: ((v: ApiResult<unknown>) => void) | undefined
+    api.describeObject.mockImplementationOnce(() => new Promise(r => { resolveAgent = r }) as never)
+    const jobHit: ObjectSearchHit = { object: { kind: 'agentJob', name: 'InFlightJob' }, folder: 'agentJobs', label: 'InFlightJob' }
+    service.show('tab', connectionId, jobHit)
+    settle()
+    const inFlightActionReq = (api.describeObject.mock.calls.at(-1)?.[0] as unknown as { requestId: string } | undefined)?.requestId
+    api.describeSsis.mockImplementationOnce(() => new Promise(r => { resolveSsis = r }) as never)
+    api.packageRunsSsis.mockImplementationOnce(() => new Promise(r => { resolveRuns = r }) as never)
+    const pkgHit2: ObjectSearchHit = { object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'Other.dtsx' }, folder: 'ssisPackages', label: 'Finance.BillingETL.Other.dtsx' }
+    service.show('tab', connectionId, pkgHit2)
+    expect(api.cancelObjectActions).toHaveBeenCalledWith([inFlightActionReq])
+    settle()
+    const inFlightSsisReq = (api.describeSsis.mock.calls.at(-1)?.[0] as unknown as { requestId: string } | undefined)?.requestId
+    const inFlightRunsReq = (api.packageRunsSsis.mock.calls.at(-1)?.[0] as unknown as { requestId: string } | undefined)?.requestId
+    service.show('tab', connectionId, undefined)
+    expect(api.cancelSsis).toHaveBeenCalledWith([inFlightSsisReq, inFlightRunsReq])
+    resolveAgent?.(ok({}))
+    resolveSsis?.(ok({}))
+    resolveRuns?.(ok({}))
+    service.dispose()
     const envModel = { view: 'environment' as const, id: 1, folder: 'Finance', name: 'Prod', createdBy: 'sa', created: '2026-01-01T00:00:00Z', truncated: false,
       variables: [{ name: 'Token', type: 'String', sensitive: true, value: 'TOP_SECRET' }, { name: 'Server', type: 'String', sensitive: false, value: 'sql-prod' }] }
     const varTable = ssisVariablesTable(envModel)

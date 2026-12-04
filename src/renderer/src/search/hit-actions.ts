@@ -40,12 +40,21 @@ export function hitIcon(hit: Pick<ObjectSearchHit, 'object' | 'subtype'>): IconI
   return (hit.subtype && spec.subtypeIcons?.[hit.subtype]) || spec.icon
 }
 
+/** Valid catalog subtype for `kind` (never passes a status marker like `'disabled'` as a catalog subtype). */
+export function catalogSubtypeOf(kind: string, subtype: string | undefined): Parameters<Workbench['explorer']['objectNode']>[3] {
+  if (!subtype || !Object.hasOwn(kindSpecs, kind)) return undefined
+  const allowed = kindSpecs[kind as keyof typeof kindSpecs].subtypes as readonly string[] | undefined
+  return allowed?.includes(subtype) ? subtype as Parameters<Workbench['explorer']['objectNode']>[3] : undefined
+}
+
 /**
  * A hit's context menu target: the object as a menu node on the search's server, and its selection keys, which its menu's Object
  * Explorer commands (Select Top N Rows, Modify, Script as) read instead of the tree's selection.
  */
 export function searchHitTarget(explorer: Pick<Workbench['explorer'], 'objectNode'>, connectionId: string, searchId: string, index: number, hit: ObjectSearchHit, pane: boolean): SearchHitTarget {
-  const node = explorer.objectNode(connectionId, hit.object as unknown as ObjectRef, hit.label, hit.subtype as Parameters<Workbench['explorer']['objectNode']>[3])
+  const subtype = catalogSubtypeOf(hit.object.kind, hit.subtype)
+  const status = hit.subtype === 'disabled' ? 'disabled' as const : undefined
+  const node = explorer.objectNode(connectionId, hit.object as unknown as ObjectRef, hit.label, subtype, status)
   return { kind: 'searchHit', searchId, index, hit, pane, node, state: selectionContextOf(node, { insertable: insertTextFor(node.ref) !== undefined }) }
 }
 

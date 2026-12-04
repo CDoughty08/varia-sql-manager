@@ -14,7 +14,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import type { ProviderId } from '../../../shared/providers.ts'
 import { hitServer, serverGroups, serverHitKey, shownHits, type IndexEntry, type SearchDocumentState, type SearchQueryState, type ServerGroup } from './ObjectSearchService'
-import { hitOpenTitle, isCopyKey, openHit, revealHit, searchHitTarget } from './hit-actions'
+import { hitOpenTitle, isCopyKey, openHit, searchHitTarget } from './hit-actions'
 import SearchFilters from './SearchFilters'
 import PaneSearchFilters from './PaneSearchFilters'
 import SearchPopover from './SearchPopover'
@@ -536,7 +536,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !(pane && event.key === 'Enter'))) return
     // In Object Explorer's box Enter reveals the next hit (Shift+Enter the one before) in the tree below and keeps focus here,
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
-    if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) reveal(hit) }, onUnexpectedError)
+    if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) openHit(workbench, state.connectionId, hit, true) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
     else if (event.key === 'ArrowDown' && rows().length) (rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
     else if (event.key === 'Escape' && state.text) set({ text: '' })
@@ -612,7 +612,6 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     objectSearch.pick(searchId, Number(row.dataset.index))
     row.focus()
   }
-  const reveal = (hit: ObjectSearchHit, server = state.connectionId) => revealHit(workbench, server, hit, pane)
   /** Selects a hit and opens its document (Agent / SSIS) or reveals it in Object Explorer. */
   const open = (index: number) => {
     const hit = result?.hits[index], server = hitServer(state, index)
@@ -714,11 +713,16 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // One tab stop for the list (listTabStop): the focused header, the selected hit, the first shown, or the first header.
   const stop = shown ? listTabStop(groups.map(group => group.connectionId), shown, current, focusedHead) : { hit: current ?? 0 }
   const tabStop = stop.hit
+  const seenRowKeys = new Map<string, number>()
   const hitRow = (hit: ObjectSearchHit, index: number, server: string) => {
     const path = searchHitPath(hit), label = searchHitLabel(hit)
-    // A click selects; in the tab only a double-click (or Enter) reveals, so a click never takes focus away from the list.
+    const baseKey = serverHitKey(server, hit)
+    const count = seenRowKeys.get(baseKey) ?? 0
+    seenRowKeys.set(baseKey, count + 1)
+    const rowKey = count === 0 ? baseKey : `${baseKey}#${count}`
+    // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
     // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
-    return <li key={serverHitKey(server, hit)} role="presentation" className="object-search-hit">
+    return <li key={rowKey} role="presentation" className="object-search-hit">
       <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={index === tabStop ? 0 : -1} aria-selected={index === current}
         title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
         <KindBadge kind={hit.object.kind} />

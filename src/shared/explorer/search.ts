@@ -370,7 +370,10 @@ export function searchHitLabel(hit: ObjectSearchHit): { readonly text: string; r
   const { object } = hit
   if (object.project !== undefined && object.kind !== 'bqDataset' && object.dataset !== undefined) return stripPrefix(hit, object.dataset + '.')
   if (object.ssisFolder !== undefined) {
-    if (object.kind === 'ssisParameter' && object.schema !== undefined) return stripPrefix(hit, `${object.schema}.`)
+    if (object.kind === 'ssisParameter' && object.ssisProject !== undefined && object.schema !== undefined) {
+      const full = `${object.ssisFolder}.${object.ssisProject}.${object.schema}.`
+      return hit.label.startsWith(full) ? stripPrefix(hit, full) : stripPrefix(hit, `${object.schema}.`)
+    }
     if ((object.kind === 'ssisPackage' || object.kind === 'ssisParameter') && object.ssisProject !== undefined)
       return stripPrefix(hit, `${object.ssisFolder}.${object.ssisProject}.`)
     if (object.kind === 'ssisEnvironmentVariable' && object.schema !== undefined)

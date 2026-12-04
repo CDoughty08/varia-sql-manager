@@ -6,17 +6,15 @@ import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule
 import { lastRunOutcomes, stepActions, subsystems } from '../../../shared/agent/catalog.ts'
 import { scheduleSentence } from '../../../shared/agent/schedule.ts'
 import type { ObjectSearchHit } from '../../../shared/explorer/search.ts'
-import { operationStatuses } from '../../../shared/ssis/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
+import { operationStatuses, validationStatuses } from '../../../shared/ssis/catalog.ts'
 import type { SsisEnvironmentModel, SsisModel, SsisPackageRunsModel, SsisParameter, SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import type { FactItem } from '../kit/FactGrid'
 
 /** Masked display placeholder for sensitive SSIS parameters and environment variables. */
 export const sensitiveMask = '••••••••'
 
-export interface DetailsTable {
-  readonly columns: readonly { readonly name: string }[]
-  readonly rows: readonly (readonly (string | null)[])[]
-}
+export type DetailsTable = LocalTableData
 
 const subsystemLabel = (id: string | undefined): string => {
   if (!id) return ''
@@ -35,6 +33,12 @@ const outcomeLabel = (code: number | undefined): string => {
 }
 
 const operationStatusLabel = (code: number): string => operationStatuses.find(item => item.code === code)?.label ?? String(code)
+const validationLabel = (code: string | undefined): string => {
+  if (!code) return ''
+  return validationStatuses.find(item => item.code === code)?.label ?? code
+}
+const sameName = (left: string | undefined, right: string | undefined): boolean =>
+  !!left && !!right && left.toLowerCase() === right.toLowerCase()
 
 const notifyMethodsLabel = (bits: number): string => {
   const methods = [bits & notifyEmail ? 'E-mail' : '', bits & notifyPager ? 'Pager' : '', bits & notifyNetSend ? 'Net send' : ''].filter(Boolean)
@@ -93,7 +97,7 @@ export function agentJobStepFacts(model: AgentJobDocumentModel, stepName: string
 
 export function agentJobStepsTable(model: AgentJobDocumentModel): DetailsTable {
   return {
-    columns: [{ name: '#' }, { name: 'Step' }, { name: 'Type' }, { name: 'Database' }, { name: 'On success' }],
+    columns: [{ name: '#', kind: 'number' }, { name: 'Step' }, { name: 'Type' }, { name: 'Database' }, { name: 'On success' }],
     rows: model.steps.map(step => [String(step.id), step.name, subsystemLabel(step.subsystem), step.databaseName || null, stepActionLabel(step.onSuccessAction, step.onSuccessStepId) || null])
   }
 }
@@ -106,13 +110,16 @@ export function agentJobSchedulesTable(model: AgentJobDocumentModel): DetailsTab
 }
 
 export function agentScheduleDetails(model: AgentSchedulesModel, name: string): { readonly facts: FactItem[]; readonly jobsTable?: DetailsTable } {
-  const schedule = model.schedules.find(item => item.name === name) ?? model.schedules.find(item => item.name.toLowerCase() === name.toLowerCase())
+  const exact = model.schedules.filter(item => item.name === name)
+  const matches = exact.length ? exact : model.schedules.filter(item => sameName(item.name, name))
+  const schedule = matches[0]
   if (!schedule) return { facts: [] }
   const facts = compactFacts([
     { id: 'sc-status', label: 'Status', value: schedule.enabled ? 'Enabled' : 'Disabled' },
     { id: 'sc-when', label: 'Frequency', value: scheduleSentence(schedule) },
     schedule.owner ? { id: 'sc-owner', label: 'Owner', value: schedule.owner, mono: true } : undefined,
     { id: 'sc-jobs', label: 'Attached jobs', value: String(schedule.jobCount) },
+    matches.length > 1 ? { id: 'sc-dups', label: 'Same-name schedules', value: `${matches.length} schedules share this name (showing first)` } : undefined,
     schedule.modified ? { id: 'sc-mod', label: 'Modified', value: formatTimestamp(schedule.modified) } : undefined
   ])
   if (!model.links || !model.jobs) return { facts }
@@ -164,11 +171,19 @@ export function agentOperatorDetails(model: AgentOperatorDocumentModel): { reado
     operator.lastEmail ? { id: 'ao-last', label: 'Last e-mailed', value: formatTimestamp(operator.lastEmail) } : undefined
   ])
   if (!model.jobs) return { facts }
+  const notified = !operator ? [] : model.jobs.flatMap(job => {
+    const methods = [
+      sameName(job.email, operator.name) ? 'E-mail' : '',
+      sameName(job.page, operator.name) ? 'Pager' : '',
+      sameName(job.netSend, operator.name) ? 'Net send' : ''
+    ].filter(Boolean)
+    return methods.length ? [[job.name, methods.join(', ')] as const] : []
+  })
   return {
     facts,
     jobsTable: {
-      columns: [{ name: 'Job' }, { name: 'E-mail' }, { name: 'Pager' }, { name: 'Net send' }],
-      rows: model.jobs.map(job => [job.name, job.email || null, job.page || null, job.netSend || null])
+      columns: [{ name: 'Job' }, { name: 'Methods' }],
+      rows: notified
     }
   }
 }
@@ -187,7 +202,7 @@ export function agentProxyDetails(model: AgentProxyDocumentModel): { readonly fa
   return {
     facts,
     referencesTable: {
-      columns: [{ name: 'Job' }, { name: '#' }, { name: 'Step' }, { name: 'Subsystem' }],
+      columns: [{ name: 'Job' }, { name: '#', kind: 'number' }, { name: 'Step' }, { name: 'Subsystem' }],
       rows: model.references.map(ref => [ref.job, String(ref.stepId), ref.step, subsystemLabel(ref.subsystem)])
     }
   }
@@ -238,7 +253,7 @@ export function ssisModelFacts(model: SsisModel, hit: ObjectSearchHit): FactItem
       { id: 'spj-pkg', label: 'Packages', value: String(model.packages.length) },
       { id: 'spj-par', label: 'Parameters', value: String(model.parameters.length) },
       { id: 'spj-ref', label: 'References', value: String(model.references.length) },
-      model.validationStatus ? { id: 'spj-val', label: 'Validation', value: model.validationStatus } : undefined,
+      model.validationStatus ? { id: 'spj-val', label: 'Validation', value: validationLabel(model.validationStatus) } : undefined,
       model.description ? { id: 'spj-desc', label: 'Description', value: model.description } : undefined
     ])
   }
@@ -246,7 +261,7 @@ export function ssisModelFacts(model: SsisModel, hit: ObjectSearchHit): FactItem
     return compactFacts([
       { id: 'spk-ver', label: 'Version', value: model.version, mono: true },
       { id: 'spk-par', label: 'Parameters', value: String(model.parameters.length) },
-      model.validationStatus ? { id: 'spk-val', label: 'Validation', value: model.validationStatus } : undefined,
+      model.validationStatus ? { id: 'spk-val', label: 'Validation', value: validationLabel(model.validationStatus) } : undefined,
       model.description ? { id: 'spk-desc', label: 'Description', value: model.description } : undefined
     ])
   }
@@ -278,7 +293,7 @@ export function ssisPackagesTable(project: SsisProjectModel): DetailsTable {
 export function ssisReferencesTable(project: SsisProjectModel): DetailsTable {
   return {
     columns: [{ name: 'Environment' }, { name: 'Folder' }, { name: 'Type' }, { name: 'Validation' }],
-    rows: project.references.map(ref => [ref.environment, ref.folder ?? project.folder, ref.type === 'A' ? 'Absolute' : 'Relative', ref.validationStatus || null])
+    rows: project.references.map(ref => [ref.environment, ref.folder ?? project.folder, ref.type === 'A' ? 'Absolute' : 'Relative', validationLabel(ref.validationStatus) || null])
   }
 }
 
@@ -291,7 +306,7 @@ export function ssisVariablesTable(environment: SsisEnvironmentModel): DetailsTa
 
 export function ssisRunsTable(runs: SsisPackageRunsModel): DetailsTable {
   return {
-    columns: [{ name: 'Execution' }, { name: 'Status' }, { name: 'Started' }, { name: 'Duration' }, { name: 'Errors' }, { name: 'Warnings' }],
+    columns: [{ name: 'Execution', kind: 'number' }, { name: 'Status' }, { name: 'Started' }, { name: 'Duration' }, { name: 'Errors', kind: 'number' }, { name: 'Warnings', kind: 'number' }],
     rows: runs.runs.map(run => [String(run.id), operationStatusLabel(run.status), formatTimestamp(run.started ?? run.created) || null, formatDuration(run.started, run.ended) || null, String(run.errors ?? 0), String(run.warnings ?? 0)])
   }
 }

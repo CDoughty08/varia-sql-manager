@@ -325,7 +325,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
         this.pendingSteps.delete(id)
         this.patch(id, { step: found.key })
       } else this.pendingSteps.set(id, stepName)
-    }
+    } else this.pendingSteps.delete(id)
     return id
   }
   /** New Job: a tab with the start panel (Blank, or Copy an existing job); nothing is created until Save. */
@@ -1115,6 +1115,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.pendingSteps.delete(id)
     this.restartScheduleReads(id)
     this.scheduleReads.delete(id)
     this.scheduleGenerations.delete(id)

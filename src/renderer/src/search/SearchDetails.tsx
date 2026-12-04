@@ -193,7 +193,8 @@ function Definition({ details, part }: { readonly details: Details; readonly par
   // A long module comes only as far as the pane shows, with its whole length.
   const length = part.status === 'ready' ? part.value.length ?? whole?.length : undefined
   const text = useMemo(() => whole === undefined ? undefined : shownText(whole), [whole])
-  const runs = useRuns(text)
+  const isSql = details.hit.object.kind !== 'agentJobStep' || !details.hit.subtype || details.hit.subtype.toUpperCase() === 'TSQL'
+  const runs = useRuns(isSql ? text : undefined)
   const pre = useRef<HTMLPreElement>(null)
   // Found once per text and hit, not on every render (a sash drag renders the pane on each move).
   const module = (!!details.kind && peekSpecs[details.kind].definition === 'module') || details.hit.object.kind === 'agentJobStep'
@@ -218,10 +219,11 @@ function Definition({ details, part }: { readonly details: Details; readonly par
   return <>
     <pre ref={pre} className="peek-definition search-details-definition" tabIndex={0} aria-label="Definition">
       {line !== undefined && <span className="search-details-match" aria-hidden="true" style={{ top: `calc(${line - 1} * var(--varia-line-sm) + var(--varia-space-1))` }} />}
-      {runs.map((run, index) => run.style
+      {isSql ? runs.map((run, index) => run.style
         ? <span key={index} style={{ color: run.style.foreground, fontStyle: run.style.fontStyle.includes('italic') ? 'italic' : undefined, fontWeight: run.style.fontStyle.includes('bold') ? 'bold' : undefined }}>{run.text}</span>
-        : run.text)}</pre>
+        : run.text) : text}</pre>
     {length !== undefined && length > text.length && <p className="peek-note">The definition is longer than this pane shows ({length.toLocaleString('en-US')} characters). Peek or Script to New Query shows all of it.</p>}
+    {details.stepCommandTruncated && <p className="peek-note">The step command is longer than this pane shows. Open Step in Job to inspect all of it.</p>}
     {details.bigQuery?.status === 'ready' && details.bigQuery.value.definitionCut && <p className="peek-note">The definition is longer than this pane shows. Script to New Query shows all of it.</p>}
   </>
 }
@@ -323,9 +325,38 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
     : kind === 'ssisProject' ? projectTabs
     : kind === 'ssisPackage' ? packageTabs
     : undefined
-  const [tab, setTab] = useState<string>(tabs?.[0]?.value ?? '')
-  useEffect(() => { setTab(tabs?.[0]?.value ?? '') }, [details.id, kind])
-  const active = tabs?.some(item => item.value === tab) ? tab : (tabs?.[0]?.value ?? '')
+  const defaultTab = tabs?.[0]?.value ?? ''
+  // Keyed on `details.key` so switching hits resets synchronously (no 1-frame flicker) while Refresh preserves the active tab.
+  const [tabState, setTabState] = useState<{ readonly key: string; readonly value: string }>({ key: details.key, value: defaultTab })
+  const currentTab = tabState.key === details.key ? tabState.value : defaultTab
+  const active = tabs?.some(item => item.value === currentTab) ? currentTab : defaultTab
+  const setTab = (value: string) => setTabState({ key: details.key, value })
+
+  // Memoize table objects by model identity so sash drags and unrelated snapshot updates keep LocalGrid sort/selection/scroll intact.
+  const activeTable = useMemo(() => {
+    if (kind === 'agentJob' && details.agentJob?.status === 'ready')
+      return active === 'schedules' ? agentJobSchedulesTable(details.agentJob.value) : active === 'steps' ? agentJobStepsTable(details.agentJob.value) : undefined
+    if (kind === 'agentSchedule' && details.agentSchedules?.status === 'ready')
+      return agentScheduleDetails(details.agentSchedules.value, name ?? '').jobsTable
+    if (kind === 'agentAlert' && active === 'notifications' && details.agentAlert?.status === 'ready')
+      return agentAlertDetails(details.agentAlert.value).notificationsTable
+    if (kind === 'agentOperator' && active === 'jobs' && details.agentOperator?.status === 'ready')
+      return agentOperatorDetails(details.agentOperator.value).jobsTable
+    if (kind === 'agentProxy' && active === 'references' && details.agentProxy?.status === 'ready')
+      return agentProxyDetails(details.agentProxy.value).referencesTable
+    if (kind === 'ssisProject' && details.ssis?.status === 'ready' && details.ssis.value.view === 'project') {
+      if (active === 'parameters') return ssisParametersTable(details.ssis.value.parameters)
+      if (active === 'references') return ssisReferencesTable(details.ssis.value)
+      return ssisPackagesTable(details.ssis.value)
+    }
+    if (kind === 'ssisPackage') {
+      if (active === 'runs' && details.ssisRuns?.status === 'ready') return ssisRunsTable(details.ssisRuns.value)
+      if (active === 'parameters' && details.ssis?.status === 'ready' && details.ssis.value.view === 'package') return ssisParametersTable(details.ssis.value.parameters)
+    }
+    if (kind === 'ssisEnvironment' && details.ssis?.status === 'ready' && details.ssis.value.view === 'environment')
+      return ssisVariablesTable(details.ssis.value)
+    return undefined
+  }, [kind, name, active, details.agentJob, details.agentSchedules, details.agentAlert, details.agentOperator, details.agentProxy, details.ssis, details.ssisRuns])
 
   const content = (() => {
     if (kind === 'agentJob') {
@@ -333,79 +364,76 @@ function AgentSsisBody({ searchId, details }: { readonly searchId: string; reado
       const part = details.agentJob
       if (!part || part.status === 'loading') return <p className="peek-note">Loading job details…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      if (active === 'schedules') {
-        const table = agentJobSchedulesTable(part.value)
-        return <div className="search-details-columns"><LocalGrid table={table} label="Schedules" preset="card" empty="This job has no schedules." suggestedName={`${display} Schedules`} /></div>
-      }
-      const table = agentJobStepsTable(part.value)
-      return <div className="search-details-columns"><LocalGrid table={table} label="Steps" preset="card" empty="This job has no steps." suggestedName={`${display} Steps`} /></div>
+      if (active === 'schedules' && activeTable)
+        return <div className="search-details-columns"><LocalGrid table={activeTable} label="Schedules" preset="card" empty="This job has no schedules." suggestedName={`${display} Schedules`} /></div>
+      if (activeTable)
+        return <div className="search-details-columns"><LocalGrid table={activeTable} label="Steps" preset="card" empty="This job has no steps." suggestedName={`${display} Steps`} /></div>
+      return null
     }
     if (kind === 'agentJobStep') return <Definition details={details} part={details.definition} />
     if (kind === 'agentSchedule') {
       const part = details.agentSchedules
       if (!part || part.status === 'loading') return <p className="peek-note">Loading schedule details…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      const { jobsTable } = agentScheduleDetails(part.value, name ?? '')
-      if (!jobsTable) return <p className="peek-note">Open in Schedules to inspect attached jobs and next runs.</p>
-      return <div className="search-details-columns"><LocalGrid table={jobsTable} label="Attached jobs" preset="card" empty="No jobs use this schedule." suggestedName={`${display} Jobs`} /></div>
+      if (!activeTable) return <p className="peek-note">Open in Schedules to inspect attached jobs and next runs.</p>
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Attached jobs" preset="card" empty="No jobs use this schedule." suggestedName={`${display} Jobs`} /></div>
     }
     if (kind === 'agentAlert') {
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentAlert
       if (!part || part.status === 'loading') return <p className="peek-note">Loading alert notifications…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      const { notificationsTable } = agentAlertDetails(part.value)
-      return <div className="search-details-columns"><LocalGrid table={notificationsTable} label="Notifications" preset="card" empty="No operators are notified by this alert." suggestedName={`${display} Notifications`} /></div>
+      if (!activeTable) return null
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Notifications" preset="card" empty="No operators are notified by this alert." suggestedName={`${display} Notifications`} /></div>
     }
     if (kind === 'agentOperator') {
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentOperator
       if (!part || part.status === 'loading') return <p className="peek-note">Loading operator details…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      const { jobsTable } = agentOperatorDetails(part.value)
-      if (!jobsTable) return <p className="peek-note">Open Operator to view notifications and duty hours.</p>
-      return <div className="search-details-columns"><LocalGrid table={jobsTable} label="Jobs" preset="card" empty="No jobs notify this operator." suggestedName={`${display} Jobs`} /></div>
+      if (!activeTable) return <p className="peek-note">Open Operator to view notifications and duty hours.</p>
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Jobs" preset="card" empty="No jobs notify this operator." suggestedName={`${display} Jobs`} /></div>
     }
     if (kind === 'agentProxy') {
       if (active === 'script') return <Definition details={details} part={details.definition} />
       const part = details.agentProxy
       if (!part || part.status === 'loading') return <p className="peek-note">Loading proxy references…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      const { referencesTable } = agentProxyDetails(part.value)
-      if (!referencesTable) return <p className="peek-note">Open Proxy to inspect subsystems and granted principals.</p>
-      return <div className="search-details-columns"><LocalGrid table={referencesTable} label="References" preset="card" empty="No job steps run as this proxy." suggestedName={`${display} References`} /></div>
+      if (!activeTable) return <p className="peek-note">Open Proxy to inspect subsystems and granted principals.</p>
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="References" preset="card" empty="No job steps run as this proxy." suggestedName={`${display} References`} /></div>
     }
     if (kind === 'agentCategory') return <p className="peek-note">SQL Server Agent category from msdb.</p>
     if (kind === 'ssisProject') {
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading SSIS project…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      if (part.value.view !== 'project') return null
+      if (part.value.view !== 'project' || !activeTable) return null
       if (active === 'parameters')
-        return <div className="search-details-columns"><LocalGrid table={ssisParametersTable(part.value.parameters)} label="Parameters" preset="card" empty="This project has no parameters." suggestedName={`${display} Parameters`} /></div>
+        return <div className="search-details-columns"><LocalGrid table={activeTable} label="Parameters" preset="card" empty="This project has no parameters." suggestedName={`${display} Parameters`} /></div>
       if (active === 'references')
-        return <div className="search-details-columns"><LocalGrid table={ssisReferencesTable(part.value)} label="References" preset="card" empty="This project has no environment references." suggestedName={`${display} References`} /></div>
-      return <div className="search-details-columns"><LocalGrid table={ssisPackagesTable(part.value)} label="Packages" preset="card" empty="This project has no packages." suggestedName={`${display} Packages`} /></div>
+        return <div className="search-details-columns"><LocalGrid table={activeTable} label="References" preset="card" empty="This project has no environment references." suggestedName={`${display} References`} /></div>
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Packages" preset="card" empty="This project has no packages." suggestedName={`${display} Packages`} /></div>
     }
     if (kind === 'ssisPackage') {
       if (active === 'runs') {
         const runs = details.ssisRuns
         if (!runs || runs.status === 'loading') return <p className="peek-note">Loading recent runs…</p>
         if (runs.status === 'error') return <p className="peek-note error">{runs.message}</p>
-        return <div className="search-details-columns"><LocalGrid table={ssisRunsTable(runs.value)} label="Recent Runs" preset="card" empty="No executions recorded for this package." suggestedName={`${display} Runs`} /></div>
+        if (!activeTable) return null
+        return <div className="search-details-columns"><LocalGrid table={activeTable} label="Recent Runs" preset="card" empty="No executions recorded for this package." suggestedName={`${display} Runs`} /></div>
       }
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading package parameters…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      if (part.value.view !== 'package') return null
-      return <div className="search-details-columns"><LocalGrid table={ssisParametersTable(part.value.parameters)} label="Parameters" preset="card" empty="This package has no parameters." suggestedName={`${display} Parameters`} /></div>
+      if (part.value.view !== 'package' || !activeTable) return null
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Parameters" preset="card" empty="This package has no parameters." suggestedName={`${display} Parameters`} /></div>
     }
     if (kind === 'ssisEnvironment') {
       const part = details.ssis
       if (!part || part.status === 'loading') return <p className="peek-note">Loading environment variables…</p>
       if (part.status === 'error') return <p className="peek-note error">{part.message}</p>
-      if (part.value.view !== 'environment') return null
-      return <div className="search-details-columns"><LocalGrid table={ssisVariablesTable(part.value)} label="Variables" preset="card" empty="This environment has no variables." suggestedName={`${display} Variables`} /></div>
+      if (part.value.view !== 'environment' || !activeTable) return null
+      return <div className="search-details-columns"><LocalGrid table={activeTable} label="Variables" preset="card" empty="This environment has no variables." suggestedName={`${display} Variables`} /></div>
     }
     if (kind === 'ssisFolder' || kind === 'ssisParameter' || kind === 'ssisEnvironmentVariable')
       return <p className="peek-note">Open Properties to inspect or configure this SSIS Catalog item.</p>
@@ -455,18 +483,21 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
   const canOpenRuns = kind === 'ssisPackage' && !!hit.object.ssisFolder && !!hit.object.ssisProject && !!hit.object.name && !!operations
   return <section className="search-details" aria-label={`Details: ${name}`}>
     <div className="peek-head search-details-head">
-      <ExplorerIcon name={hitIcon(hit)} />
-      <bdi className="peek-name" title={name}>{name}</bdi>
-      <span className="peek-kind">{spec.title}</span>
-      <span className="peek-spacer" />
-      {openLabel && <button type="button" className="peek-action" onClick={() => openHit(workbench, details.connectionId, hit, false)}>{openLabel}</button>}
-      {canOpenRuns && <button type="button" className="peek-action" onClick={() => {
-        try { operations.openPackage(details.connectionId, hit.object.ssisFolder!, hit.object.ssisProject!, hit.object.name!) }
-        catch (error) { commands.reportError(error instanceof Error ? error.message : 'Executions could not be opened.') }
-      }}>Executions</button>}
-      {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, args)} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
-      <button type="button" className="icon-button" aria-label="Refresh details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
-      <button type="button" className="icon-button" aria-label="Hide details" title="Hide details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
+      <div className="peek-title">
+        <ExplorerIcon name={hitIcon(hit)} />
+        <bdi className="peek-name" title={name}>{name}</bdi>
+        <span className="peek-kind">{spec.title}</span>
+      </div>
+      <div className="peek-actions">
+        {openLabel && <button type="button" className="peek-action" disabled={!!details.lost} onClick={() => openHit(workbench, details.connectionId, hit, false)}>{openLabel}</button>}
+        {canOpenRuns && <button type="button" className="peek-action" disabled={!!details.lost} onClick={() => {
+          try { operations.openPackage(details.connectionId, hit.object.ssisFolder!, hit.object.ssisProject!, hit.object.name!) }
+          catch (error) { commands.reportError(error instanceof Error ? error.message : 'Executions could not be opened.') }
+        }}>Executions</button>}
+        {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, args)} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
+        <button type="button" className="icon-button" aria-label="Refresh details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
+        <button type="button" className="icon-button" aria-label="Hide details" title="Hide details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
+      </div>
     </div>
     <Properties details={details} />
     {isAgentOrSsis ? <AgentSsisBody searchId={searchId} details={details} /> : <>

@@ -1218,8 +1218,8 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | --- | --- | --- | --- |
 | `1_names` | **N**ame | `search.copyName` | Always |
 | `1_names` | **S**chema-Qualified Name | `search.copySchemaName` | `searchHitSchema` |
-| `1_names` | **F**ully Qualified Name | `search.copyQualifiedName` | `searchHitSchema \|\| searchHitBigQuery` |
-| `2_brackets` | **B**racketed Name | `search.copyBracketedName` | `!searchHitBigQuery` |
+| `1_names` | **F**ully Qualified Name | `search.copyQualifiedName` | `searchHitQualified` |
+| `2_brackets` | **B**racketed Name | `search.copyBracketedName` | `searchHitBracketed` |
 
 #### Object Explorer header › More actions (`explorer.tools`)
 
@@ -1365,7 +1365,7 @@ Right-click a step in a job document's Steps › Flow view, which selects it, or
 | --- | --- | --- | --- |
 | step types | One item per step type the server offers (T-SQL, PowerShell, CmdExec, SSIS…) | `agentJob.addStepAfter` | Always |
 
-## Context keys (215)
+## Context keys (217)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1581,6 +1581,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |
 | `documentTabPopout` | boolean | target | The document tab the menu is for is in a separate OS query window. |
 | `searchHitSchema` | boolean | target | The Search Objects result the menu is for is in a schema (itself, or its parent for a column, key or trigger), so it has schema-qualified and fully qualified names. |
+| `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
+| `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |

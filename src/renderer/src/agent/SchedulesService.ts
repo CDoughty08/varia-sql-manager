@@ -185,8 +185,10 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const existing = Object.values(this.getSnapshot().documents).find(state => this.connectionOf(state.id) === connectionId && this.targetBindings.matchesConnection(state.id, connectionId))
     if (existing) {
       this.options.documents.activate(existing.id)
-      if (create) this.newSchedule(existing.id)
-      else if (scheduleName) {
+      if (create) {
+        this.pendingNames.delete(existing.id)
+        this.newSchedule(existing.id)
+      } else if (scheduleName) {
         const match = existing.model?.schedules.find(record => record.name === scheduleName) ?? existing.model?.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
         if (match) {
           this.pendingNames.delete(existing.id)
@@ -194,7 +196,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
           this.select(existing.id, String(match.id))
           this.options.focus?.(existing.id, 'selected')
         } else this.pendingNames.set(existing.id, scheduleName)
-      }
+      } else this.pendingNames.delete(existing.id)
       return existing.id
     }
     const document = this.options.documents.openCustom('agentSchedules', agentSchedulesTabName, connection.id, 'msdb')
@@ -240,8 +242,12 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
       : undefined
     const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
-    this.patch(id, { phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1 })
+    this.patch(id, {
+      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1,
+      ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
+    })
     this.dirtyChanged(id)
+    if (matched) this.options.focus?.(id, 'selected')
     if (current.operatorRole && this.roleReads.get(id) !== connectionId) this.patch(id, { operatorRole: undefined })
     if (!model.sysadmin && this.roleReads.get(id) !== connectionId) void this.readRole(id, connectionId)
     // Opened on a new schedule: its Name is drawn only once the first read is in, so the caret goes there now, and an untouched draft
@@ -680,6 +686,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.pendingNames.delete(id)
     this.cancel([...this.requests.get(id) ?? []])
     this.requests.delete(id)
     this.generations.delete(id)

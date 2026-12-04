@@ -1625,12 +1625,12 @@ export const commandCatalog = {
   'search.copyQualifiedName': {
     providerContext: 'own', providers: both,
     title: 'Copy Fully Qualified Name', category: 'Object Explorer', palette: false, precondition: 'hasConnection', unavailableHint: 'Select a search result in a schema.',
-    keybindings: [{ key: 'mod+shift+c', when: 'searchHitsFocus' }], menus: [{ menu: 'search.copy', group: '1_names', order: 3, title: 'Fully Qualified Name', mnemonic: 'f', when: 'searchHitSchema || searchHitBigQuery' }]
+    keybindings: [{ key: 'mod+shift+c', when: 'searchHitsFocus' }], menus: [{ menu: 'search.copy', group: '1_names', order: 3, title: 'Fully Qualified Name', mnemonic: 'f', when: 'searchHitQualified' }]
   },
   'search.copyBracketedName': {
     providerContext: 'own',
     title: 'Copy Bracketed Name', category: 'Object Explorer', palette: false, precondition: 'hasConnection', unavailableHint: 'Select a search result.',
-    menus: [{ menu: 'search.copy', group: '2_brackets', order: 1, title: 'Bracketed Name', mnemonic: 'b', when: '!searchHitBigQuery' }]
+    menus: [{ menu: 'search.copy', group: '2_brackets', order: 1, title: 'Bracketed Name', mnemonic: 'b', when: 'searchHitBracketed' }]
   },
   // Peek's Properties pane (peek.properties.context): the facts whose text is selected, else all of them, as Name<TAB>Value lines.
   'peek.copyProperties': {

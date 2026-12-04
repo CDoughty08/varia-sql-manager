@@ -998,10 +998,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
    * server it is on as the connection's profile reports it. It has no row, so commands that need one (Refresh, Rename,
    * Properties) are not offered on it.
    */
-  objectNode(connectionId: string, object: ObjectRef, label: string, subtype?: ExplorerTarget['subtype']): ObjectMenuNode {
+  objectNode(connectionId: string, object: ObjectRef, label: string, subtype?: ExplorerTarget['subtype'], status?: ExplorerTarget['status']): ObjectMenuNode {
     const connection = this.connectionOf(connectionId)
     return {
-      connectionId, ref: { type: 'object', object }, kind: object.kind, label, ...(subtype ? { subtype } : {}),
+      connectionId, ref: { type: 'object', object }, kind: object.kind, label, ...(subtype ? { subtype } : {}), ...(status ? { status } : {}),
       engine: serverEngineOf(connection?.engineEdition), linux: !!connection?.linux, ...(connection?.options.provider === 'bigquery' ? { provider: 'bigquery' as const } : {}),
       lost: !connection || !connectionAvailable(connection)
     }

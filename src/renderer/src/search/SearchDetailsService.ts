@@ -19,7 +19,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { peekMessages, type PeekChange, type PeekDefinition, type PeekPart, type PeekReader, type PeekTarget } from '../explorer/PeekService'
-import { ssisDocumentTargetOf } from './hit-actions'
+import { catalogSubtypeOf, ssisDocumentTargetOf } from './hit-actions'
 import { hitKey } from './ObjectSearchService'
 
 /**
@@ -93,6 +93,8 @@ export interface SearchDetails {
   /** SSIS Catalog describe (ssis.describe) and recent runs for packages (ssis.packageRuns). */
   readonly ssis?: PeekPart<SsisModel>
   readonly ssisRuns?: PeekPart<SsisPackageRunsModel>
+  /** True when the matched Agent job step's command was truncated by actions.describe. */
+  readonly stepCommandTruncated?: boolean
   /** Its server was lost: whatever had not arrived says so, and the hit is read again when the server comes back. */
   readonly lost?: true
 }
@@ -129,7 +131,7 @@ export const bigQueryDetailKind = (object: ObjectSearchHit['object']): BigQueryD
 export const columnsOf = (object: ObjectSearchHit['object']): boolean => object.kind === 'table' || object.kind === 'view' || object.project !== undefined && isBigQueryTableKind(object.kind)
 /** Whether Script As can write `hit`'s CREATE script, as its menu would offer it. */
 export const scriptable = (hit: ObjectSearchHit): boolean =>
-  scriptMenuState({ kind: hit.object.kind as ObjectRef['kind'], subtype: hit.subtype as Parameters<typeof scriptMenuState>[0] extends infer T ? T extends { readonly subtype?: infer S } ? S : never : never, parentKind: hit.object.parent?.kind }).verbs.create === 'enabled'
+  scriptMenuState({ kind: hit.object.kind as ObjectRef['kind'], subtype: catalogSubtypeOf(hit.object.kind, hit.subtype) as Parameters<typeof scriptMenuState>[0] extends infer T ? T extends { readonly subtype?: infer S } ? S : never : never, parentKind: hit.object.parent?.kind }).verbs.create === 'enabled'
 
 /**
  * The details pane of each Search Objects tab: the selected hit's properties and its definition, read once the selection
@@ -293,7 +295,7 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
           const step = model?.steps.find(item => item.name === stepName) ?? model?.steps.find(item => item.name.toLowerCase() === stepName.toLowerCase())
           const definition: DefinitionPart = part.status === 'error' ? { status: 'error', message: part.message }
             : { status: 'ready', value: step?.command !== undefined ? { text: step.command } : {} }
-          this.update(documentId, details.id, { agentJob: part, definition })
+          this.update(documentId, details.id, { agentJob: part, definition, ...step?.commandTruncated ? { stepCommandTruncated: true } : {} })
         } else this.update(documentId, details.id, { agentJob: part })
       } else if (dialog === 'agentSchedules') {
         const model = result.ok ? result.value.agentSchedules : undefined
@@ -325,11 +327,11 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
       ...(live ? {} : { lost: true as const })
     }
     this.put(documentId, details)
-    if (!live || !canDescribe || this.getSnapshot().hidden) return
+    if (!live || (!canDescribe && !wantsRuns) || this.getSnapshot().hidden) return
     const start = () => {
       const reads = this.reads.get(documentId)
       if (reads) reads.timer = undefined
-      this.readSsis(documentId, details, target!.view, target!.ref)
+      if (canDescribe) this.readSsis(documentId, details, target!.view, target!.ref)
       if (wantsRuns) this.readSsisRuns(documentId, details)
     }
     if (!settle) { start(); return }

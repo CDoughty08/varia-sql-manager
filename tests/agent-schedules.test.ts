@@ -750,6 +750,18 @@ describe('the Schedules document', () => {
     expect(executes()[1]).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 1, version: 4 }, name: 'Mine' } })
     expect(executes()[1]).not.toHaveProperty('agentSchedule.enabled')
   })
+  it('selects a named schedule on cold open and already-open tabs, resetting filter/view/mode', async () => {
+    const { schedules } = schedulesWorkbench()
+    const id = schedules.open('c1', false, 'unused')
+    await settled()
+    expect(schedules.get(id)).toMatchObject({ selected: '2', mode: 'grid', view: 'all', filter: '' })
+    // Filter and switch mode, then jump to another schedule by name on the already-open tab.
+    schedules.setFilter(id, 'zzz')
+    schedules.setView(id, 'unused')
+    schedules.setMode(id, 'timeline')
+    schedules.open('c1', false, 'Nightly 02:30')
+    expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'grid', view: 'all', filter: '' })
+  })
 })
 
 // --- The job document's Schedules section ------------------------------------------------------------------------------------

@@ -283,10 +283,10 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
   const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: target }])
   return systemDatabases.has(name.toLowerCase()) ? [...under('systemDatabases'), ...under('databases')] : [...under('databases'), ...under('systemDatabases')]
 }
-/** The hit's identity across answers: its object and the folder that lists it, as the list keys its rows. */
-export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder])
+/** The hit's identity across answers: its object, folder, and subtype (e.g. category class), as the list keys its rows. */
+export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder, hit.subtype ?? null])
 /** A hit's identity across servers: the same object may be on several. */
-export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder])
+export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder, hit.subtype ?? null])
 
 /** An All servers search's groups: each server's answer with where its hits start in the merged result. */
 export interface ServerGroup extends ServerAnswer { readonly start: number; readonly hits: readonly ObjectSearchHit[] }

@@ -16,8 +16,9 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Timers } from '../src/renderer/src/core/timers'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
-import { explorerSearchId, hitServer, mergeAnswers, ObjectSearchService, quickSearchHits, quickSearchId, revealPaths, serverGroups, shownHits, unknownKindReveal, type ObjectSearchOptions, type RevealHost } from '../src/renderer/src/search/ObjectSearchService'
+import { explorerSearchId, hitKey, hitServer, mergeAnswers, ObjectSearchService, quickSearchHits, quickSearchId, revealPaths, serverGroups, serverHitKey, shownHits, unknownKindReveal, type ObjectSearchOptions, type RevealHost } from '../src/renderer/src/search/ObjectSearchService'
 import { hitOpenTitle, openHit, searchHitTarget } from '../src/renderer/src/search/hit-actions'
+import { objectRow } from '../src/renderer/src/contributions/palette'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
 import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
@@ -2219,11 +2220,27 @@ describe('Agent and SSISDB search behavior', () => {
     const ssisProj = { type: 'object', object: { kind: 'ssisProject', ssisFolder: 'Finance', name: 'BillingETL' } }
     expect(revealPaths(pkg)).toEqual([[ssisRoot, ssisCat, ssisFolder, { type: 'folder', owner: ssisFolder.object, folder: 'ssisProjects' }, ssisProj, { type: 'folder', owner: ssisProj.object, folder: 'ssisPackages' }, { type: 'object', object: pkg.object }]])
 
-    const pkgParam: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'LoadSales.dtsx', name: 'BatchDays' }, folder: 'ssisProjects', label: 'LoadSales.dtsx.BatchDays', range: [15, 5], subtype: 'package' }
+    const pkgParam: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'LoadSales.dtsx', name: 'BatchDays' }, folder: 'ssisProjects', label: 'Finance.BillingETL.LoadSales.dtsx.BatchDays', range: [34, 5], subtype: 'package' }
     expect(searchHitLabel(pkgParam)).toEqual({ text: 'BatchDays', range: [0, 5] })
     expect(searchHitPath(pkgParam)).toBe('SSISDB › Finance › BillingETL › LoadSales.dtsx · Package parameter')
     expect(searchHitNames(pkgParam.object)).toEqual({ name: 'BatchDays', qualified: '\\SSISDB\\Finance\\BillingETL\\LoadSales.dtsx\\BatchDays' })
     expect(revealPaths(pkgParam)[0].at(-1)).toEqual({ type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'LoadSales.dtsx' } })
+    expect(objectRow(pkgParam, 'sql01')).toMatchObject({ label: 'BatchDays', description: 'sql01 › SSISDB › Finance › BillingETL › LoadSales.dtsx' })
+    expect(objectRow(step, 'sql01')).toMatchObject({ label: 'Nightly ETL.Load Billing', description: 'sql01 › SQL Server Agent › Jobs › Nightly ETL' })
+    expect(objectRow(sched, 'sql01')).toMatchObject({ label: 'Daily 2 AM', description: 'sql01 › SQL Server Agent › Schedule' })
+
+    // Category hits sharing a name across classes have distinct hit keys.
+    const catJob: ObjectSearchHit = { object: { kind: 'agentCategory', name: '[Uncategorized (Local)]' }, folder: '', label: '[Uncategorized (Local)]', subtype: 'job' }
+    const catAlert: ObjectSearchHit = { object: { kind: 'agentCategory', name: '[Uncategorized (Local)]' }, folder: '', label: '[Uncategorized (Local)]', subtype: 'alert' }
+    expect(hitKey(catJob)).not.toBe(hitKey(catAlert))
+    expect(serverHitKey('c1', catJob)).not.toBe(serverHitKey('c1', catAlert))
+
+    // Disabled Agent objects pass status: 'disabled' rather than an invalid subtype so scripting and actions stay enabled.
+    const disabledJob: ObjectSearchHit = { object: { kind: 'agentJob', name: 'Paused' }, folder: 'agentJobs', label: 'Paused', subtype: 'disabled' }
+    const explorerStub = { objectNode: vi.fn((connectionId: string, object: unknown, label: string, subtype?: string, status?: string) => ({ connectionId, ref: { type: 'object', object }, kind: (object as { kind: string }).kind, label, ...(subtype ? { subtype } : {}), ...(status ? { status } : {}), linux: false, lost: false })) }
+    const disabledTarget = searchHitTarget(explorerStub as never, 'c1', 's1', 0, disabledJob, false)
+    expect(explorerStub.objectNode).toHaveBeenCalledWith('c1', disabledJob.object, 'Paused', undefined, 'disabled')
+    expect(disabledTarget.state.explorerScriptTitle).toBeTruthy()
 
     const envVar: ObjectSearchHit = { object: { kind: 'ssisEnvironmentVariable', ssisFolder: 'Finance', schema: 'Prod_Env', name: 'ApiSecret' }, folder: 'ssisEnvironments', label: 'Finance.Prod_Env.ApiSecret', range: [17, 9], subtype: 'sensitive' }
     expect(searchHitLabel(envVar)).toEqual({ text: 'ApiSecret', range: [0, 9] })

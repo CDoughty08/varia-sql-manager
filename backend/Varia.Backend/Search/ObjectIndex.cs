@@ -468,6 +468,7 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
             if (ssis is null) return;
             var old = ssis;
             ssis = null;
+            Sink?.Gone(IndexUnitKind.Ssis, old);
             Drop(old, old.Bytes);
         }
     }

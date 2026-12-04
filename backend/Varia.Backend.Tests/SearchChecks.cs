@@ -673,8 +673,8 @@ internal static class SearchChecks
         {
             Rows([("code", typeof(string)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("enabled", typeof(byte)), ("cat", typeof(int)), ("owner", typeof(string)), ("desc", typeof(string))],
                 ["AJ", "Nightly ETL", at, (byte)1, 3, "sa", "Runs nightly load"], ["AJ", "Paused", at, (byte)0, 99, "sa", "No description available."]),
-            Rows([("code", typeof(string)), ("job", typeof(string)), ("step", typeof(string)), ("sub", typeof(string)), ("db", typeof(string)), ("id", typeof(int)), ("len", typeof(long)), ("cmd", typeof(string))],
-                ["AS", "Nightly ETL", "Load Sales", "TSQL", "Sales", 1, 32L, "EXEC dbo.usp_LoadSales;"]),
+            Rows([("code", typeof(string)), ("job", typeof(string)), ("step", typeof(string)), ("sub", typeof(string)), ("cmd", typeof(string))],
+                ["AS", "Nightly ETL", "Load Sales", "TSQL", "EXEC dbo.usp_LoadSales;"]),
             Rows([("code", typeof(string)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("enabled", typeof(byte)), ("ft", typeof(int)), ("fi", typeof(int)), ("fst", typeof(int)), ("fsi", typeof(int)), ("fri", typeof(int)), ("frf", typeof(int)), ("asd", typeof(int)), ("aed", typeof(int)), ("ast", typeof(int)), ("aet", typeof(int))],
                 ["SC", "Daily 2 AM", at, (byte)1, 4, 1, 1, 0, 0, 1, 20260101, 99991231, 20000, 235959]),
             Rows([("code", typeof(string)), ("name", typeof(string)), ("enabled", typeof(byte)), ("sev", typeof(int)), ("msg", typeof(int)), ("perf", typeof(string)), ("note", typeof(string))],
@@ -700,6 +700,21 @@ internal static class SearchChecks
             .ReadAgentAsync(new SearchCostChecks.Batch(fullSets), alerts: true, proxies: false, definitions: false, CancellationToken.None);
         check(noDefs!.DefinitionsLeftOut && noDefs.Table.Rows().All(r => r.Definition is null && r.Kind != "agentProxy"),
             "the Agent read respects proxies: false and definitions: false");
+
+        // AgentScheduleText covers every SQL Agent freq_type, subday interval, active date range, disabled flag and negative time clamping.
+        var once = AgentScheduleText.Describe(true, 1, 0, 1, 0, 0, 1, 20260501, 99991231, 93000, 235959);
+        var weekly = AgentScheduleText.Describe(true, 8, 2 | 4 | 64, 4, 15, 0, 2, 20260101, 20261231, 80000, 180000);
+        var monthly = AgentScheduleText.Describe(false, 16, 15, 8, 2, 0, 3, 20260101, 99991231, 0, 235959);
+        var monthlyRel = AgentScheduleText.Describe(true, 32, 9, 2, 30, 16, 1, 20260101, 99991231, -50, 0);
+        var startup = AgentScheduleText.Describe(true, 64, 0, 0, 0, 0, 0, 20260101, 99991231, 0, 0);
+        var idle = AgentScheduleText.Describe(true, 128, 0, 0, 0, 0, 0, 20260101, 99991231, 0, 0);
+        check(once == "Occurs once on 2026-05-01 at 09:30"
+            && weekly == "Occurs every 2 weeks on Monday, Tuesday, Saturday every 15 minutes between 08:00 and 18:00. Active from 2026-01-01 to 2026-12-31"
+            && monthly == "Occurs every 3 months on day 15 every 2 hours between 00:00 and 23:59:59. Active from 2026-01-01 (disabled)"
+            && monthlyRel == "Occurs every month on the last weekday every 30 seconds between 00:00 and 23:59:59. Active from 2026-01-01"
+            && startup == "Starts automatically when SQL Server Agent starts"
+            && idle == "Starts whenever the CPUs become idle",
+            "AgentScheduleText decodes every schedule recurrence type and clamps negative times cleanly");
     }
 
     /// <summary>SSIS Catalog read: folders, projects, packages, environments, parameters and environment variables; sensitive values
@@ -745,6 +760,14 @@ internal static class SearchChecks
             var dbHits = IndexSearch.Run(index, new SearchQuery("LoadSales", false, false, false, true, true, null, "Sales", 50), matcher!, new ObjectIndexLimits(), new("ready", 0, 0, 8, 0, 0, [], true), CancellationToken.None);
             check(serverHits.Hits.Any(h => h.Object is { Kind: "ssisPackage", SsisFolder: "Finance", SsisProject: "BillingETL", Name: "LoadSales.dtsx" }) && dbHits.Hits.Count == 0,
                 "SSIS hits carry ssisFolder/ssisProject refs on server-scoped search and are excluded by a database scope");
+
+            // Dotted search on Folder.Project finds package parameters too, and LabelLength matches Label.Length for every row.
+            var (dottedMatcher, _) = SearchMatcher.Create("Finance.BillingETL.LoadSales", false, false, false, TimeSpan.FromSeconds(1));
+            var dottedHits = IndexSearch.Run(index, new SearchQuery("Finance.BillingETL.LoadSales", false, false, false, true, false, null, null, 50), dottedMatcher!, new ObjectIndexLimits(), new("ready", 0, 0, 9, 0, 0, [], true), CancellationToken.None);
+            var lengthMatch = Enumerable.Range(0, ssis.Table.Count).All(at => ssis.Table.Label(at).Length == ssis.Table.LabelLength(at));
+            check(dottedHits.Hits.Any(h => h.Object is { Kind: "ssisParameter", SsisFolder: "Finance", SsisProject: "BillingETL", Schema: "LoadSales.dtsx", Name: "ApiSecret" } && h.Label == "Finance.BillingETL.LoadSales.dtsx.ApiSecret")
+                && lengthMatch,
+                "dotted SSIS search finds package parameters under Folder.Project.Package.Param and LabelLength matches Label.Length");
         }
         finally { index.Dispose(); }
 

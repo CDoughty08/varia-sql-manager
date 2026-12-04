@@ -8,7 +8,7 @@ namespace Varia.Backend.Search;
 /// it, on Azure SQL Database). Catalog views only, joined for names; no metadata built-ins (they ignore the isolation level and
 /// wait out the lock timeout behind uncommitted DDL), no values in the text. SQL Server's metadata visibility leaves out what the login may not see, and
 /// sys.sql_modules shows a NULL definition where it may not VIEW DEFINITION, so the index holds only what Object Explorer and
-/// Script As could show. Every kind Object Explorer lists is indexed, but the SSIS Catalog's (read from SSISDB on its own pool).
+/// Script As could show. Database, server, SQL Server Agent (msdb) and SSIS Catalog (SSISDB) objects are indexed on their own batches.
 /// </summary>
 internal static class ObjectSearchSql
 {
@@ -76,7 +76,7 @@ internal static class ObjectSearchSql
     /// SQL Server Agent's objects, run in msdb through <see cref="ModuleCall"/> where Agent runs, apart from the server batch
     /// so a refusal skips only Agent kinds. Each result set starts with a two-letter code and is guarded by HAS_PERMS_BY_NAME so
     /// lower-privilege logins read what msdb lets them see without an error: jobs (with category id, owner and description),
-    /// job steps (with subsystem, target database and command text when <paramref name="definitions"/> is on), shared and job
+    /// job steps (with subsystem and command text when <paramref name="definitions"/> is on), shared and job
     /// schedules (decoded to human-readable sentences in C#), alerts, operators, proxies and categories. Proxy subsystems and
     /// error logs remain unindexed.
     /// </summary>
@@ -85,8 +85,8 @@ internal static class ObjectSearchSql
         + " SELECT 'AJ', j.name, j.date_modified, j.enabled, j.category_id, own.name, j.description"
         + " FROM dbo.sysjobs_view AS j LEFT JOIN sys.server_principals AS own ON own.sid = j.owner_sid ORDER BY j.name;\n"
         + "IF HAS_PERMS_BY_NAME(N'dbo.sysjobs_view', N'OBJECT', N'SELECT') = 1 AND HAS_PERMS_BY_NAME(N'dbo.sysjobsteps', N'OBJECT', N'SELECT') = 1"
-        + " SELECT 'AS', j.name, s.step_name, s.subsystem, s.database_name, s.step_id"
-        + (definitions ? ", " + Length("s.command") + ", s.command" : "")
+        + " SELECT 'AS', j.name, s.step_name, s.subsystem"
+        + (definitions ? ", s.command" : "")
         + " FROM dbo.sysjobsteps AS s JOIN dbo.sysjobs_view AS j ON j.job_id = s.job_id ORDER BY j.name, s.step_id;\n"
         + "IF HAS_PERMS_BY_NAME(N'dbo.sysschedules_localserver_view', N'OBJECT', N'SELECT') = 1"
         + " SELECT 'SC', s.name, s.date_modified, s.enabled, s.freq_type, s.freq_interval, s.freq_subday_type, s.freq_subday_interval,"
@@ -485,10 +485,27 @@ internal static class ObjectSearchSql
             problems.AddRange(CatalogSql.Lint(Related(render), render, list: false, mayCheckAccess: false, OnlyLiterals).Select(problem => "related " + band + " " + problem));
             problems.AddRange(CatalogSql.Lint(Listing, render, list: false, mayCheckAccess: false, HashLiterals).Select(problem => "listing " + problem));
         }
-        // SSIS sensitive parameter and variable values must always be masked behind CASE WHEN sensitive = 1 THEN NULL.
+        // Every SSIS parameter and variable value column must be masked behind CASE WHEN *.sensitive = 1 THEN NULL.
         var ssisFull = SsisBatch(true);
-        if (!ssisFull.Contains("CASE WHEN op.sensitive = 1 THEN NULL", StringComparison.Ordinal) || !ssisFull.Contains("CASE WHEN ev.sensitive = 1 THEN NULL", StringComparison.Ordinal))
-            problems.Add("ssis reads parameter or variable values without masking sensitive rows");
+        foreach (var guarded in new[]
+        {
+            "CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.default_value) END",
+            "CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.design_default_value) END",
+            "CASE WHEN ev.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), ev.value) END"
+        })
+        {
+            if (!ssisFull.Contains(guarded, StringComparison.Ordinal))
+                problems.Add("ssis missing sensitive guard: " + guarded);
+        }
+        var stripped = ssisFull
+            .Replace("CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.default_value) END", "", StringComparison.Ordinal)
+            .Replace("CASE WHEN op.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), op.design_default_value) END", "", StringComparison.Ordinal)
+            .Replace("CASE WHEN ev.sensitive = 1 THEN NULL ELSE CONVERT(nvarchar(4000), ev.value) END", "", StringComparison.Ordinal);
+        foreach (var unguarded in new[] { "default_value", "design_default_value", "ev.value" })
+        {
+            if (stripped.Contains(unguarded, StringComparison.OrdinalIgnoreCase))
+                problems.Add("ssis reads unguarded sensitive column: " + unguarded);
+        }
         foreach (var text in texts)
         {
             if (text.Contains("OBJECT_DEFINITION", StringComparison.OrdinalIgnoreCase)) problems.Add("reads OBJECT_DEFINITION");

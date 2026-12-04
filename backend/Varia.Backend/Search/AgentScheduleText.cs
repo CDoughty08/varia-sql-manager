@@ -63,9 +63,10 @@ internal static class AgentScheduleText
 
     private static string FormatTime(int hhmmss)
     {
-        var h = hhmmss / 10000;
-        var m = hhmmss / 100 % 100;
-        var s = hhmmss % 100;
+        var clamped = Math.Clamp(hhmmss, 0, 235959);
+        var h = clamped / 10000;
+        var m = clamped / 100 % 100;
+        var s = clamped % 100;
         return s == 0 ? string.Create(CultureInfo.InvariantCulture, $"{h:D2}:{m:D2}") : string.Create(CultureInfo.InvariantCulture, $"{h:D2}:{m:D2}:{s:D2}");
     }
 }

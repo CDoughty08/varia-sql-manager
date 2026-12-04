@@ -164,8 +164,8 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   skipped. A first build keeps what was read before the failure; a rebuild keeps the earlier build's objects whole.
 - Skip reasons (the build carries on): `TIMEOUT`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `CATALOG_ERROR`, `TOO_LARGE`.
   The status lists the server and system objects first, then databases in listing order, up to 256. A failed SQL Server
-  Agent read is listed first, as msdb flagged `agent: true`: msdb itself may still be indexed, so it is not counted as a
-  skipped database.
+  Agent read is listed as `msdb` flagged `agent: true`, and a failed SSIS Catalog read as `SSISDB` flagged `ssis: true`:
+  the underlying database itself may still be indexed, so neither is counted as a skipped database.
 
 ### Memory
 
@@ -267,7 +267,7 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   dataset's own included) as names, and those three texts are pooled and charged as names, so values such as
   `DAY on _PARTITIONTIME` are held once. Table and column descriptions are the Children tier's: charged as details, and
   a dataset read without its columns keeps none.
-- Each provider numbers its own kinds within one 64-bit mask (`IndexTiers.KindBit`): SQL Server's 52, and BigQuery's
+- Each provider numbers its own kinds within one 64-bit mask (`IndexTiers.KindBit`): SQL Server's 62, and BigQuery's
   8 with its 4 subtype variants (`bqTable:snapshot` and the like) each a bit of their own. A check fails when either
   outgrows 64.
 - What the Names tier costs, measured by `--index-names-bench` (records, text slots, pooled names and BigQuery's facts):
@@ -308,7 +308,7 @@ server says it is unchanged, or reads again only what changed ([Reloading a SQL 
 index](#reloading-a-sql-server-index)).
 
 - **What a file is.** One unit of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
-  objects, a BigQuery dataset's read, or a shared set of system objects. Each is a file of its own
+  objects, SSIS Catalog's objects (`IndexUnitKind.Ssis`), a BigQuery dataset's read, or a shared set of system objects. Each is a file of its own
   (`<32 hex>-<32 hex>.vidx`) in the `SearchIndex` folder of the Varia profile (the user-data directory), written to a
   temporary file and renamed into place, so a crash or a stop leaves the earlier file or none. The whole index is
   saved, definitions included, compressed.
@@ -349,7 +349,7 @@ index](#reloading-a-sql-server-index)).
 
   | Read | Saved |
   |---|---|
-  | A database, the server's objects or Agent's objects, read whole | Yes, replacing the unit's earlier file |
+  | A database, the server's objects, Agent's objects or SSIS Catalog's objects, read whole | Yes, replacing the unit's earlier file |
   | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the file's header says what it lacks, so it is never taken for a whole read |
   | A read with definitions left out for memory | Yes, with the count of what was left out |
   | A read that failed part way (kept because nothing was held before) | No; an earlier file of the unit stays as it is |
@@ -557,10 +557,10 @@ and BigQuery's background re-read is scheduled by the backend.
   dropped ones leave) and verifies each marked or due database by its fingerprint: unchanged, the read is kept; changed,
   only what changed is read again, as a reload does ([Reloading a SQL Server index](#reloading-a-sql-server-index)); a
   read with no fingerprint (saved with none, or the saved index is off, so none was taken) is read whole. A marked
-  server reads its own objects and Agent's again. On BigQuery each due dataset is listed again (three free list calls)
+  server reads its own objects, Agent's and SSIS Catalog's again. On BigQuery each due dataset is listed again (three free list calls)
   and only objects new, created again or changed get their details read; a dataset DDL marked is read whole.
 - **Refresh.** On SQL Server, Object Explorer's Refresh checks its node's database whatever its age, and Refresh on the
-  server node checks the server, Agent and every database. Each signs in again first (on Azure SQL Database, only to the
+  server node checks the server, Agent, SSIS Catalog and every database. Each signs in again first (on Azure SQL Database, only to the
   refreshed database), so a role just granted is seen. Rebuild Search Index signs in again and reads everything whole. BigQuery's
   Refresh re-reads its project or dataset ([BigQuery](#bigquery)).
 - **Failures are values.** A fingerprint that fails, is denied or takes too long keeps the held read searchable and its
@@ -619,8 +619,9 @@ and BigQuery's background re-read is scheduled by the backend.
 - **Use Regular Expression.** .NET's `NonBacktracking` engine (linear time). Lookarounds and backreferences are refused
   with a message.
 - **Scope.** All (names and definitions), Names or Definitions.
-- **Object types.** Chips: Tables, Views, Columns, Procedures, Functions, Parameters, Triggers, Keys and indexes,
-  Schemas, Types, Security, Other. Several can be on; All types turns them off. Each indexed kind is under exactly one
+- **Object types.** SQL Server chips: Tables, Views, Columns, Procedures, Functions, Parameters, Triggers, Keys and indexes,
+  Schemas, Types, Security, Agent Jobs, Job Steps, Schedules, Alerts, Operators & More, SSIS Packages, SSIS Catalog, Other.
+  Several can be on; All types turns them off. Each indexed kind is under exactly one
   chip (`searchTypes` in `src/shared/explorer/search.ts`); the search sends the chosen kinds as `kinds`.
 - **Narrow panes.** Chips that do not fit one line wait behind "+n more" (outlined when a hidden chip is on); when even
   the scope does not fit, Scope and chips become one Filters button ("Filters: Names, Columns").
