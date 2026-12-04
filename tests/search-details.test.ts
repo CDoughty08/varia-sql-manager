@@ -387,7 +387,7 @@ describe('Agent and SSISDB search details', () => {
     // Numeric table columns carry kind: 'number' and SSIS references format validation status.
     expect(agentJobStepsTable({ login: 'sa', sysadmin: true, platform: 'windows', categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true }, steps: [] }).columns[0]).toEqual({ name: '#', kind: 'number' })
     expect(ssisRunsTable({ folder: 'F', project: 'P', package: 'Pkg.dtsx', runs: [], truncated: false, now: '2026-01-01T00:00:00Z' }).columns.filter(c => c.kind === 'number').map(c => c.name)).toEqual(['Execution', 'Errors', 'Warnings'])
-    expect(ssisReferencesTable({ view: 'project', id: 1, folder: 'Finance', name: 'Loads', formatVersion: 1, deployedBy: 'sa', deployed: '2026-01-01T00:00:00Z', created: '2026-01-01T00:00:00Z', versionLsn: 1, validationStatus: 'N', packages: [], parameters: [], references: [{ id: 1, type: 'R', environment: 'Test', validationStatus: 'N' }], truncated: false }).rows[0]?.[3]).toBe('Not validated')
+    expect(ssisReferencesTable({ view: 'project', id: 1, folder: 'Finance', name: 'Loads', formatVersion: 1, deployedBy: 'sa', deployed: '2026-01-01T00:00:00Z', created: '2026-01-01T00:00:00Z', versionLsn: 1, validationStatus: 'N', packages: [], parameters: [], references: [{ id: 1, type: 'R', environment: 'Test', validationStatus: 'N' }], environments: [], bindings: [], bindingVariables: [], truncated: false }).rows[0]?.[3]).toBe('Not validated')
 
     // Switching away while describeObject / describeSsis + packageRunsSsis are in flight actually cancels them.
     let resolveAgent: ((v: ApiResult<unknown>) => void) | undefined

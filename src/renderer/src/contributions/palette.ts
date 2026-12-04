@@ -136,12 +136,26 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       const failed = groups.find(group => group.error)
       // Search never builds an index: a server without one says so, with the command that builds it.
       const bare = groups.filter(group => group.result?.index.state === 'none' && !snapshot.indexes[group.connectionId]?.requestId)
+      const onDisk = current ? document.result?.onDisk : undefined
       const message: QuickInputMessage | undefined = document.error ? { text: document.error, severity: 'error' }
         : failed ? { text: `${failed.label}: ${failed.error}`, severity: 'error' }
         : bare.length ? { text: `${bare.length === 1 ? `${bare[0]!.label} has` : `${count(bare.length)} servers have`} no search index: Rebuild Search Index builds it`, severity: 'info' }
-        : indexing ? { text: 'Indexing objects: more may be found when it finishes', severity: 'info' } : undefined
+        : indexing ? { text: 'Indexing objects: more may be found when it finishes', severity: 'info' }
+        : onDisk ? {
+          text: `Some ${onDisk} are on disk. `,
+          severity: 'info',
+          action: {
+            label: 'Search Objects',
+            suffix: ' searches them.',
+            run: () => {
+              quickInput.hide('accept')
+              openSearchObjects(found.text, { scope: 'names', fuzzy: true })
+            }
+          }
+        }
+        : undefined
       // The same message is the same object, so the live region says it once, not with every key and every answer.
-      if (message && !(said && said.text === message.text && said.severity === message.severity)) said = message
+      if (message && !(said && said.text === message.text && said.severity === message.severity && said.action?.label === message.action?.label)) said = message
       quickInput.setAnswer({ items, busy: !(current && !document.requestId) && !document.error, ...message && said ? { message: said } : {} })
     }
     const unsubscribe = objectSearch.subscribe(push)
@@ -161,10 +175,10 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     void commands.execute('window.explorer', undefined, 'palette')
     void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError)
   }
-  const openSearchObjects = (text: string) => {
+  const openSearchObjects = (text: string, query?: { readonly scope?: 'names' | 'all' | 'definitions'; readonly fuzzy?: boolean }) => {
     const live = connections.live()
     // With Fuzzy Match, as the rows were found, so the tab has every hit they were the first of.
-    try { workbench.objectSearch?.open(live.length > 1 ? undefined : live[0]?.id, text, live.length > 1, undefined, true) }
+    try { workbench.objectSearch?.open(live.length > 1 ? undefined : live[0]?.id, text, live.length > 1, undefined, true, query) }
     catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
   // Each row's id says which list it is from.

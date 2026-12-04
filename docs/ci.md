@@ -32,8 +32,7 @@ the Measurements below with the new baseline.
   own display is 1024x768) run on main pushes; the Windows and macOS benchmarks run daily and by hand
   (`bench-desktop.yml`).
 - **Release builds** (`release.yml`, through `package.yml`, held by `tests/release-workflow.test.ts`) package every main
-  push, tags and manual runs, and a pull request only when it changes what packaging reads (its `paths`); Intel macOS packages only for tags, manual runs and a weekly scheduled run on main (cross-built on `macos-15` arm64 with Rosetta 2 packaged smoke, retiring `macos-15-intel`), so an x64-only
-  break shows before the tag it would block. `package.yml` caches NuGet (`packages.lock.json`) and prepares the app, backend and update helper concurrently (`scripts/package-prepare.mjs`). On non-tag main and PR pushes, Windows uses `--config.compression=store` (still building and smoke-testing Setup, Portable, ZIP and the updater) and macOS uses `--mac dir` (still smoke-testing the full `.app` with fuses and asar integrity while skipping unused DMG/ZIP and hdiutil). Tags, manual runs and the weekly run build full compressed release artifacts. Installers upload only for tags and manual runs; a typecheck runs only for
+  push, tags and manual runs, and a pull request only when it changes what packaging reads (its `paths`). macOS packages for Apple silicon only; Intel Macs are not supported. `package.yml` caches NuGet (`packages.lock.json`) and prepares the app, backend and update helper concurrently (`scripts/package-prepare.mjs`). On non-tag main and PR pushes, Windows uses `--config.compression=store` (still building and smoke-testing Setup, Portable, ZIP and the updater) and macOS uses `--mac dir` (still smoke-testing the full `.app` with fuses and asar integrity while skipping unused DMG/ZIP and hdiutil). Tags and manual runs build full compressed release artifacts. Installers upload only for tags and manual runs; a typecheck runs only for
   tags. GitHub reads only a pull request's first 3,000 changed files for `paths`, so a larger pull request may skip
   Release builds: run them by hand then. The Windows package also publishes the update helper (NativeAOT), builds the
   archive installed copies stage from, and its installer smoke stages and swaps that archive into the installation it
@@ -80,8 +79,8 @@ target into `artifacts/release-backend`, as `package.yml` does. Package one targ
 folder), from PowerShell or cmd on Windows so `tar` is Windows's BSD tar:
 
 ```sh
-node scripts/package-prepare.mjs --rid osx-arm64     # osx-x64, linux-x64, or win-x64 --updater
-npx electron-builder --mac --arm64 --publish never   # --mac --x64, --linux, or --win --x64
+node scripts/package-prepare.mjs --rid osx-arm64     # linux-x64, or win-x64 --updater
+npx electron-builder --mac --arm64 --publish never   # --linux, or --win --x64
 ```
 
 `beforePack` (`build/backend-check.cjs`, `build/updater-check.cjs`) refuses a missing publish, one for another target or
@@ -198,11 +197,10 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Split the Host offline suite** (S). It remains a lane floor on small runners (its `Thread.Sleep(1200)` and budget waits).
-4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on four checks, so
+4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
    until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
    IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
-   sibling finishes listing", IndexDb's "an idle TRUNCATE a reader blocks backs off", and, on Windows, BigQueryReload's
-   `Rewritten` hook meeting a `.vidx` file still open (`BigQueryReloadChecks.cs`, IOException).
+   sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off".
 
 Considered and rejected (do not re-propose without new numbers):
 

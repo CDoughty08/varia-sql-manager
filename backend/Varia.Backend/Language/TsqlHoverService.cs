@@ -13,19 +13,151 @@ internal static class TsqlHoverService
     private const int MaxRelationsShown = 6;
     private const int MaxSamplesShown = 8;
 
-    internal static LanguageHover? Hover(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default)
+    /// <summary>Collects the database names whose lookup arrays <paramref name="ctx"/> may touch, so the caller can reserve
+    /// <see cref="TableLookup.BytesFor(int, int, int)"/> up front before acquiring any index gate or lease.</summary>
+    internal static HashSet<string> TouchedDatabases(TsqlHoverContext? ctx) =>
+        new(TouchedTiers(ctx).Keys, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Names the databases <paramref name="ctx"/> touches and which tier each needs: <see cref="IndexLedgerTier.Names"/>
+    /// for database and schema hovers, or <see cref="IndexLedgerTier.Names"/> | <see cref="IndexLedgerTier.Children"/> for
+    /// table/view/procedure/function summaries, columns, aliases, CTE stars, and local table types.</summary>
+    internal static Dictionary<string, IndexLedgerTier> TouchedTiers(TsqlHoverContext? ctx)
     {
-        var ctx = TsqlScopeReader.ReadHover(request.Text, request.Position, defaultDatabase, cancellationToken);
+        var tiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
+        if (ctx is null || ctx.Parts.Count == 0) return tiers;
+        var parts = ctx.Parts;
+        var at = ctx.HoveredSegmentIndex;
+        var hovered = parts[at];
+        if (string.IsNullOrEmpty(hovered)) return tiers;
+        if (parts.Count == 1 && hovered.StartsWith("@@", StringComparison.Ordinal)) return tiers;
+
+        const IndexLedgerTier namesAndChildren = IndexLedgerTier.Names | IndexLedgerTier.Children;
+        void Add(string? db, IndexLedgerTier tier)
+        {
+            if (string.IsNullOrEmpty(db)) return;
+            tiers[db] = tiers.TryGetValue(db, out var existing) ? existing | tier : tier;
+        }
+        void AddSource(TsqlSourceRef? src, IndexLedgerTier tier)
+        {
+            if (src is null) return;
+            if (src.ObjectRef is not null) Add(src.ObjectRef.Database ?? ctx.ActiveDatabase, tier);
+            if (src.StarSources is not null)
+                foreach (var star in src.StarSources) AddSource(star, tier);
+        }
+        void AddAllSources(IndexLedgerTier tier)
+        {
+            foreach (var src in ctx.Sources) AddSource(src, tier);
+            foreach (var src in ctx.OuterSources) AddSource(src, tier);
+            foreach (var cte in ctx.Ctes)
+                foreach (var star in cte.StarSources) AddSource(star, tier);
+            foreach (var tv in ctx.TableVariables.Values)
+            {
+                if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, tier);
+                if (tv.SelectIntoSources is not null)
+                    foreach (var src in tv.SelectIntoSources) AddSource(src, tier);
+            }
+            foreach (var temp in ctx.TempTables.Values)
+            {
+                if (temp.TableTypeRef is not null) Add(temp.TableTypeRef.Database ?? ctx.ActiveDatabase, tier);
+                if (temp.SelectIntoSources is not null)
+                    foreach (var src in temp.SelectIntoSources) AddSource(src, tier);
+            }
+        }
+
+        if (parts.Count == 1 && hovered.StartsWith('@'))
+        {
+            if (ctx.TableVariables.TryGetValue(hovered, out var tv))
+            {
+                if (tv.TableTypeRef is not null) Add(tv.TableTypeRef.Database ?? ctx.ActiveDatabase, namesAndChildren);
+                if (tv.SelectIntoSources is not null)
+                    foreach (var src in tv.SelectIntoSources) AddSource(src, namesAndChildren);
+            }
+            return tiers;
+        }
+        if (parts.Count == 1 && hovered.StartsWith('#'))
+        {
+            if (ctx.TempTables.TryGetValue(hovered, out var temp))
+            {
+                if (temp.TableTypeRef is not null) Add(temp.TableTypeRef.Database ?? ctx.ActiveDatabase, namesAndChildren);
+                if (temp.SelectIntoSources is not null)
+                    foreach (var src in temp.SelectIntoSources) AddSource(src, namesAndChildren);
+            }
+            return tiers;
+        }
+        if (ctx.IsUseDatabase)
+        {
+            Add(hovered, IndexLedgerTier.Names);
+            return tiers;
+        }
+        if (ctx.IsObjectPosition)
+        {
+            if (parts.Count == 1 && ctx.Ctes.FirstOrDefault(c => string.Equals(c.Name, hovered, StringComparison.OrdinalIgnoreCase)) is { } cte)
+            {
+                foreach (var star in cte.StarSources) AddSource(star, namesAndChildren);
+                return tiers;
+            }
+            if (parts.Count == 3 && at is 0 or 1) { Add(parts[0], IndexLedgerTier.Names); return tiers; }
+            if (parts.Count == 2 && at == 0) { Add(ctx.ActiveDatabase, IndexLedgerTier.Names); Add(parts[0], IndexLedgerTier.Names); return tiers; }
+            if (at == parts.Count - 1)
+            {
+                var dbName = parts.Count == 3 ? parts[0] : ctx.ActiveDatabase;
+                Add(dbName, namesAndChildren);
+            }
+            return tiers;
+        }
+        if (ctx.IsTypePosition && parts.Count == 1 && TsqlCatalog.DataTypeMap.ContainsKey(hovered)) return tiers;
+        if (parts.Count == 1 && ctx.IsCall && TsqlCatalog.FunctionMap.ContainsKey(hovered)) return tiers;
+
+        if (parts.Count >= 2 && at == 0)
+        {
+            AddAllSources(namesAndChildren);
+            Add(ctx.ActiveDatabase, IndexLedgerTier.Names);
+            if (parts.Count == 3) Add(parts[0], IndexLedgerTier.Names);
+        }
+        else if (parts.Count == 3 && at == 1)
+        {
+            Add(parts[0], IndexLedgerTier.Names);
+        }
+        else if (parts.Count >= 2 && at == parts.Count - 1)
+        {
+            AddAllSources(namesAndChildren);
+            if (parts.Count <= 3) Add(parts.Count == 3 ? parts[0] : ctx.ActiveDatabase, namesAndChildren);
+        }
+        else
+        {
+            AddAllSources(namesAndChildren);
+            Add(ctx.ActiveDatabase, namesAndChildren);
+        }
+        return tiers;
+    }
+
+    internal static LanguageHover? Hover(LanguageRequest request, IndexLookup? lookup, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        Hover(TsqlScopeReader.ReadHover(request.Text, request.Position, defaultDatabase, cancellationToken), lookup);
+
+    internal static LanguageHover? Hover(TsqlHoverContext? ctx, IndexLookup? lookup, IReadOnlySet<string>? loadingDatabases = null)
+    {
         if (ctx is null || ctx.Parts.Count == 0) return null;
 
-        var markdown = BuildMarkdown(ctx, lookup);
+        var markdown = BuildMarkdown(ctx, lookup, loadingDatabases, out var suppressGlobalLoading);
+        if (string.IsNullOrWhiteSpace(markdown) && !suppressGlobalLoading && loadingDatabases is { Count: > 0 })
+        {
+            var loadingDb = loadingDatabases.First();
+            markdown = FormatLoadingHover(loadingDb);
+        }
         if (string.IsNullOrWhiteSpace(markdown)) return null;
         if (markdown.Length > MaxHoverChars) markdown = markdown[..MaxHoverChars];
         return new LanguageHover(markdown, ctx.Range);
     }
 
-    private static string? BuildMarkdown(TsqlHoverContext ctx, IndexLookup? lookup)
+    internal static string FormatLoadingHover(string database) =>
+        $"**{TsqlCatalog.EscapeMarkdown(database)}** · Loading index…\n\nThe Search Objects index is loading this database from disk. Hover again in a moment.";
+
+    private static bool IsLoadingDatabase(string database, IReadOnlySet<string>? loadingDatabases) =>
+        loadingDatabases is not null && loadingDatabases.Contains(database);
+
+    private static string? BuildMarkdown(TsqlHoverContext ctx, IndexLookup? lookup, IReadOnlySet<string>? loadingDatabases, out bool suppressGlobalLoading)
     {
+        suppressGlobalLoading = false;
         var parts = ctx.Parts;
         var at = ctx.HoveredSegmentIndex;
         var hovered = parts[at];
@@ -63,7 +195,7 @@ internal static class TsqlHoverService
 
         // 4. USE <database> hover
         if (ctx.IsUseDatabase && lookup is not null)
-            return FormatDatabaseHover(lookup, hovered);
+            return FormatDatabaseHover(lookup, hovered, loadingDatabases);
 
         // 5. 3-level catalog hover when in object position OR multi-part object chain (db.schema.obj, schema.obj, obj)
         if (ctx.IsObjectPosition)
@@ -77,15 +209,15 @@ internal static class TsqlHoverService
             if (lookup is not null)
             {
                 if (parts.Count == 3 && at == 0)
-                    return FormatDatabaseHover(lookup, parts[0]);
+                    return FormatDatabaseHover(lookup, parts[0], loadingDatabases);
                 if (parts.Count == 3 && at == 1)
-                    return FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1]);
+                    return FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1], loadingDatabases);
                 if (parts.Count == 2 && at == 0)
                 {
                     // Could be `schema.object` in activeDb OR `database.schema`.
-                    if (!string.IsNullOrEmpty(ctx.ActiveDatabase) && FormatSchemaHover(lookup, ctx.ActiveDatabase, parts[0]) is { } schemaHover)
+                    if (!string.IsNullOrEmpty(ctx.ActiveDatabase) && FormatSchemaHover(lookup, ctx.ActiveDatabase, parts[0], loadingDatabases) is { } schemaHover)
                         return schemaHover;
-                    if (FormatDatabaseHover(lookup, parts[0]) is { } dbHover)
+                    if (FormatDatabaseHover(lookup, parts[0], loadingDatabases) is { } dbHover)
                         return dbHover;
                 }
                 if (at == parts.Count - 1)
@@ -94,7 +226,7 @@ internal static class TsqlHoverService
                     var schemaName = parts.Count == 3 ? (string.IsNullOrEmpty(parts[1]) ? null : parts[1])
                         : parts.Count == 2 ? parts[0] : null;
                     if (!string.IsNullOrEmpty(dbName) && lookup.ObjectSummary(dbName, schemaName, parts[^1]) is { } summary)
-                        return FormatObjectSummaryMarkdown(summary);
+                        return FormatObjectSummaryMarkdown(summary, loadingDatabases);
                 }
             }
             return null;
@@ -108,7 +240,7 @@ internal static class TsqlHoverService
         var allSources = ctx.Sources.Concat(ctx.OuterSources).ToList();
         var dbInfo = lookup is not null && !string.IsNullOrEmpty(ctx.ActiveDatabase) ? lookup.Database(ctx.ActiveDatabase) : null;
         var caseSensitive = dbInfo?.CaseSensitive == true;
-        var dottedI = !caseSensitive && dbInfo?.Held?.DottedI == true;
+        var dottedI = !caseSensitive && dbInfo?.DottedI == true;
         bool Same(string a, string b) => caseSensitive
             ? string.Equals(a, b, StringComparison.Ordinal)
             : dottedI ? TurkishCase.Same(a, b) : string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -117,16 +249,16 @@ internal static class TsqlHoverService
         {
             // Hovering qualifier in `o.CustomerId` or `dbo.fn_total(...)`
             var src = FindSource(allSources, parts[0], caseSensitive, Same);
-            if (src is not null) return FormatSourceHover(src, lookup, ctx.ActiveDatabase);
+            if (src is not null) return FormatSourceHover(src, lookup, ctx.ActiveDatabase, loadingDatabases);
             if (lookup is not null && !string.IsNullOrEmpty(ctx.ActiveDatabase))
             {
-                if (parts.Count == 3 && FormatDatabaseHover(lookup, parts[0]) is { } dbH) return dbH;
-                if (FormatSchemaHover(lookup, ctx.ActiveDatabase, parts[0]) is { } schH) return schH;
+                if (parts.Count == 3 && FormatDatabaseHover(lookup, parts[0], loadingDatabases) is { } dbH) return dbH;
+                if (FormatSchemaHover(lookup, ctx.ActiveDatabase, parts[0], loadingDatabases) is { } schH) return schH;
             }
         }
         else if (parts.Count == 3 && at == 1)
         {
-            if (lookup is not null && FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1]) is { } schH)
+            if (lookup is not null && FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1], loadingDatabases) is { } schH)
                 return schH;
         }
         else if (parts.Count >= 2 && at == parts.Count - 1)
@@ -137,13 +269,25 @@ internal static class TsqlHoverService
             {
                 if (FormatColumnHover(matchedSrc, parts[^1], lookup, ctx.ActiveDatabase, Same) is { } colMd)
                     return colMd;
+                if (matchedSrc.ObjectRef is { } objRef)
+                {
+                    var dbName = objRef.Database ?? ctx.ActiveDatabase;
+                    if (!string.IsNullOrEmpty(dbName))
+                    {
+                        var resolvedDb = lookup?.Database(dbName).Database ?? dbName;
+                        if (IsLoadingDatabase(resolvedDb, loadingDatabases))
+                            return FormatLoadingHover(resolvedDb);
+                    }
+                    suppressGlobalLoading = true;
+                    return null;
+                }
             }
             if (lookup is not null && parts.Count <= 3)
             {
                 var dbName = parts.Count == 3 ? parts[0] : ctx.ActiveDatabase;
                 var schemaName = parts.Count == 3 ? (string.IsNullOrEmpty(parts[1]) ? null : parts[1]) : parts[0];
                 if (!string.IsNullOrEmpty(dbName) && lookup.ObjectSummary(dbName, schemaName, parts[^1]) is { } summary)
-                    return FormatObjectSummaryMarkdown(summary);
+                    return FormatObjectSummaryMarkdown(summary, loadingDatabases);
             }
         }
         else if (parts.Count == 1)
@@ -155,7 +299,7 @@ internal static class TsqlHoverService
             // Alias itself (e.g., hovering `o` in `FROM dbo.Orders o`)
             var aliasedSrc = FindSource(allSources, hovered, caseSensitive, Same);
             if (aliasedSrc is not null && aliasedSrc.HasExplicitAlias)
-                return FormatSourceHover(aliasedSrc, lookup, ctx.ActiveDatabase);
+                return FormatSourceHover(aliasedSrc, lookup, ctx.ActiveDatabase, loadingDatabases);
 
             // Bare column in scope
             foreach (var src in allSources)
@@ -166,7 +310,7 @@ internal static class TsqlHoverService
 
             // Unaliased source name or CTE
             if (aliasedSrc is not null)
-                return FormatSourceHover(aliasedSrc, lookup, ctx.ActiveDatabase);
+                return FormatSourceHover(aliasedSrc, lookup, ctx.ActiveDatabase, loadingDatabases);
             var cte = ctx.Ctes.FirstOrDefault(c => string.Equals(c.Name, hovered, StringComparison.OrdinalIgnoreCase));
             if (cte is not null) return FormatCteMarkdown(cte, lookup, ctx.ActiveDatabase);
 
@@ -177,7 +321,7 @@ internal static class TsqlHoverService
             // Fallback: catalog object in current DB
             if (lookup is not null && !string.IsNullOrEmpty(ctx.ActiveDatabase)
                 && lookup.ObjectSummary(ctx.ActiveDatabase, null, hovered) is { } objSummary)
-                return FormatObjectSummaryMarkdown(objSummary);
+                return FormatObjectSummaryMarkdown(objSummary, loadingDatabases);
         }
 
         return null;
@@ -190,10 +334,12 @@ internal static class TsqlHoverService
         return caseSensitive ? null : sources.FirstOrDefault(s => same(s.ExposureName, name));
     }
 
-    private static string? FormatDatabaseHover(IndexLookup lookup, string dbName)
+    private static string? FormatDatabaseHover(IndexLookup lookup, string dbName, IReadOnlySet<string>? loadingDatabases)
     {
         var db = lookup.Database(dbName);
         if (db.State == LookupState.Absent) return null;
+        if (db.NamesCold && IsLoadingDatabase(db.Database, loadingDatabases))
+            return FormatLoadingHover(db.Database);
         var sb = new StringBuilder(256);
         sb.Append("**").Append(TsqlCatalog.EscapeMarkdown(db.Database)).Append("** · Database");
 
@@ -201,6 +347,7 @@ internal static class TsqlHoverService
         facts.Add(db.State switch
         {
             LookupState.Ready => "Indexed",
+            LookupState.Partial when db.ChildrenCold && IsLoadingDatabase(db.Database, loadingDatabases) => "Loading index…",
             LookupState.Partial when db.Gaps.HasFlag(LookupGaps.ChildrenLeftOut) => "Partial (columns left out)",
             LookupState.Partial => "Partial",
             LookupState.Building => "Indexing…",
@@ -208,17 +355,16 @@ internal static class TsqlHoverService
             _ => db.State.ToString()
         });
         if (db.CaseSensitive == true) facts.Add("Case-sensitive collation");
-        else if (db.Held?.DottedI == true) facts.Add("Case-insensitive (Turkish/Azeri)");
+        else if (db.DottedI) facts.Add("Case-insensitive (Turkish/Azeri)");
         else if (db.CaseSensitive == false) facts.Add("Case-insensitive collation");
 
         var schemas = lookup.Schemas(db.Database);
         if (schemas.Count > 0) facts.Add($"{schemas.Count:N0} {(schemas.Count == 1 ? "schema" : "schemas")}");
 
-        if (db.Held is { } held)
+        if (lookup.LeasedNamesTable(db) is { } t)
         {
             int tables = 0, views = 0, procs = 0, funcs = 0;
-            var t = held.Table;
-            for (var at = 0; at < t.Count; at++)
+            for (var at = 0; at < t.NamesCount; at++)
             {
                 if (t.Parent(at) >= 0) continue;
                 switch (t.Kind(at))
@@ -271,10 +417,12 @@ internal static class TsqlHoverService
         return null;
     }
 
-    private static string? FormatSchemaHover(IndexLookup lookup, string dbName, string schemaName)
+    private static string? FormatSchemaHover(IndexLookup lookup, string dbName, string schemaName, IReadOnlySet<string>? loadingDatabases)
     {
         var db = lookup.Database(dbName);
         if (db.State == LookupState.Absent) return null;
+        if (db.NamesCold && IsLoadingDatabase(db.Database, loadingDatabases))
+            return FormatLoadingHover(db.Database);
         var objects = lookup.ObjectsInSchema(db.Database, schemaName).ToList();
         var comparer = TsqlCompletionService.CollationComparer(db);
         var knownSchema = lookup.Schemas(db.Database).FirstOrDefault(s => comparer.Equals(s, schemaName));
@@ -315,7 +463,7 @@ internal static class TsqlHoverService
         return sb.ToString();
     }
 
-    private static string FormatObjectSummaryMarkdown(LookupObjectSummary summary)
+    private static string FormatObjectSummaryMarkdown(LookupObjectSummary summary, IReadOnlySet<string>? loadingDatabases)
     {
         var obj = summary.Object;
         var kindLabel = obj.Kind switch
@@ -403,6 +551,10 @@ internal static class TsqlHoverService
                 sb.Append("\n| ").Append(TsqlCatalog.EscapeMarkdown(p.Name)).Append(" | ").Append(string.Join(" · ", parts)).Append(" |");
             }
         }
+        else if (summary.Database.ChildrenCold && IsLoadingDatabase(summary.Database.Database, loadingDatabases))
+        {
+            sb.Append("\n\nThe Search Objects index is loading this database from disk. Hover again in a moment.");
+        }
         else if (summary.Database.Gaps.HasFlag(LookupGaps.ChildrenLeftOut))
         {
             sb.Append("\n\nColumns were left out by the Search Objects memory budget.");
@@ -433,14 +585,14 @@ internal static class TsqlHoverService
         return sb.ToString();
     }
 
-    private static string? FormatSourceHover(TsqlSourceRef source, IndexLookup? lookup, string? activeDb)
+    private static string? FormatSourceHover(TsqlSourceRef source, IndexLookup? lookup, string? activeDb, IReadOnlySet<string>? loadingDatabases)
     {
         if (source.ObjectRef is not null && lookup is not null)
         {
             var obj = TsqlCompletionService.ResolveCatalogObjectForSource(source, lookup, activeDb, out _);
             if (obj is { } found && lookup.ObjectSummary(found.Database, found.Schema, found.Name) is { } summary)
             {
-                var body = FormatObjectSummaryMarkdown(summary);
+                var body = FormatObjectSummaryMarkdown(summary, loadingDatabases);
                 return source.HasExplicitAlias
                     ? $"**{TsqlCatalog.EscapeMarkdown(source.ExposureName)}** · Alias\n\n{body}"
                     : body;

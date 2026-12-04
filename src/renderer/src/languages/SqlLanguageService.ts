@@ -1,7 +1,7 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
-import { escapeMarkdown, sqlObjectMarkdown } from '../../../shared/completion/hover'
-import { LookupCache } from '../../../shared/completion/lookup-cache'
+import { escapeMarkdown, sqlLoadingMarkdown, sqlObjectMarkdown } from '../../../shared/completion/hover'
+import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import { languageLimits, type DatabaseProviderId, type LanguageContext, type LanguageRange, type LanguageRequest, type LanguageStatus, type LanguageDiagnosticResult, type LanguageDefinition, type LanguageCompletionItem } from '../../../shared/language-service'
 import { languageLookupLimits, type LanguageLookupPath } from '../../../shared/language-lookup'
 import { SnapshotStore } from '../core/store'
@@ -15,7 +15,7 @@ import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
 
-type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup'>>
+type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
 interface SqlResolveMeta {
   readonly connectionId: string
   readonly connectionKey: string
@@ -26,6 +26,7 @@ interface SqlResolveMeta {
   readonly kind?: number
 }
 const sqlLookupInFlightLimit = 4
+const sqlWaitingLookupInFlightLimit = 2
 // LSP CompletionItemKind values (1-based) that map to catalog objects in IndexLookup:
 // 2 Method, 3 Function, 7 Class (table/view), 8 Interface (view), 12 Value (sequence), 18 Reference (synonym), 22 Struct (table type).
 const sqlResolvableKinds = new Set<number>([2, 3, 7, 8, 12, 18, 22])
@@ -112,6 +113,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
   private indexStateBinding?: Disposable
   private readonly resolveMeta = new WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>()
   private lookupInFlight = 0
+  private waitingLookupInFlight = 0
+  private peekHoversInFlight = 0
   constructor(monaco: typeof Monaco, private readonly api: LanguageApi,
     private readonly documents: DocumentService, private readonly connections: ConnectionService, backend?: BackendStateService, indexState?: IndexStateStore) {
     super({ checking: false, documentErrors: new Map(), activities: new Map() })
@@ -169,10 +172,37 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         if (!capture || token.isCancellationRequested) return null
         if (!this.getSnapshot().status && !await this.waitFor(this.readStatus(), token)) return null
         if (!this.current(capture, token) || !this.supports(capture, 'hover')) return null
+        if (capture.peek && this.peekHoversInFlight >= pendingLimits.peek) return null
         const pending = this.begin(`${capture.request.documentId}:hover`, token, capture.peek)
         if (!pending) return null
         const foreground = this.beginForeground(capture.request.documentId)
         const activity = this.activity(capture, token, 'loading')
+        let released = false
+        let hoverRequestId: string | undefined
+        const releaseAtCancel = () => {
+          if (released) return
+          released = true
+          const activeId = hoverRequestId
+          hoverRequestId = undefined
+          if (activeId) void this.api.languageCancel?.([activeId]).catch(() => {})
+          activity.dispose()
+          pending.finish()
+          foreground.dispose()
+        }
+        const cancelSub = token.onCancellationRequested(releaseAtCancel)
+        const sendHover = () => {
+          const id = crypto.randomUUID()
+          hoverRequestId = id
+          const call = this.track(capture.request.documentId, api.languageHover({ ...capture.request, requestId: id }))
+          const clearId = () => { if (hoverRequestId === id) hoverRequestId = undefined }
+          void call.then(clearId, clearId)
+          if (capture.peek) {
+            this.peekHoversInFlight++
+            const done = () => { this.peekHoversInFlight = Math.max(0, this.peekHoversInFlight - 1) }
+            void call.then(done, done)
+          }
+          return this.waitForValue(call, token)
+        }
         try {
           if (pending.previous && !await this.waitFor(pending.previous, token)) return null
           const closing = this.closing.get(capture.request.documentId)
@@ -180,14 +210,16 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           const refreshing = this.refreshing.get(capture.request.documentId)
           if (refreshing && !await this.waitFor(refreshing.settled, token)) return null
           if (!this.current(capture, token)) return null
+          if (capture.peek && this.peekHoversInFlight >= pendingLimits.peek) return null
           this.used.add(capture.request.documentId)
-          let result = await this.track(capture.request.documentId, api.languageHover(capture.request))
-          if (!this.current(capture, token)) return null
+          let result = await sendHover()
+          if (!result || !this.current(capture, token)) return null
           const connId = capture.request.context.connectionId
           if (result.ok && !result.value && connId && this.isInitialIndexBuilding(connId)) {
             if (!await this.waitForIndexStateStep(connId, token) || !this.current(capture, token)) return null
-            result = await this.track(capture.request.documentId, api.languageHover(capture.request))
-            if (!this.current(capture, token)) return null
+            if (capture.peek && this.peekHoversInFlight >= pendingLimits.peek) return null
+            result = await sendHover()
+            if (!result || !this.current(capture, token)) return null
           }
           if (!result.ok) { this.failure(capture.request.documentId, result.error); return null }
           this.failure(capture.request.documentId)
@@ -197,7 +229,15 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return null
-        } finally { activity.dispose(); pending.finish(); foreground.dispose() }
+        } finally {
+          cancelSub.dispose()
+          if (!released) {
+            released = true
+            activity.dispose()
+            pending.finish()
+            foreground.dispose()
+          }
+        }
       }
     }), monaco.languages.registerDefinitionProvider('sql', {
       // F12, Alt+F12 and Ctrl+click are Varia's commands (contributions/languages.ts), which call definition() directly and take
@@ -367,7 +407,9 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       if (!this.current(capture, token)) return
       const { documentId, version, text, context } = capture.request
       this.used.add(documentId)
-      const result = await this.track(documentId, this.api.languageDiagnostics({ documentId, version, text, context }))
+      // Decide active at send time (after all waits) so only the tab currently shown starts cold loads on disk.
+      const active = this.documents.getSnapshot().activeId === documentId
+      const result = await this.track(documentId, this.api.languageDiagnostics({ documentId, version, text, context, active }))
       if (!this.current(capture, token)) return
       if (!result.ok) throw new Error(result.error)
       if (result.value.version !== version) return
@@ -559,6 +601,33 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     let count = 0
     for (const request of this.pending.values()) if (request.peek === peek) count++
     return count
+  }
+  private waitForValue<T>(work: Promise<T>, token: Monaco.CancellationToken): Promise<T | undefined> {
+    if (this.disposed || token.isCancellationRequested) { void work.catch(() => {}); return Promise.resolve(undefined) }
+    return new Promise((resolve, reject) => {
+      let finished = false, subscription: Disposable | undefined
+      const finish = (value?: T) => {
+        if (finished) return
+        finished = true
+        subscription?.dispose()
+        this.waiters.delete(cancel)
+        resolve(this.disposed || token.isCancellationRequested ? undefined : value)
+      }
+      const fail = (error: unknown) => {
+        if (finished) return
+        finished = true
+        subscription?.dispose()
+        this.waiters.delete(cancel)
+        if (this.disposed || token.isCancellationRequested) resolve(undefined)
+        else reject(error)
+      }
+      const cancel = () => finish(undefined)
+      this.waiters.add(cancel)
+      subscription = token.onCancellationRequested(cancel)
+      if (finished) subscription.dispose()
+      if (this.disposed || token.isCancellationRequested) cancel()
+      void work.then(value => finish(value), error => fail(error))
+    })
   }
   /** Cancellation ends the editor's wait without removing the predecessor's actual in-flight work from its barrier. */
   private waitFor(work: Promise<void>, token: Monaco.CancellationToken): Promise<boolean> {
@@ -780,6 +849,16 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     }
   }
 
+  /** explorer.index.changed (`invalidated`): the connection's index starts over, so its lookup cache goes. */
+  indexInvalidated(connectionId: string): void {
+    if (!this.disposed) this.clearLookupCacheForConnection(connectionId)
+  }
+
+  /** explorer.index.changed (`attached`): a cold tier attached, so cached lookup answers for this connection go. */
+  indexAttached(connectionId: string): void {
+    if (!this.disposed) this.clearLookupCacheForConnection(connectionId)
+  }
+
   private sqlResolveContext(capture: Capture): { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string } | undefined {
     const { connectionId, database, providerId } = capture.request.context
     if (!this.api.languageLookup || providerId !== 'sqlserver' || !connectionId || !database) return undefined
@@ -788,7 +867,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     return { connectionId, connectionKey: `${connection.id}:${connection.generation}`, backendEpoch: this.backendEpoch, database }
   }
 
-  /** Lazy schema preview drawer (`resolveCompletionItem`) for SQL Server: reads local `IndexLookup.cs` RAM index (~1 ms, 0 SQL round-trips). */
+  /** Lazy schema preview drawer (`resolveCompletionItem`) for SQL Server: reads local `IndexLookup.cs` RAM index (~1 ms, 0 SQL round-trips),
+   *  waiting up to the backend hover budget when Children or Names are cold and rendering a loading note if it times out. */
   private async resolveSuggestion(item: Monaco.languages.CompletionItem, token: Monaco.CancellationToken): Promise<Monaco.languages.CompletionItem> {
     const meta = this.resolveMeta.get(item)
     if (!meta || !this.api.languageLookup || this.disposed || token.isCancellationRequested) return item
@@ -797,15 +877,29 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     if (!connection || !isLiveConnection(connection) || `${connection.id}:${connection.generation}` !== meta.connectionKey) return item
     let cache = this.lookupCaches.get(meta.connectionKey)
     if (!cache) {
-      cache = new LookupCache(async requests => this.askLookup(meta.connectionId, requests))
+      cache = new LookupCache(async (requests, _caller, options) => this.askLookup(meta.connectionId, requests, options))
       this.lookupCaches.set(meta.connectionKey, cache)
     }
     try {
-      const answers = await cache.lookup([{ path: [meta.database, meta.schema, meta.name], limit: languageLookupLimits.items, details: true }])
+      const answers = await cache.lookup(
+        [{ path: [meta.database, meta.schema, meta.name], limit: languageLookupLimits.items, details: true }],
+        undefined,
+        { wait: true, token }
+      )
       if (this.disposed || token.isCancellationRequested || meta.backendEpoch !== this.backendEpoch) return item
       const answer = answers?.[0]
-      if (!answer?.object || !sqlKindMatches(meta.kind, answer.object.kind)) return item
-      const markdown = sqlObjectMarkdown(answer.path, answer.object, answer.items, answer.truncated)
+      let markdown: string | undefined
+      if (answer?.state === 'loading') {
+        if (answer.object && sqlKindMatches(meta.kind, answer.object.kind)) {
+          markdown = sqlObjectMarkdown(answer.path, answer.object, answer.items, answer.truncated, undefined, true)
+        } else if (!answer.object) {
+          markdown = sqlLoadingMarkdown([meta.database, meta.schema, meta.name], sqlKindFromLsp(meta.kind))
+        }
+      } else {
+        if (!answer?.object || !sqlKindMatches(meta.kind, answer.object.kind)) return item
+        markdown = sqlObjectMarkdown(answer.path, answer.object, answer.items, answer.truncated)
+      }
+      if (!markdown) return item
       const existing = typeof item.documentation === 'string'
         ? item.documentation.trim()
         : item.documentation?.value?.trim() ?? ''
@@ -818,15 +912,87 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     }
   }
 
-  private async askLookup(connectionId: string, requests: LanguageLookupPath[]) {
-    if (this.disposed || !this.api.languageLookup || this.lookupInFlight >= sqlLookupInFlightLimit) return undefined
-    this.lookupInFlight++
+  private async askLookup(connectionId: string, requests: LanguageLookupPath[], options?: LookupAskOptions) {
+    const wait = options?.wait === true
+    if (this.disposed || !this.api.languageLookup) return undefined
+    if (wait) {
+      if (options?.token?.isCancellationRequested || this.waitingLookupInFlight >= sqlWaitingLookupInFlightLimit) return undefined
+    } else if (this.lookupInFlight >= sqlLookupInFlightLimit) {
+      return undefined
+    }
+    const requestId = wait ? crypto.randomUUID() : undefined
+    let cancelled = false
+    let slotReleased = false
+    let cancelSub: { dispose(): void } | undefined
+    if (wait) this.waitingLookupInFlight++
+    else this.lookupInFlight++
+    const releaseSlot = () => {
+      if (slotReleased) return
+      slotReleased = true
+      if (wait) this.waitingLookupInFlight--
+      else this.lookupInFlight--
+    }
     try {
-      const result = await this.api.languageLookup({ connectionId, requests })
-      return !this.disposed && result.ok ? result.value : undefined
+      const call = this.api.languageLookup({
+        connectionId,
+        requests,
+        ...wait ? { wait: true, requestId } : {}
+      })
+      const result = wait && requestId && options?.token
+        ? await new Promise<Awaited<typeof call> | undefined>((resolve, reject) => {
+          let settled = false
+          const onCancel = () => {
+            if (cancelled || settled) return
+            cancelled = true
+            settled = true
+            cancelSub?.dispose()
+            releaseSlot()
+            void this.api.languageCancel?.([requestId]).catch(() => {})
+            resolve(undefined)
+          }
+          cancelSub = options.token!.onCancellationRequested(onCancel)
+          if (options.token!.isCancellationRequested) {
+            onCancel()
+            void call.catch(() => {})
+            return
+          }
+          void call.then(
+            value => {
+              if (settled) return
+              settled = true
+              cancelSub?.dispose()
+              resolve(value)
+            },
+            error => {
+              if (settled) return
+              settled = true
+              cancelSub?.dispose()
+              reject(error)
+            }
+          )
+        })
+        : await call
+      if (this.disposed || cancelled || options?.token?.isCancellationRequested || !result) return undefined
+      return result.ok ? result.value : undefined
     } catch {
       return undefined
-    } finally { this.lookupInFlight-- }
+    } finally {
+      cancelSub?.dispose()
+      releaseSlot()
+    }
+  }
+}
+
+function sqlKindFromLsp(kind: number | undefined): string | undefined {
+  switch (kind) {
+    case 2: return 'procedure'
+    case 3: return 'function'
+    case 7: return 'table'
+    case 8: return 'view'
+    case 12: return 'sequence'
+    case 18: return 'synonym'
+    case 22: return 'tableType'
+    default: return undefined
   }
 }
 

@@ -77,7 +77,7 @@
     {"engines":["box","cloud"],"filter":["name"],"id":"ssisProjects","label":"Projects","list":"ssisProjects","order":1,"owner":"object","rows":["ssisProject"]},
     {"engines":["box","cloud"],"filter":["name"],"id":"ssisEnvironments","label":"Environments","list":"ssisEnvironments","order":2,"owner":"object","rows":["ssisEnvironment"]},
     {"engines":["box","cloud"],"filter":["name"],"id":"ssisPackages","label":"Packages","list":"ssisPackages","order":1,"owner":"object","rows":["ssisPackage"]},
-    {"engines":["box","cloud"],"filter":["name","owner","created"],"id":"agentJobs","label":"Jobs","list":"agentJobs","order":1,"owner":"object","rows":["agentJob"]},
+    {"engines":["box","cloud"],"filter":["name","owner","created","category"],"id":"agentJobs","label":"Jobs","list":"agentJobs","order":1,"owner":"object","rows":["agentJob"]},
     {"engines":["box","cloud"],"filter":["name"],"id":"agentAlerts","label":"Alerts","list":"agentAlerts","order":3,"owner":"object","platforms":["windows"],"rows":["agentAlert"]},
     {"engines":["box","cloud"],"filter":["name"],"id":"agentOperators","label":"Operators","list":"agentOperators","order":4,"owner":"object","rows":["agentOperator"]},
     {"engines":["box","cloud"],"filter":[],"id":"agentProxies","label":"Proxies","list":"agentProxySubsystems","order":5,"owner":"object","platforms":["windows","linux"],"rows":["agentProxySubsystem"]},

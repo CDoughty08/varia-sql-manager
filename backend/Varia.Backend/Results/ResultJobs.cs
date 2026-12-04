@@ -203,7 +203,7 @@ internal sealed class ResultJobs(ResultStore store)
     public async Task<ResultsJobResult> CopyAsync(ResultsCopyArgs args, RequestContext? context)
     {
         if (args.ResultId == 0 || args.Parts is not { Length: >= 1 and <= MaxParts } || args.Parts.Any(part => part is null) || args.Eol is not ("crlf" or "lf")
-            || args.MaxBytes is < 1 or > MaxCopyBytes || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
+            || args.MaxBytes is < 1 or > MaxCopyBytes || !TextOptions.IsCopyFormat(args.Format) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
             throw new RequestException("INVALID_PARAMS", "The copy request is invalid.");
         if (context is not { IsStream: true }) throw new RequestException("INVALID_REQUEST", "Copied text is sent as a stream with credit.");
         var set = Lease(args.ResultId);
@@ -218,17 +218,21 @@ internal sealed class ResultJobs(ResultStore store)
             var partial = remote is null && (source.View is { } view ? !view.Complete : set.IsOpen);
             var plans = args.Parts.Select(part => Resolve(part, set.Columns, available)).ToList();
             var eolBytes = args.Eol == "crlf" ? 2 : 1;
-            // Nothing is read of a windowed selection the limit refuses anyway: its rows' separators alone pass it.
-            if (remote is not null && CopyFloor(plans, args.Transposed, eolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
+            var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format);
+            var named = args.Headers || copyOptions.Format == TextFormat.Json;
+            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted;
+            var floorEolBytes = copyOptions.Crlf ? 2 : 1;
+            // Nothing is read or streamed of a selection whose separators alone already pass the copy limit.
+            if ((remote is not null || !exactEstimate) && CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
             using var fetched = remote is not null && args.Transposed ? await TurnedRowsAsync(remote, set, plans, save: false, context.Token) : null;
-            using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, args.Headers, context.Token, fetched?.Pages) : null;
+            using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, named, context.Token, fetched?.Pages) : null;
             var turned = turner is null ? [] : plans.Select(turner.Plan).ToList();
-            // A windowed selection's text is measured as it is written (its rows are read once): past the limit, it stops
-            // before the chunk that passes it is sent.
-            var estimate = turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
+            // A windowed selection's text (and quoted/CSV/JSON copies whose size depends on quoting and escaping) is measured
+            // as it is written: past the limit, Drain stops before sending the chunk that passes it.
+            var estimate = !exactEstimate ? 0 : turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
             if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact: true);
             var output = new ChunkedBuffer();
-            var writer = new ResultTextWriter(output, TextOptions.Copy(args.Headers, args.Eol == "crlf"), set.Columns);
+            var writer = new ResultTextWriter(output, copyOptions, set.Columns);
             // Transposed, progress counts lines (source columns): no source row is finished before the last line.
             var total = turner is null ? plans.Sum(plan => plan.Rows.Sum(range => range.Last - range.First + 1)) : turned.Sum(plan => (long)plan.Columns.Length);
             var progress = new Progress(context, total, ProgressInterval);
@@ -250,7 +254,7 @@ internal sealed class ResultJobs(ResultStore store)
                 }
             }
             foreach (var plan in turned)
-                if (Turner.Written(plan, args.Headers)) await WriteColumnsAsync(turner!, writer, plan, output, Drain, context.Token);
+                if (Turner.Written(plan, named)) await WriteColumnsAsync(turner!, writer, plan, output, Drain, context.Token);
             writer.End();
             output.Seal();
             if (writer.Bytes > args.MaxBytes) throw CopyTooLarge(writer.Bytes, args.MaxBytes);
@@ -278,6 +282,7 @@ internal sealed class ResultJobs(ResultStore store)
             if (plan.Columns.Length == 0) continue;
             var rows = transposed ? plan.Rows.Sum(range => Math.Max(0, Math.Min(range.Last, ResultTextWriter.MaxTransposedRows - 1) - range.First + 1))
                 : plan.Rows.Sum(range => range.Last - range.First + 1);
+            if (rows == 0) continue;
             // A line of n fields has n - 1 separators (a transposed line's name field may be off), and the last line no end.
             floor += transposed ? plan.Columns.Length * (rows - 1 + eolBytes) : rows * (plan.Columns.Length - 1 + eolBytes);
         }
@@ -743,17 +748,32 @@ internal sealed class ResultJobs(ResultStore store)
         {
             token.ThrowIfCancellationRequested();
             var (from, to) = Within(page, first, last);
-            var view = PageView.Parse(room.Body(page), set.Columns.Count, scratch).With(page.Lengths);
-            for (var row = from; row <= to; row++)
+            for (var next = from; next <= to;)
             {
-                if (index is null) { writer.Row(view, row, columns); continue; }
-                var position = page.FirstRow + row;
-                ChangedPairs(index, view, row, (int)(source.View is { } sorted ? sorted.Order[position] : position), set.Columns.Count - 1, changed);
-                writer.Row(view, row, columns, changed);
+                next = WritePageRows(room, page, source, writer, columns, scratch, index, changed, next, to);
+                if (next <= to) { token.ThrowIfCancellationRequested(); await drain(); }
             }
             AfterPage?.Invoke();
             await drain();
         }
+    }
+
+    private static int WritePageRows(ReadRoom room, StoredPage page, Source source, ResultTextWriter writer, int[] columns, int[] scratch, DiffIndex? index, bool[]? changed, int from, int to)
+    {
+        var set = source.Set;
+        var view = PageView.Parse(room.Body(page), set.Columns.Count, scratch).With(page.Lengths);
+        for (var row = from; row <= to; row++)
+        {
+            if (index is null) writer.Row(view, row, columns);
+            else
+            {
+                var position = page.FirstRow + row;
+                ChangedPairs(index, view, row, (int)(source.View is { } sorted ? sorted.Order[position] : position), set.Columns.Count - 1, changed!);
+                writer.Row(view, row, columns, changed);
+            }
+            if (writer.HasFull) return row + 1;
+        }
+        return to + 1;
     }
 
     /// <summary>Writes a transposed part: the line that names its fields, then a line per column. Within a line the token is

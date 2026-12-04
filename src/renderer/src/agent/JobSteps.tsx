@@ -10,7 +10,7 @@ import {
   type AgentStepProblem, type StepAction
 } from '../../../shared/agent/steps.ts'
 import {
-  buildSsisCommand, newSsisCommand, parseSsisCommand, ssisAdvancedSummary, ssisLoggingLevels, ssisPackagePath, ssisParameterRows, ssisSourceLabel, withSsisPackage, withSsisParameter,
+  buildSsisCommand, newSsisCommand, parseSsisCommand, ssisAdvancedSummary, ssisLoggingLevels, ssisParameterRows, ssisSourceLabel, withSsisPackage, withSsisParameter,
   type SsisStepCommand
 } from '../../../shared/agent/ssis-step.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
@@ -25,6 +25,7 @@ import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import JobStepsFlow, { useForcedColors } from './JobStepsFlow'
+import SsisPackagePicker from './SsisPackagePicker'
 
 /** Fixed-width badge text for balanced 3-column step cards; full type stays in `title` and `stepTypeShort` stays untouched for Flow/menus. */
 export function stepTypeBadge(subsystem: string): string {
@@ -261,70 +262,47 @@ function MoreOptions({ step, model, editable, problems, update, id }: { readonly
   </div>
 }
 
-/** The SSIS step on one scroll (rx-step-ssis): the package from an inline SSISDB picker, server, environment and 32-bit runtime, every
+/** The SSIS step on one scroll (rx-step-ssis): the package from a searchable SSISDB combobox (SsisPackagePicker), server, environment and 32-bit runtime, every
  *  parameter with where its value comes from, and Advanced folded. A command Varia cannot lay out stays text. */
 function SsisSection({ state, step, editable, update, service, id }: { readonly state: JobDocumentState; readonly step: AgentStepDraft; readonly editable: boolean; readonly update: (patch: Partial<AgentStepDraft>) => void; readonly service: JobDocumentService; readonly id: string }) {
   const parsed = step.command.trim() ? parseSsisCommand(step.command) : undefined
   const picker = state.ssis
   const [advanced, setAdvanced] = useState(false)
-  const [filter, setFilter] = useState('')
-  useEffect(() => { void service.loadSsisFolders(state.id) }, [service, state.id])
+  useEffect(() => { void service.loadSsisIndex(state.id) }, [service, state.id])
   useEffect(() => { if (parsed) void service.loadSsisPackage(state.id, parsed.folder, parsed.project, parsed.package) }, [service, state.id, parsed?.folder, parsed?.project, parsed?.package])
   const write = (command: SsisStepCommand) => update({ command: buildSsisCommand(command) })
-  const choose = (folder: string, project: string, packageName: string) => write(parsed ? withSsisPackage(parsed, folder, project, packageName) : newSsisCommand(state.server, folder, project, packageName))
+  const choose = (entry: { readonly folder: string; readonly project: string; readonly name: string; readonly entryPoint?: boolean }) => {
+    if (entry.entryPoint !== undefined) service.rememberSsisPackage(state.id, { folder: entry.folder, project: entry.project, name: entry.name, entryPoint: entry.entryPoint })
+    write(parsed ? withSsisPackage(parsed, entry.folder, entry.project, entry.name) : newSsisCommand(state.server, entry.folder, entry.project, entry.name))
+  }
   const projectModel = parsed ? picker?.projectModels[`${parsed.folder}\\${parsed.project}`] : undefined
   const packageModel = parsed ? picker?.packageModels[`${parsed.folder}\\${parsed.project}\\${parsed.package}`] : undefined
-  const openProject = picker?.open ?? (parsed ? `${parsed.folder}\\${parsed.project}` : undefined)
   const rows = parsed && projectModel && packageModel ? ssisParameterRows(parsed, projectModel.parameters, packageModel.parameters) : undefined
-  const needle = filter.trim().toLowerCase()
   return <div className="agent-step-ssis">
     <section className="agent-step-sec" aria-labelledby={`${id}-package-h`}>
-      <h4 id={`${id}-package-h`}>Package <span className="field-note">SSIS Catalog</span></h4>
-      <div className="agent-step-ssis-pick">
-        <div role="tree" aria-label="Packages in SSISDB" className="agent-step-ssis-tree">
-          <input className="property-input" type="search" placeholder="Find a package in SSISDB" aria-label="Find a package in SSISDB" value={filter} onChange={event => setFilter(event.target.value)} />
-          {picker?.error && <p className="property-field-error" role="alert"><Icon name="error" />{picker.error}</p>}
-          {!picker?.folders && !picker?.error && <p className="field-note"><Icon name="loading" spin />Reading SSISDB…</p>}
-          {picker?.folders?.length === 0 && <p className="field-note">SSISDB has no folders this login can read.</p>}
-          {(picker?.folders ?? []).map(folder => {
-            const projects = picker?.projects[folder]
-            return <div key={folder} role="treeitem" aria-expanded={!!projects} aria-selected={false}>
-              <button type="button" className="agent-step-tree-row" onClick={() => void service.loadSsisProjects(state.id, folder)}><Icon name={projects ? 'chevron-down' : 'chevron-right'} /><Icon name="folder" />{folder}</button>
-              {projects && <div role="group">{projects.map(project => {
-                const browsed = picker?.projectModels[`${folder}\\${project}`], open = openProject === `${folder}\\${project}` && !!browsed
-                const packages = open ? browsed!.packages.filter(item => !needle || item.name.toLowerCase().includes(needle)) : []
-                return <div key={project} role="treeitem" aria-expanded={open} aria-selected={false}>
-                  <button type="button" className="agent-step-tree-row agent-step-tree-2" onClick={() => void service.loadSsisPackage(state.id, folder, project, undefined, true)}><Icon name={open ? 'chevron-down' : 'chevron-right'} /><Icon name="project" />{project}</button>
-                  {open && <div role="group">{packages.map(item => {
-                    const selected = parsed?.folder === folder && parsed.project === project && parsed.package === item.name
-                    return <div key={item.name} role="treeitem" aria-selected={selected}>
-                      <button type="button" className="agent-step-tree-row agent-step-tree-3" disabled={!editable} data-selected={selected || undefined} onClick={() => choose(folder, project, item.name)}><Icon name="ssis-package" />{item.name}</button>
-                    </div>
-                  })}</div>}
-                </div>
-              })}</div>}
-            </div>
-          })}
-        </div>
-        {parsed && <div className="agent-step-grid">
-          <div className="agent-step-row"><label htmlFor={`${id}-server`}>Server</label>
-            <input id={`${id}-server`} className="property-input" type="text" maxLength={128} spellCheck={false} value={parsed.server} disabled={!editable} onChange={event => write({ ...parsed, server: event.target.value })} /></div>
-          <div className="agent-step-row"><label htmlFor={`${id}-env`}>Environment</label>
-            <select id={`${id}-env`} className="property-input" value={parsed.environmentReference ?? ''} disabled={!editable}
-              onChange={event => write({ ...parsed, environmentReference: event.target.value === '' ? undefined : Number(event.target.value) })}>
-              <option value="">None</option>
-              {parsed.environmentReference !== undefined && !projectModel?.references.some(item => item.id === parsed.environmentReference) && <option value={parsed.environmentReference}>{`Reference ${parsed.environmentReference}`}</option>}
-              {(projectModel?.references ?? []).map(item => <option key={item.id} value={item.id}>{item.folder ? `${item.folder} › ${item.environment}` : item.environment}</option>)}
-            </select></div>
-          <div className="agent-step-row"><span>Runtime</span>
-            <label><input type="checkbox" checked={parsed.x86} disabled={!editable} onChange={event => write({ ...parsed, x86: event.target.checked })} />32-bit</label></div>
-        </div>}
-      </div>
-      {parsed && <p className="agent-step-runs"><span className="field-note">Runs</span> <code>{ssisPackagePath(parsed)}</code></p>}
+      <h4 id={`${id}-package-h`}><label htmlFor={`${id}-package`}>Package</label> <span className="field-note">SSIS Catalog</span></h4>
+      <SsisPackagePicker id={id} index={picker?.index} loading={!!picker?.indexLoading} error={picker?.indexError} editable={editable}
+        current={parsed ? { folder: parsed.folder, project: parsed.project, name: parsed.package } : undefined} recent={service.ssisRecent(state.id)} onPick={choose}
+        onRefresh={() => void service.loadSsisIndex(state.id, true)} />
+      {picker?.error && <p className="property-field-error" role="alert"><Icon name="error" />{picker.error}</p>}
+      {!parsed && <p className="field-note">Pick a package to see its server, environment and parameters.</p>}
+      {parsed && <div className="agent-step-grid">
+        <div className="agent-step-row"><label htmlFor={`${id}-server`}>Server</label>
+          <input id={`${id}-server`} className="property-input" type="text" maxLength={128} spellCheck={false} value={parsed.server} disabled={!editable} onChange={event => write({ ...parsed, server: event.target.value })} /></div>
+        <div className="agent-step-row"><label htmlFor={`${id}-env`}>Environment</label>
+          <select id={`${id}-env`} className="property-input" value={parsed.environmentReference ?? ''} disabled={!editable}
+            onChange={event => write({ ...parsed, environmentReference: event.target.value === '' ? undefined : Number(event.target.value) })}>
+            <option value="">None</option>
+            {parsed.environmentReference !== undefined && !projectModel?.references.some(item => item.id === parsed.environmentReference) && <option value={parsed.environmentReference}>{`Reference ${parsed.environmentReference}`}</option>}
+            {(projectModel?.references ?? []).map(item => <option key={item.id} value={item.id}>{item.folder ? `${item.folder} › ${item.environment}` : item.environment}</option>)}
+          </select></div>
+        <div className="agent-step-row"><span>Runtime</span>
+          <label><input type="checkbox" checked={parsed.x86} disabled={!editable} onChange={event => write({ ...parsed, x86: event.target.checked })} />32-bit</label></div>
+      </div>}
     </section>
     {parsed && <section className="agent-step-sec" aria-labelledby={`${id}-params-h`}>
       <h4 id={`${id}-params-h`}>Parameters</h4>
-      {!rows ? <p className="field-note"><Icon name="loading" spin />Reading the package's parameters…</p>
+      {!rows ? picker?.error && !picker.loading ? <p className="field-note">The parameters could not be read.</p> : <p className="field-note"><Icon name="loading" spin />Reading the package's parameters…</p>
         : rows.length === 0 ? <p className="field-note">The package and its project have no parameters.</p>
           : <table className="agent-table" aria-label="Parameters">
             <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th><th scope="col">Comes from</th></tr></thead>
@@ -407,7 +385,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
       </div>
       <div className="agent-step-row">
         <span id={`${id}-type-label`}>Type</span>
-        <span className="agent-step-inline">
+        <span className="agent-step-inline agent-step-type-pick">
           <span className="segmented" role="radiogroup" aria-labelledby={`${id}-type-label`}>
             {mainTypes.filter(type => types.includes(type) || step.subsystem === type).map(type =>
               <button key={type} type="button" role="radio" className="segmented-option" aria-checked={step.subsystem === type} disabled={!editable} onClick={() => update({ subsystem: type })}>{stepTypeLabel(type).replace('Transact-SQL script (T-SQL)', 'Transact-SQL (T-SQL)').replace('SQL Server Integration Services Package', 'SSIS package').replace('Operating system (CmdExec)', 'CmdExec')}</button>)}

@@ -411,7 +411,9 @@ internal static partial class IndexFileChecks
         foreach (var item in Queries)
         {
             var query = new SearchQuery(item.Text, item.Case, item.Word, item.Regex, item.Names, item.Definitions, item.Kinds?.ToHashSet(), database, item.Limit, item.Fuzzy);
-            var matcher = SearchMatcher.Create(query.Text, query.CaseSensitive, query.WholeWord, query.Regex, world.Limits.MatchTimeout).Matcher!;
+            // A comparison of what each search answers, not of its speed: like the search budget below, the regex timeout is generous,
+            // since a starved runner timed the product's own out.
+            var matcher = SearchMatcher.Create(query.Text, query.CaseSensitive, query.WholeWord, query.Regex, TimeSpan.FromMinutes(1)).Matcher!;
             var result = IndexSearch.Run(world.Connection, query, matcher, new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(5) }, Ready, CancellationToken.None);
             text.Append(item.Text).Append(" => ").Append(result.Total).Append(result.Partial ? " partial " : " ").Append(JsonSerializer.Serialize(result.Hits, Json)).Append('\n');
         }

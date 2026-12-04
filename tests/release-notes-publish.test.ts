@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { releaseNotesMarkdown, releaseNotesSchema, type ReleaseNotes } from '../src/shared/releases/schema'
 import { releaseRecord } from './fixtures/releases'
 // @ts-expect-error The publishing script is plain JavaScript without declarations.
-import { loadReleaseArchive, loadReleaseNotes, releaseNotesFileBytes, syncPublishedChangelog } from '../scripts/release-notes.mjs'
+import { loadReleaseArchive, loadReleaseNotes, releaseBodyCharacters, syncPublishedChangelog } from '../scripts/release-notes.mjs'
 
 const folders: string[] = []
 afterEach(async () => { for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true }) })
@@ -60,14 +60,22 @@ describe('curated release publication', () => {
     await writeFile(join(root, 'release-notes', `${second.version}.json`), JSON.stringify(first))
     await expect(loadReleaseArchive(root)).rejects.toThrow('record must match')
   })
-  it('applies the publishing byte limit to valid JSON in the archive', async () => {
-    const record = releaseRecord(), root = await project(record)
-    const padded = JSON.stringify(record) + ' '.repeat(releaseNotesFileBytes + 1)
-    expect(releaseNotesSchema.safeParse(JSON.parse(padded)).success).toBe(true)
-    await writeFile(join(root, 'release-notes', `${record.version}.json`), padded)
-    await expect(loadReleaseArchive(root)).rejects.toThrow('size limit')
+  it('bounds a record by the GitHub release body it publishes, not by its file size or number of changes', async () => {
+    const record = releaseRecord(), root = await project(record), path = join(root, 'release-notes', `${record.version}.json`)
+    const change = (index: number) => ({ category: 'fixed' as const, area: `Area ${index % 9}`, title: `Fix ${index}`, text: 'x'.repeat(1500) })
+    // Whitespace and many changes are fine while the body fits.
+    const fits = { ...record, changes: Array.from({ length: 70 }, (_, index) => change(index)) }
+    expect(releaseNotesMarkdown(fits).length).toBeLessThan(releaseBodyCharacters)
+    await writeFile(path, JSON.stringify(fits) + ' '.repeat(200_000))
+    await expect(loadReleaseArchive(root)).resolves.toEqual([fits])
+    const over = { ...record, changes: Array.from({ length: 90 }, (_, index) => change(index)) }
+    expect(releaseNotesSchema.safeParse(over).success).toBe(true)
+    expect(releaseNotesMarkdown(over).length).toBeGreaterThan(releaseBodyCharacters)
+    await writeFile(path, JSON.stringify(over))
+    await expect(loadReleaseArchive(root)).rejects.toThrow('release body limit')
+    await expect(loadReleaseNotes(`v${record.version}`, root)).rejects.toThrow('release body limit')
   })
-  it('refuses package/tag mismatch, missing notes, version mismatch, HTML and oversized files', async () => {
+  it('refuses package/tag mismatch, missing notes, version mismatch, HTML and malformed files', async () => {
     const record = releaseRecord(), root = await project(record), tag = `v${record.version}`, path = join(root, 'release-notes', `${record.version}.json`)
     await expect(loadReleaseNotes('v2.0.0', root)).rejects.toThrow('tag must match')
     await expect(loadReleaseNotes('../../private', root)).rejects.toThrow()
@@ -75,8 +83,8 @@ describe('curated release publication', () => {
     await expect(loadReleaseNotes(tag, root)).rejects.toThrow('record must match')
     await writeFile(path, JSON.stringify({ ...record, summary: '<script>bad()</script>' }))
     await expect(loadReleaseNotes(tag, root)).rejects.toThrow('plain text')
-    await writeFile(path, 'x'.repeat(releaseNotesFileBytes + 1))
-    await expect(loadReleaseNotes(tag, root)).rejects.toThrow('size limit')
+    await writeFile(path, 'not json')
+    await expect(loadReleaseNotes(tag, root)).rejects.toThrow()
     await rm(path)
     await expect(loadReleaseNotes(tag, root)).rejects.toThrow()
   })

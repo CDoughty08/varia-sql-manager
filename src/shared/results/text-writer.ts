@@ -26,6 +26,16 @@ const hexDigits = bytes('0123456789ABCDEF')
 const B = { tab: 9, lf: 10, cr: 13, quote: 34, comma: 44, backslash: 92 } as const
 
 export type TextFormat = 'tsv' | 'csv' | 'json'
+export type TsvMode = 'flatten' | 'raw' | 'quoted'
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
+export type CopyMultilineMode = 'flatten' | 'quote' | 'raw'
+/** Picks the copy format for standard Copy: headers always flatten to TSV; a single cell without headers copies verbatim
+ *  raw; multi-cell without headers follows the user's multi-cell copy setting. */
+export function resolveCopyFormat(o: { readonly headers: boolean; readonly singleCell: boolean; readonly multiline: CopyMultilineMode }): CopyFormat {
+  if (o.headers) return 'tsv'
+  if (o.singleCell) return 'raw'
+  return o.multiline === 'raw' ? 'raw' : o.multiline === 'quote' ? 'quotedTsv' : 'tsv'
+}
 export interface TextOptions {
   readonly format: TextFormat
   readonly headers: boolean
@@ -34,6 +44,7 @@ export interface TextOptions {
   readonly trailingEol: boolean
   readonly bom: boolean
   readonly clipboard?: boolean
+  readonly tsvMode?: TsvMode
 }
 /** A column as the writer needs it: its name, its SQL type (numbers and bits are typed in JSON) and how its cells travel. */
 export interface TextColumn { readonly name: string; readonly dataType: string; readonly wire: WireKind; readonly role?: string; readonly sortKind?: SortKind }
@@ -43,8 +54,17 @@ export interface ResolvedPart { readonly rows: readonly (readonly [number, numbe
 /** The decoded page containing a row. Row-wise writers also supply the end of the range and its selected columns. */
 export type PageAt = (row: number, last?: number, selected?: readonly number[]) => PageView
 
-/** Copy: tab-separated, NULL as NULL, the platform's end of line between lines and none after the last, NUL as a space. */
-export const copyOptions = (headers: boolean, crlf: boolean): TextOptions => ({ format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true })
+export const isCopyFormat = (value: unknown): value is CopyFormat => value === 'tsv' || value === 'raw' || value === 'quotedTsv' || value === 'csv' || value === 'json'
+/** Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV or JSON, platform EOL between lines and none after the last, NUL as a space. */
+export function copyOptions(headers: boolean, crlf: boolean, format: CopyFormat = 'tsv'): TextOptions {
+  switch (format) {
+    case 'tsv': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'flatten' }
+    case 'raw': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'raw' }
+    case 'quotedTsv': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'quoted' }
+    case 'csv': return { format: 'csv', headers, nullAsEmpty: true, crlf, trailingEol: false, bom: false, clipboard: true }
+    case 'json': return { format: 'json', headers: false, nullAsEmpty: false, crlf: false, trailingEol: false, bom: false, clipboard: true }
+  }
+}
 /** Save: CSV and TSV with a BOM and CRLF after every line; JSON with LF, no BOM and no header. */
 export const exportOptions = (format: TextFormat, headers: boolean, nullText: 'empty' | 'NULL'): TextOptions => ({ format, headers: headers && format !== 'json', nullAsEmpty: nullText === 'empty', crlf: format !== 'json', trailingEol: true, bom: format !== 'json' })
 
@@ -153,8 +173,40 @@ export function uniqueFields(names: readonly string[]): string[] {
   return names.map(name => unique(used, name, next))
 }
 
+/** Writes text verbatim, replacing NUL with a space on the clipboard so Windows never truncates at NUL. */
+function writeClipboardSafe(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+  if (!clipboard) { out.write(text); return }
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== 0) continue
+    out.write(text.subarray(start, i))
+    out.write(literal(' '))
+    start = i + 1
+  }
+  out.write(text.subarray(start))
+}
+
+function writeQuoted(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+  out.write(literal('"'))
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const value = text[i]
+    if (value === B.quote) {
+      out.write(text.subarray(start, i + 1))
+      out.write(literal('"'))
+      start = i + 1
+    } else if (clipboard && value === 0) {
+      out.write(text.subarray(start, i))
+      out.write(literal(' '))
+      start = i + 1
+    }
+  }
+  out.write(text.subarray(start))
+  out.write(literal('"'))
+}
+
 /** CRLF, CR, LF and TAB (and NUL on the clipboard, which Windows ends at the first one) each become one space. */
-function tsvText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+function flattenedTsvText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
   let start = 0
   for (let i = 0; i < text.length; i++) {
     const value = text[i]
@@ -167,26 +219,39 @@ function tsvText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undef
   out.write(text.subarray(start))
 }
 
+/** Spreadsheet-safe TSV: quoted only when it holds a tab, quote, CR or LF. */
+function quotedTsvField(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+  let needsQuotes = false
+  for (let i = 0; i < text.length; i++) {
+    const value = text[i]
+    if (value === B.tab || value === B.quote || value === B.cr || value === B.lf) { needsQuotes = true; break }
+  }
+  if (!needsQuotes) { writeClipboardSafe(out, text, clipboard); return }
+  writeQuoted(out, text, clipboard)
+}
+
+function tsvText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined, mode: TsvMode | undefined): void {
+  if (mode === 'raw') writeClipboardSafe(out, text, clipboard)
+  else if (mode === 'quoted') quotedTsvField(out, text, clipboard)
+  else flattenedTsvText(out, text, clipboard)
+}
+
+function tsvHeaderText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined, mode: TsvMode | undefined): void {
+  if (mode === 'quoted') quotedTsvField(out, text, clipboard)
+  else flattenedTsvText(out, text, clipboard)
+}
+
 /** RFC 4180: quoted only when needed, or when empty so '' differs from NULL. */
-function csvField(out: ChunkedBytes, text: Uint8Array): void {
+function csvField(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
   if (text.length > 0) {
     let needsQuotes = false
     for (let i = 0; i < text.length; i++) {
       const value = text[i]
       if (value === B.comma || value === B.quote || value === B.cr || value === B.lf) { needsQuotes = true; break }
     }
-    if (!needsQuotes) { out.write(text); return }
+    if (!needsQuotes) { writeClipboardSafe(out, text, clipboard); return }
   }
-  out.write(literal('"'))
-  let start = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] !== B.quote) continue
-    out.write(text.subarray(start, i + 1))
-    out.write(literal('"'))
-    start = i + 1
-  }
-  out.write(text.subarray(start))
-  out.write(literal('"'))
+  writeQuoted(out, text, clipboard)
 }
 
 const escapes: Readonly<Record<number, string>> = { [B.quote]: '\\"', [B.backslash]: '\\\\', [B.lf]: '\\n', [B.cr]: '\\r', [B.tab]: '\\t', 8: '\\b', 12: '\\f' }
@@ -255,8 +320,8 @@ export class TextWriter {
     selected.forEach((column, i) => {
       if (i > 0) this.out.write(this.separator)
       const name = bytes(this.columns[column].name === '' ? NO_COLUMN_NAME : this.columns[column].name)
-      if (this.options.format === 'csv') csvField(this.out, name)
-      else tsvText(this.out, name, this.options.clipboard)
+      if (this.options.format === 'csv') csvField(this.out, name, this.options.clipboard)
+      else tsvHeaderText(this.out, name, this.options.clipboard, this.options.tsvMode)
     })
     this.endLine()
   }
@@ -320,8 +385,8 @@ export class TextWriter {
     this.columnsWritten++
   }
   text(name: Uint8Array): void {
-    if (this.options.format === 'csv') csvField(this.out, name)
-    else tsvText(this.out, name, this.options.clipboard)
+    if (this.options.format === 'csv') csvField(this.out, name, this.options.clipboard)
+    else tsvHeaderText(this.out, name, this.options.clipboard, this.options.tsvMode)
   }
   end(): void { if (this.options.format === 'json') this.out.write(literal(this.records === 0 ? ']\n' : '\n]\n')) }
   private beginLine(): void { if (!this.options.trailingEol && this.lines > 0) this.out.write(this.eol) }
@@ -353,8 +418,8 @@ export class TextWriter {
         }
         break
     }
-    if (this.options.format === 'tsv') tsvText(this.out, value, this.options.clipboard)
-    else if (this.options.format === 'csv') csvField(this.out, value)
+    if (this.options.format === 'tsv') tsvText(this.out, value, this.options.clipboard, this.options.tsvMode)
+    else if (this.options.format === 'csv') csvField(this.out, value, this.options.clipboard)
     else jsonString(this.out, value)
   }
 }
@@ -445,25 +510,28 @@ export interface CopyRequest {
   readonly parts: readonly unknown[]
   readonly headers: boolean
   readonly crlf: boolean
+  readonly format?: CopyFormat
   readonly transposed?: boolean
   readonly headerColumn?: number
 }
 export interface CopiedText { readonly text: Uint8Array; readonly rows: number; readonly bytes: number; readonly truncatedCells: number; readonly capped: number; readonly lines: number }
 /** Copy's text for parts of a result (all of it at once; callers check its size against their limit).
  *  `transposed` writes each part as a transposed grid draws it. */
-export async function copyText({ columns, pageAt, available, parts, headers, crlf, transposed = false, headerColumn }: CopyRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<CopiedText> {
+export async function copyText({ columns, pageAt, available, parts, headers, crlf, format = 'tsv', transposed = false, headerColumn }: CopyRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<CopiedText> {
   const plans = parts.map(part => resolvePart(part, columns.length, available)).map(plan => plan && { ...plan, columns: plan.columns.filter(column => !isHidden(columns[column])) })
-  if (plans.some(plan => plan === undefined) || !validTurn(transposed, headerColumn, columns.length)) throw new RangeError('The copy request is invalid.')
-  const writer = new TextWriter(copyOptions(headers, crlf), columns)
+  if (plans.some(plan => plan === undefined) || !isCopyFormat(format) || !validTurn(transposed, headerColumn, columns.length)) throw new RangeError('The copy request is invalid.')
+  const options = copyOptions(headers, crlf, format)
+  const named = headers || options.format === 'json'
+  const writer = new TextWriter(options, columns)
   const after = afterPage && (() => afterPage(writer))
   let rows = 0
   writer.begin()
   for (const plan of plans as ResolvedPart[]) {
     if (transposed) {
-      const turned = turnPlan(plan, pageAt, headerColumn, headers)
+      const turned = turnPlan(plan, pageAt, headerColumn, named)
       writer.capped += turned.capped
       rows += turned.positions.length
-      if (turned.columns.length > 0 && (headers || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned)
+      if (turned.columns.length > 0 && (named || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned, after)
       continue
     }
     if (headers) writer.header(plan.columns)

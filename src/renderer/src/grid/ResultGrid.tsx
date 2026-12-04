@@ -40,6 +40,8 @@ export interface ResultGridProps {
   readonly group?: number
   /** A bare stack's grid (Peek): Pivot, Compare and close are off for it (`data-result-bare`). */
   readonly bare?: boolean
+  /** The host shows why the result is incomplete, so the grid's strip does not say it again. */
+  readonly incompleteNoted?: boolean
   /** The grid's sort, while it has one: the grid shows its view once it is built. */
   readonly sort?: GridSort
   onFocus(key: EntryKey): void
@@ -129,7 +131,7 @@ const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${key.col
  * filters for the header, and the strips (truncation, highlights, compare, pivot, the transposed cap). A live view mounts the same
  * shell with its own source (LiveGridPane).
  */
-function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, group, bare, onFocus, onWide }: ResultGridProps) {
+function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, group, bare, incompleteNoted, onFocus, onWide }: ResultGridProps) {
   const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, sampleDialog, documents } = useWorkbench()
   // The tab's engine: a BigQuery result's strips say where its limits are set.
   const provider = useSyncExternalStore(documents.subscribe, () => documents.get(tabId)?.provider)
@@ -205,7 +207,18 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       onCopy: () => { void commands.execute('output.copy', undefined, 'keybinding') },
       onEscape: () => results.cancelTabJob(tabId),
       onWide: wide => latest.current.onWide?.(key, wide),
-      onOpenValue: (row, column) => { void commands.execute('output.openValue', { tabId, cell: { entry: key, row, column } }, 'keybinding') },
+      onOpenValue: (row, column) => {
+        const role = entry.descriptor.columns[column]?.role
+        // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.
+        // In Results panes, execution plans open in the plan viewer while JSON, XML, structs and arrays open in Cell Preview.
+        const command = bare || role === 'plan' ? 'output.openValue' : 'output.previewCell'
+        void commands.execute(command, { tabId, cell: { entry: key, row, column } }, 'keybinding')
+      },
+      ...!bare ? {
+        onPreviewCell: (row, column) => {
+          void commands.execute('output.previewCell', { tabId, cell: { entry: key, row, column } }, 'keybinding')
+        }
+      } : {},
       // Find Next onto a match in a row the transposed grid does not draw: the toolbar says so.
       onBeyondCap: row => results.beyondCap(tabId, row),
       // A comparison's active row and its tone: whether Go to Possible Match is offered (comparisonRowHasPartner).
@@ -313,7 +326,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   const expiredMark = useSyncExternalStore(results.subscribe, () => results.isExpired(tabId, key))
   const onExpired = useCallback(() => results.markExpired(tabId, key), [results, tabId, key])
   const loadNote = lost ? undefined : loadingText(loading, snapshot)
-  const other = lost ? undefined : loadNote ?? (snapshot.incomplete ? incompleteText : truncation ?? highlightNote ?? (loadable ? windowedText : needsRoom ? sampleable ? windowedFullText : windowedNoRoomText : undefined))
+  const other = lost ? undefined : loadNote ?? (snapshot.incomplete && !incompleteNoted ? incompleteText : truncation ?? highlightNote ?? (loadable ? windowedText : needsRoom ? sampleable ? windowedFullText : windowedNoRoomText : undefined))
   const note = cap && other ? `${cap} ${other}` : cap ?? other
   // A comparison's strip starts with links to its inputs: one goes to that grid (focused, so the stack scrolls to it).
   const rootEl = useRef<HTMLDivElement | null>(null), hadFocus = useRef(false)

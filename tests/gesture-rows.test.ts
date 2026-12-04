@@ -37,7 +37,7 @@ describe('gesture rows', () => {
     expect(ids(rows)).not.toContain('grid.secondaryClick')
     expect(ids(gestureRows(draft(), 'darwin', ''))).toContain('grid.secondaryClick')
     const drop = rows.find(row => row.id === 'explorer.dropServerName')!
-    expect([drop.label, drop.source, drop.changed, drop.options.map(option => option.label)]).toEqual(['Ctrl+Drag', 'default', false, ['Ctrl', 'Alt', 'Shift', 'Off']])
+    expect([drop.label, drop.source, drop.changed, drop.options.map(option => option.label)]).toEqual(['Ctrl+Drag', 'default', false, ['Ctrl', 'Alt', 'Off']])
     const ret = gestureRows(draft(), 'darwin', '').find(row => row.id === 'popout.returnToMain')!
     expect([ret.label, ret.options.map(option => option.label), ret.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.moveToMainWindow', 'editor.moveToMainWindow']])
     const fit = rows.find(row => row.id === 'grid.fitColumn')!
@@ -91,7 +91,7 @@ describe('gesture rows follow the page', () => {
     // Scope ids match too, as the page's `@scope:editor` does for keyboard rows (case-folded, like every token).
     expect(ids(gestureRows(file, 'win32', '@scope:resultsgrid'))).toEqual(['grid.addToSelection', 'grid.addSortKey', 'output.profilePeekHover', 'grid.extendSelection', 'grid.fitColumn', 'resultTabs.scroll'])
     expect(ids(gestureRows(file, 'win32', '@scope:tableDesigner'))).toEqual(['grid.addToSelection', 'grid.extendSelection'])
-    expect(ids(gestureRows(file, 'win32', '@scope:queryeditor', { multiCursorModifier: 'alt' }))).toEqual(['editor.peekHover', 'explorer.dropServerName', 'editor.goToDefinition', 'editor.wheelZoom', 'textEditor.multiCursorModifier'])
+    expect(ids(gestureRows(file, 'win32', '@scope:queryeditor', { multiCursorModifier: 'alt' }))).toEqual(['editor.peekHover', 'explorer.dropServerName', 'explorer.dropServersAdd', 'editor.goToDefinition', 'editor.wheelZoom', 'textEditor.multiCursorModifier'])
     expect(ids(gestureRows(file, 'win32', '@scope:messages'))).toEqual(['messages.revealError'])
     expect(ids(gestureRows(file, 'win32', '@unbound'))).toEqual(['explorer.peekHover'])
     expect(ids(gestureRows(file, 'win32', '@command:pane.moveToMainWindow'))).toEqual(['popout.returnToMain'])

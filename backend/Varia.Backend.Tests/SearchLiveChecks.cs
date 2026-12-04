@@ -78,12 +78,13 @@ internal static class SearchLiveChecks
             var index = service.Search.IndexOf(connectionId)!;
             var savedReads = index.Held.Where(read => !read.FailedPart).ToList();
             var listed = scope is null ? [] : service.Search.Store.List(scope);
-            var files = Directory.GetFiles(storeFolder);
+            var units = IndexStoreFolder.Units(storeFolder);
+            var files = IndexStoreFolder.Files(storeFolder);
             check(scope is not null && profile.ServerName is { Length: > 0 } && profile.PrincipalId is { Length: > 0 },
                 "the connect probe established the server's own name and the account, which is whose saved index this is");
-            check(listed.Count == savedReads.Count && savedReads.Count >= 2 && files.Length == savedReads.Count + (index.Resource is null ? 0 : 1) && service.Search.Store.Counts.Failed == 0
-                && files.All(file => IndexStoreNames.IsUnit(Path.GetFileName(file))) && service.Search.Store.Status is { Mode: "encrypted" } storeStatus && storeStatus.Files == files.Length,
-                "a real build saves every unit it holds, and the shared system objects once (" + files.Length + " files, " + files.Sum(file => new FileInfo(file).Length) + " bytes for " + savedReads.Count + " reads)");
+            check(listed.Count == savedReads.Count && savedReads.Count >= 2 && units == savedReads.Count + (index.Resource is null ? 0 : 1) && service.Search.Store.Counts.Failed == 0
+                && service.Search.Store.Status is { Mode: "encrypted" } storeStatus && storeStatus.Files == units,
+                "a real build saves every unit it holds, and the shared system objects once (" + units + " units, " + files.Sum(file => (long)file.Length) + " bytes of store files for " + savedReads.Count + " reads)");
             var again = new IndexFileChecks.World(new ObjectIndexLimits { MemoryBytes = 4L << 30, NamesReserveBytes = 1L << 30 });
             var equal = true;
             foreach (var read in savedReads)
@@ -118,11 +119,20 @@ internal static class SearchLiveChecks
             var loginHeld = (await FindIn(null, longLogin, "names", wholeWord: true)).Hits.Count > 0;
             check(uncovered.Count == 0 && loginHeld, "every category of name the saved files are searched for has a needle of 8 bytes or more (none: "
                 + (uncovered.Count == 0 ? "none" : string.Join(", ", uncovered)) + "), and the long login is in the index");
-            var inFiles = files.SelectMany(file => File.ReadAllBytes(file) is var content ? distinctive.Where(needle => content.AsSpan().IndexOf(needle.Bytes) >= 0).Select(needle => needle.Label) : []).Distinct().ToList();
+            var inFiles = files.SelectMany(content => distinctive.Where(needle => content.AsSpan().IndexOf(needle.Bytes) >= 0).Select(needle => needle.Label)).Distinct().ToList();
             check(inFiles.Count == 0,
                 "no saved file holds an object's, the database's, the server's or the login's name, or a definition's text, in UTF-8 or UTF-16 ("
                 + distinctive.Count + " needles; found: " + (inFiles.Count == 0 ? "none" : string.Join(", ", inFiles)) + ")");
-            check((await service.Search.Store.ClearAsync()) is { Kept: 0 } cleared && cleared.Files == files.Length && Directory.GetFiles(storeFolder).Length == 0, "a clear deletes every file the build saved");
+            var beforeNumbers = IndexStoreFolder.DatabaseNumbers(storeFolder);
+            var cleared = await service.Search.Store.ClearAsync();
+            await service.Search.Store.Idle();
+            var afterNumbers = IndexStoreFolder.DatabaseNumbers(storeFolder);
+            // Per D6, Clear deletes the old file (starting over in index-<n+1>.db) and re-announces the held fully hot units
+            // (and shared resource set) into the new file while the connection remains open.
+            check(cleared is { Kept: 0 } && cleared.Files == units
+                && beforeNumbers is [var oldNumber] && afterNumbers is [var newNumber] && newNumber > oldNumber
+                && IndexStoreFolder.Units(storeFolder) == units && service.Search.Store.Status is { Files: var afterFiles } && afterFiles == units,
+                $"a clear deletes the old store file ({string.Join(",", beforeNumbers)}) and starts over in a new file ({string.Join(",", afterNumbers)}) with the held fully hot units re-announced (cleared={cleared.Files}/{units}, afterUnits={IndexStoreFolder.Units(storeFolder)})");
         }
         finally
         {

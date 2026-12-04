@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
+import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -21,6 +21,7 @@ import SearchPopover from './SearchPopover'
 import SearchDetails from './SearchDetails'
 import { detailsDrag, detailsKey, searchDetailsLimits } from './SearchDetailsService'
 import { paneBandDrag, paneBandKey, paneBandLimits } from './pane-band'
+import { applyScrollAnchor, captureScrollAnchor, type ScrollAnchor } from './scroll-anchor'
 
 const numbers = new Intl.NumberFormat('en-US')
 /** A stop's row in the list: a hit's list item, or a group header itself. */
@@ -152,6 +153,43 @@ function keyResetNote(status: Pick<ObjectIndexStatus, 'keyReset'>): string {
   return status.keyReset ? ` · ${indexKeyResetText.charAt(0).toLowerCase()}${indexKeyResetText.slice(1)}` : ''
 }
 
+const storeStateLabels: Readonly<Record<ObjectIndexStoreState, string>> = {
+  heldElsewhere: 'saved index is in use elsewhere',
+  damaged: 'saved index is damaged',
+  unavailable: 'saved index folder cannot hold it'
+}
+const storeStateSeverity: readonly ObjectIndexStoreState[] = ['damaged', 'unavailable', 'heldElsewhere']
+
+/** A store-level problem shared across connections (held elsewhere, damaged, or unavailable folder), for the index line. */
+function storeStateNote(status: Pick<ObjectIndexStatus, 'storeState'> | undefined): string {
+  const label = status?.storeState ? storeStateLabels[status.storeState] : undefined
+  return label ? ` · ${label}` : ''
+}
+
+const leftOutCauseLabels: Readonly<Record<ObjectIndexLeftOutCause, string>> = {
+  memory: 'not enough index memory',
+  diskSpace: 'disk space',
+  diskLimit: 'larger than saved index disk limit',
+  damage: 'saved index damaged',
+  namesBound: 'names too large'
+}
+
+/** Units kept as stubs only (past the names cap) and searched on disk. */
+function onDiskUnitsLabel(status: Pick<ObjectIndexStatus, 'onDiskUnits' | 'provider'>): string {
+  return status.onDiskUnits ? `${count(status.onDiskUnits, status.provider === 'bigquery' ? 'dataset' : 'database')} searched on disk` : ''
+}
+
+/** Units whose disk copy was lost or refused and that have parts left out (or could not be saved), with their causes. */
+function leftOutUnitsLabel(status: Pick<ObjectIndexStatus, 'leftOutUnits' | 'leftOutCauses' | 'provider'>): string {
+  const labels = status.leftOutCauses?.map(cause => leftOutCauseLabels[cause]).filter(Boolean)
+  const causes = labels?.length ? ` (${labels.join(', ')})` : ''
+  if (status.leftOutUnits) {
+    const unit = status.provider === 'bigquery' ? 'dataset' : 'database'
+    return `${count(status.leftOutUnits, unit)} ${status.leftOutUnits === 1 ? 'has' : 'have'} parts left out${causes}`
+  }
+  return causes ? `not saved${causes}` : ''
+}
+
 /** The definitions an index left out because its memory ran out, for its line: a search inside definitions cannot find them.
  *  The count is the whole index's (its databases', the server's own and the system objects'), so the line names no database. */
 function leftOutText(status: ObjectIndexStatus): string {
@@ -164,13 +202,26 @@ export function indexMemoryShort(status: ObjectIndexStatus | undefined): boolean
   return !!status && status.state !== 'none' && (!!status.leftOut || !!status.namesOnly?.length || status.skipped.some(memorySkip))
 }
 
-/** What to do about it, below the index line and in the details: the limit is Options', and applies to the next build. */
+/** What to do about it, below the index line and in the details: raising the limit applies immediately; rebuilding picks up left-out parts. */
 export function indexMemoryNote(statuses: readonly (ObjectIndexStatus | undefined)[]): string | undefined {
   if (!statuses.some(indexMemoryShort)) return undefined
   const definitions = statuses.some(status => !!status?.leftOut)
   const limit = settingDef('objectExplorer.search.memoryLimitMiB')
   return `The index does not have enough memory, so ${definitions ? 'a search inside definitions misses the ones left out' : 'part of what could be indexed was left out'}. `
     + `Raise ${limit.label} in Tools › Options › ${pagePath(limit.page).map(page => page.title).join(' › ')}, then rebuild the index.`
+}
+
+/** Whether any unit could not be saved or lost parts because the saved index disk limit was reached or exceeded. */
+export function indexDiskShort(status: ObjectIndexStatus | undefined): boolean {
+  return !!status && status.state !== 'none' && !!status.leftOutCauses?.some(cause => cause === 'diskSpace' || cause === 'diskLimit')
+}
+
+/** What to do when the saved index hits its disk limit: suggests raising Saved index disk limit in Options. */
+export function indexDiskNote(statuses: readonly (ObjectIndexStatus | undefined)[]): string | undefined {
+  if (!statuses.some(indexDiskShort)) return undefined
+  const limit = settingDef('objectExplorer.search.diskLimitMiB')
+  return `The saved index reached its disk limit, so some parts could not be saved or were left out. `
+    + `Raise ${limit.label} in Tools › Options › ${pagePath(limit.page).map(page => page.title).join(' › ')}.`
 }
 
 /** How old the part of a BigQuery index loaded from the saved index is, while no listing has checked it: "saved 2 h ago,
@@ -204,8 +255,7 @@ export function freshnessText(entry: IndexEntry | undefined, status: ObjectIndex
   if (status.checking || (entry?.checking && entry.requestId)) parts.push('checking')
   else if (status.stale) parts.push(`${count(status.stale, unit)} may have changed`)
   else if (checked) parts.push(`checked ${checked}`)
-  // BigQuery's loaded datasets not yet listed say so in savedIndexText.
-  if (status.unverified && status.provider !== 'bigquery') parts.push(`${count(status.unverified, unit)} not verified`)
+  if (status.unverified) parts.push(`${count(status.unverified, unit)} not verified`)
   return parts.join(' · ')
 }
 
@@ -222,18 +272,20 @@ export function indexSummary(entry: IndexEntry | undefined, status: ObjectIndexS
   // A check keeps what is held searchable: the line says what the index holds, and that it is checking.
   if (entry?.requestId && !(entry.checking && status && status.state !== 'none')) return `Indexing ${numbers.format(entry.done)} of ${count(entry.total, 'database')} (${count(entry.objects, 'object')} so far)…`
   if (entry?.error) return `The index could not be built: ${entry.error}`
-  if (!status || status.state === 'none') return 'This server has no index yet.'
+  if (!status || status.state === 'none') return `This server has no index yet.${status ? `${storeStateNote(status)}${keyResetNote(status)}` : ''}`
   // The server's own objects are reported under an empty database name; a database kept without its children is still indexed.
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
   const databases = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.agent && !skip.ssis).length
   const server = status.skipped.some(skip => !skip.database)
   const agent = status.skipped.some(skip => skip.agent)
   const ssis = status.skipped.some(skip => skip.ssis)
-  const skipped = (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '') + (ssis ? ' · SSIS Catalog objects skipped' : '')
-    + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status)
+  const onDisk = onDiskUnitsLabel(status)
+  const leftOutUnits = leftOutUnitsLabel(status)
+  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + (databases ? ` · ${count(databases, 'database')} skipped` : '') + (server ? ' · server objects skipped' : '') + (agent ? ' · SQL Server Agent objects skipped' : '') + (ssis ? ' · SSIS Catalog objects skipped' : '')
+    + (partial ? ` · columns and other children left out of ${count(partial, 'large database')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '')
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'database')}${skipped}${fresh ? ` · ${fresh}` : ''}${storeStateNote(status)}${keyResetNote(status)}`
 }
 
 /** A BigQuery index's summary: datasets in place of databases, the pass a build is in (projects, names, then details), how
@@ -249,7 +301,7 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
     ? `Reading details of ${numbers.format(entry.done)} of ${count(entry.total, 'object')}…`
     : `Indexing ${numbers.format(entry.done)} of ${entry.growing ? 'about ' : ''}${count(entry.total, 'dataset')} (${count(entry.objects, 'object')} so far)…`) + notes
   if (entry?.error) return `The index could not be built: ${entry.error}`
-  if (!status || status.state === 'none') return 'This connection has no index yet.'
+  if (!status || status.state === 'none') return `This connection has no index yet.${status ? `${storeStateNote(status)}${keyResetNote(status)}` : ''}`
   const partial = status.skipped.filter(skip => skip.code === childrenLeftOut).length
   const datasets = status.skipped.filter(skip => skip.database && skip.code !== childrenLeftOut && !skip.details).length
   // A dataset may list two reasons its details are missing (a read that failed, and memory): it counts once.
@@ -261,10 +313,12 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const memoryStopped = globalSkips.some(isMemorySkip)
   const listTruncated = globalSkips.some(skip => skip.code === 'TOO_LARGE' && !isMemorySkip(skip))
   const discoveryFailed = globalSkips.some(skip => skip.code !== 'TOO_LARGE')
+  const onDisk = onDiskUnitsLabel(status)
+  const leftOutUnits = leftOutUnitsLabel(status)
   const globalNote = (listTruncated ? ' · project list truncated' : '') + (memoryStopped ? ' · index memory limit reached' : '') + (discoveryFailed ? ' · project discovery skipped' : '')
-  const skipped = (status.stopped ? ' · build stopped' : '') + globalNote + (projects ? ` · ${count(projects, 'project')} skipped` : '') + (datasets ? ` · ${count(datasets, 'dataset')} skipped` : '')
+  const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + globalNote + (projects ? ` · ${count(projects, 'project')} skipped` : '') + (datasets ? ` · ${count(datasets, 'dataset')} skipped` : '')
     + (details ? ` · details missing in ${count(details, 'dataset')}` : '') + (partial ? ` · columns left out of ${count(partial, 'large dataset')}` : '')
-    + (namesOnly ? ` · names only in ${count(namesOnly, 'project')}` : '') + leftOutText(status) + (saved ? ` · ${saved}` : '')
+    + (namesOnly ? ` · names only in ${count(namesOnly, 'project')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '') + (saved ? ` · ${saved}` : '')
   // The billed bulk path: where it read, and a location whose queries failed (its datasets were read with the free calls instead).
   const bulk = status.bulk
   const billed = bulk ? (bulk.locations ? ` · details read with INFORMATION_SCHEMA in ${count(bulk.locations, 'location')}` : '')
@@ -272,7 +326,7 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const modules = status.definitions ? `, ${count(status.modules, 'definition')}` : ' (names only)'
   const across = status.projects && status.projects > 1 ? ` across ${count(status.projects, 'project')}` : ''
   const fresh = freshnessText(entry, status, now)
-  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}${keyResetNote(status)}`
+  return `Index: ${count(status.objects, 'object')}${modules} in ${count(status.indexed, 'dataset')}${across}${skipped}${billed}${fresh ? ` · ${fresh}` : ''}${storeStateNote(status)}${keyResetNote(status)}`
 }
 
 /**
@@ -292,7 +346,8 @@ export function unindexedServers(servers: readonly string[], indexes: Readonly<R
  *  databases skipped, or names only). A healthy index's detail is a click away. */
 export function indexIncomplete(entry: IndexEntry | undefined, status: ObjectIndexStatus | undefined): boolean {
   return !!entry?.requestId || !!entry?.error || !status || status.state !== 'ready' || !!status.skipped.length || !status.definitions || !!status.namesOnly?.length || !!status.stopped
-    || !!status.leftOut || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified || !!status.keyReset
+    || !!status.leftOut || !!status.leftOutUnits || !!status.leftOutCauses?.length || !!status.savedAt || !!status.checking || !!status.stale || !!status.unverified
+    || !!status.storeState || !!status.keyReset
 }
 
 /** What a finished server index leaves out, in a few words, or undefined when it holds everything (a build still running is
@@ -313,6 +368,7 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
   const projectSkips = bigQuery ? status.skipped.some(skip => !skip.database && !!skip.project) : status.skipped.some(skip => !skip.database)
   const namesOnly = status.namesOnly?.length ?? 0
   const gaps = [
+    onDiskUnitsLabel(status),
     status.stopped ? 'build stopped' : '',
     databases ? `${count(databases, bigQuery ? 'dataset' : 'database')} skipped` : '',
     listTruncated ? 'project list truncated' : '',
@@ -325,10 +381,11 @@ export function indexGap(entry: IndexEntry, now: number = Date.now()): string | 
     partial ? `children left out of ${count(partial, bigQuery ? 'dataset' : 'database')}` : '',
     namesOnly ? `names only in ${count(namesOnly, 'project')}` : '',
     status.leftOut ? `${count(status.leftOut, 'definition')} left out (not enough index memory)` : '',
+    leftOutUnitsLabel(status),
     status.definitions ? '' : 'names only',
     savedIndexText(entry, status, now),
     status.stale ? `${count(status.stale, bigQuery ? 'dataset' : 'database')} may have changed` : '',
-    status.unverified && !bigQuery ? `${count(status.unverified, 'database')} not verified` : ''
+    status.unverified ? `${count(status.unverified, bigQuery ? 'dataset' : 'database')} not verified` : ''
   ].filter(Boolean)
   return gaps.length ? gaps.join(', ') : undefined
 }
@@ -339,10 +396,14 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const building = entries.filter(entry => entry.requestId).length
   const objects = entries.reduce((sum, entry) => sum + (entry.status?.objects ?? entry.objects), 0)
   const gaps = entries.flatMap(entry => { const gap = indexGap(entry); return gap ? [` · ${label(entry.connectionId)}: ${gap}`] : [] })
-  // The key is the store's, not a server's: a reset is said once, after the servers.
+  // The store and its key are shared across connections: the most severe store problem and any key reset are said once, after the servers.
+  const storeState = storeStateNote({ storeState: storeStateSeverity.find(state => entries.some(entry => entry.status?.storeState === state)) })
   const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
-  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${reset}`
+  return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${storeState}${reset}`
 }
+
+/** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
+export const onDiskNote = (kind: ObjectSearchOnDiskKind): string => `Some ${kind} are on disk. Search Objects searches them.`
 
 /** A group's own note, beside its server's name: its results, or what kept them back, and whether its answer is on its way. */
 export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): string {
@@ -354,8 +415,9 @@ export function groupNote(group: ServerGroup, entry: IndexEntry | undefined): st
       : entry.phase === 'estimate' ? 'estimating…'
       : `indexing ${numbers.format(entry.done)} of ${numbers.format(entry.total)}…`)
     : ''
+  const cold = group.coldScanning ? `scanning disk (${numbers.format(group.coldUnitsDone ?? 0)}/${numbers.format(group.coldUnitsTotal ?? 0)})…` : ''
   return [result && !result.problem ? count(result.total, 'result') : '', indexing,
-    group.pending ? 'searching…' : ''].filter(Boolean).join(' · ')
+    group.pending ? 'searching…' : '', cold].filter(Boolean).join(' · ')
 }
 
 /**
@@ -378,6 +440,7 @@ export function allServersSummary(document: SearchDocumentState, indexes: Readon
     }
     if (group.error) parts.push(`${group.label} could not be searched`)
   }
+  if (document.coldScanning) parts.push('scanning on disk…')
   if (result?.partial) parts.push('a search stopped early; narrow it to see everything')
   for (const label of document.left ?? []) parts.push(`${label} disconnected`)
   return parts.join(' · ')
@@ -495,18 +558,30 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const selectedServer = state && current !== undefined ? hitServer(state, current) : undefined
   const selectedKey = selectedHit && serverHitKey(selectedServer ?? '', selectedHit)
   const shownKey = useRef<string | undefined>(undefined)
+  // Scroll anchor: keeps the top visible row steady while On disk subgroups above the viewport grow.
+  const scrollAnchor = useRef<ScrollAnchor | null>(null)
+  const askedKey = state?.asked ? JSON.stringify(state.asked) : undefined
+  const askedKeyRef = useRef<string | undefined>(undefined)
+  const shownJumpSeq = useRef<number | undefined>(undefined)
   useLayoutEffect(() => {
     const hits = list.current, rows = [...hits?.querySelectorAll<HTMLElement>('[data-hit]') ?? []]
     // Rows are found by their hit's index: a collapsed group (All servers) leaves its hits out of the list.
     const rowOf = (index: number | undefined) => index === undefined ? undefined : rows.find(row => Number(row.dataset.index) === index)
     const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
-    if (current !== undefined && selectedKey !== shownKey.current) rowOf(current)?.scrollIntoView({ block: 'nearest' })
+    const queryChanged = askedKey !== askedKeyRef.current
+    askedKeyRef.current = askedKey
+    if (queryChanged) scrollAnchor.current = null
+    const selectionChanged = current !== undefined && (selectedKey !== shownKey.current || state?.jumpSeq !== shownJumpSeq.current)
+    if (selectionChanged) rowOf(current)?.scrollIntoView({ block: 'nearest' })
+    else if (!queryChanged) applyScrollAnchor(hits, scrollAnchor.current)
+    scrollAnchor.current = captureScrollAnchor(hits)
     shownKey.current = selectedKey
+    shownJumpSeq.current = state?.jumpSeq
     if (!focusInList.current || focused) return
     const row = rowOf(current) ?? rows[0]
     if (row) row.focus()
     else { focusInList.current = false; focusInput() }
-  }, [current, selectedKey, state?.result, state?.collapsed])
+  }, [current, selectedKey, askedKey, state?.jumpSeq, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
   // The tab's details pane follows the selection (and reads it once the selection settles), on the hit's own server; Object
   // Explorer's band has none.
   useEffect(() => {
@@ -530,6 +605,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Copy on a focused hit (its key, or Edit › Copy's copy event) copies the hit's name; hits have no text to select. */
   const copyName = (event: { preventDefault(): void }) => {
     event.preventDefault()
+    objectSearch.markInteracted(searchId)
     void commands.execute('search.copyName', undefined, 'keybinding')
   }
   const onInputKey = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -538,7 +614,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
     if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) openHit(workbench, state.connectionId, hit, true) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
-    else if (event.key === 'ArrowDown' && rows().length) (rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    else if (event.key === 'ArrowDown' && rows().length) {
+      objectSearch.markInteracted(searchId)
+      ;(rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()
     else return
@@ -553,6 +632,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   /** Focuses a stop; a hit is selected too. */
   const moveTo = (stop: HTMLElement | undefined) => {
     if (!stop) return
+    objectSearch.markInteracted(searchId)
     if (stop.dataset.hit !== undefined) objectSearch.pick(searchId, Number(stop.dataset.index))
     stop.focus()
   }
@@ -627,7 +707,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     : state.error ? state.error
     : result?.problem ? result.problem
     : spanning && result && asked ? allServersSummary(state, snapshot.indexes)
-    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing the first ${numbers.format(result.hits.length)}` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
+    : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
   const index = entry?.status ?? result?.index
   const serverLabel = (connectionId: string) => {
@@ -639,7 +719,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   // tab (All servers included, which is tab only) always shows the line, naming each server whose index leaves objects out.
   const indexNotice = indexIncomplete(entry, index)
   // Builds still running say nothing yet: what they leave out is known when they end.
-  const memoryNote = indexMemoryNote(spanning ? Object.values(snapshot.indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index])
+  const finishedStatuses = spanning ? Object.values(snapshot.indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index]
+  const memoryNote = indexMemoryNote(finishedStatuses)
+  const diskNote = indexDiskNote(finishedStatuses)
+  const openDiskLimit = () => { void commands.execute('preferences.options', { setting: 'objectExplorer.search.diskLimitMiB' }, 'toolbar') }
+  const diskLimitButton = diskNote ? <> <button type="button" className="object-search-link" onClick={openDiskLimit}>Open {settingDef('objectExplorer.search.diskLimitMiB').label}</button></> : null
   const unbuilt = unindexedServers(spanning ? workbench.connections.live().map(connection => connection.id) : workbench.connections.isLive(state.connectionId) ? [state.connectionId] : [],
     snapshot.indexes, spanning ? undefined : result?.index)
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
@@ -722,7 +806,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const rowKey = count === 0 ? baseKey : `${baseKey}#${count}`
     // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
     // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
-    return <li key={rowKey} role="presentation" className="object-search-hit">
+    return <li key={rowKey} data-anchor-key={rowKey} role="presentation" className="object-search-hit">
       <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={index === tabStop ? 0 : -1} aria-selected={index === current}
         title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
         <KindBadge kind={hit.object.kind} />
@@ -736,8 +820,21 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       </div>
     </li>
   }
+  const coldHead = (anchorKey: string, coldCount: number, scanning: boolean, done: number, total: number, subhead: boolean) =>
+    <li key={anchorKey} data-anchor-key={anchorKey} role="presentation" className={`object-search-cold-head${subhead ? ' object-search-cold-subhead' : ''}`}>
+      <Icon name="database" />
+      <span className="object-search-cold-title">On disk</span>
+      {coldCount > 0 && <span className="object-search-cold-count">{count(coldCount, 'result')}</span>}
+      {scanning && <span className="object-search-cold-progress">Scanning {numbers.format(done)} of {numbers.format(total)}…</span>}
+    </li>
   const listEvents = {
     onKeyDown: onListKey,
+    onScroll: () => {
+      const element = list.current
+      if (!element) return
+      if (element.scrollTop > 0) objectSearch.markInteracted(searchId)
+      scrollAnchor.current = captureScrollAnchor(element)
+    },
     onCopy: (event: { target: EventTarget; preventDefault(): void }) => { if (rows().some(row => row.contains(event.target as Node))) copyName(event) },
     onFocus: (event: { target: EventTarget }) => {
       focusInList.current = true
@@ -754,28 +851,47 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       queueMicrotask(() => { if (left.isConnected) { focusInList.current = false; objectSearch.listFocused(searchId, false) } })
     }
   }
-  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId
+  const singleColdStart = !spanning && !pane ? (state.coldStart ?? (result?.hits.length ?? 0)) : (result?.hits.length ?? 0)
+  const singleHotHits = result ? result.hits.slice(0, singleColdStart) : []
+  const singleColdHits = result ? result.hits.slice(singleColdStart) : []
+  const showSingleCold = !spanning && !pane && (singleColdHits.length > 0 || !!state.coldScanning)
+  const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
     ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(snapshot.indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
-      // every shown hit, across the groups.
+      // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.
       ? <div ref={element => { list.current = element }} data-search-hits className="object-search-hits object-search-groups" {...listEvents}>
         {groups.map(group => {
           const connection = connectionList.find(item => item.id === group.connectionId)
           const expanded = !collapsed.has(group.connectionId), controls = `${searchId}-group-${group.connectionId}`
-          return <section key={group.connectionId} className="object-search-group">
+          const gColdStart = group.coldStart ?? group.hits.length
+          const gHot = group.hits.slice(0, gColdStart)
+          const gCold = group.hits.slice(gColdStart)
+          const gShowCold = gCold.length > 0 || !!group.coldScanning
+          return <section key={group.connectionId} data-anchor-key={!expanded ? `group:${group.connectionId}` : undefined} className="object-search-group">
             <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, snapshot.indexes[group.connectionId])}
               expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
-            {expanded && group.hits.length > 0 && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
-              {group.hits.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
+            {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
+              {gHot.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
+              {gShowCold && coldHead(`cold-head:${group.connectionId}`, gCold.length, !!group.coldScanning, group.coldUnitsDone ?? 0, group.coldUnitsTotal ?? 0, true)}
+              {gCold.map((hit, offset) => hitRow(hit, group.start + gColdStart + offset, group.connectionId))}
             </ul>}
             {expanded && group.result && group.result.total > group.hits.length && <p className="object-search-group-more">… {numbers.format(group.result.total - group.hits.length)} more</p>}
           </section>
         })}
       </div>
       : <ul ref={element => { list.current = element }} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search results' : 'Results'} {...listEvents}>
-        {result?.hits.map((hit, index) => hitRow(hit, index, state.connectionId))}
+        {singleHotHits.map((hit, index) => hitRow(hit, index, state.connectionId))}
+        {showSingleCold && coldHead('cold-head', singleColdHits.length, !!state.coldScanning, state.coldUnitsDone ?? 0, state.coldUnitsTotal ?? 0, false)}
+        {singleColdHits.map((hit, offset) => hitRow(hit, singleColdStart + offset, state.connectionId))}
       </ul>
+  const openPaneInTab = () => {
+    try {
+      objectSearch.open(state.connectionId, state.text, false, undefined, state.fuzzy, {
+        scope: state.scope, types: state.types, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, regex: state.regex
+      })
+    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
+  }
   return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${snapshot.paneSize! * 100}%` } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
@@ -802,17 +918,25 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           : <SearchFilters id={searchId} scope={state.scope} types={state.types} onScope={scope => set({ scope })} onTypes={types => set({ types })} options={options} providers={providers} />}
         {(!pane || indexNotice) && <p className="object-search-index" title={spanning ? undefined : freshnessTitle(index)}>{indexText}{buildIndex}</p>}
         {!pane && memoryNote && <p className="object-search-index">{memoryNote}</p>}
+        {!pane && diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}
       </>}
       {pane ? <div className="object-search-pane-status">
         <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? paneSummary : ''}</p>
         {showHits && <SearchPopover label="Search and index details" title="Search details" icon="info" compact>
-          <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{summary && <p className="object-search-index">{summary}</p>}
+          <p className="object-search-index" title={freshnessTitle(index)}>{indexText}</p>{memoryNote && <p className="object-search-index">{memoryNote}</p>}{diskNote && <p className="object-search-index">{diskNote}{diskLimitButton}</p>}{summary && <p className="object-search-index">{summary}</p>}
         </SearchPopover>}
       </div> : <div className="object-search-tab-status">
-        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">{showHits ? summary : ''}</p>
+        <p className={`object-search-summary${state.error || result?.problem ? ' error' : ''}`} role="status">
+          {showHits ? summary : ''}
+          {showHits && state.coldScanning && <> <button type="button" className="object-search-link" onClick={() => objectSearch.stopColdSearch(searchId)}>Stop</button></>}
+          {showHits && state.exactOnDisk && <> · <button type="button" className="object-search-link" onClick={() => objectSearch.jumpToHitKey(searchId, state.exactOnDisk!.key)}>Exact match on disk: {displayText(state.exactOnDisk.label)}</button></>}
+        </p>
         <button type="button" className="icon-button" aria-pressed={!detailsHidden} aria-label="Details pane" title={detailsHidden ? 'Show the details pane' : 'Hide the details pane'}
           onClick={() => searchDetails.setHidden(!detailsHidden)}><Icon name="split-horizontal" /></button>
       </div>}
+      {pane && showHits && !state.requestId && !state.error && result?.onDisk && !result.problem && <p className="object-search-on-disk">
+        Some {result.onDisk} are on disk. <button type="button" className="object-search-link" onClick={openPaneInTab}>Search Objects</button> searches them.
+      </p>}
     </div>
     {pane ? showHits && hitsView
       : <div ref={body} className="object-search-body">

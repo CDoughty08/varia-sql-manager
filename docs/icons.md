@@ -9,14 +9,14 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (38)
+## Varia's icons (42)
 
 | Id | Use |
 | --- | --- |
 | `varia` | The brand mark in the title bar. |
 | `server` | Servers: Object Explorer's server nodes, saved and discovered connections. |
 | `database` | Databases, and query documents. |
-| `table` | Tables and table types, the table designer. |
+| `table` | Tables and table types, the table designer, and Both mode in the results toolbar search box. |
 | `view` | Views. |
 | `procedure` | Stored procedures. |
 | `key` | Keys: primary-key columns, credentials, asymmetric, symmetric and column keys. |
@@ -50,10 +50,14 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `step-cmdexec` | SQL Server Agent: an operating system (CmdExec) job step in the Steps Flow view (a command window). |
 | `step-analysis` | SQL Server Agent: an Analysis Services job step in the Steps Flow view (bars). |
 | `step-other` | SQL Server Agent: a replication or other job step in the Steps Flow view (a page of lines). |
+| `dock-left` | Dock a side panel on the left: a window with its left strip marked (the column profile's Move to Left). |
+| `dock-right` | Dock a side panel on the right: a window with its right strip marked (the column profile's Move to Right). |
 | `agent-schedule` | SQL Server Agent: schedules (a calendar page). |
+| `search-cells` | Cells mode in the results toolbar search box. |
+| `search-columns` | Columns mode in the results toolbar search box. |
 
-## Codicons (130)
+## Codicons (131)
 
 From the codicon font bundled with Monaco ([reference](https://microsoft.github.io/vscode-codicons/dist/codicon.html)):
 
-`add`, `archive`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-small-down`, `arrow-swap`, `arrow-up`, `beaker`, `bell`, `book`, `bookmark`, `case-sensitive`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-filled`, `circle-outline`, `circle-slash`, `circuit-board`, `clear-all`, `clippy`, `close`, `close-all`, `cloud`, `cloud-download`, `code`, `collapse-all`, `comment`, `copy`, `debug-disconnect`, `debug-pause`, `debug-restart`, `debug-stop`, `device-camera`, `discard`, `edit`, `ellipsis`, `error`, `export`, `eye`, `file`, `file-code`, `filter`, `filter-filled`, `folder`, `folder-library`, `folder-opened`, `git-compare`, `go-to-file`, `graph`, `graph-line`, `history`, `info`, `insert`, `json`, `law`, `layers`, `layout`, `link`, `link-external`, `list-flat`, `list-ordered`, `list-tree`, `loading`, `lock`, `milestone`, `multiple-windows`, `new-file`, `output`, `package`, `pass`, `person`, `play`, `plug`, `project`, `pulse`, `record-keys`, `redo`, `references`, `pin`, `pinned`, `refresh`, `regex`, `remote`, `remove`, `replace`, `save`, `save-all`, `save-as`, `screen-full`, `search`, `settings-gear`, `split-horizontal`, `star-empty`, `star-full`, `symbol-color`, `symbol-constant`, `symbol-field`, `symbol-file`, `symbol-function`, `symbol-key`, `symbol-namespace`, `symbol-numeric`, `symbol-operator`, `symbol-parameter`, `symbol-ruler`, `symbol-snippet`, `symbol-structure`, `symbol-variable`, `sync`, `tag`, `tools`, `trash`, `triangle-right`, `type-hierarchy`, `unlock`, `verified`, `warning`, `watch`, `whitespace`, `whole-word`, `window`, `word-wrap`, `workspace-trusted`, `zap`, `zoom-in`, `zoom-out`.
+`add`, `archive`, `arrow-down`, `arrow-left`, `arrow-right`, `arrow-small-down`, `arrow-swap`, `arrow-up`, `beaker`, `bell`, `bell-slash`, `book`, `bookmark`, `case-sensitive`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-filled`, `circle-outline`, `circle-slash`, `circuit-board`, `clear-all`, `clippy`, `close`, `close-all`, `cloud`, `cloud-download`, `code`, `collapse-all`, `comment`, `copy`, `debug-disconnect`, `debug-pause`, `debug-restart`, `debug-stop`, `device-camera`, `discard`, `edit`, `ellipsis`, `error`, `export`, `eye`, `file`, `file-code`, `filter`, `filter-filled`, `folder`, `folder-library`, `folder-opened`, `git-compare`, `go-to-file`, `graph`, `graph-line`, `history`, `info`, `insert`, `json`, `law`, `layers`, `layout`, `link`, `link-external`, `list-flat`, `list-ordered`, `list-tree`, `loading`, `lock`, `milestone`, `multiple-windows`, `new-file`, `output`, `package`, `pass`, `person`, `play`, `plug`, `project`, `pulse`, `record-keys`, `redo`, `references`, `pin`, `pinned`, `refresh`, `regex`, `remote`, `remove`, `replace`, `save`, `save-all`, `save-as`, `screen-full`, `search`, `settings-gear`, `split-horizontal`, `star-empty`, `star-full`, `symbol-color`, `symbol-constant`, `symbol-field`, `symbol-file`, `symbol-function`, `symbol-key`, `symbol-namespace`, `symbol-numeric`, `symbol-operator`, `symbol-parameter`, `symbol-ruler`, `symbol-snippet`, `symbol-structure`, `symbol-variable`, `sync`, `tag`, `tools`, `trash`, `triangle-right`, `type-hierarchy`, `unlock`, `verified`, `warning`, `watch`, `whitespace`, `whole-word`, `window`, `word-wrap`, `workspace-trusted`, `zap`, `zoom-in`, `zoom-out`.

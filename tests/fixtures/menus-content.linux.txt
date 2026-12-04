@@ -128,6 +128,8 @@ Query
   Display Estimated &Plan in Query Session  -+--
   Include Client &Statistics  Shift+Alt+S [ ]  ++--
   &Reset Client Statistics  ++--
+  ---
+  &Ask Before Costly Queries in This Tab [ ]  ----
 Tools
   &Options…  ++++
 Window

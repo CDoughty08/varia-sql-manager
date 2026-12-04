@@ -8,7 +8,7 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import {
   agoText, cancelQuestion, rerunAsks, rerunQuestion, consoleJobLink, defaultJobHistoryFilters, jobHistoryActionState, jobHistoryArgs, jobHistoryLimits, jobHistoryProbe, jobHistorySource,
   jobHistoryStateLabels, jobHistoryStates, jobHistoryTabName, jobHistoryTextColumns, jobHistoryTypeLabels, jobHistoryTypes, qualifiedJobId,
-  type HistoryJobRef, type JobHistoryAction, type JobHistoryCancelResult, type JobHistoryDetails, type JobHistoryFilters, type JobHistoryRow, type JobHistoryState as JobState
+  type HistoryJobRef, type JobHistoryAction, type JobHistoryCancelResult, type JobHistoryDetails, type JobHistoryFilters, type JobHistoryRow, type JobHistoryStatus, type JobHistoryState as JobState
 } from '../../../shared/bigquery/history'
 import { isPermissionRefusal } from '../../../shared/bigquery/errors'
 import { liveProbes } from '../../../shared/live/catalog'
@@ -39,7 +39,6 @@ export interface JobHistoryNotice { readonly tone: 'info' | 'error'; readonly te
 /** The details pane's job: loading, its details, or why they could not be read. */
 export interface JobDetailsState { readonly jobId: string; readonly loading: boolean; readonly value?: JobHistoryDetails; readonly error?: { readonly message: string; readonly code?: string } }
 /** What the last sample said beyond its rows (the probe's status values). */
-export interface JobHistoryStatus { readonly held: number; readonly more: boolean; readonly loading: boolean; readonly unreachable: string; readonly open: number }
 /** What BigQuery refused on a connection, remembered for it: listing other users' jobs (All users), reading one (jobs.get) and cancelling one. */
 export interface JobHistoryRefusals { readonly all?: string; readonly get?: string; readonly cancel?: string }
 export interface JobHistoryState {
@@ -270,7 +269,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
    *  document back to My jobs and is remembered for the connection. */
   private sampled(id: string, values: readonly { readonly id: string; readonly value: number | string }[]): void {
     const value = (key: string) => values.find(item => item.id === key)?.value
-    const status: JobHistoryStatus = { held: Number(value('held') ?? 0), more: value('more') === 1, loading: value('loading') === 1, unreachable: String(value('unreachable') ?? ''), open: Number(value('open') ?? 0) }
+    const status: JobHistoryStatus = {
+      held: Number(value('held') ?? 0), more: value('more') === 1, loading: value('loading') === 1, unreachable: String(value('unreachable') ?? ''), open: Number(value('open') ?? 0),
+      progress: Number(value('progress') ?? 100), reached: Number(value('reached') ?? 0)
+    }
     const state = this.get(id)
     if (!state) return
     if (value('allUsersDenied') === 1 && state.filters.scope === 'all' && state.connectionId) {
@@ -282,7 +284,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return
     }
     const before = state.status
-    if (!before || before.held !== status.held || before.more !== status.more || before.loading !== status.loading || before.unreachable !== status.unreachable || before.open !== status.open) this.patch(id, { status })
+    if (!before || (Object.keys(status) as (keyof JobHistoryStatus)[]).some(key => before[key] !== status[key])) this.patch(id, { status })
   }
 
   private following(): void {

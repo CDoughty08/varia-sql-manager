@@ -419,10 +419,18 @@ export class AgentTreeLive extends SnapshotStore<AgentTreeSnapshot> implements D
         // A list stopped because Agent XPs went off (Agent's own stop sets it to 0) keeps its last rows for what stays true
         // with Agent stopped (a failed last run, a disabled job), not what it was doing.
         const disabled = list?.state === 'failing' && list.error?.code === 'AGENT_DISABLED'
+        // Waiting for a live slot (every one taken): the last chips stay, marked as of their read, rather than vanish.
+        const before = previous.get(connectionId)
+        // They stay so until the next read: a view given a slot again subscribes (dormant, then connecting) and may be refused
+        // BUSY and wait once more, and chips that vanished in between would have nothing left to show while it waits.
+        const resuming = !!before && [...before.values()].some(status => status.waiting) && snapshot !== undefined && snapshot.status !== 'ended' && snapshot.status !== 'lost' && (!live || !read.rows)
+        if (before && ((snapshot?.status === 'dormant' && snapshot.waiting) || resuming)) {
+          jobs.set(connectionId, waitingJobs(before, read.at))
+          continue
+        }
         if (!read.rows || !live || !(usable.has(list?.state ?? '') || disabled)) continue
         const availability = agentAvailability(read.service)
         const current = !disabled && (availability === 'running' || availability === 'pending')
-        const before = previous.get(connectionId)
         const statuses = new Map<string, AgentJobRowStatus>()
         let same = !!before
         const listed = this.listedAt(connectionId)
@@ -432,7 +440,7 @@ export class AgentTreeLive extends SnapshotStore<AgentTreeSnapshot> implements D
           // The same status, unless its read lost to a newer listing that this read is newer than (liveJob compares them).
           const at = listed.get(id)
           const outdated = old?.enabledAt !== undefined && at !== undefined && old.enabledAt <= at && read.at !== undefined && read.at > at
-          const status = old && !outdated && old.enabled === enabled && sameChips(old.chips, chips) ? old : jobStatus(chips, enabled, read.at)
+          const status = old && !old.waiting && !outdated && old.enabled === enabled && sameChips(old.chips, chips) ? old : jobStatus(chips, enabled, read.at)
           if (status !== old) same = false
           statuses.set(id, status)
         }
@@ -446,6 +454,12 @@ export class AgentTreeLive extends SnapshotStore<AgentTreeSnapshot> implements D
 
 /** An expanded Agent node whose listing failed with no rows to keep (first listed with Agent XPs off): a state change lists it again. */
 const failedAgent = (node: TreeNode): boolean => node.kind === 'agent' && node.load === 'error' && node.expanded
+
+/** The connection's job statuses as of their last read, while its view waits for a live slot (the same map while it waits). */
+const waitingJobs = (statuses: ReadonlyMap<string, AgentJobRowStatus>, at: number | undefined): ReadonlyMap<string, AgentJobRowStatus> => {
+  if ([...statuses.values()].every(status => status.waiting)) return statuses
+  return new Map([...statuses].map(([id, status]) => [id, { ...status, waiting: at === undefined ? {} : { since: at } }]))
+}
 
 const jobStatus = (chips: readonly StatusChip[], enabled: boolean | undefined, at: number | undefined): AgentJobRowStatus =>
   ({ chips, live: true, words: chips.map(chip => chip.words).join(', '), ...enabled !== undefined ? { enabled, ...at !== undefined ? { enabledAt: at } : {} } : {} })

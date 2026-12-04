@@ -129,7 +129,7 @@ describe('menu access keys', () => {
     const [query] = menus.controller.view.levels
     expect(menus.controller.view).toMatchObject({ source: 'menubar', mnemonics: true, menubar: { focused: 'query', open: 'query' } })
     expect(query.items[query.active]).toMatchObject({ kind: 'submenu', title: 'Connection' })
-    expect(titles(query.items)).toEqual(['Connection', 'Change Database…', '-', 'Execute', 'Cancel Executing Query', 'Include Actual Execution Plan', 'Include Live Execution Plan', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Include Client Statistics', 'Reset Client Statistics'])
+    expect(titles(query.items)).toEqual(['Connection', 'Change Database…', '-', 'Execute', 'Cancel Executing Query', 'Include Actual Execution Plan', 'Include Live Execution Plan', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Include Client Statistics', 'Reset Client Statistics', '-', 'Ask Before Costly Queries in This Tab'])
   })
   it('opens Tools with Alt+T, where Options… opens the Options dialog once the stored settings are in', async () => {
     const { menus, fixture, order } = setup()
@@ -561,7 +561,7 @@ describe('context menus', () => {
     const grid = new FakeElement(doc, 'div', { attributes: { 'data-output-view': 'grid', 'data-tab-id': first.id, 'data-result-entry': 'e1', 'data-result-kind': 'rows' } }).append(cell)
     expect(menus.openForElement(grid.dom, { keyboard: true })).toBe(true)
     expect(level(menus)).toMatchObject({ label: 'Query output', active: 0, anchor: { kind: 'below', rect: { left: 408, top: 300, right: 480, bottom: 324 } } })
-    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Column Name', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', '-', 'Fit Column', '-', 'Save Results As…', '-', 'Show Spaces and Tabs', 'Show All White Space', 'Column Profile', 'Show Row Size', '-', 'Close Just This Result', 'Close Results'])
+    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', '-', 'Fit Column', '-', 'Save Results As…', '-', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', '-', 'Close Just This Result', 'Close Results'])
     expect(doc.activeElement).toBe(grid)
     expect(grid.hasAttribute('data-menu-target')).toBe(false)
   })

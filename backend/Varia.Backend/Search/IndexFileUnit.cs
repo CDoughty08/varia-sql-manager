@@ -29,20 +29,23 @@ internal enum TextUse : byte
 /// the flags a read may still change read once, so the file is one consistent picture of it.</summary>
 internal sealed record IndexUnit(IndexUnitKind Kind, string Name, string? Dataset, ObjectTable Table, BigQueryFacts? Facts, int Modules, int Cut, int LeftOut, long Bytes,
     DateTime ReadAt, bool ChildrenLeftOut = false, bool DefinitionsLeftOut = false, bool Detailed = false, bool FailedPart = false, bool? CaseSensitive = null, bool DottedI = false,
-    ResourceKey? Resource = null)
+    ResourceKey? Resource = null, long NeededBytes = 0)
 {
     public IndexProvider Provider => IndexFileUnit.ProviderOf(Kind);
 
-    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => new(kind, read.Database, read.Dataset, read.Table, read.Facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
-        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI);
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind) => Of(read, kind, read.Table, read.Facts);
+
+    /// <summary>A held read as its lease saw it (the table and facts a store write encodes).</summary>
+    public static IndexUnit Of(DatabaseIndex read, IndexUnitKind kind, ObjectTable table, BigQueryFacts? facts) => new(kind, read.Database, read.Dataset, table, facts, read.Modules, read.Cut, read.LeftOut, read.Bytes,
+        read.ReadAt, read.ChildrenLeftOut, read.DefinitionsLeftOut, read.Detailed, read.FailedPart, read.CaseSensitive, read.DottedI, NeededBytes: read.NeededBytes);
 
     public static IndexUnit Of(ResourceSet set, DateTime readAt) => new(IndexUnitKind.Resource, set.Key.Version, null, set.Table, null, set.Modules, set.Cut, set.LeftOut, set.Bytes,
-        readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key);
+        readAt, DefinitionsLeftOut: !set.Key.Definitions, Resource: set.Key, NeededBytes: set.NeededBytes);
 }
 
 /// <summary>What a load made of a file's body, before it becomes a <see cref="DatabaseIndex"/> or a shared set.</summary>
 internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Table, BigQueryFacts? Facts, int Modules, int Cut, int LeftOut, bool ChildrenLeftOut,
-    bool DefinitionsLeftOut, bool Detailed, bool FailedPart, bool? CaseSensitive, bool DottedI, ResourceKey? Resource, byte[] Extra);
+    bool DefinitionsLeftOut, bool Detailed, bool FailedPart, bool? CaseSensitive, bool DottedI, ResourceKey? Resource, byte[] Extra, bool ExtraLeftOut = false);
 
 /// <summary>
 /// An index file's content, inside the container's blocks (<see cref="IndexFileContainer"/>): the unit's own fields, the shapes
@@ -86,13 +89,13 @@ internal sealed record LoadedUnit(string Name, string? Dataset, ObjectTable Tabl
 /// </summary>
 internal static class IndexFileUnit
 {
-    private const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
+    internal const ushort ChildrenLeftOutFlag = 1, DefinitionsLeftOutFlag = 2, DetailedFlag = 4, FailedPartFlag = 8, CaseKnownFlag = 16, CaseSensitiveFlag = 32, DottedIFlag = 64,
         FactsFlag = 128, DatasetFlag = 256, UnitFlags = 511;
-    private const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
-    private const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
+    internal const byte EntryFlags = ObjectTable.SystemFlag | ObjectTable.CutFlag | ObjectTable.ChildFlag;
+    internal const byte OwnUses = (byte)(TextUse.Name | TextUse.Definition), Uses5 = 31;
     /// <summary>What a read's charge may exceed its content's by: rows it charged and then left out (a child whose parent the
     /// login cannot see). Past as much again as the content, and this, a file's stated charge is not believed.</summary>
-    private const long ChargeSlack = 64 * 1024;
+    internal const long ChargeSlack = 64 * 1024;
     private const int Batch = 4096;
     private static readonly byte[] Zeros = new byte[Batch];
 
@@ -102,14 +105,14 @@ internal static class IndexFileUnit
     /// drops with them, and a BigQuery table's columns.</summary>
     public static bool DetailChild(string kind) => IndexTiers.DetailChild(kind);
 
-    private static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
-    private static IndexFileRefused Budget() => IndexFileContainer.Refused(IndexFileProblem.Budget);
+    internal static IndexFileRefused Corrupt() => IndexFileContainer.Refused(IndexFileProblem.Corrupt);
+    internal static IndexFileRefused Budget() => IndexFileContainer.Refused(IndexFileProblem.Budget);
 
     private static readonly ConcurrentDictionary<(string, string, string?), ObjectShapes.Shape> shapes = new();
 
     /// <summary>A loaded shape, shared by the units that name it. A file's shapes take no process-wide id (a hostile file could
     /// use them all up): the loaded table keeps its own array of them. The cache is bounded; past it a shape is the table's own.</summary>
-    private static ObjectShapes.Shape Shape(string kind, string folder, string? subtype)
+    internal static ObjectShapes.Shape Shape(string kind, string folder, string? subtype)
     {
         if (shapes.TryGetValue((kind, folder, subtype), out var held)) return held;
         var made = new ObjectShapes.Shape(kind, folder, subtype);
@@ -137,11 +140,11 @@ internal static class IndexFileUnit
         public int Form(int id) => (uint)id >= (uint)texts.Count ? ITextForms.None : texts[id] switch { null => ITextForms.None, string => ITextForms.String, _ => ITextForms.Long };
     }
 
-    private static int CountsFor(int entries) => (int)Math.Min(int.MaxValue, 2L * entries + 4096);
+    internal static int CountsFor(int entries) => (int)Math.Min(int.MaxValue, 2L * entries + 4096);
 
     /// <summary>The counts a unit states of its definitions are within what its entries could account for (a read counts a
     /// definition for a row it may then leave out, so not exactly), so that sums of them never overflow.</summary>
-    private static void CheckCounts(int modules, int cut, int leftOut, int entries)
+    internal static void CheckCounts(int modules, int cut, int leftOut, int entries)
     {
         var most = CountsFor(entries);
         if (modules < 0 || cut < 0 || leftOut < 0 || leftOut > cut || modules > most || cut > most) throw Corrupt();
@@ -223,7 +226,7 @@ internal static class IndexFileUnit
     /// <see cref="CheckDetails"/> have passed), in the order a read names them: each Names entry's name and schema, its facts'
     /// texts, its definition and its type, then the same of each of its detail children in turn (a BigQuery read names a table's
     /// columns right after the table, where the table holds them after every Names entry); then the types no entry is typed by.</summary>
-    private static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts, BigQueryFactSlot[] facts)
+    internal static byte[] Uses(ReadOnlySpan<ObjectEntry> entries, bool[] detailShape, ObjectDetails.Parts? details, int texts, BigQueryFactSlot[] facts)
     {
         var uses = new byte[texts];
         void Name(int id, bool detail)
@@ -281,23 +284,23 @@ internal static class IndexFileUnit
         && (use != 0 || !dataset);
 
     /// <summary>Whether a text of this use is one something is named by, and so no longer than a name may be.</summary>
-    private static bool IsName(byte use) => (use & (byte)(TextUse.Name | TextUse.ChildName)) != 0;
+    internal static bool IsName(byte use) => (use & (byte)(TextUse.Name | TextUse.ChildName)) != 0;
 
     /// <summary>What a read sets together: details carried from another generation, or whose text was left out for memory, are
     /// an object's whose details were read and are not whole; and a read without definitions leaves no text out for memory.</summary>
     /// A slot that is not an object's holds nothing (<see cref="BigQueryFactSlot.Empty"/>).
-    private static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
+    internal static bool FactFits(in BigQueryFactSlot fact, bool definitionsLeftOut) =>
         !fact.Has(BigQueryFactFlags.Present) ? fact.Equals(BigQueryFactSlot.Empty)
         : fact.Rows >= -1 && fact.Bytes >= -1 && fact.Listed >= -1 && fact.Partitioning >= -1 && fact.Clustering >= -1 && fact.Signature >= -1
             && (!(fact.Has(BigQueryFactFlags.Stale) || fact.Has(BigQueryFactFlags.TextLeftOut))
                 || fact.Has(BigQueryFactFlags.Detailed) && !fact.Has(BigQueryFactFlags.Whole) && !(fact.Has(BigQueryFactFlags.TextLeftOut) && definitionsLeftOut));
     /// <summary>Whether a description may be held at <paramref name="at"/>: a detail child's (a column's), or an object's (a
     /// table's, held with its columns in the Children tier).</summary>
-    private static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
+    internal static bool Describable(in ObjectEntry entry, int at, bool[] detailShape, ReadOnlySpan<BigQueryFactSlot> facts) =>
         (entry.Flags & ObjectTable.ChildFlag) != 0 ? detailShape[entry.Shape] : at < facts.Length && facts[at].Has(BigQueryFactFlags.Present);
 
-    private static long ShardBytesOf(Varia.Backend.BigQueryShardsDto group) => BigQueryFacts.ShardBytes + StringBytes(group.Prefix) + StringBytes(group.First) + StringBytes(group.Last);
-    private static long DescriptionBytesOf(string description) => BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(description.Length);
+    internal static long ShardBytesOf(Varia.Backend.BigQueryShardsDto group) => BigQueryFacts.ShardBytes + StringBytes(group.Prefix) + StringBytes(group.First) + StringBytes(group.Last);
+    internal static long DescriptionBytesOf(string description) => BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(description.Length);
     private static long StringBytes(string? value) => value is null ? 0 : IndexMemory.StringBytes(value.Length);
 
     // ---- Writing ----
@@ -592,9 +595,9 @@ internal static class IndexFileUnit
     }
 
     /// <summary>A date with its kind, which <see cref="DateTime"/>'s own binary form would turn to local time.</summary>
-    private static long Pack(DateTime value) => value.Ticks | (long)value.Kind << 62;
+    internal static long Pack(DateTime value) => value.Ticks | (long)value.Kind << 62;
 
-    private static DateTime Unpack(long value)
+    internal static DateTime Unpack(long value)
     {
         var (ticks, kind) = (value & (1L << 62) - 1, (int)(value >>> 62));
         if (ticks > DateTime.MaxValue.Ticks || kind > (int)DateTimeKind.Local) throw Corrupt();
@@ -625,7 +628,7 @@ internal static class IndexFileUnit
     /// (<see cref="ObjectIndexLimits.BigQueryNamesFloorBytes"/> for names, the details' floor for columns and text), with the
     /// replaced read's share in its two parts: its names' part pays for names and the rest for details.
     /// </summary>
-    internal sealed class PooledAccount(ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool bigQuery, long namesFloor, long detailsFloor) : Account
+    internal sealed class PooledAccount(ObjectIndexLimits limits, StringPool pool, DatabaseIndex? credit, bool bigQuery, long namesFloor, long detailsFloor, IndexReservation? reservation = null) : Account
     {
         private readonly IndexBudget budget = pool.Budget;
         // SQL Server's reads use one share (what is left of it); BigQuery's is all of it, whatever kind each part paid for.
@@ -642,14 +645,38 @@ internal static class IndexFileUnit
         private long namesCharged, detailsCharged, namesOnBudget, detailsOnBudget;
         // BigQuery: what the pool charged the budget for names the load took (texts it did not hold yet).
         private long namesPooled;
+        // Tracks whether each acquired text was acquired as Names-tier (so Abandon and untiered loads release exact NamesRefs).
+        private readonly Segments<bool> acquiredNames = new();
+        private readonly Segments<object?> acquiredValues = new();
 
         /// <summary>Takes a text from the pool. A BigQuery replacement's detail is checked as its charges are: as if it came
         /// before the names the budget holds for this load.</summary>
-        private object? Acquire(object value, long keepFree, bool name)
+        private object? Acquire(object value, long keepFree, bool name, bool namesTier)
         {
             if (bigQuery && !name && shareBytes > 0) keepFree = Math.Max(namesFloor, keepFree - namesOnBudget - namesPooled);
-            var acquired = pool.TryAcquire(value, keepFree, out var charged);
+            var acquired = pool.TryAcquire(value, keepFree, out var charged, namesTier: namesTier, reservation: reservation);
             if (bigQuery && name) namesPooled += charged;
+            return acquired;
+        }
+
+        private bool TryTakeBudget(long need, long keepFree)
+        {
+            if (need <= 0) return true;
+            var fromRes = reservation?.TryConsumeUpTo(need) ?? 0;
+            var delta = need - fromRes;
+            if (delta == 0) return true;
+            if (budget.TryTake(delta, keepFree)) return true;
+            if (fromRes > 0) reservation!.Return(fromRes);
+            return false;
+        }
+
+        private object? RecordAcquired(object? acquired, bool namesTier)
+        {
+            if (acquired is not null)
+            {
+                acquiredValues.Add(acquired);
+                acquiredNames.Add(namesTier);
+            }
             return acquired;
         }
 
@@ -669,7 +696,7 @@ internal static class IndexFileUnit
             if (!bigQuery)
             {
                 var fromShare = Math.Min(creditLeft, bytes);
-                if (bytes > fromShare && !budget.TryTake(bytes - fromShare, keepFree)) return false;
+                if (bytes > fromShare && !TryTakeBudget(bytes - fromShare, keepFree)) return false;
                 creditLeft -= fromShare;
                 Credited += fromShare;
                 Taken += bytes - fromShare;
@@ -684,7 +711,7 @@ internal static class IndexFileUnit
             // decides what the share pays for): details that grow it above their floor, with the names it holds for this load
             // counted as after them; names above theirs. A name never puts more details there.
             var keep = detailsOn > detailsOnBudget ? Math.Max(namesFloor, keepFree - (shareBytes > 0 ? namesOn + namesPooled : 0)) : name ? keepFree : namesFloor;
-            if (take > 0 && !budget.TryTake(take, keep)) return false;
+            if (take > 0 && !TryTakeBudget(take, keep)) return false;
             (namesCharged, detailsCharged, namesOnBudget, detailsOnBudget) = (names, details, namesOn, detailsOn);
             Taken = onBudget;
             Credited = names + details - onBudget;
@@ -709,22 +736,25 @@ internal static class IndexFileUnit
             // then left out (a child whose parent the login cannot see): taken as a name is, though the load does without it
             // when it does not fit.
             var name = (use & (TextUse.Name | TextUse.DetailFirst)) == TextUse.Name || use == TextUse.None && value is string;
+            // Names-tier pooling: incremented ONLY for Names texts (even when DetailFirst), never Children or Definitions.
+            var namesTier = (use & TextUse.Name) != 0 || use == TextUse.None && value is string;
             // A definition gives way to names.
             var keepFree = !bigQuery ? needed || name ? 0 : limits.NamesReserveBytes : name ? namesFloor : needed ? detailsFloor : Math.Max(detailsFloor, limits.NamesReserveBytes);
             if (needed)
             {
                 if (!Charge(IndexMemory.SlotBytes, name)) throw Budget();
-                return Acquire(value, keepFree, name) ?? throw Budget();
+                return RecordAcquired(Acquire(value, keepFree, name, namesTier), namesTier) ?? throw Budget();
             }
             // A text that may be left out is held, with its slot, while both fit where a read keeps them. Otherwise it is left
             // out, as a read leaves it; its place in the table stays, empty, since the entries name their texts by place, and
             // is charged as a name's is.
             var pooledBefore = namesPooled;
-            var acquired = Acquire(value, keepFree, name);
+            var acquired = Acquire(value, keepFree, name, namesTier);
             if (acquired is not null)
             {
-                if (bigQuery && name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, name: false)) return acquired;
-                pool.Release([acquired]);
+                if (bigQuery && name ? TryChargeName(IndexMemory.SlotBytes) : TryCharge(IndexMemory.SlotBytes, keepFree, name: false))
+                    return RecordAcquired(acquired, namesTier);
+                pool.Release([acquired], namesTier: namesTier);
                 namesPooled = pooledBefore;
             }
             if (!Charge(IndexMemory.SlotBytes, name: true)) throw Budget();
@@ -758,10 +788,34 @@ internal static class IndexFileUnit
             if (!Charge(bytes, name: true)) throw Budget();
         }
 
+        /// <summary>Partitions acquired texts into Names-tier first then non-Names-tier for legacy untiered <see cref="IndexFile.Load"/>.</summary>
+        public (object[] Pooled, int NamesCount) PartitionPooled()
+        {
+            var names = new List<object>();
+            var others = new List<object>();
+            for (var i = 0; i < acquiredValues.Count; i++)
+            {
+                if (acquiredValues[i] is not { } value) continue;
+                if (acquiredNames[i]) names.Add(value);
+                else others.Add(value);
+            }
+            var namesCount = names.Count;
+            names.AddRange(others);
+            return ([.. names], namesCount);
+        }
+
         /// <summary>Gives back what a refused load took; the share it would have replaced stays with its owner.</summary>
         public void Abandon(IEnumerable<object?> held)
         {
-            pool.Release(held);
+            if (acquiredValues.Count > 0)
+            {
+                var (all, namesCount) = PartitionPooled();
+                pool.Release(all.AsSpan(), namesCount);
+            }
+            else
+            {
+                pool.Release(held);
+            }
             budget.Release(Taken);
             Taken = Credited = NameBytes = creditLeft = namesCharged = detailsCharged = namesOnBudget = detailsOnBudget = namesPooled = 0;
         }
@@ -795,7 +849,7 @@ internal static class IndexFileUnit
 
     /// <summary>Which of a file's entries a load without children keeps, and where: a bit for each, so the load never holds
     /// the entries it reads past. A second bit remembers which of those had a definition cut at its limit.</summary>
-    private sealed class Places(int count)
+    internal sealed class Places(int count)
     {
         private readonly ulong[] kept = new ulong[(count + 63) / 64];
         private readonly ulong[] cut = new ulong[(count + 63) / 64];

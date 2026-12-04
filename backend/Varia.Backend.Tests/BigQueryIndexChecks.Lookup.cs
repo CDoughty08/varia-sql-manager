@@ -257,7 +257,7 @@ internal static partial class BigQueryIndexChecks
         check(tooDeep == "INVALID_PARAMS" && tooMany == "INVALID_PARAMS" && exactWithout == "INVALID_PARAMS" && emptyPart == "INVALID_PARAMS" && longPrefix == "INVALID_PARAMS" && unknownHandle == "NOT_CONNECTED",
             $"the request is bounded (path depth, requests, prefix length, exact needs a prefix) and an unknown handle is refused: {tooDeep} {tooMany} {exactWithout} {emptyPart} {longPrefix} {unknownHandle}");
         var lane = harness.Service.LaneOf("language.lookup");
-        check(lane == Varia.Backend.Protocol.RequestLane.Metadata, "language.lookup runs on the metadata lane: " + lane);
+        check(lane == Varia.Backend.Protocol.RequestLane.Lookup, "language.lookup runs on the slotless lookup lane: " + lane);
 
         // 5,000-project O(1) ProjectState & EditorLookup.One scaling with 50,000 datasetSkips and 256 skips.
         var largeExtras = Enumerable.Range(1, 4999).Select(i => $"proj-{i:D4}").ToList();

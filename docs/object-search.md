@@ -41,6 +41,15 @@ stays active on its object as other servers answer. The search ends when the wid
 In all of them the hits are a listbox announcing the selected option, and each hit has a [context menu](#a-hits-menu):
 right-click (which selects the hit), or Shift+F10 or the context-menu key on the selected hit.
 
+### Searching on disk (cold search)
+
+When parts of an index have been evicted to the encrypted SQLite store (definitions, columns/children, or stub-only units past the names cap):
+
+- **Search Objects tabs** search hot memory first, drop all hot leases when the hot phase returns, and immediately stream hits from disk via `explorer.search.more` into an **On disk** group below the hot hits (with its own top-N cap equal to the hot cap, and per-server **On disk** subgroups with scroll anchoring under **All servers**).
+- **Stable list & patches.** Hits never move once you have interacted with the list (clicked, used arrow keys, scrolled, or opened a menu): before interaction, an exact name match found on disk moves to the top; after interaction, it lands at the top of its **On disk** group with a clickable status link. Hot rows that also match a cold definition are patched in place with their match count and preview (never duplicated and never counted twice in `total`), and patches from replaced reads or unsent rows are dropped.
+- **Bounded work & pre-filter.** At most 2 cold scans run globally in strict arrival order, each taking an 8 MiB scratch slot per ~100 ms slice (released between slices and IPC calls, never pinning a SQLite WAL reader across IPC). Whole blocks are decrypted in place into scratch and filtered by a SIMD UTF-8 byte pre-filter before UTF-16 transcoding (pure-ASCII blocks check the full ASCII run; non-ASCII blocks split only on characters with non-ASCII case partners such as `s`/`ſ` or `k`/`K`; raw UTF-16 blocks, `< 3`-char runs, fuzzy searches, and literal-free regexes bypass the pre-filter). Live scans exist only for `tab:` surfaces, are capped at 4 per connection (closing the oldest), and end on the 30 s scan deadline, 10 s idle timeout between calls, Stop, tab close (including popouts) via `explorer.search.close`, `invalidated`, or disconnect.
+- **Ctrl+Q and Object Explorer's search box** never scan disk so they stay instant. Whenever relevant parts are on disk, they show a note (*"Some definitions/columns/objects are on disk. Search Objects searches them."*) with a link that opens the full query (text, scope, types, Match Case, Whole Word, Regular Expression, Fuzzy Match) in a Search Objects tab.
+
 ## The index
 
 - **Lifetime.** Held in backend memory, one per connection; built on connect (`objectExplorer.search.indexOnConnect`) or by
@@ -170,7 +179,9 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 ### Memory
 
 - All connections share one budget, Options › SQL Server Object Explorer › Commands › Index memory limit
-  (`objectExplorer.search.memoryLimitMiB`, 512 MiB by default, 64 to 16,384). Each object is a packed 24-byte entry in
+  (`objectExplorer.search.memoryLimitMiB`, 512 MiB by default, 512 to 16,384; stored integers in the old 64–511 MiB range are
+  clamped to 512 MiB before validation, while 0, negatives, fractions and non-numbers still follow the invalid-value salvage
+  path). Each object is a packed 24-byte entry in
   its database's `ObjectTable`; names and definitions live in one reference-counted pool shared by every connection, so
   each distinct text (msdb's procedures, master's `spt_` objects, common column names) is held and charged once.
 - A definition of 512 characters or more is held compressed (`PackedText`: one zstd frame of its UTF-8 text, level 3),
@@ -230,11 +241,67 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   definitions misses them and names the option to raise. The same note shows when children were left out, a database or
   dataset did not fit, or BigQuery projects were read by name only. The system objects are shared between servers: a
   set whose definitions were left out is read again by the next build that finds room above the names' reserve.
-- **Changing the limit.** Each `explorer.index` carries the option's value (`memoryLimitMiB`), so a change applies from
-  the next build of any connection, with the reserve and floors in proportion. Raising it lets that build use the room.
-  Lowering it drops nothing: a rebuild reuses its predecessor's share, so an index over the new limit keeps what it has
-  (the Memory panel then shows more than 100 %) and takes nothing new, so a database that has grown since is kept
-  without its children, or skipped, at its next read; an index gives its memory back when its server disconnects.
+- **Changing the limit.** Main sends `explorer.index.setMemoryLimit` (a main-only control method, mirroring
+  `results.setMemoryLimit`) at backend start and whenever `objectExplorer.search.memoryLimitMiB` changes, so the backend
+  updates its budget, shares and `explorer.index.memory` immediately (and `explorer.index` still carries `memoryLimitMiB`
+  as well). Raising it lets subsequent builds and due-mark room checks use the new room right away.
+  With saving on, lowering the limit evicts cold-backed tiers immediately (lower tiers first, then least recently used names to stubs), and the Memory panel reports the shrink right away. When saving is off or no key store exists (store-less), BigQuery's memory floors apply and lowering the limit drops nothing until a server disconnects (the Memory panel can show above 100 % meanwhile).
+- **Building inside the limit (`IndexShares`, `IndexBuildCoordinator`).** The limit is partitioned without special-case floors
+  (since the minimum is 512 MiB): build allowance `min(limit / 4, 256 MiB)` (128 MiB at 512 MiB, 256 MiB at 1 GiB) with 16 MiB
+  held back up front for pending details (112 MiB net at 512 MiB, 240 MiB at 1 GiB), interactive reserve `min(32 MiB, limit / 8)`
+  (32 MiB), cold-scan scratch `min(16 MiB, limit / 16)` (16 MiB), and names cap
+  `min(limit / 2, limit − buildAllowance − interactiveReserve − coldScanScratch − stubs − forced)` (up to 256 MiB at 512 MiB,
+  512 MiB at 1 GiB). Interactive reserve and cold-scan scratch are held back together so builds, background loads and queued
+  writes never use them.
+  - **Reader shares, lending & outgrowing:** Active build readers share the net build allowance and lend unused share to
+    whichever reader needs it, waiting only between units (never while a `SqlDataReader` or BigQuery page is open, so the
+    120 s `DatabaseBudget` never runs down while waiting). When the whole net allowance is in use and a reader needs more while
+    global room remains, the normal reader holding the most is abandoned, its charge returned, and its unit queued to run alone.
+  - **Read alone:** One read-alone unit runs at a time across the whole service (not per connection), after its connection's
+    other reads finish, bounded by `min(limit / 2, limit − reserve − scratch − pendingDetailsHoldBack − stubs − forced −
+    unevictable − buildsInFlight − queuedWrites)`. It reserves encoding scratch in the write queue when starting, moves its
+    finished charge to the queue without double-charging into `QueuedWriteBytes`, and holds the read-alone slot until its write
+    commits, is refused, or is abandoned (or once put for `pendingPass2` / no store). A read-alone BigQuery pass-1 dataset
+    larger than the write-queue cap is flushed alone while its slot is still held rather than entering `pendingPass2`. A unit
+    larger than `limit / 2` even alone falls back to today's rules (definitions left out, then children, then `TOO_LARGE`),
+    records `NeededBytes` in its sealed header, and receives a freshness due mark only once free retry room grows past that.
+  - **Write-queue bound & `pendingPass2` batched flushes:** Queued writes and `pendingPass2` (including `pendingPass2`'s names)
+    share a cap of `(allowance − 16 MiB) / 2` (56 MiB at 512 MiB, 120 MiB at 1 GiB); past that cap, `pendingPass2` flushes
+    oldest first before any new unit waits. `pendingPass2` holds at most 100 datasets (pass 2's next window); older pass-1
+    datasets flush in batches of up to 100 via `IndexStore.SaveBatch` using shared block transactions and one shared swap
+    transaction (datasets refused by disk/bounds or whose turn is taken are handled alone), and any remaining `pendingPass2`
+    datasets flush when the build stops, ends, or its connection closes.
+  - **Charged build structures & zero-copy listing merge:** `BigQueryBulkDataset` charges streaming rows to the build allowance;
+    `IndexStore.Save` streams `ReadOnlyMemory<byte>` listings without copying; SQL Server selective re-reads load Listing blocks
+    alone via `IndexStore.LoadListing` and merge the two sorted listings directly through `SqlListingView` (stopping early once
+    `Units` passes `SqlReloadPlan.MostReread`, checking `Worth` before loading cold parts), and `DatabaseReader.Seed` uses flat
+    parent-offset CSR arrays and sorted binary-search id arrays charged to the build.
+- **Per-tier accounting, recency ledger, and single admission queue (`IndexLedger`, `IndexAdmissionQueue`, `IndexNamesCapTracker`).**
+  - **Names text accounting (`StringPool.NamesRefs`, `NamesTextBytes`):** Each pooled entry tracks `NamesRefs` beside `Refs`, incremented only by Names tiers (never by Children, Definitions, or forced `ResourceCatalog` sets), maintaining exact `NamesTextBytes` in O(1) on every acquire and release across reads, `IndexStore` loads, and legacy `IndexFile` loads.
+  - **Per-tier structural charges (`DatabaseIndex.TierCharges`):** Each `DatabaseIndex` tracks structural bytes by tier — Names (entries, Names `Pooled` slots, dense `BigQueryFacts`, shard groups), Children (detail child entries, Children `Pooled` slots, `ObjectDetails`, BigQuery descriptions, and lazy `TableLookup` arrays), Definitions (Definition `Pooled` slots), and Listing (`Extra`) — reconciling identically with `Bytes` and `Bytes + LookupBytes` across reads, loads, reloads, and `Extra` discard.
+  - **Recency ledger (`IndexLedger`):** Tracks held units and tiers under its own independent leaf lock (never nested with any index gate, `StringPool.gate`, or admission queue lock). Searches, SQL Server/BigQuery lookups, and loads stamp recency with lock-free `Interlocked` writes on a shared `IndexRecencyStamp` per logical store scope unit so recency reflects the most recent use across windows; `PickVictims` orders `(unit, tier)` candidates in strict least-recently-used order.
+  - **Single admission queue (`IndexAdmissionQueue`):** Serializes room reservations with interactive requests ahead of background ones (FIFO within each), a 2 s background anti-starvation threshold, priority demotion (`DemoteToBackground`), interactive fast-path (blocked for background while an interactive request is queued), and a head-only eviction hook wired to strict-LRU tier eviction. Every release (`IndexBudget.Release`, `StringPool.Release`, build lease end, and `IndexReservation.Dispose`) routes freed bytes directly into the head's reservation (respecting `keepFree`), and head timeout or cancellation hands accumulated partial bytes to the next waiter (or returns them to the budget if none). The admission queue lock sits strictly below `StringPool.gate` (`State.Gate` → `ConnectionIndex.gate` → `DatabaseIndex.gate` → `ResourceCatalog.gate` → `StringPool.gate` → `IndexAdmissionQueue.gate`).
+  - **Up-front reservations without hold-and-wait:** SQL Server completion, hover (`TsqlLanguageService`), and `language.lookup` (`EditorLookup`, SQL Server and BigQuery) wait for any initial build first and then reserve all cold tiers plus `TableLookup.BytesFor(names, children, foreignKeys)` for touched units in one admission reservation before acquiring any index gate or document lock (`LanguageServiceBroker` runs `TsqlLanguageService.PrepassAsync` outside `binding.Serial`, `document.Serial`, and `binding.Foreground`), consuming from that reservation inside `DatabaseIndex.Lookup` without waiting; `TsqlDiagnosticService` and unreserved callers take a non-blocking `TryTake` and fall back to scanning (`TableLookup.Scan*`). `ResourceCatalog` reserves room for resource definitions before acquiring `ResourceCatalog.gate`, returning unused bytes outside the gate on dedup, error, or abandonment.
+  - **Editor lookups while parts load (`ObjectSearchService.Lookups.cs`, `EditorLookup.cs`, `TsqlLanguageService.cs`):**
+    - `language.lookup`, `language.complete`, and `language.hover` run on the slotless `Lookup` lane (`language.hydrate` and `language.diagnostics` remain on `Metadata`) under bounded waiter caps: waiters coalesce onto an in-flight cold load covering the same `(unit, tier)`, at most 1 distinct cold load is waited on per connection, and at most 8 concurrent waiting requests run across the backend (requests past either cap answer `loading` immediately; timeouts answer `loading`, never `partial`, while the load finishes demoted to background priority).
+    - Waiting `language.lookup` (BigQuery/SQL Server preview drawers, BigQuery hover and Go To Definition) and SQL Server `language.hover` wait up to 8 s (clamped to remaining protocol deadline minus 500 ms) and carry an optional UUID `requestId` cancellable via `varia:language-cancel` (`LanguageRequests`); SQL Server `language.complete` waits up to 300 ms before answering from hot tiers with `isIncomplete = true`. Two-part BigQuery lists and three-part SQL Server lookups with `details: true` load cold Children; jumps with `details: true` never load or wait (answering hot descriptions and marking cold hits `partial`); cross-database SQL Server fuzzy FROM jumps scan hot Names only and mark `isIncomplete = true` when skipping cold databases.
+    - In the renderer, waiting lookups use a dedicated 2-slot counter outside `indexCompletionLimits.inFlight` (4), never steal `batchedJump`, never cache `loading` in `LookupCache` or `jumpCaches` (checking `cacheEpoch` at both `keepJumpCache` call sites), skip `language.hydrate` while `loading` (and un-record `error`/`throttled` outcomes and whole-request hydrate failures), map `loading` to loading health in `IntelliSensePopover`, report dataset-loading on BigQuery Go To Definition, render loading notes in BigQuery/SQL Server preview drawers, and end SQL hover foreground/pending state immediately on Monaco cancellation.
+    - SQL Server diagnostics lease hot tiers lazily inside `Analyze` without waiting, treat cold Names/Children as not checkable (`CanCheckObjects`/`CanCheckColumns`), use stub collation flags (`LookupDatabase.DottedI`/`CaseSensitive`) before any tier loads, report bounded `coldDatabases` (≤ 16) + `coldTruncated` + `coldCount` + `attachSequence`, trigger background cold loads only when `active: true` (decided at send time), and re-run on `explorer.index.changed` (`attached`) only for tabs whose last pass reported a matching cold database past `attachSequence` (capped per version/database/activation or `coldCount` when truncated, plus once per tab activation, preserving markers) while clearing BigQuery and SQL Server lookup caches without un-recording hydrate attempts.
+  - **Names cap overage recorded in `Put`:** `ConnectionIndex.Put` never enforces or evicts the names cap inline (since four BigQuery paths call `Put` under `State.Gate`); `IndexNamesCapTracker` records `max(0, NamesStructuralBytes + NamesTextBytes − NamesCap)` under a tiny leaf lock for background enforcement.
+- **Cache core: immutable leased tiers, stubs, split lookups, strict-LRU eviction, part loads, and K19 (`IndexTierSet.cs`, `ObjectSearchService.Eviction.cs`, `ObjectSearchService.Parts.cs`, `IndexChangedNotifier.cs`).**
+  - **Immutable, leased sibling tiers & split lookups:** Names, Children, Definitions, and Listing are immutable sibling holds (`IndexTierHold`) owned by each `DatabaseIndex` (Listing is outside "fully hot"). Readers (`IndexSearch`, `IndexLookup`, `BigQueryLookup`, `EditorLookup`, `IndexStore` writes) take an `IndexTierLease` on the tiers they read and dispose leases outside `IndexStore.gate`. Eviction swaps a tier out in place under `DatabaseIndex.gate` (never through `Put`, so `Sink.Held` never saves a slimmed copy); detached texts return to `StringPool` (feeding the admission queue's head) and structural charges return to `IndexBudget` only when the last lease ends. Top-level name lookup lives in Names (`TableLookup.BuildNames`, finding tables/routines without Children); children and foreign-key arrays live in Children, dropped on Children eviction and rebuilt on first use after Children attaches.
+  - **Compact stubs (`IndexStub`):** Every held unit keeps a ~300-byte stub (sync, read time, listing digest/sequence, collation flags `CaseSensitive`/`DottedI`, per-provider 64-bit `KindMask` covering 52 SQL Server kinds and 12 BigQuery kinds/variants, `HasDefinitions`, `HasDetailChildren`, `DefinitionsLeftOut`, BigQuery `AllWhole` and `RoomGatedWhole`, `LeftOutCause` bitmask, `NeededBytes`, `LastBytes`, and per-tier counts for `TableLookup.BytesFor`). `BigQueryLookup`'s dataset, project-state, jump, wave-3, and has-object paths read stubs directly.
+  - **Strict-LRU eviction:** `ObjectSearchService.EvictionEnabled` (on by default) wires strict-LRU `(unit, tier)` eviction across connections (lower tiers before Names, skipping leased tiers, pinned predecessors, `pendingPass2`, and non-evictable parts with no saved copy) into `IndexAdmissionQueue.Evict`, enforces the names cap on a background task once gates are released, and evicts immediately when `explorer.index.setMemoryLimit` lowers the limit. `HydratedOnlyDatasets` are evictable as whole units and emit `explorer.index.changed` (`evicted`) so the renderer un-records their targets.
+  - **Disk-copy-gone, off-gate notices, 10-minute re-offer, part loads, and deleted-cold-part rule:** Sweep push-outs, refusals, damaged blocks/files, and BigQuery DDL marks deliver notices after `State.Gate` and `IndexStore.gate` are released. Units whose disk copy is gone keep what they hold hot, all evictable (recording `LeftOutCause` in the stub); fully hot units are announced once to a new file after Clear, key reset, mode change, or first damaged-file replacement; refused fully hot copies at their slot's current version (not number-0, `pendingPass2`, or save-lost) are re-offered at most once every 10 minutes (`reoffer: true`, preserving `used_at`) when page-aware admission fits without pushing out any held unit. Cold parts load by generation on `Interactive` or `Background` reader pools through the charged load path (`SaveWhenHeld = false`), adopting newer generations whole (or dropping to stub if the swap does not fit), marking DDL-marked units, dropping epoch-fenced loads as `partial` without marking, and routing missing/hint/corrupt rows to the deleted-cold-part rule (whole server read via SQL scoped index or BigQuery's per-connection single-unit read coordinator only when disk room is predicted — or memory-only for `too_large` / store-given-up — free retry room exceeds `NeededBytes`, and at most once per 10 minutes per unit; `names_too_large` never re-reads on use).
+  - **Clear and `explorer.index.changed`:** Clear bumps the store epoch, replaces the file, drops units that had cold parts or were past the names cap (keeping and re-announcing fully hot units when saving is on), and publishes `explorer.index.changed` (`invalidated`) immediately (`attached` and `evicted` coalesce per connection at most once per 500 ms, capped at 64 items + `truncated`, retrying unsent state on the 1 s memory timer until `ProtocolHost.Publish` accepts). Clear Saved Search Indexes confirms before deleting.
+  - **Resource sets and BigQuery floors (K19):** Released `ResourceSet`s are saved and reloaded from `IndexStore` when saving is on; with saving off they stay charged in memory for 10 minutes after last release before retiring. When saving and eviction are both enabled, BigQuery's memory floors fold into the cache; otherwise today's floors remain and new objects in a held dataset use the project's floor (never the one-step-lower floor reserved for already-held details).
+  - **Eviction and D17 structure-memory baseline (`--index-cache-core-bench`, 24-core Windows, Release):** Over 5,000 stored BigQuery datasets (16 objects each, 61.96 MiB total), bulk `EvictBytes` frees 50% (7,097 tier evictions, 30.98 MiB) in 135.8 ms (26,141 units/s, 228.2 MiB/s) and all 15,000 tiers to stubs (60.53 MiB) in 204.8 ms (24,411 units/s, 295.5 MiB/s); `EnforceNamesCap` evicts 2,501 units (30.26 MiB) in 16.9 ms (147,947 units/s); 500 interactive 64 KiB admission-head evictions complete with p50 1.12 ms / p95 3.74 ms / p99 5.22 ms. For **D17**, two connections to one store scope share `StringPool` texts (0.00 MiB added by connection 2) while per-connection structures add **29.0%–30.3%** of two-connection total on SQL Server (200 dbs × 35 objs) and **40.3%–40.6%** on BigQuery (2,000 datasets × 16 objs, where `BigQueryFacts` is 54% of per-connection structures). Cross-connection immutable-tier sharing stays deferred out of the first cache lane while recording the D17 figures.
+- **Rebuilds with cold parts, off-request-path `Apply`, details digest, and whole-project `Relist` marks (`ObjectSearchService.BigQueryApply.cs`, `IndexStore.Coordinator.cs`, `BigQueryIndex.cs`, `ObjectSearchService.BigQueryRefresh.cs`).**
+  - **No rebuild from a partial unit:** Merges (SQL Server selective re-read loading cold Listing first and checking `Worth` before cold Names/Children/Definitions; BigQuery changed listing and pass 2), `Apply` (including `language.hydrate` for indexed datasets), and the 4 h background re-read load every cold part first through `EnsureAllPartsHotForRebuildAsync` and assert `EnsureNotPartialForRebuild` before rebuilding; when cold parts cannot all be made hot (room or deleted disk copy), they fall back to a whole read (recording `NeededBytes` and incrementing `RebuildWholeFallbacks`).
+  - **Pass 1 stub/Names decisions & details digest:** BigQuery pass 1 decides "unchanged" from hot Names facts or `IndexStub` (`AllWhole`, `RoomGatedWhole` gated by `NeededBytes` vs `FreeRetryRoomBytes()`, matching definitions setting, and `droppedAt == 0`) before calling `BigQueryEntries.Known` or loading cold parts. Each detailed BigQuery object stores an 8-byte SHA-256 details digest (`BigQueryEntries.DetailsDigest`, over `SameDetails` fields after `FactChars`/`DefinitionChars` clipping, remapping 0 → 1, definitions-setting-aware, excluding table description) alongside `DetailFetch` (taken per batch of 64 in pass 2, per call in `Apply`/hydrate/4 h re-read, 0 for listed-only objects, with pre-configure store-less fetch numbers zeroed on save) and `Unconfirmed` / `PutBack` flags persisted in `BigQueryFacts`.
+  - **Off-request-path coalesced `Apply`, lookup overlay, and `language.hydrate`:** `TableRead`, `RoutineRead`, and `language.hydrate` (for tracked/stub-only/cut/indexed datasets; external unindexed datasets keep `HydratedOnlyDatasets`) queue details into a bounded per-dataset pending set (1,000 objects / 16 MiB service-wide held back up front outside the write-queue cap; hydrate's own 200 objects / 2 MiB cap), coalesced 2 s after last detail (10 s max) and executed off the request path under the unit's write turn (`IndexStore.AcquireUnitTurnAsync` / `SaveUnderTurnAsync`) after waiting out running builds and reserving room without self-evicting the unit. Dropped details raise `droppedAt` in the unit slot and per-copy handles (cleared only by a full pass 2 or 4 h pass numbered strictly above it). Pending details are exposed immediately as a lookup overlay read by `BigQueryLookup` / `EditorLookup` (including kept hydrate details on `ChildrenLeftOut` cut datasets and re-created tables, which mark `Relist`) and Properties. `Hold` merges held-copy moved details and pending details before reading and uses `ChangeStamp` to re-queue concurrent moves without blocking `Put`; slower BigQuery saves below `slot.Applied` merge newer details via `MergeBelowApplied`.
+  - **4 h re-read, detail lookups, K14, and D13:** The 4 h sweep reads hot Names and facts only (skipping cold Children/Definitions when digests match), gets `Unconfirmed`/`PutBack`/`TextLeftOut` objects without a room gate, and applies changed passes directly under the unit's write turn. Detail-carrying `language.lookup` requests load cold Children through the bounded async lookup path above (jumps with `details` never load or wait). `Ctrl+Shift+R` scoped refreshes (K14) work with cold parts across SQL Server and BigQuery (dataset and project-only scopes running `Spread`). Whole-project BigQuery DDL marks (D13) keep stored rows and cold parts, spreading into `State.Relist` instead of `State.Stale`. `ObjectSearchService.EvictionEnabled` is now `true` by default.
+  - **Rebuild fallback baseline (`--index-rebuild-bench`, 512 MiB limit, Release):** Synthesized 300,000-entry SQL Server database (7.3 MiB, 112 MiB net build allowance): cold-part load from stub-only attaches in 99 ms (15.2 MiB budget used, 0 fallbacks) under open room and falls back cleanly (`Partial`, 61 ms, 1 fallback) when free room is pinned to 8 MiB. Largest fake BigQuery dataset (20,000 tables × 10 cols, 220,001 entries, 8.9 MiB): off-request-path `Apply` from stub-only loads cold parts, merges, and commits in 408 ms (0 fallbacks) under open room and records `droppedAt` + 1 fallback cleanly when pinned to 8 MiB free.
 - The editor metadata is charged per item: 13 bytes a typed column, parameter or function, 14 an index or key,
   5 a key column and 16 a type. On msdb that is about 85 KB (5,600 columns and parameters, 460 indexes and foreign keys,
   840 key columns) beside about 195 KB of entries.
@@ -258,8 +325,8 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   was read in, and an owner is always a Names entry.
 - The texts are in three ranges: those a Names entry or fact names, then those only Children names, then those only
   Definitions names. A text both lower tiers name, and no name does, is held once in each lower range, each slot with its
-  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from a saved file keeps its entries laid
-  out but its texts in the file's order (`TextsTiered`).
+  own pool reference and a charged slot of its own (the pool holds the string once). A table loaded from the saved index has
+  its texts in their tiers' ranges too, as a fresh read does (`TextsTiered`).
 - **BigQuery's facts** are one 64-byte slot per Names entry (`BigQueryFactSlot`, nothing the collector follows): created,
   rows, bytes and listed (-1 for none), one flags byte (detailed, whole, columns cut, stale, text left out, unconfirmed,
   put back), a details digest, the last detail fetch, and partitioning, clustering and a routine's signature as ids
@@ -275,12 +342,18 @@ Each unit's table (`ObjectTable`) is laid out by the tiers the saved index will 
   225 bytes on fake BigQuery projects with every name distinct; a date-sharded group adds its prefix and first and last
   shard names (about 490 bytes an object where every table is one). Half of the default 512 MiB limit holds about 1.5M
   SQL Server objects, 1.2M BigQuery objects, or 0.55M date-sharded groups.
+- The store's page size is 16 KiB, measured by `--index-page-size-bench` on Windows with Defender (a 1.67 GiB store of
+  1 MiB sealed blocks with one scope's 125 MiB of child names spread through it): 238 MiB/s written, the child-name
+  scan in 65 to 69 ms, whole-unit block reads at 1.5 GiB/s, and about 240 KiB of WAL for a 500-row `unit_use` batch.
+  4 KiB writes 30% and reads 30% slower; 32 KiB gains 3 to 7%.
+- What one large database read whole charges, measured by `--index-allowance-bench`: the 300,000-object bench
+  database with all 230,001 definitions charges at most 171.7 MiB at the default 512 MiB limit.
 
 ### Limits
 
 | Limit | Value |
 |---|---|
-| Memory across all connections (past it, a database is kept without its children, or skipped as `TOO_LARGE`) | 512 MiB by default, 64 to 16,384 MiB (`objectExplorer.search.memoryLimitMiB`) |
+| Memory across all connections (past it, a database is kept without its children, or skipped as `TOO_LARGE`) | 512 MiB by default, 512 to 16,384 MiB (`objectExplorer.search.memoryLimitMiB`) |
 | Memory definitions leave free for names | 1/4 of the limit (128 MiB) |
 | Memory a BigQuery index's names, records and lookup arrays leave free | 3/8 of the limit (192 MiB) |
 | Memory the billing and starred projects' details leave free | 7/16 of the limit (224 MiB) |
@@ -307,17 +380,23 @@ index](#reloading-a-bigquery-index)); a SQL Server connection reads a saved data
 server says it is unchanged, or reads again only what changed ([Reloading a SQL Server
 index](#reloading-a-sql-server-index)).
 
-- **What a file is.** One unit of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
-  objects, SSIS Catalog's objects (`IndexUnitKind.Ssis`), a BigQuery dataset's read, or a shared set of system objects. Each is a file of its own
-  (`<32 hex>-<32 hex>.vidx`) in the `SearchIndex` folder of the Varia profile (the user-data directory), written to a
-  temporary file and renamed into place, so a crash or a stop leaves the earlier file or none. The whole index is
-  saved, definitions included, compressed.
-- **Encryption.** Files are AES-256-GCM under a 32-byte key that Varia makes on first use and keeps only in the operating
+- **What is saved.** Units of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
+  objects, SSIS Catalog's objects (`IndexUnitKind.Ssis`), a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
+  `index-<n>.db` in the `SearchIndex` folder of the Varia profile (the user-data directory), with its sections (names,
+  the listing, children, definitions) in sealed blocks beside it. A save writes the unit's blocks under a new generation
+  and then makes it current in one statement, so a crash or a stop leaves the earlier generation or none; what a crash
+  leaves of an unfinished one is deleted when the store next opens. The whole index is saved, definitions included,
+  compressed. One backend writes the store at a time, under `SearchIndex/store.lock`.
+- **Platforms.** The store's SQLite engine ships with Varia. On Linux it needs glibc 2.34 or later: on older systems
+  (RHEL and AlmaLinux 8, Debian 11, Ubuntu 20.04) the engine does not load, nothing is saved, and the Memory panel's
+  Saved on disk line says so (Where it shows, below).
+- **Encryption.** Every block and every unit's header is AES-256-GCM under keys derived from a 32-byte key that Varia makes on first use and keeps only in the operating
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
   on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
-  backend in memory; the window never sees the key or the folder. If the key store is reset so the ciphertext no longer
-  opens, or the file no longer parses, that file is set aside, a new key is made, and the files written under the old key
-  are deleted by the sweep. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
+  backend in memory; the window never sees the key or the folder. Each unit's every save takes a new random salt, and a
+  block's position (its unit, generation, section and number) is bound into its seal, so no block can be moved or cut
+  short unnoticed. If the key store is reset so the ciphertext no longer opens, or the file no longer parses, that file
+  is set aside, a new key is made, and the store written under the old key is deleted and started afresh. The index line and the Memory panel then say, for the rest of the run, that the saved indexes
   were reset because their key could no longer be read: a key store that refused to decrypt for a while looks the same,
   since the system does not say why. When the key store no longer opened it, the file set aside
   (`search-index-key.json.invalid-<id>.json`, beside it) can be restored by hand while Varia is closed: delete the new
@@ -331,38 +410,43 @@ index](#reloading-a-sql-server-index)).
   `settings.json` could not be read. **Save index unencrypted when there is no key
   store** opts in to saving in clear text there: the names of your servers' objects and the text of their procedures,
   functions and views are then readable by any program or person that can read your files. Passwords, connection
-  strings and tokens are never part of an index. Turning the option off again, or a key store coming back, deletes the
-  unencrypted files.
-- **Whose file it is.** A file's name and the identity inside it are keyed hashes, never a server's, database's,
-  project's, dataset's, login's or principal's name, so the folder's listing says nothing about your servers.
+  strings and tokens are never part of an index. Unencrypted blocks carry a SHA-256 against damage only. Turning the
+  option off again, or a key store coming back, deletes the unencrypted store. With the option off, an encrypted store
+  found while there is no key store is kept, for when the key store is back. With it on, an encrypted store found then
+  is deleted and the index is saved again in clear text, so a key store that answers only on some launches means a
+  rebuild at each change.
+- **Whose unit it is.** A unit's row id and its scope are keyed hashes, never a server's, database's, project's,
+  dataset's, login's or principal's name, so the database's clear columns (how many units, their sizes, their block
+  counts, and when each was saved and used) say nothing about your servers.
   - SQL Server: the server as it names itself (`SERVERPROPERTY('ServerName')`) and the account that signed in (its
     SID, or an Entra account's tenant and object ids). Two connection profiles that reach one server as one login share
-    its files; another login, whose view of the catalog is its own, never does. A contained database user, and any
+    its saved units; another login, whose view of the catalog is its own, never does. A contained database user, and any
     connection to Azure SQL Database (where a connection sees the catalog from one database), also counts the database
     it opened. A connection whose server name or account the connect probe could not establish saves nothing.
-  - BigQuery: the verified principal alone. A dataset's file is shared by every connection of that principal,
+  - BigQuery: the verified principal alone. A dataset's saved unit is shared by every connection of that principal,
     whatever its billing project.
   - The shared system objects: their own fingerprint (version, edition, and what the login sees of them).
   - Two servers that report the same name and are signed in to with the same SID (`sa` on two containers with one host
-    name, say) count as one: each one's build overwrites the other's files.
+    name, say) count as one: each one's build overwrites the other's saved units.
 - **What is saved, and what is not.**
 
   | Read | Saved |
   |---|---|
-  | A database, the server's objects, Agent's objects or SSIS Catalog's objects, read whole | Yes, replacing the unit's earlier file |
-  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the file's header says what it lacks, so it is never taken for a whole read |
+  | A database, the server's objects, Agent's objects or SSIS Catalog's objects, read whole | Yes, replacing the unit's earlier save |
+  | A database kept without its children (`CHILDREN_LEFT_OUT`), or read with definitions off | Yes; the unit's header says what it lacks, so it is never taken for a whole read |
   | A read with definitions left out for memory | Yes, with the count of what was left out |
-  | A read that failed part way (kept because nothing was held before) | No; an earlier file of the unit stays as it is |
-  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier file stays |
-  | A database the server no longer lists, while its index holds it | Its file is deleted (one not held this session goes by the sweep's age and limit rules) |
-  | A BigQuery dataset after its names are listed (pass 1) | Yes; the file says how many objects' details are still to read |
+  | A read that failed part way (kept because nothing was held before) | No; an earlier save of the unit stays as it is |
+  | A database skipped (`TOO_LARGE`, `TIMEOUT`, an error) | Nothing new; an earlier save stays |
+  | A database the server no longer lists, while its index holds it | Its saved unit is deleted (one not held this session stays saved) |
+  | A BigQuery dataset after its names are listed (pass 1) | Yes; its header says how many objects' details are still to read |
   | The same dataset once its details are read (pass 2) | Yes, in its place; it counts details that failed or were left out for memory, and whether the listing was cut. Each object's own facts say whether its details are whole |
-  | A dataset DDL marked stale | Its file is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project does the same for all of them |
-  | A dataset its project no longer lists | Its file is deleted, whether the index holds it or its file was not loaded |
-  | A dataset a listing finds as its file was made, with nothing left to read | Nothing new; the file is marked used |
-  | A project that left what this connection indexes (no longer starred, or filtered) | Its files stay for the principal's other connections |
+  | A dataset DDL marked stale | Its saved unit is deleted at once, and saved again by the build that reads it afterwards. A read begun before the DDL is not saved by any connection of the principal, whichever of them ran it and whether or not it indexes the project; DDL that may have touched any dataset of a project keeps the project's stored rows and cold parts, re-lists its datasets via `Relist`, and re-reads only datasets whose listing changed |
+  | A dataset its project no longer lists | Its saved unit is deleted, whether the index holds it or it was not loaded |
+  | A dataset a listing finds as it was saved, with nothing left to read | Nothing new; the unit is marked used |
+  | A project that left what this connection indexes (no longer starred, or filtered) | Its saved units stay for the principal's other connections |
 
-- **Saving never waits on anything else.** One background thread writes one file at a time at low priority. A unit read
+- **Saving never waits on anything else.** One writer thread writes the store, a unit's blocks in short batches at
+  low priority, so a search or a load never waits behind a large save. A unit read
   again while its save is queued is written once, as the newest read, and a newer read stops an older write of the same
   unit. A disconnect frees the index's memory at once: the write in progress finishes, and what was still queued is not
   written, since the queue never keeps alive what the index memory limit no longer counts (the next build saves it). A
@@ -371,28 +455,91 @@ index](#reloading-a-sql-server-index)).
   still does the deletions queued. What an index already holds when saving starts
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
-- **Bounds.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default, 64 to 262,144)
-  is the most the folder's index files take; past it the least recently used files are deleted first, and lowering the
-  limit deletes down to it at once. A file not used for 30 days (saved, or later loaded) is deleted whatever the space.
-- **The sweep** only deletes, when the store opens and again while it saves: temporary files a crash left (older than
-  an hour, so another Varia's save in progress is left alone), files unused for 30 days, files that do not open under
-  the current key or format version or whose content is not the unit their name says, then the least recently used
-  until the folder is under its limit. It touches only regular files directly in the `SearchIndex` folder that have
-  the store's own names: any other file there, a directory, a link, or an index file shorter than a file header is
-  neither opened nor deleted, and a file that cannot be deleted (another program holds it) is skipped. Two Varias sharing a
-  profile only ever replace whole files and delete, so neither damages the other's.
+- **Bounds and the disk cache.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default,
+  64 to 262,144) bounds both the sealed payload (stored bytes of current generations plus writes in flight and blocks
+  waiting for deferred delete) and the database's pages in use (`(page_count − freelist_count) × page_size`, which
+  includes B-tree slack and fragmentation from random 32-byte unit ids; the `-wal` file sits outside the limit and is
+  truncated to 32 MiB on idle checkpoints).
+  - **Use tracking.** A part load, a search hit, or a lookup marks its unit used; the backend batches used unit ids and
+    writes their `used_at` timestamps into `unit_use` in one transaction at most every 30 seconds (only when something was
+    used, and only for units that have a row) and flushes them on shutdown inside the 1-second close bound. A save sets
+    `used_at` to its own time so a just-written unit counts as used (re-offers preserve recorded `used_at`).
+  - **The sweep.** When a save would exceed the limit, admission first deletes the blocks already waiting for deletion (in
+    the deferred path's bounded steps) and measures again; admission and the sweep apply the same test. If it still does not
+    fit, one short transaction on the writer thread decides what leaves (joining connected sources' held unit ids from an
+    in-memory temp table, never SQL parameters, and holding write turns until commit):
+    1. unheld units unused for 30 days (by the later of `used_at` and `saved_at`, including hint rows) are removed
+       outright with their `unit_use` rows (also run at open, after the orphan pass, where use rows no unit row has are
+       pruned too);
+    2. unheld live units are pushed out to hint rows (keeping `last_bytes`, flags, and numbers), least recently used first;
+    3. held live units unused for 10 minutes are pushed out to hint rows, least recently used first (re-offers never push
+       out held units).
+    Blocks of removed generations go to the deferred batched delete path (admission deletes them before its next try),
+    `PRAGMA incremental_vacuum(128)` returns freed pages in small steps on the background lane, and an idle
+    `PRAGMA wal_checkpoint(TRUNCATE)` shrinks the `.db` and `-wal` files once no reader slice is in flight.
+  - **Refused saves and flags.** If everything on disk was used in the last 10 minutes, the save is refused for disk space
+    without pushing out live units; its row turns into a hint row in the same transaction (for number-0 reads, only where
+    no row exists), and its hot parts become evictable (recording `DiskSpace` in its stub). A unit larger than the disk limit by
+    itself is flagged `too_large` on its first refused write; a unit whose `names_bytes` exceeds half the largest **Index
+    memory limit** (8 GiB) is refused with its own `names_too_large` flag. While either flag stands, ordinary saves and
+    age-based freshness checks skip the unit and the index line counts it as unverified; only `Ctrl+Shift+R` (or Object
+    Explorer's Refresh) or a DDL mark's one read retries it (clearing the mark when refused, while keeping the flag); an
+    automatic scoped BigQuery read, such as a project just starred, does not (an explicit refresh's `explorer.index` request
+    carries `refresh`). Both flags clear on a successful
+    save, 30-day removal, or a new file (Clear, key reset, mode change, damaged-file replacement); `too_large` also clears
+    when **Saved index disk limit** grows, while `names_too_large` does not. Lowering the limit deletes nothing already
+    saved until the next save sweeps.
+  - **Measured cache behavior (`--index-cache-bench`, 16 KiB pages):** On a 2 GiB store (`512` random 32-byte units,
+    `2,056.06 MiB` stored, `2,062.25 MiB` pages in use / file size, `128` held units), removing `128` expired and `128`
+    unheld LRU units (~1 GiB) took `5.32 ms` for the sweep transaction, `59.68 ms` total (`0.19 ms` p50, `0.30 ms` p95)
+    across `256` deferred delete batches, `3.09 s` total (`3.23 ms` p50, `27.86 ms` p95) across `516`
+    `incremental_vacuum(128)` steps, and `11.30 ms` for idle `TRUNCATE` (shrinking the file from `2,062.25 MiB` to
+    `1,031.91 MiB`, `0` freelist pages, `0 MiB` WAL). Over a simulated 24-hour day of churn (~`576 MiB` turnover against a
+    `128 MiB` limit: `265` saves, `72` push-outs, `0` refusals, `117` vacuum steps, `94` truncates), peak pages in use stayed
+    at `127.48 MiB` (peak `.db` `129.16 MiB` while freelist awaited vacuum, peak WAL `11.25 MiB`), and final pages in use
+    and `.db` file size settled at `127.47 MiB` (`99.6%` of the limit, `0 MiB` WAL).
+- **Files in the folder.** Only `index-<n>.db` with its `-wal`, `-shm` and `-journal`, `store.lock`, and
+  `damaged-index.db` (below) with its `-wal`, `-shm` and `-journal` are the store's. The store itself makes one `-journal`:
+  an empty `index-<n+1>.db-journal` when a store file it deletes stays (another program holds it), so the next open starts
+  above it. Each is checked to be a regular file, never a link, before it is opened or deleted, and nothing else
+  in the folder is touched, except development builds' files: their `.vidx` units, the `.vidx.<hex>.tmp` files their
+  saves wrote first, and the `RF<hex>.TMP` files those saves could leave, each a regular file, are deleted once, when the
+  store first opens in a session. The store opens the highest `n`.
+- **Two Varias on one profile.** Only one backend holds the store. Another (a second Varia, or a restarted backend
+  while its predecessor still closes) waits up to 15 seconds and otherwise runs without saving, trying again every 30
+  seconds; the Memory panel's Saved on disk line says the saved index is paused meanwhile. A build or reload that
+  starts while it waits waits too (within its own budget), so it loads what was saved rather than reading it again.
+- **Damage.** A store file that fails its checks at open, or that the database engine reports as damaged while it is
+  used, is moved aside as `damaged-index.db` (replacing an earlier one) and a new store is made; the indexes in memory
+  stay and are saved again. A block that fails authentication while it is read drops only its unit's saved copy, which
+  that unit's next build saves again. A second damaged file in one session leaves saving off until Varia restarts:
+  neither a Clear nor a change in Options turns it back on, and Varia keeps the folder's lock until it exits. So does a
+  write the store must not lose that still fails after a few tries (a number reservation, a BigQuery DDL mark's hint), and a
+  Clear, a key reset or a change between encrypted and unencrypted whose old file can't be closed within a second. A Clear,
+  a key reset, a change between encrypted and unencrypted and turning saving off each delete `damaged-index.db` too.
 - **Turning it off.** **Save index between sessions** (`objectExplorer.search.saveIndex`, on by default) off stops
-  saving and deletes every saved index. All three settings apply at once, without a restart.
-- **Clear Saved Search Indexes** (the command palette) deletes every saved file and reports how many. The indexes in
-  memory stay, and their next builds save again. Before the backend has been told where the saved index lives (Varia is
-  waiting for its settings or for the key store), it says so and deletes nothing.
+  saving and deletes the store file, and any store files left behind are deleted again at the next start and when Varia
+  exits. All three settings apply at once, without a restart.
+- **Clear Saved Search Indexes** (the command palette) first asks: "Saved indexes are deleted. Indexes in memory are
+  rebuilt from the server, as on a first connect; a large BigQuery project makes many calls." (Cancel is the default.) It
+  then deletes the store file (rather than its rows, so freed pages keep
+  nothing) and starts an empty one under the next number, reporting how many units it held. Units with cold parts or
+  past the names cap are dropped from memory; fully hot units stay and are announced to the new file, and connected
+  indexed sources clear their lookup/jump caches and rebuild from the server (`explorer.index.changed` `invalidated`).
+  A file another program holds open (a scanner, a backup tool) is deleted once it is let go
+  (tried again about once a minute) or at the next open; the new store is made anyway. Before the backend has been told where the saved index lives (Varia is
+  waiting for its settings or for the key store), or while another Varia holds the store, it says so and deletes nothing.
+  A key reset and a change between encrypted and unencrypted start the store over the same way.
 - **Deletions while nothing is saved.** A database the server stops listing, or BigQuery DDL, while the store does not
-  save (just after start, while the key store has not answered, without a key store) is remembered, and its file
+  save (just after start, while the key store has not answered, without a key store) is remembered, and its unit
   deleted once the store saves again in that session.
-- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the files and their size
-  against the limit, and Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no key
-  store, or Unavailable when the folder cannot be used ([status-bar-memory.md](status-bar-memory.md)), and below it that
-  the saved indexes were reset when a new key was made this run (Encryption, above).
+- **Where it shows.** The Memory panel's Search Indexer row has a **Saved on disk** line: the saved units and their
+  size against the limit, its state (Encrypted, Not encrypted (your choice in Options), Off in Options, Off: this system has no
+  key store, Unavailable when the folder cannot be used, Paused while another process uses it, Off until restart
+  after a second damaged file, a write that kept failing or an old file that could not be closed (Damage, above), or Off when the database engine did not load (Platforms, above)),
+  a second line showing stored bytes, pages in use, and the database file's size while saving ([status-bar-memory.md](status-bar-memory.md)),
+  and below it that the saved indexes were reset when a new key was made
+  this run (Encryption, above).
 
 ### Reloading a BigQuery index
 
@@ -402,28 +549,37 @@ makes any call, and its listings then check it:
 
 - **Searchable at once.** The saved datasets of the billing project, then of the starred projects, then (with all
   accessible projects indexed) of every other project are loaded one by one and searchable as each lands, before the
-  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their files
-  stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
+  first listing. Discovery then drops the projects it no longer finds, as it drops ones read this session (their saved
+  units stay). While the build checks them, the index line, in the Search Objects tab and in Object Explorer's band, ends with
   "Index saved 2 h ago, checking." (the oldest dataset loaded that no listing has checked yet). A build that ends
   without checking some of them (a project whose listing failed) says "saved 2 h ago, not checked", and the line stays
   in view.
 - **What a listing costs.** Each dataset is listed again (`tables.list`, `routines.list`, `models.list`), as every build
   lists it. Only an object that is new, created again (its creation time changed), or a routine or model whose last
-  change moved, has its details read; the rest keep the details the file held. A dataset whose file says details were
+  change moved, has its details read; the rest keep the details the saved unit held. A dataset whose saved unit says details were
   still to read, failed or were left out for memory reads those objects' details alone. A listing that finds the dataset
-  as its file was made (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
-  as it is and only marks the file used, so an unchanged dataset is never written again; a changed one is saved in its
-  place. A dataset its project no longer lists has its file deleted, loaded or not.
-- **Memory.** A loaded dataset is charged as a read of it is, under BigQuery's part of the index's memory (its
-  [floors](#memory)); one that does not fit whole is loaded with its names only, and one that does not fit even so stays
-  on disk and is read as if nothing were saved. Once a discovered project's dataset does not fit, no other discovered one
-  is loaded, as the names pass stops reading new discovered datasets.
-- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its file is
-  being deleted, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
+  as its unit was saved (the same objects, creation times and changes, and nothing left to read) leaves the loaded read
+  as it is and only marks the unit used, so an unchanged dataset is never written again; a changed one is saved in its
+  place. A dataset its project no longer lists has its saved unit deleted, loaded or not.
+- **Tiered startup and memory.** On connect (when eviction is enabled, the default), startup loads only the **Names** tier
+  (leaving **Children** and **Definitions** cold on disk for on-demand editor lookups and cold search), using the store's
+  two-step startup protocol: when the scope's total `names_bytes` fits the global Names cap's remaining room, inline
+  `unit_names` blocks load under one startup reservation; when the scope exceeds remaining Names cap room, headers load first,
+  units are ordered by **billing project → starred projects → discovered projects**, then recency (`used_at` desc),
+  `unit_names` blocks are fetched in batches of 256 only for the fitting prefix (re-reading a unit's row if its generation
+  was replaced mid-startup), and units past the prefix stay lightweight **stubs** (192 B, never decrypted or unpacked). Pass 1
+  decides unchanged datasets directly from hot Names facts or compact stubs without loading cold parts and without the
+  pre-tiering discovered-dataset reload cliff. Pass 2 shares the global build allowance through `IndexBuildCoordinator`,
+  loading any cold parts strictly before entering the coordinator (no hold-and-wait on admission), reserving a fair share
+  above the dataset's details floor, accounting transient fetched details so concurrent readers lend share or outgrow to the
+  single read-alone slot, and never violating the interactive reserve or cold-scan scratch. With eviction disabled, startup
+  falls back to whole-unit loads under BigQuery's memory floors.
+- **Stale marks win.** A dataset DDL from any of the principal's connections marked stale is never loaded: its saved unit
+  is replaced by a mark, and the build reads it whole. Nor is one whose newer save or deletion is still queued. A held dataset
   (loaded or read) that DDL from any of the principal's connections marks stale afterwards is read whole by its next
   listing.
-- **Failures are values.** A file that does not open (damaged, another key, another version's format), or does not load
-  (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for a file.
+- **Failures are values.** A saved unit that does not open (damaged, another key, another version's format), or does not
+  load (memory), is counted and its dataset read from BigQuery as if nothing were saved; the build never fails for one.
 - **In-place changes.** A change that keeps an object's creation time, such as `ALTER TABLE ... ADD COLUMN` run outside
   Varia or a view's text patched in place, is not seen by a listing. It is seen when the object's details are read
   anyway or by the background re-read ([Freshness](#freshness)), or at once with Object Explorer's Refresh. DDL run from
@@ -446,7 +602,7 @@ database's catalog can run:
   `public`, its Windows and Entra groups and every nested role), what is granted or denied to them, its effective
   database permissions, and its effective server permissions where the server's own objects are read in master (not for
   a contained database user or on Azure SQL Database). Another database under the same name (dropped and created again,
-  restored over it, or its containment changed) is read whole, as is a file saved with another **Index module
+  restored over it, or its containment changed) is read whole, as is a unit saved with another **Index module
   definitions** or children setting, or one with no fingerprint this version reads. Permissions that changed read the
   database whole too, on sessions that sign in again. The fingerprint reads committed catalog rows (it waits on DDL still
   open). It counts only what the login may see, so DDL on objects hidden from it re-reads nothing; a login that reads
@@ -461,21 +617,27 @@ database's catalog can run:
   that another session ran in a transaction while the database was read, on objects, columns, indexes, parameters, keys,
   plan guides or definitions, and rolled back before the check, is not saved as verified. A module's definition under such DDL is locked against the read, which waits and then reads the database
   whole; tables, columns and indexes are not locked, so the check is what keeps their uncommitted rows out.
-- **Unchanged.** A database whose fingerprint matches is held from its file as it was saved. Nothing else is read from
-  it, and its file is not written again, only marked used. One saved with definitions left out for memory is read whole
-  instead once there is room for them.
+- **Unchanged (tiered startup).** A full build pre-lists the scope's saved units once under the two-step startup protocol:
+  when the scope's `names_bytes` exceeds the global Names cap's remaining room, headers load alone, databases are ordered by
+  **open query tabs' active databases (and home database) first, then recency (`used_at` desc)**, and `unit_names` blocks
+  are fetched only for the fitting prefix (re-reading a unit's row if its generation was replaced mid-startup). After each
+  database's fingerprint matches, it is held with **Names** hot (or **stub-only** past the cap, never opening or decrypting
+  blocks), leaving **Children**, **Definitions**, and **Listing** cold on disk for on-demand editor lookups and cold search;
+  nothing else is read from the server and its unit is not written again, only marked used. A database or shared resource set
+  saved with definitions left out for memory is evaluated from its sealed header and `NeededBytes` under the admission rule
+  (`FreeRetryRoomBytes(NamesReserveBytes)` counting evictable tiers) and read whole once room above the reserve covers it.
 - **Changed.** Otherwise the build lists the database's objects (each id, parent, last change and the same 8-byte hash
-  the fingerprint sums) and compares them with the list saved beside the file. Only new and changed objects, a changed
+  the fingerprint sums) and compares them with the list saved with the unit. Only new and changed objects, a changed
   child's parent, the tables whose foreign keys reference a table read again, the history table of a current table read
-  again, and their children and definitions are read again; dropped ones are dropped, and the rest keep what the file
-  held. The file is then saved in place. A database is read whole instead when the objects to read again (the changed
+  again, and their children and definitions are read again; dropped ones are dropped, and the rest keep what the unit
+  held. The unit is then saved in place. A database is read whole instead when the objects to read again (the changed
   ones with their children) number more than 20,000, or more than 256 and more than a quarter of its objects; when its
-  file left definitions or children out for memory; or when its compatibility level is below 130 (the selective read
+  saved unit left definitions or children out for memory; or when its compatibility level is below 130 (the selective read
   needs `OPENJSON`), or when it has more objects than a listing holds (about 1.2 million). Table types are always read
   again whole.
 - **Failures are values.** A fingerprint, listing or selective read that fails, is denied or takes too long (15 seconds
-  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a file that does not open or does not load is
-  read whole too. Each is counted, and the build never fails for one.
+  for the fingerprint, a third of the database's read budget for the listing and selective read) reads the database whole as if nothing were saved; a saved unit that does not open or does not load
+  is read whole too. Each is counted, and the build never fails for one.
 - **When.** At a connection's first build of a database, while the index holds nothing for it. A database already held
   (read or loaded this session) is checked the same way, from the read held in memory, when DDL marks it or a search
   finds it due ([Freshness](#freshness)). The server's own objects and SQL Server Agent's jobs are each one cheap read,
@@ -499,10 +661,9 @@ database's catalog can run:
 
 | Limit | Value |
 |---|---|
-| Disk space (past it, least recently used files go first) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
-| Days an unused file is kept | 30 |
-| Age at which a leftover temporary file is deleted | 1 hour |
-| One file | 4 GiB |
+| Disk space (bounds SQLite pages in use; `-wal` outside limit; default kept at 2 GiB after T-0/T-5 measurements: holds 2,132 SQL Server DBs / 852,800 defs scanned in ~7–8 s or 5,000 BigQuery datasets in ~57 MiB scanned in ~0.1 s, with 1 GiB sweep in ~65 ms) | 2,048 MiB by default, 64 to 262,144 MiB (`objectExplorer.search.diskLimitMiB`) |
+| One unit's names (a save past it is refused) | 8 GiB, half the largest index memory limit |
+| One block | about 256 KiB of names, at most 4 MiB of anything else |
 
 ### Cost of the checks
 
@@ -584,15 +745,23 @@ and BigQuery's background re-read is scheduled by the backend.
   where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
   details are read. What the fingerprint misses ([Reloading a SQL Server index](#reloading-a-sql-server-index)) is seen
   only by Rebuild Search Index.
-- **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, ends with how fresh the
-  index is: "saved 2 h ago" or "read 5 min ago" (the oldest unit; saved when it came from the saved index), then
-  "checked just now" (the unit checked longest ago), "checking", or "2 databases may have changed" (marked or due and not
-  yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts once however it
-  is marked, and a project marked whole counts once for all its datasets), and "1 database not verified" (a SQL Server read with no fingerprint, while the saved index is on). The
-  line's tooltip gives the times on your clock. Ages are worked out when the line is drawn. The band keeps the line in
-  view while checking, while something may have changed and while something is not verified, and, for the rest of the
-  run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's line says that once,
-  after the servers.
+- **Where it shows.** The index line, in the Search Objects tab and in Object Explorer's band, shows stub-only units past
+  the names cap ("N databases/datasets searched on disk"), units whose disk copy was lost or refused and that have parts
+  left out with their causes (disk space, larger than saved index disk limit, saved index damaged, names too large),
+  store-level states ("saved index is in use elsewhere", "saved index is damaged", "saved index folder cannot hold it"),
+  and how fresh the index is: "saved 2 h ago" or "read 5 min ago" (the oldest unit; saved when it came from the saved
+  index), then "checked just now" (the unit checked longest ago), "checking", or "2 databases may have changed" (marked
+  or due and not yet checked; the server's own objects are checked with them but not counted; a BigQuery dataset counts
+  once however it is marked, and a project marked whole counts once for all its datasets), and "1 database/dataset not
+  verified" (a SQL Server read with no fingerprint while the saved index is on, or a unit flagged `too_large` /
+  `names_too_large` on disk on either SQL Server or BigQuery; BigQuery datasets loaded from disk and not yet listed still
+  say "saved … ago, not checked"). When any unit hit the disk limit (`diskSpace` or `diskLimit`), a note below the line
+  (and in the band's Search and index details popover) suggests raising **Saved index disk limit** with a link straight
+  to that setting in Options. The line's tooltip gives the times on your clock. Ages are worked out when the line is
+  drawn. The band keeps the line in view while checking, while something may have changed, while something is not
+  verified, when any unit has parts left out or was refused for disk space, when the store is in a problem state, and,
+  for the rest of the run, once the saved indexes were reset (Encryption, under Saved index). An All servers search's
+  line says shared store states and key resets once, after the servers.
 
 | Limit | Value |
 |---|---|
@@ -902,9 +1071,10 @@ takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a pro
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and
 `explorer.search` its `project` and `dataset` (SQL Server's `database` is refused for BigQuery, and theirs for SQL Server).
-On either engine `explorer.index` takes `memoryLimitMiB` (64 to 16,384, checked in zod and in C#), the limit every
-connection's index shares from that build on; a status carries `leftOut` and `leftOutIn` when definitions were left out
-for memory, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
+On either engine `explorer.index` takes `memoryLimitMiB` (512 to 16,384, checked in zod and in C#), and main sends
+`explorer.index.setMemoryLimit` (main-only, control lane) at backend start and on every change of
+`objectExplorer.search.memoryLimitMiB`, updating the shared limit immediately; a status carries `leftOut` and `leftOutIn` when definitions were left out
+for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
 not yet checked. Every status carries its freshness: `readAt` (UTC, the oldest unit's read), `saved` (it came from the
-saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified`. The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
+saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified` (SQL Server reads without a fingerprint, and `too_large` / `names_too_large` flagged units on either engine). The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
 `explorer.indexStore.clear` ([ipc.md](ipc.md#methods)); its figures reach the window on `explorer.index.memory`.

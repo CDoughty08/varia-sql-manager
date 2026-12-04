@@ -66,7 +66,7 @@ internal sealed class ObjectTable
     private readonly ObjectDetails? details;
 
     private ObjectTable(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details, int namesCount,
-        int nameTexts, int childTexts)
+        int nameTexts, int childTexts, bool childrenCold = false, bool definitionsCold = false)
     {
         this.entries = entries;
         this.texts = texts;
@@ -76,6 +76,45 @@ internal sealed class ObjectTable
         NamesCount = namesCount;
         NameTextCount = nameTexts;
         ChildTextEnd = childTexts;
+        ChildrenCold = childrenCold;
+        DefinitionsCold = definitionsCold;
+    }
+
+    /// <summary>Whether this table is its unit's with the Children tier evicted (<see cref="Without"/>): no detail children, no details.</summary>
+    public bool ChildrenCold { get; }
+    /// <summary>Whether this table is its unit's with the Definitions tier evicted: no entry has a definition in memory.</summary>
+    public bool DefinitionsCold { get; }
+
+    /// <summary>This table without the tiers named (docs/index-tiering-plan.md, Evicting and loading parts): the Names entries and the
+    /// Names text range keep their numbers, so a part loaded again attaches with matching numbers. Children drops the detail children,
+    /// the details and the Children text range; Definitions drops every entry's definition and the Definitions text range. Only a table
+    /// laid out by tier (<see cref="TextsTiered"/>) splits; the copy owns new arrays, so the dropped parts are freed once nothing
+    /// else holds this table.</summary>
+    internal ObjectTable Without(bool children, bool definitions)
+    {
+        if (!TextsTiered) throw new InvalidOperationException("Only a table laid out by tier splits.");
+        children |= ChildrenCold;
+        definitions |= DefinitionsCold;
+        if (children == ChildrenCold && definitions == DefinitionsCold) return this;
+        var keep = children ? NamesCount : entries.Length;
+        var copy = entries.AsSpan(0, keep).ToArray();
+        if (definitions)
+            for (var at = 0; at < copy.Length; at++)
+            {
+                copy[at].Definition = -1;
+                copy[at].Flags &= unchecked((byte)~CutFlag);
+            }
+        // Texts: Names' range always; Children's unless dropped; Definitions' unless dropped (a shorter array when it is).
+        var length = definitions ? (children ? NameTextCount : ChildTextEnd) : texts.Length;
+        var laid = new object?[Math.Min(length, texts.Length)];
+        Array.Copy(texts, laid, laid.Length);
+        if (children && !definitions)
+            for (var id = NameTextCount; id < ChildTextEnd && id < laid.Length; id++) laid[id] = null;
+        Dictionary<int, DateTime>? keptDates = null;
+        if (dates is not null)
+            foreach (var (at, date) in dates)
+                if (at < keep) (keptDates ??= [])[at] = date;
+        return new(copy, laid, shapes, keptDates, children ? null : details, NamesCount, NameTextCount, ChildTextEnd, children, definitions);
     }
 
     /// <summary>The Names tier's entries are <c>[0, NamesCount)</c>, the detail children <c>[NamesCount, Count)</c>
@@ -88,6 +127,50 @@ internal sealed class ObjectTable
     /// <summary>Whether the texts are in their tiers' ranges: a table a builder made. One loaded from a file keeps the file's order
     /// until the store writes the tiers' (docs/index-tiering-plan.md, T-1b); its entries are laid out by tier either way.</summary>
     public bool TextsTiered => NameTextCount >= 0;
+
+    /// <summary>Per-tier structural bytes for this table and optional <paramref name="facts"/> (excluding listing <c>Extra</c> and
+    /// lookup arrays, which live on <see cref="DatabaseIndex"/>): Names (names entries, names text slots, dense facts, shards),
+    /// Children (detail child entries, child text slots, <see cref="ObjectDetails"/>, descriptions), and Definitions (definition
+    /// text slots). When <paramref name="pooled"/> is false (synthetic unpooled test tables), text slot charges are 0.</summary>
+    internal (long Names, long Children, long Definitions) ComputeTierStructuralBytes(BigQueryFacts? facts, bool pooled = true)
+    {
+        var childEntries = entries.Length - NamesCount;
+        int nameSlots = 0, childSlots = 0, defSlots = 0;
+        if (pooled)
+        {
+            if (TextsTiered)
+            {
+                nameSlots = NameTextCount;
+                childSlots = ChildrenCold ? 0 : ChildTextEnd - NameTextCount;
+                defSlots = DefinitionsCold ? 0 : Math.Max(0, texts.Length - ChildTextEnd);
+            }
+            else if (texts.Length > 0)
+            {
+                var tiers = new IndexTier[texts.Length];
+                IndexTiers.MarkNames(entries.AsSpan(0, NamesCount), facts?.TextIds(), tiers);
+                IndexTiers.MarkChildren(entries.AsSpan(NamesCount), details?.TextIds(), tiers);
+                IndexTiers.MarkDefinitions(entries, tiers);
+                for (var id = 0; id < texts.Length; id++)
+                {
+                    var range = IndexTiers.Range(tiers[id], texts[id] is PackedText);
+                    if (range == IndexTier.Names) nameSlots++;
+                    else if (range == IndexTier.Children) childSlots++;
+                    else defSlots++;
+                }
+            }
+        }
+        long shardBytes = 0;
+        long descriptionBytes = 0;
+        if (facts is not null)
+        {
+            foreach (var group in facts.ShardGroups.Values) shardBytes += IndexFileUnit.ShardBytesOf(group);
+            foreach (var desc in facts.Descriptions.Values) descriptionBytes += IndexFileUnit.DescriptionBytesOf(desc);
+        }
+        var namesBytes = NamesCount * IndexMemory.RecordBytes + nameSlots * IndexMemory.SlotBytes + (facts?.SlotsBytes ?? 0) + shardBytes;
+        var childrenBytes = childEntries * IndexMemory.RecordBytes + childSlots * IndexMemory.SlotBytes + (details?.Bytes ?? 0) + descriptionBytes;
+        var definitionsBytes = defSlots * IndexMemory.SlotBytes;
+        return (namesBytes, childrenBytes, definitionsBytes);
+    }
 
     /// <summary>The editor metadata (types, index and key columns), or null where the read kept no children.</summary>
     public ObjectDetails? Details => details;
@@ -105,6 +188,17 @@ internal sealed class ObjectTable
         var names = 0;
         while (names < entries.Length && !IndexTiers.IsDetail(entries[names], shapes)) names++;
         return new(entries, texts, shapes, dates, details, names, -1, -1);
+    }
+
+    /// <summary>A table of parts <see cref="IndexUnitCodec"/> decoded and checked, whose texts are in their tiers' ranges
+    /// (<see cref="TextsTiered"/>): Names' in <c>[0, nameTexts)</c>, those only Children names in <c>[nameTexts, childTextEnd)</c>.</summary>
+    internal static ObjectTable FromParts(ObjectEntry[] entries, object?[] texts, ObjectShapes.Shape[] shapes, Dictionary<int, DateTime>? dates, ObjectDetails? details, int nameTexts,
+        int childTextEnd, bool childrenCold = false, bool definitionsCold = false)
+    {
+        if (nameTexts < 0 || childTextEnd < nameTexts || childTextEnd > texts.Length) throw new ArgumentOutOfRangeException(nameof(nameTexts));
+        var names = 0;
+        while (names < entries.Length && !IndexTiers.IsDetail(entries[names], shapes)) names++;
+        return new(entries, texts, shapes, dates, details, names, nameTexts, childTextEnd, childrenCold, definitionsCold);
     }
 
     /// <summary>The type of the column, parameter or scalar function at <paramref name="at"/>, or null.</summary>
@@ -197,7 +291,7 @@ internal sealed class ObjectTable
             if (copy[at].Name >= 0 && swap[copy[at].Name] is null || copy[at].Schema >= 0 && swap[copy[at].Schema] is null) throw new ArgumentException("A name has no text.");
             if (copy[at].Definition >= 0 && swap[copy[at].Definition] is null) { copy[at].Definition = -1; copy[at].Flags &= unchecked((byte)~CutFlag); }
         }
-        return new(copy, swap, shapes, dates, details, NamesCount, NameTextCount, ChildTextEnd);
+        return new(copy, swap, shapes, dates, details, NamesCount, NameTextCount, ChildTextEnd, ChildrenCold, DefinitionsCold);
     }
 
     /// <summary>For each text, whether an entry names it as a name or schema (as against only as a definition).</summary>

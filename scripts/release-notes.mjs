@@ -1,17 +1,19 @@
 // Render the reviewed record for a tag. The app bundles these same records; GitHub never substitutes commit lists.
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { releaseNotesMarkdown, releaseNotesSchema, releaseVersionSchema } from '../src/shared/releases/schema.ts'
 import { compareVersions, updateRepository } from '../src/shared/updates.ts'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-export const releaseNotesFileBytes = 131072
+/** GitHub refuses a release body over 125,000 characters; UTF-16 length never undercounts them. */
+export const releaseBodyCharacters = 125000
 async function readRecord(version, root) {
   const path = join(root, 'release-notes', `${version}.json`)
-  if ((await stat(path)).size > releaseNotesFileBytes) throw new Error('Release notes exceed the content size limit.')
   const record = releaseNotesSchema.parse(JSON.parse(await readFile(path, 'utf8')))
   if (record.version !== version) throw new Error('The release record must match the requested version.')
+  const characters = releaseNotesMarkdown(record).length
+  if (characters > releaseBodyCharacters) throw new Error(`Release notes for ${version} are ${characters} characters, over GitHub's release body limit of ${releaseBodyCharacters}.`)
   return record
 }
 

@@ -6,7 +6,8 @@
 // the new segment. Copy reads the revision the grid shows (the backend leases it, so a retire mid-copy loses nothing);
 // Save writes the table's newest revision once the file is chosen, since the samples retire the one shown while the
 // dialog is open.
-import type { ApiResult, ResultsFormat, ResultsJobResult, SavedResults, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, CopyFormat, ResultsFormat, ResultsJobResult, SavedResults, VariaApi } from '../../../shared/contracts'
+import { resolveCopyFormat, type CopyMultilineMode } from '../../../shared/results/text-writer'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
 import { limits, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { liveProbes, type LiveProbeId, type LiveTableSpec } from '../../../shared/live/catalog'
@@ -16,7 +17,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import type { GridViewport, HeaderSortKey } from '../grid/GridView'
-import { copyPlan, type GridSelection } from '../grid/selection'
+import { copyPlan, isSingleCellSelection, type GridSelection } from '../grid/selection'
 import type { RowMap } from '../grid/swap'
 import type { ResultHandle, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
@@ -309,12 +310,18 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   }
 
   /** Copy: the grid's selection of the revision it shows, as Copy in a results grid (the tone column is never copied). */
-  async copy(headers: boolean): Promise<ApiResult<ResultsJobResult> | undefined> {
+  async copy(headers: boolean, format?: CopyFormat, multiline: CopyMultilineMode = 'flatten'): Promise<ApiResult<ResultsJobResult> | undefined> {
     const table = this.table, selection = this.view?.currentSelection()
     if (!table || !selection || !this.o.api) return undefined
-    const parts = copyPlan(selection, this.shownColumns(table))
+    const shownColumns = this.shownColumns(table)
+    const parts = copyPlan(selection, shownColumns)
     if (parts.length === 0) return undefined
-    return this.gone(table, () => this.o.api!.copyResults({ jobId: this.newId(), generation: table.descriptor.generation, resultId: table.descriptor.resultId, headers, parts }))
+    const resolvedFormat = format ?? resolveCopyFormat({
+      headers,
+      singleCell: isSingleCellSelection(selection, table.handle.getSnapshot().rowsAvailable, shownColumns),
+      multiline
+    })
+    return this.gone(table, () => this.o.api!.copyResults({ jobId: this.newId(), generation: table.descriptor.generation, resultId: table.descriptor.resultId, headers, parts, ...resolvedFormat !== 'tsv' ? { format: resolvedFormat } : {} }))
   }
   /** Save Results As (main asks for the file): of a snapshot table, the revision it has once the file is chosen (main's
    *  ResultsPortHost.liveNewest); of an append table, the segment shown, once it is complete. */

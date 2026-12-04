@@ -700,10 +700,78 @@ describe("the job document's Steps page", () => {
     await second
     replies[0]!(project('P1'))
     await first
-    // Each reply fills its own entry, whichever comes back last; browsing opens a project without dropping another's describe.
+    // Each reply fills its own entry, whichever comes back last.
     expect(Object.keys(jobDocuments.get(id)?.ssis?.projectModels ?? {}).sort()).toEqual(['F\\P1', 'F\\P2'])
-    void jobDocuments.loadSsisPackage(id, 'F', 'P1', undefined, true)
-    expect(jobDocuments.get(id)?.ssis).toMatchObject({ open: 'F\\P1', projectModels: { 'F\\P2': expect.anything() } })
+  })
+  it('reads every SSISDB package once for the step picker, and keeps recent packages per server for the session', async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    const packages = [{ folder: 'F', project: 'P', name: 'K.dtsx', entryPoint: true }]
+    const describeSsis = vi.fn(async () => ({ ok: true, value: { elapsedMs: 1, model: { view: 'packages', packages, truncated: false } } }))
+    Object.assign(fixture.api, { describeSsis })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    await Promise.all([jobDocuments.loadSsisIndex(id), jobDocuments.loadSsisIndex(id)])
+    await jobDocuments.loadSsisIndex(id)
+    expect(describeSsis).toHaveBeenCalledTimes(1)
+    expect(describeSsis.mock.calls[0]).toMatchObject([{ view: 'packages', target: { kind: 'ssisCatalog', name: 'SSISDB' } }])
+    expect(jobDocuments.get(id)?.ssis?.index).toEqual({ packages, truncated: false })
+    expect(jobDocuments.ssisRecent(id)).toEqual([])
+    expect(jobDocuments.ssisRecent(id)).toBe(jobDocuments.ssisRecent(id))
+    jobDocuments.rememberSsisPackage(id, packages[0]!)
+    jobDocuments.rememberSsisPackage(id, { ...packages[0]! })
+    expect(jobDocuments.ssisRecent(id)).toEqual(packages)
+    // Refresh reads the catalog again.
+    await jobDocuments.loadSsisIndex(id, true)
+    expect(describeSsis).toHaveBeenCalledTimes(2)
+  })
+  it('shows why the SSIS step picker could not read SSISDB', async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    Object.assign(fixture.api, { describeSsis: vi.fn(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'NO_DB_ACCESS', message: 'No access to SSISDB.' } } })) })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    await jobDocuments.loadSsisIndex(id)
+    expect(jobDocuments.get(id)?.ssis).toMatchObject({ indexError: 'No access to SSISDB.' })
+    expect(jobDocuments.get(id)?.ssis?.index).toBeUndefined()
+    // A project read afterwards neither clears nor replaces the catalog's error.
+    await jobDocuments.loadSsisPackage(id, 'F', 'P')
+    expect(jobDocuments.get(id)?.ssis?.indexError).toBe('No access to SSISDB.')
+  })
+  it("shows only the latest SSIS package pick's read failure", async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    const replies: ((value: unknown) => void)[] = []
+    Object.assign(fixture.api, { describeSsis: vi.fn(() => new Promise(resolve => { replies.push(resolve) })) })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const project = { ok: true, value: { elapsedMs: 1, model: { view: 'project', name: 'P', parameters: [], packages: [], references: [] } } }
+    const failed = { ok: false, error: 'The package could not be read.' }
+    // A fails; B, whose models are then cached, clears A's error.
+    const a = jobDocuments.loadSsisPackage(id, 'F', 'P', 'A.dtsx')
+    await settled(); replies[0]!(project); await settled(); replies[1]!(failed); await a
+    expect(jobDocuments.get(id)?.ssis?.error).toBe('The package could not be read.')
+    const packageModel = { ok: true, value: { elapsedMs: 1, model: { view: 'package', name: 'B.dtsx', parameters: [] } } }
+    const b = jobDocuments.loadSsisPackage(id, 'F', 'P', 'B.dtsx')
+    await settled(); replies[2]!(packageModel); await b
+    const again = jobDocuments.loadSsisPackage(id, 'F', 'P', 'B.dtsx')
+    await again
+    expect(jobDocuments.get(id)?.ssis?.error).toBeUndefined()
+    // A slower earlier pick's failure does not land under the package picked since.
+    const c = jobDocuments.loadSsisPackage(id, 'F', 'P', 'C.dtsx')
+    await settled()
+    const d = jobDocuments.loadSsisPackage(id, 'F', 'P', 'B.dtsx')
+    await d
+    replies[3]!(failed); await c
+    expect(jobDocuments.get(id)?.ssis?.error).toBeUndefined()
+  })
+  it('reads every package of several loaded at once (Copy changes, Create several)', async () => {
+    const fixture = opened(stepped()), { jobDocuments } = fixture
+    const describeSsis = vi.fn(async (request: { view: string; target: { name: string } }) => ({ ok: true, value: { elapsedMs: 1, model: request.view === 'project'
+      ? { view: 'project', name: request.target.name, parameters: [], packages: [], references: [] } : { view: 'package', name: request.target.name, parameters: [] } } }))
+    Object.assign(fixture.api, { describeSsis })
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    await Promise.all([jobDocuments.loadSsisPackage(id, 'F', 'P1', 'X.dtsx'), jobDocuments.loadSsisPackage(id, 'F', 'P2', 'Y.dtsx')])
+    expect(Object.keys(jobDocuments.get(id)?.ssis?.packageModels ?? {}).sort()).toEqual(['F\\P1\\X.dtsx', 'F\\P2\\Y.dtsx'])
+    expect(jobDocuments.get(id)?.ssis?.loading).toBeUndefined()
   })
 })
 

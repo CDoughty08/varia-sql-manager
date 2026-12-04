@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { folderSpecs } from '../src/shared/explorer/catalog'
 import { dateOpLabels, draftFilter, filterDraft, textOpLabels, type FilterDraft } from '../src/renderer/src/explorer/filter-form'
 
-const tables = folderSpecs.tables.filter!, logins = folderSpecs.logins.filter!
+const tables = folderSpecs.tables.filter!, logins = folderSpecs.logins.filter!, jobs = folderSpecs.agentJobs.filter!
 const draft = (rows: Partial<{ [K in keyof FilterDraft]: Partial<FilterDraft[K]> }>): FilterDraft => {
   const base = filterDraft()
-  return { name: { ...base.name, ...rows.name }, schema: { ...base.schema, ...rows.schema }, owner: { ...base.owner, ...rows.owner }, created: { ...base.created, ...rows.created } }
+  return { name: { ...base.name, ...rows.name }, schema: { ...base.schema, ...rows.schema }, owner: { ...base.owner, ...rows.owner }, created: { ...base.created, ...rows.created }, category: { ...base.category, ...rows.category } }
 }
 
 describe('Filter Settings form', () => {
   it('starts from the folder\'s filter, else Contains and Equals with no values, in SSMS\'s words', () => {
-    expect(filterDraft()).toEqual({ name: { op: 'contains', value: '', value2: '' }, schema: { op: 'contains', value: '', value2: '' }, owner: { op: 'contains', value: '', value2: '' }, created: { op: 'equals', value: '', value2: '' } })
+    expect(filterDraft()).toEqual({ name: { op: 'contains', value: '', value2: '' }, schema: { op: 'contains', value: '', value2: '' }, owner: { op: 'contains', value: '', value2: '' }, created: { op: 'equals', value: '', value2: '' }, category: { op: 'contains', value: '', value2: '' } })
     expect(filterDraft({ name: { op: 'equals', value: 'Orders' }, created: { op: 'between', value: '2026-01-01', value2: '2026-02-01' } })).toMatchObject({
       name: { op: 'equals', value: 'Orders', value2: '' }, created: { op: 'between', value: '2026-01-01', value2: '2026-02-01' }, schema: { value: '' }
     })
@@ -24,6 +24,12 @@ describe('Filter Settings form', () => {
     } })
     // A second date only counts for a range; a property the folder does not allow is ignored.
     expect(draftFilter(draft({ created: { op: 'lessThan', value: '2026-03-01', value2: '2026-04-01' }, schema: { value: 'dbo' } }), logins)).toEqual({ ok: true, filter: { created: { op: 'lessThan', value: '2026-03-01' } } })
+  })
+  it('filters the Jobs folder by category, which no other folder offers', () => {
+    expect(jobs).toEqual(['name', 'owner', 'created', 'category'])
+    expect(draftFilter(draft({ category: { op: 'equals', value: '[Uncategorized (Local)]' } }), jobs)).toEqual({ ok: true, filter: { category: { op: 'equals', value: '[Uncategorized (Local)]' } } })
+    expect(draftFilter(draft({ category: { value: 'Report' } }), tables)).toEqual({ ok: true, filter: undefined })
+    expect(Object.entries(folderSpecs).filter(([, spec]) => spec.filter?.includes('category')).map(([id]) => id)).toEqual(['agentJobs'])
   })
   it('names the row of each problem', () => {
     expect(draftFilter(draft({ created: { op: 'between', value: '2026-01-01' } }), tables)).toEqual({ ok: false, problems: { created: 'Enter the second date.' } })
