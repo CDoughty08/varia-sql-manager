@@ -1,4 +1,60 @@
+using System.Xml.Linq;
+
 namespace Varia.Ssis.Core.DataFlow;
+
+public sealed record DataFlowPropertyEdit(
+    string Name,
+    string? Value,
+    string? DataType = null,
+    string? Description = null,
+    bool IsSensitive = false,
+    bool IsReadOnly = false);
+
+public sealed record DataFlowConnectionRefEdit(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? ConnectionManagerId = null,
+    string? ConnectionManagerRefId = null,
+    string? Description = null);
+
+public sealed record DataFlowColumnDetailEdit(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? LineageId = null,
+    string? CachedName = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null,
+    string? ExternalMetadataColumnId = null,
+    string? UsageType = null,
+    string? ErrorRowDisposition = null,
+    string? TruncationRowDisposition = null,
+    IReadOnlyList<DataFlowPropertyEdit>? Properties = null);
+
+public sealed record DataFlowInputDetailEdit(
+    string Id,
+    string Name,
+    string? RefId = null,
+    bool? HasSideEffects = null,
+    string? ErrorRowDisposition = null,
+    string? ErrorOrTruncationOperation = null,
+    IReadOnlyList<DataFlowColumnDetailEdit>? InputColumns = null,
+    IReadOnlyList<DataFlowColumnDetailEdit>? ExternalMetadataColumns = null);
+
+public sealed record DataFlowOutputDetailEdit(
+    string Id,
+    string Name,
+    bool IsErrorOut,
+    string? RefId = null,
+    string? SynchronousInputId = null,
+    int? ExclusionGroup = null,
+    IReadOnlyList<DataFlowPropertyEdit>? Properties = null,
+    IReadOnlyList<DataFlowColumnDetailEdit>? OutputColumns = null,
+    IReadOnlyList<DataFlowColumnDetailEdit>? ExternalMetadataColumns = null);
 
 public sealed record DataFlowComponentEdit(
     string Id,
@@ -6,7 +62,11 @@ public sealed record DataFlowComponentEdit(
     string Name,
     string ComponentClassId,
     string? Description,
-    IReadOnlyList<DataFlowColumnEdit>? OutputColumns = null);
+    IReadOnlyList<DataFlowColumnEdit>? OutputColumns = null,
+    IReadOnlyList<DataFlowPropertyEdit>? Properties = null,
+    IReadOnlyList<DataFlowConnectionRefEdit>? Connections = null,
+    IReadOnlyList<DataFlowInputDetailEdit>? InputDetails = null,
+    IReadOnlyList<DataFlowOutputDetailEdit>? OutputDetails = null);
 
 public sealed record DataFlowColumnEdit(
     string LineageId,
@@ -131,6 +191,7 @@ public static class DataFlowPipelineEditor
                 {
                     ApplyOutputColumnUpdates(existing, edit.OutputColumns);
                 }
+                ApplyDetailedComponentEdits(existing, edit);
                 mergedComponents.Add(existing);
             }
             else
@@ -143,6 +204,7 @@ public static class DataFlowPipelineEditor
                 {
                     ApplyOutputColumnUpdates(created, edit.OutputColumns);
                 }
+                ApplyDetailedComponentEdits(created, edit);
                 mergedComponents.Add(created);
             }
         }
@@ -420,5 +482,320 @@ public static class DataFlowPipelineEditor
         }
 
         return comp;
+    }
+
+    private static void ApplyDetailedComponentEdits(DtsxPipelineComponent component, DataFlowComponentEdit edit)
+    {
+        if (edit.Properties is not null)
+        {
+            ApplyComponentProperties(component, edit.Properties);
+        }
+        if (edit.Connections is not null)
+        {
+            ApplyComponentConnections(component, edit.Connections);
+        }
+        if (edit.InputDetails is not null)
+        {
+            ApplyInputDetails(component, edit.InputDetails);
+        }
+        if (edit.OutputDetails is not null)
+        {
+            ApplyOutputDetails(component, edit.OutputDetails);
+        }
+    }
+
+    private static void ApplyComponentProperties(DtsxPipelineComponent component, IReadOnlyList<DataFlowPropertyEdit> incoming)
+    {
+        var existingByName = new Dictionary<string, DtsxComponentProperty>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in component.Properties)
+        {
+            if (!string.IsNullOrWhiteSpace(p.Name)) existingByName.TryAdd(p.Name, p);
+        }
+
+        foreach (var item in incoming)
+        {
+            if (string.IsNullOrWhiteSpace(item.Name) || item.IsSensitive || item.IsReadOnly) continue;
+            if (existingByName.TryGetValue(item.Name, out var existing))
+            {
+                // Never overwrite encrypted/sensitive or complex nested RawElement (e.g. Script Component SourceCode arrays).
+                if (existing.RawElement is not null
+                    || string.Equals(existing.State, "encrypted", StringComparison.OrdinalIgnoreCase)
+                    || existing.UnknownAttributes.Any(a => a.Key.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                        && (a.Value == "1" || a.Value.Equals("true", StringComparison.OrdinalIgnoreCase))))
+                {
+                    continue;
+                }
+                existing.Value = item.Value ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(item.DataType) && string.IsNullOrWhiteSpace(existing.DataType))
+                    existing.DataType = item.DataType;
+                if (item.Description is not null && existing.Description is null)
+                    existing.Description = item.Description;
+            }
+            else if (item.Value is not null)
+            {
+                var created = new DtsxComponentProperty
+                {
+                    Name = item.Name,
+                    Value = item.Value,
+                    DataType = item.DataType,
+                    Description = item.Description,
+                };
+                component.Properties.Add(created);
+                existingByName[item.Name] = created;
+            }
+        }
+    }
+
+    private static void ApplyComponentConnections(DtsxPipelineComponent component, IReadOnlyList<DataFlowConnectionRefEdit> incoming)
+    {
+        var compRef = DataFlowComponentCatalog.ResolveComponentKey(component);
+        var existingByName = new Dictionary<string, DtsxComponentConnection>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in component.Connections)
+        {
+            if (!string.IsNullOrWhiteSpace(c.Name)) existingByName.TryAdd(c.Name, c);
+        }
+
+        var merged = new List<DtsxComponentConnection>(incoming.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in incoming)
+        {
+            if (string.IsNullOrWhiteSpace(item.Name) || !seen.Add(item.Name)) continue;
+            if (existingByName.TryGetValue(item.Name, out var existing))
+            {
+                existing.ConnectionManagerId = item.ConnectionManagerId;
+                existing.ConnectionManagerRefId = item.ConnectionManagerRefId;
+                if (item.Description is not null) existing.Description = item.Description;
+                merged.Add(existing);
+            }
+            else
+            {
+                var refId = !string.IsNullOrWhiteSpace(item.RefId) ? item.RefId : $"{compRef}.Connections[{item.Name}]";
+                merged.Add(new DtsxComponentConnection
+                {
+                    Id = !string.IsNullOrWhiteSpace(item.Id) ? item.Id : refId,
+                    RefId = refId,
+                    Name = item.Name,
+                    ConnectionManagerId = item.ConnectionManagerId,
+                    ConnectionManagerRefId = item.ConnectionManagerRefId,
+                    Description = item.Description,
+                });
+            }
+        }
+
+        // Preserve any extra connections not listed in incoming.
+        foreach (var prev in component.Connections)
+        {
+            if (!seen.Contains(prev.Name)) merged.Add(prev);
+        }
+
+        component.Connections.Clear();
+        component.Connections.AddRange(merged);
+    }
+
+    private static void ApplyInputDetails(DtsxPipelineComponent component, IReadOnlyList<DataFlowInputDetailEdit> incoming)
+    {
+        var compRef = DataFlowComponentCatalog.ResolveComponentKey(component);
+        var existingById = new Dictionary<string, DtsxComponentInput>(StringComparer.OrdinalIgnoreCase);
+        foreach (var inp in component.Inputs)
+        {
+            var key = DataFlowComponentCatalog.ResolveInputKey(inp);
+            existingById.TryAdd(key, inp);
+            if (!string.IsNullOrWhiteSpace(inp.Id)) existingById.TryAdd(inp.Id, inp);
+            if (!string.IsNullOrWhiteSpace(inp.RefId)) existingById.TryAdd(inp.RefId, inp);
+        }
+
+        var merged = new List<DtsxComponentInput>(incoming.Count);
+        var claimed = new HashSet<DtsxComponentInput>(ReferenceEqualityComparer.Instance);
+        foreach (var item in incoming)
+        {
+            DtsxComponentInput? existing = null;
+            if (!string.IsNullOrWhiteSpace(item.RefId)) existingById.TryGetValue(item.RefId, out existing);
+            if (existing is null && !string.IsNullOrWhiteSpace(item.Id)) existingById.TryGetValue(item.Id, out existing);
+
+            var target = existing is not null && claimed.Add(existing)
+                ? existing
+                : new DtsxComponentInput
+                {
+                    Id = !string.IsNullOrWhiteSpace(item.Id) ? item.Id : $"{compRef}.Inputs[{item.Name}]",
+                    RefId = !string.IsNullOrWhiteSpace(item.RefId) ? item.RefId : $"{compRef}.Inputs[{item.Name}]",
+                    Name = item.Name,
+                };
+
+            target.Name = item.Name;
+            if (item.HasSideEffects is bool hse) target.HasSideEffects = hse;
+            if (item.ErrorRowDisposition is not null) target.ErrorRowDisposition = item.ErrorRowDisposition;
+            if (item.ErrorOrTruncationOperation is not null) target.ErrorOrTruncationOperation = item.ErrorOrTruncationOperation;
+
+            if (item.InputColumns is not null)
+            {
+                MergeColumnList(target.InputColumns, item.InputColumns, DataFlowComponentCatalog.ResolveInputKey(target), "Columns");
+            }
+            if (item.ExternalMetadataColumns is not null)
+            {
+                MergeColumnList(target.ExternalMetadataColumns, item.ExternalMetadataColumns, DataFlowComponentCatalog.ResolveInputKey(target), "ExternalColumns");
+            }
+
+            merged.Add(target);
+        }
+
+        component.Inputs.Clear();
+        component.Inputs.AddRange(merged);
+    }
+
+    private static void ApplyOutputDetails(DtsxPipelineComponent component, IReadOnlyList<DataFlowOutputDetailEdit> incoming)
+    {
+        var compRef = DataFlowComponentCatalog.ResolveComponentKey(component);
+        var existingById = new Dictionary<string, DtsxComponentOutput>(StringComparer.OrdinalIgnoreCase);
+        foreach (var o in component.Outputs)
+        {
+            var key = DataFlowComponentCatalog.ResolveOutputKey(o);
+            existingById.TryAdd(key, o);
+            if (!string.IsNullOrWhiteSpace(o.Id)) existingById.TryAdd(o.Id, o);
+            if (!string.IsNullOrWhiteSpace(o.RefId)) existingById.TryAdd(o.RefId, o);
+        }
+
+        var merged = new List<DtsxComponentOutput>(incoming.Count);
+        var claimed = new HashSet<DtsxComponentOutput>(ReferenceEqualityComparer.Instance);
+        foreach (var item in incoming)
+        {
+            DtsxComponentOutput? existing = null;
+            if (!string.IsNullOrWhiteSpace(item.RefId)) existingById.TryGetValue(item.RefId, out existing);
+            if (existing is null && !string.IsNullOrWhiteSpace(item.Id)) existingById.TryGetValue(item.Id, out existing);
+
+            var target = existing is not null && claimed.Add(existing)
+                ? existing
+                : new DtsxComponentOutput
+                {
+                    Id = !string.IsNullOrWhiteSpace(item.Id) ? item.Id : $"{compRef}.Outputs[{item.Name}]",
+                    RefId = !string.IsNullOrWhiteSpace(item.RefId) ? item.RefId : $"{compRef}.Outputs[{item.Name}]",
+                    Name = item.Name,
+                };
+
+            target.Name = item.Name;
+            target.IsErrorOut = item.IsErrorOut;
+            if (item.SynchronousInputId is not null) target.SynchronousInputId = item.SynchronousInputId;
+            if (item.ExclusionGroup is not null) target.ExclusionGroup = item.ExclusionGroup;
+            if (item.Properties is not null)
+            {
+                MergeNestedPropertiesElement(target.UnknownElements, item.Properties);
+            }
+            if (item.OutputColumns is not null)
+            {
+                MergeColumnList(target.OutputColumns, item.OutputColumns, DataFlowComponentCatalog.ResolveOutputKey(target), "Columns");
+            }
+            if (item.ExternalMetadataColumns is not null)
+            {
+                MergeColumnList(target.ExternalMetadataColumns, item.ExternalMetadataColumns, DataFlowComponentCatalog.ResolveOutputKey(target), "ExternalColumns");
+            }
+
+            merged.Add(target);
+        }
+
+        // Preserve any existing error output if incoming omitted error outputs.
+        foreach (var prev in component.Outputs)
+        {
+            if (prev.IsErrorOut && !claimed.Contains(prev))
+            {
+                merged.Add(prev);
+            }
+        }
+
+        component.Outputs.Clear();
+        component.Outputs.AddRange(merged);
+    }
+
+    private static void MergeColumnList(
+        List<DtsxPipelineColumn> targetList,
+        IReadOnlyList<DataFlowColumnDetailEdit> incoming,
+        string ownerRef,
+        string segmentName)
+    {
+        var existingByKey = new Dictionary<string, DtsxPipelineColumn>(StringComparer.OrdinalIgnoreCase);
+        foreach (var col in targetList)
+        {
+            if (!string.IsNullOrWhiteSpace(col.RefId)) existingByKey.TryAdd(col.RefId, col);
+            if (!string.IsNullOrWhiteSpace(col.LineageId)) existingByKey.TryAdd(col.LineageId, col);
+            if (!string.IsNullOrWhiteSpace(col.Name)) existingByKey.TryAdd(col.Name, col);
+        }
+
+        var merged = new List<DtsxPipelineColumn>(incoming.Count);
+        var claimed = new HashSet<DtsxPipelineColumn>(ReferenceEqualityComparer.Instance);
+        foreach (var item in incoming)
+        {
+            DtsxPipelineColumn? existing = null;
+            if (!string.IsNullOrWhiteSpace(item.RefId)) existingByKey.TryGetValue(item.RefId, out existing);
+            if (existing is null && !string.IsNullOrWhiteSpace(item.LineageId)) existingByKey.TryGetValue(item.LineageId, out existing);
+            if (existing is null && !string.IsNullOrWhiteSpace(item.Name)) existingByKey.TryGetValue(item.Name, out existing);
+
+            var colRef = !string.IsNullOrWhiteSpace(item.RefId) ? item.RefId : $"{ownerRef}.{segmentName}[{item.Name}]";
+            var col = existing is not null && claimed.Add(existing)
+                ? existing
+                : new DtsxPipelineColumn
+                {
+                    Id = !string.IsNullOrWhiteSpace(item.Id) ? item.Id : colRef,
+                    RefId = colRef,
+                    Name = item.Name,
+                };
+
+            col.Name = item.Name;
+            if (!string.IsNullOrWhiteSpace(item.LineageId)) col.LineageId = item.LineageId;
+            else if (segmentName == "Columns" && string.IsNullOrWhiteSpace(col.LineageId)) col.LineageId = colRef;
+            if (item.CachedName is not null) col.CachedName = item.CachedName;
+            if (item.DataType is not null) col.DataType = item.DataType;
+            col.Length = item.Length ?? col.Length;
+            col.Precision = item.Precision ?? col.Precision;
+            col.Scale = item.Scale ?? col.Scale;
+            col.CodePage = item.CodePage ?? col.CodePage;
+            if (item.ExternalMetadataColumnId is not null) col.ExternalMetadataColumnId = item.ExternalMetadataColumnId;
+            if (item.UsageType is not null) col.UsageType = item.UsageType;
+
+            if (!string.IsNullOrWhiteSpace(item.ErrorRowDisposition))
+                col.UnknownAttributes["errorRowDisposition"] = item.ErrorRowDisposition;
+            if (!string.IsNullOrWhiteSpace(item.TruncationRowDisposition))
+                col.UnknownAttributes["truncationRowDisposition"] = item.TruncationRowDisposition;
+
+            if (item.Properties is not null)
+            {
+                MergeNestedPropertiesElement(col.UnknownElements, item.Properties);
+            }
+
+            merged.Add(col);
+        }
+
+        targetList.Clear();
+        targetList.AddRange(merged);
+    }
+
+    private static void MergeNestedPropertiesElement(List<XElement> unknownElements, IReadOnlyList<DataFlowPropertyEdit> props)
+    {
+        var propsEl = unknownElements.FirstOrDefault(e => e.Name.LocalName.Equals("properties", StringComparison.OrdinalIgnoreCase));
+        if (props.Count == 0 && propsEl is null) return;
+        if (propsEl is null)
+        {
+            propsEl = new XElement("properties");
+            unknownElements.Insert(0, propsEl);
+        }
+
+        foreach (var item in props)
+        {
+            if (string.IsNullOrWhiteSpace(item.Name) || item.IsSensitive || item.IsReadOnly) continue;
+            var existing = propsEl.Elements().FirstOrDefault(e =>
+                e.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Attribute("name")?.Value, item.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                if (existing.HasElements) continue;
+                existing.Value = item.Value ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(item.DataType) && existing.Attribute("dataType") is null)
+                    existing.Add(new XAttribute("dataType", item.DataType));
+            }
+            else if (item.Value is not null)
+            {
+                var el = new XElement("property", new XAttribute("name", item.Name));
+                if (!string.IsNullOrWhiteSpace(item.DataType)) el.Add(new XAttribute("dataType", item.DataType));
+                el.Value = item.Value;
+                propsEl.Add(el);
+            }
+        }
     }
 }

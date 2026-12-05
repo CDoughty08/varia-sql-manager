@@ -1882,7 +1882,11 @@ internal sealed record SsisStudioExecutableDto(
     List<SsisStudioPropertyExpressionDto> PropertyExpressions,
     List<SsisStudioExecutableDto> Executables,
     List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
-    List<SsisStudioEventHandlerDto> EventHandlers);
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    string? ObjectDataXml = null,
+    bool? HasProtectedObjectData = null,
+    Dictionary<string, string>? Attributes = null,
+    string? ForEachXml = null);
 internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
 internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
 internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
@@ -1975,6 +1979,55 @@ internal sealed record SsisStudioDataFlowColumnDto(
     bool IsRenamed,
     string? OriginalName,
     bool HasBrokenLineage);
+internal sealed record SsisStudioDataFlowPropertyDto(
+    string Name,
+    string? Value = null,
+    string? DataType = null,
+    string? Description = null,
+    bool? IsSensitive = null,
+    bool? IsReadOnly = null);
+internal sealed record SsisStudioDataFlowConnectionRefDto(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? ConnectionManagerId = null,
+    string? ConnectionManagerRefId = null,
+    string? Description = null);
+internal sealed record SsisStudioDataFlowColumnDetailDto(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? LineageId = null,
+    string? CachedName = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null,
+    string? ExternalMetadataColumnId = null,
+    string? UsageType = null,
+    string? ErrorRowDisposition = null,
+    string? TruncationRowDisposition = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null);
+internal sealed record SsisStudioDataFlowInputDetailDto(
+    string Id,
+    string Name,
+    string? RefId = null,
+    bool? HasSideEffects = null,
+    string? ErrorRowDisposition = null,
+    string? ErrorOrTruncationOperation = null,
+    List<SsisStudioDataFlowColumnDetailDto>? InputColumns = null,
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
+internal sealed record SsisStudioDataFlowOutputDetailDto(
+    string Id,
+    string Name,
+    bool IsErrorOut,
+    string? RefId = null,
+    string? SynchronousInputId = null,
+    int? ExclusionGroup = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowColumnDetailDto>? OutputColumns = null,
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
 internal sealed record SsisStudioDataFlowComponentDto(
     string Id,
     string RefId,
@@ -1989,7 +2042,11 @@ internal sealed record SsisStudioDataFlowComponentDto(
     string? OpenRowset,
     List<SsisStudioDataFlowEndpointDto> Inputs,
     List<SsisStudioDataFlowEndpointDto> Outputs,
-    List<SsisStudioDataFlowColumnDto> Columns);
+    List<SsisStudioDataFlowColumnDto> Columns,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowConnectionRefDto>? Connections = null,
+    List<SsisStudioDataFlowInputDetailDto>? InputDetails = null,
+    List<SsisStudioDataFlowOutputDetailDto>? OutputDetails = null);
 internal sealed record SsisStudioDataFlowPathDto(
     string Id,
     string RefId,
@@ -2077,7 +2134,11 @@ internal sealed record SsisStudioDataFlowComponentEditDto(
     string ComponentClassId,
     string? RefId = null,
     string? Description = null,
-    List<SsisStudioDataFlowColumnEditDto>? OutputColumns = null);
+    List<SsisStudioDataFlowColumnEditDto>? OutputColumns = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowConnectionRefDto>? Connections = null,
+    List<SsisStudioDataFlowInputDetailDto>? InputDetails = null,
+    List<SsisStudioDataFlowOutputDetailDto>? OutputDetails = null);
 internal sealed record SsisStudioDataFlowPathEditDto(
     string Id,
     string StartId,

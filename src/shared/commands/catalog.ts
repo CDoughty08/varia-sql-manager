@@ -2060,11 +2060,17 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
   },
+  'ssisCanvas.edit': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
+  },
   'ssisCanvas.openWinFormsEditor': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

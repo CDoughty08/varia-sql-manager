@@ -33,9 +33,11 @@ import {
   addDataFlowPath,
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
+  collectUpstreamColumns,
   deleteDataFlowSelection,
   moveComponentsLayoutOnly,
   renameDataFlowComponent,
+  replaceDataFlowComponent,
   toComponentEdits,
   toPathEdits,
   type DataFlowModelState,
@@ -45,6 +47,7 @@ import DataFlowToolbox, { SSIS_DF_TOOLBOX_MIME } from './DataFlowToolbox'
 import Minimap from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
+import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -118,6 +121,8 @@ export default function DataFlowView({
   // Inline rename state
   const [renamingCompId, setRenamingCompId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  // Active PR 3C-1 Data Flow component native editor modal target
+  const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
 
   // Explicit user-triggered Metadata Refresh drawer state (NEVER auto-runs on package/task open!)
   const [refreshOpen, setRefreshOpen] = useState(false)
@@ -526,6 +531,23 @@ export default function DataFlowView({
     setRenamingCompId(null)
   }, [renamingCompId, renameDraft, commitMutation])
 
+  const openComponentEditor = useCallback((targetCompId?: string, forceGeneric = false) => {
+    const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id || !model) return
+    const comp = model.components.find(c => c.id === id)
+    if (!comp) return
+    const upstream = collectUpstreamColumns(model.components, model.paths, comp.id)
+    setEditorTarget({
+      kind: 'component',
+      component: comp,
+      upstreamColumns: upstream,
+      forceGeneric,
+      onApply: updated => {
+        commitMutation('logical', cur => replaceDataFlowComponent(cur, updated))
+      }
+    })
+  }, [selectedComponents, model, commitMutation])
+
   const handleViewportChanged = useCallback((nextCam: Camera) => {
     const hist = historyRef.current
     if (!hist) return
@@ -682,7 +704,8 @@ export default function DataFlowView({
       toggleCollapse: () => {},
       setConstraintValue: () => {},
       toggleConstraintLogicalAnd: () => {},
-      openEventHandlers: () => {}
+      openEventHandlers: () => {},
+      editSelected: nodeId => openComponentEditor(nodeId)
     })
   }, [
     controllerKey,
@@ -692,7 +715,8 @@ export default function DataFlowView({
     handleDeleteSelection,
     handleSelectAll,
     handleAutoLayout,
-    startRename
+    startRename,
+    openComponentEditor
   ])
 
   const latestRef = useRef({
@@ -707,6 +731,7 @@ export default function DataFlowView({
     handleConnectPath,
     handleClickColumnPill,
     startRename,
+    openComponentEditor,
     handleViewportChanged
   })
   latestRef.current = {
@@ -721,6 +746,7 @@ export default function DataFlowView({
     handleConnectPath,
     handleClickColumnPill,
     startRename,
+    openComponentEditor,
     handleViewportChanged
   }
 
@@ -806,7 +832,7 @@ export default function DataFlowView({
           },
           onClickColumnPill: (compId, lineageId) => latestRef.current.handleClickColumnPill(compId, lineageId),
           onConnectPath: (fromId, isErrorOut, toId) => latestRef.current.handleConnectPath(fromId, isErrorOut, toId),
-          onDoubleClickComponent: compId => latestRef.current.startRename(compId)
+          onDoubleClickComponent: compId => latestRef.current.openComponentEditor(compId)
         },
         colors: cur.palette,
         selectedNodes: new Set(),
@@ -871,6 +897,14 @@ export default function DataFlowView({
     const id = [...selectedPaths][0]!
     return model.paths.find(p => p.id === id)
   }, [model, selectedPaths])
+
+  const availableConnections = useMemo(() => {
+    const key = packageGraph.projectId ?? packageGraph.packageId
+    const list = studioState.connectionsByProject[key]
+      ?? (studioState.workspace.solutionId ? studioState.connectionsByProject[studioState.workspace.solutionId] : undefined)
+      ?? []
+    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageGraph.packageId)
+  }, [studioState.connectionsByProject, studioState.workspace.solutionId, packageGraph.projectId, packageGraph.packageId])
 
   const canUndo = historyRef.current?.canUndo ?? false
   const canRedo = historyRef.current?.canRedo ?? false
@@ -1166,6 +1200,10 @@ export default function DataFlowView({
         </form> : <>
           <strong className="ssis-sel-title">{selectedSingleComp.name}</strong>
           <span className="ssis-sel-kind">{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
+          <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+            <Icon name="settings-gear" />
+            <span>Edit</span>
+          </button>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
             <Icon name="edit" />
             <span>Rename</span>
@@ -1345,6 +1383,14 @@ export default function DataFlowView({
         onFocusComponent={handleFocusComponent}
       />}
     </div>
+
+    {editorTarget && <SsisEditorModal
+      target={editorTarget}
+      projectId={packageGraph.projectId}
+      packageId={packageGraph.packageId}
+      connections={availableConnections}
+      onClose={() => setEditorTarget(null)}
+    />}
   </div>
 }
 

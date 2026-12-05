@@ -51,9 +51,73 @@ export const ssisDataFlowLimits = {
   maxSqlCommandChars: 262_144,
   maxObjectNameChars: 260,
   maxPathChars: 4096,
+  maxPropertiesPerComponent: 128,
+  maxConnectionsPerComponent: 16,
+  maxInputsPerComponent: 32,
+  maxOutputsPerComponent: 128,
+  maxPropertyValueChars: 262_144,
   minTimeoutSeconds: 1,
   maxTimeoutSeconds: 60
 } as const
+
+export interface SsisDataFlowPropertyDto {
+  readonly name: string
+  readonly value?: string
+  readonly dataType?: string
+  readonly description?: string
+  readonly isSensitive?: boolean
+  readonly isReadOnly?: boolean
+}
+
+export interface SsisDataFlowConnectionRefDto {
+  readonly id?: string
+  readonly refId?: string
+  readonly name: string
+  readonly connectionManagerId?: string
+  readonly connectionManagerRefId?: string
+  readonly description?: string
+}
+
+export interface SsisDataFlowColumnDetailDto {
+  readonly id?: string
+  readonly refId?: string
+  readonly name: string
+  readonly lineageId?: string
+  readonly cachedName?: string
+  readonly dataType?: string
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+  readonly externalMetadataColumnId?: string
+  readonly usageType?: string
+  readonly errorRowDisposition?: string
+  readonly truncationRowDisposition?: string
+  readonly properties?: readonly SsisDataFlowPropertyDto[]
+}
+
+export interface SsisDataFlowInputDetailDto {
+  readonly id: string
+  readonly refId?: string
+  readonly name: string
+  readonly hasSideEffects?: boolean
+  readonly errorRowDisposition?: string
+  readonly errorOrTruncationOperation?: string
+  readonly inputColumns: readonly SsisDataFlowColumnDetailDto[]
+  readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[]
+}
+
+export interface SsisDataFlowOutputDetailDto {
+  readonly id: string
+  readonly refId?: string
+  readonly name: string
+  readonly isErrorOut: boolean
+  readonly synchronousInputId?: string
+  readonly exclusionGroup?: number
+  readonly properties?: readonly SsisDataFlowPropertyDto[]
+  readonly outputColumns: readonly SsisDataFlowColumnDetailDto[]
+  readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[]
+}
 
 export interface SsisDataFlowEndpointDto {
   readonly id: string
@@ -101,6 +165,10 @@ export interface SsisDataFlowComponentDto {
   readonly inputs: readonly SsisDataFlowEndpointDto[]
   readonly outputs: readonly SsisDataFlowEndpointDto[]
   readonly columns: readonly SsisDataFlowColumnDto[]
+  readonly properties?: readonly SsisDataFlowPropertyDto[]
+  readonly connections?: readonly SsisDataFlowConnectionRefDto[]
+  readonly inputDetails?: readonly SsisDataFlowInputDetailDto[]
+  readonly outputDetails?: readonly SsisDataFlowOutputDetailDto[]
 }
 
 export interface SsisDataFlowPathDto {
@@ -199,6 +267,10 @@ export interface SsisDataFlowComponentEditDto {
   readonly refId?: string
   readonly description?: string
   readonly outputColumns?: readonly SsisDataFlowColumnEditDto[]
+  readonly properties?: readonly SsisDataFlowPropertyDto[]
+  readonly connections?: readonly SsisDataFlowConnectionRefDto[]
+  readonly inputDetails?: readonly SsisDataFlowInputDetailDto[]
+  readonly outputDetails?: readonly SsisDataFlowOutputDetailDto[]
 }
 
 export interface SsisDataFlowPathEditDto {
@@ -587,13 +659,76 @@ export const ssisDataFlowColumnEditSchema = z.object({
   codePage: z.number().int().min(0).max(1_000_000).optional()
 }).strict()
 
+export const ssisDataFlowPropertySchema = z.object({
+  name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  value: z.string().max(ssisDataFlowLimits.maxPropertyValueChars).optional(),
+  dataType: z.string().max(128).optional(),
+  description: z.string().max(ssisDataFlowLimits.maxDescriptionChars).optional(),
+  isSensitive: z.boolean().optional(),
+  isReadOnly: z.boolean().optional()
+}).strict()
+
+export const ssisDataFlowConnectionRefSchema = z.object({
+  id: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  connectionManagerId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  connectionManagerRefId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  description: z.string().max(ssisDataFlowLimits.maxDescriptionChars).optional()
+}).strict()
+
+export const ssisDataFlowColumnDetailSchema = z.object({
+  id: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  name: z.string().max(ssisDataFlowLimits.maxNameChars),
+  lineageId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  cachedName: z.string().max(ssisDataFlowLimits.maxNameChars).optional(),
+  dataType: z.string().max(64).optional(),
+  length: z.number().int().min(0).max(1_000_000).optional(),
+  precision: z.number().int().min(0).max(128).optional(),
+  scale: z.number().int().min(0).max(128).optional(),
+  codePage: z.number().int().min(0).max(1_000_000).optional(),
+  externalMetadataColumnId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  usageType: z.string().max(64).optional(),
+  errorRowDisposition: z.string().max(64).optional(),
+  truncationRowDisposition: z.string().max(64).optional(),
+  properties: z.array(ssisDataFlowPropertySchema).max(32).optional()
+}).strict()
+
+export const ssisDataFlowInputDetailSchema = z.object({
+  id: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
+  refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  hasSideEffects: z.boolean().optional(),
+  errorRowDisposition: z.string().max(64).optional(),
+  errorOrTruncationOperation: z.string().max(128).optional(),
+  inputColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent),
+  externalMetadataColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent)
+}).strict()
+
+export const ssisDataFlowOutputDetailSchema = z.object({
+  id: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
+  refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  isErrorOut: z.boolean(),
+  synchronousInputId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  exclusionGroup: z.number().int().min(0).max(1024).optional(),
+  properties: z.array(ssisDataFlowPropertySchema).max(32).optional(),
+  outputColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent),
+  externalMetadataColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent)
+}).strict()
+
 export const ssisDataFlowComponentEditSchema = z.object({
   id: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
   name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
   componentClassId: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
   refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
   description: z.string().max(ssisDataFlowLimits.maxDescriptionChars).optional(),
-  outputColumns: z.array(ssisDataFlowColumnEditSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional()
+  outputColumns: z.array(ssisDataFlowColumnEditSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
+  properties: z.array(ssisDataFlowPropertySchema).max(ssisDataFlowLimits.maxPropertiesPerComponent).optional(),
+  connections: z.array(ssisDataFlowConnectionRefSchema).max(ssisDataFlowLimits.maxConnectionsPerComponent).optional(),
+  inputDetails: z.array(ssisDataFlowInputDetailSchema).max(ssisDataFlowLimits.maxInputsPerComponent).optional(),
+  outputDetails: z.array(ssisDataFlowOutputDetailSchema).max(ssisDataFlowLimits.maxOutputsPerComponent).optional()
 }).strict()
 
 export const ssisDataFlowPathEditSchema = z.object({

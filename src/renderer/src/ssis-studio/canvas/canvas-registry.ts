@@ -19,6 +19,7 @@ export interface SsisCanvasCommandHandler {
   setConstraintValue(value: SsisConstraintValue, constraintId?: string): void
   toggleConstraintLogicalAnd(constraintId?: string): void
   openEventHandlers(targetNodeId?: string): void
+  editSelected?(targetNodeId?: string, targetConstraintId?: string): void
   openWinFormsEditor?(nodeId?: string): void
 }
 
