@@ -158,11 +158,11 @@ export const errorCodes = [
   'DIFF_ROWS_TOO_LARGE',
   // Backend: a cross-engine SELECT run refused a non-read-only statement.
   'READ_ONLY_VIOLATION',
-  // Backend & main: SSIS Studio workspace, XML security, protection-level, and password errors.
+  // Backend & main: SSIS Studio workspace, XML security, protection-level, password, and SSISDB deploy/import errors.
   'SSIS_PATH_VIOLATION', 'SSIS_XML_SECURITY_VIOLATION', 'SSIS_XML_DEPTH_EXCEEDED', 'SSIS_XML_TOO_LARGE',
   'SSIS_INVALID_XML', 'SSIS_INVALID_FORMAT', 'SSIS_INVALID_PASSWORD', 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
   'SSIS_INVALID_ENCRYPTED_PAYLOAD', 'SSIS_UNSUPPORTED_ALGORITHM', 'SSIS_INVALID_SALT', 'SSIS_INVALID_IV',
-  'SSIS_UNTRUSTED_WORKSPACE', 'ALREADY_EXISTS', 'NOT_IMPLEMENTED',
+  'SSIS_UNTRUSTED_WORKSPACE', 'ALREADY_EXISTS', 'NOT_IMPLEMENTED', 'NOT_SUPPORTED', 'WINDOWS_AUTH_REQUIRED',
   // GOAWAY.
   'PROTOCOL_ERROR', 'PROTOCOL_UNSUPPORTED', 'BACKEND_CRASH',
   // Main.

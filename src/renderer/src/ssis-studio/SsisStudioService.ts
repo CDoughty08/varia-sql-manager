@@ -67,6 +67,18 @@ import type {
 import { ssisExecutionLimits } from '../../../shared/ssis-studio/execution'
 import type { SsisHostTargetBand } from '../../../shared/ssis-host/methods'
 import type { LongRunService } from '../services/long-runs'
+import type {
+  SsisBuildIspacInput,
+  SsisBuildIspacView,
+  SsisDeployProjectInput,
+  SsisDeployProjectView,
+  SsisDiffDeployInput,
+  SsisDiffDeployView,
+  SsisImportProjectInput,
+  SsisImportProjectView,
+  SsisListCatalogInput,
+  SsisPickedIspacFile
+} from '../../../shared/ssis-studio/deploy'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import type {
   ScriptLangDiagnosticItem,
@@ -146,6 +158,9 @@ export interface SsisStudioSnapshot {
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
+  readonly deployModalOpen: boolean
+  readonly deployModalProjectId: string | null
+  readonly importModalOpen: boolean
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -242,7 +257,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: [],
       activeScriptBuildOutcome: null,
       winFormsSession: null,
-      executionsByPackage: {}
+      executionsByPackage: {},
+      deployModalOpen: false,
+      deployModalProjectId: null,
+      importModalOpen: false
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -1389,6 +1407,74 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     } finally {
       if (!this.disposed) this.patch({ winFormsSession: null })
     }
+  }
+
+  openDeployModal(projectId?: string): void {
+    const snap = this.getSnapshot()
+    const resolved = projectId
+      ?? snap.workspace.projects.find(p => p.state === 'loaded' && p.startup)?.id
+      ?? snap.workspace.projects.find(p => p.state === 'loaded')?.id
+      ?? null
+    this.patch({ deployModalOpen: true, deployModalProjectId: resolved, error: '' })
+  }
+
+  closeDeployModal(): void {
+    this.patch({ deployModalOpen: false, deployModalProjectId: null })
+  }
+
+  openImportModal(): void {
+    this.patch({ importModalOpen: true, error: '' })
+  }
+
+  closeImportModal(): void {
+    this.patch({ importModalOpen: false })
+  }
+
+  async buildIspac(input: SsisBuildIspacInput): Promise<SsisBuildIspacView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.buildIspac) throw new Error('SSIS .ispac builder is unavailable in this session.')
+    return unwrap(await ssis.buildIspac(input))
+  }
+
+  async listCatalog(input: SsisListCatalogInput): Promise<SsisDiffDeployView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listCatalog) throw new Error('SSISDB catalog browser is unavailable in this session.')
+    return unwrap(await ssis.listCatalog(input))
+  }
+
+  async diffDeploy(input: SsisDiffDeployInput): Promise<SsisDiffDeployView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.diffDeploy) throw new Error('Pre-Deploy Diff is unavailable in this session.')
+    return unwrap(await ssis.diffDeploy(input))
+  }
+
+  async deployProject(input: SsisDeployProjectInput): Promise<SsisDeployProjectView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.deployProject) throw new Error('SSISDB deployment is unavailable in this session.')
+    return unwrap(await ssis.deployProject(input))
+  }
+
+  async pickIspacFile(): Promise<SsisPickedIspacFile | null> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.pickIspacFile) throw new Error('Local .ispac picker is unavailable in this session.')
+    return unwrap(await ssis.pickIspacFile())
+  }
+
+  async importProject(input: SsisImportProjectInput): Promise<SsisImportProjectView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
+    const res = unwrap(await ssis.importProject(input))
+    if (res.workspace) {
+      this.applyWorkspace(res.workspace)
+      void this.refreshSideLists()
+    }
+    return res
+  }
+
+  async cancelRequest(requestId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) return
+    await ssis.cancel([requestId]).catch(() => {})
   }
 
   private async refreshSideLists(): Promise<void> {

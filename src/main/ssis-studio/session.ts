@@ -216,6 +216,10 @@ export class SsisStudioSessionService {
     return { locationId, displayPath: displayLocationOf(canonicalRoot) }
   }
 
+  resolvePickedFolder(locationId: string): string | undefined {
+    return this.deps.registry.getPickedFolder(locationId)
+  }
+
   async createProject(input: SsisCreateProjectInput): Promise<SsisWorkspaceSnapshot> {
     let rootPath: string
     let solutionPath: string | undefined

@@ -1,0 +1,769 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  ssisProtectionLevels,
+  type SsisProjectSummary,
+  type SsisProtectionLevel
+} from '../../../shared/ssis-studio/contracts'
+import type {
+  SsisBuildIspacInput,
+  SsisBuildIspacView,
+  SsisDeployProjectInput,
+  SsisDeployProjectView,
+  SsisDiffDeployInput,
+  SsisDiffDeployView,
+  SsisListCatalogInput,
+  SsisTierBDiagnosticView
+} from '../../../shared/ssis-studio/deploy'
+import { focusToReturn, returnFocusTo } from '../core/focus'
+import type { LiveConnection } from '../services/connections'
+import Icon from '../Icon'
+import { trapFocus } from '../trap-focus'
+
+export interface DeployModalProps {
+  readonly projects: readonly SsisProjectSummary[]
+  readonly initialProjectId?: string
+  readonly connections: readonly LiveConnection[]
+  readonly onTrustWorkspace: (projectId?: string) => Promise<void>
+  readonly onBuild: (input: SsisBuildIspacInput) => Promise<SsisBuildIspacView>
+  readonly onListCatalog: (input: SsisListCatalogInput) => Promise<SsisDiffDeployView>
+  readonly onDiff: (input: SsisDiffDeployInput) => Promise<SsisDiffDeployView>
+  readonly onDeploy: (input: SsisDeployProjectInput) => Promise<SsisDeployProjectView>
+  readonly onCancelRequest: (requestId: string) => Promise<void>
+  readonly onBeginLongRun?: (
+    connectionId: string,
+    server: string,
+    onRefused: (message: string) => void
+  ) => { dispose(): void }
+  readonly onWatchOperations?: (connectionId: string) => void
+  readonly onClose: () => void
+}
+
+const protectionLabels: Readonly<Record<SsisProtectionLevel, string>> = {
+  DontSaveSensitive: 'DontSaveSensitive (Clean-Git default)',
+  EncryptSensitiveWithPassword: 'EncryptSensitiveWithPassword (AES-256)',
+  EncryptAllWithPassword: 'EncryptAllWithPassword (AES-256)',
+  ServerStorage: 'ServerStorage (SSISDB / MSDB)',
+  EncryptSensitiveWithUserKey: 'EncryptSensitiveWithUserKey (Windows DPAPI)',
+  EncryptAllWithUserKey: 'EncryptAllWithUserKey (Windows DPAPI)'
+}
+
+function isPasswordLevel(level: SsisProtectionLevel): boolean {
+  return level === 'EncryptSensitiveWithPassword' || level === 'EncryptAllWithPassword'
+}
+
+function isUserKeyLevel(level: SsisProtectionLevel): boolean {
+  return level === 'EncryptSensitiveWithUserKey' || level === 'EncryptAllWithUserKey'
+}
+
+function authBadgeOf(conn: LiveConnection): { readonly label: string; readonly isSqlAuth: boolean } {
+  if (conn.options.provider === 'bigquery') return { label: 'BigQuery', isSqlAuth: false }
+  const auth = conn.options.authentication
+  if (auth === 'sql') return { label: 'SQL Auth', isSqlAuth: true }
+  if (auth === 'windows') return { label: 'Windows Auth', isSqlAuth: false }
+  return { label: 'Microsoft Entra', isSqlAuth: false }
+}
+
+function connectionLabel(conn: LiveConnection): string {
+  const name = conn.displayName || conn.server
+  const badge = authBadgeOf(conn).label
+  return `${name} (${badge})`
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
+function changeBadge(change: string): { readonly label: string; readonly tone: string } {
+  if (change === 'added') return { label: 'ADD', tone: 'ok' }
+  if (change === 'removed') return { label: 'DEL', tone: 'err' }
+  if (change === 'modified') return { label: 'MOD', tone: 'warn' }
+  return { label: 'SAME', tone: 'neutral' }
+}
+
+/**
+ * Calm Pro Build & Deploy modal for SSIS Studio:
+ * builds deterministic `.ispac` archives into `bin/` (without dirtying source `.dtsx` files),
+ * exports Package Deployment bundles (`.dtsx` + `.dtsConfig` + MSDB manifest), computes a
+ * Pre-Deploy Diff against live `SSISDB`, enforces Error 27123 Windows Auth preflight and
+ * Workspace Trust gates, warns on Tier B `.NET` prerequisites, registers `ssis.deploy` as a
+ * server-scoped `LongRun`, and provides one-click jump to SQL Workbench SSISDB Operations.
+ */
+export default function DeployModal({
+  projects,
+  initialProjectId,
+  connections,
+  onTrustWorkspace,
+  onBuild,
+  onListCatalog,
+  onDiff,
+  onDeploy,
+  onCancelRequest,
+  onBeginLongRun,
+  onWatchOperations,
+  onClose
+}: DeployModalProps) {
+  const loadedProjects = useMemo(
+    () => projects.filter(p => p.state === 'loaded'),
+    [projects]
+  )
+  const sqlConnections = useMemo(
+    () => connections.filter(c => !c.lost && c.options.provider !== 'bigquery'),
+    [connections]
+  )
+
+  const defaultProject = loadedProjects.find(p => p.id === initialProjectId)
+    ?? loadedProjects.find(p => p.startup)
+    ?? loadedProjects[0]
+
+  const [projectId, setProjectId] = useState(defaultProject?.id ?? '')
+  const selectedProject = loadedProjects.find(p => p.id === projectId) ?? loadedProjects[0]
+
+  const [connectionId, setConnectionId] = useState(sqlConnections[0]?.id ?? '')
+  const selectedConnection = sqlConnections.find(c => c.id === connectionId) ?? sqlConnections[0]
+
+  const [folderName, setFolderName] = useState(defaultProject?.name ?? 'SSIS')
+  const [targetProjectName, setTargetProjectName] = useState(defaultProject?.name ?? '')
+  const [createFolderIfMissing, setCreateFolderIfMissing] = useState(true)
+  const [configuration, setConfiguration] = useState('Development')
+  const [protectionLevel, setProtectionLevel] = useState<SsisProtectionLevel>(
+    defaultProject?.protectionLevel ?? 'DontSaveSensitive'
+  )
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+
+  const [catalogState, setCatalogState] = useState<SsisDiffDeployView | null>(null)
+  const [buildResult, setBuildResult] = useState<SsisBuildIspacView | null>(null)
+  const [exportResult, setExportResult] = useState<SsisBuildIspacView | null>(null)
+  const [deployResult, setDeployResult] = useState<SsisDeployProjectView | null>(null)
+  const [phase, setPhase] = useState<'idle' | 'catalog' | 'diff' | 'build' | 'export' | 'deploy'>('idle')
+  const [statusMessage, setStatusMessage] = useState('')
+  const [error, setError] = useState('')
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null)
+
+  const [returnFocus] = useState(focusToReturn)
+  const aliveRef = useRef(true)
+  const projectSelectRef = useRef<HTMLSelectElement>(null)
+
+  useEffect(() => {
+    aliveRef.current = true
+    projectSelectRef.current?.focus()
+    return () => { aliveRef.current = false }
+  }, [])
+
+  // Sync defaults when user changes selected project.
+  useEffect(() => {
+    if (!selectedProject) return
+    setTargetProjectName(selectedProject.name)
+    setProtectionLevel(selectedProject.protectionLevel)
+    setBuildResult(null)
+    setExportResult(null)
+    setDeployResult(null)
+    setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+  }, [selectedProject?.id])
+
+  const onListCatalogRef = useRef(onListCatalog)
+  onListCatalogRef.current = onListCatalog
+
+  // Load SSISDB folders & auth preflight whenever target SQL connection changes.
+  useEffect(() => {
+    if (!selectedConnection) {
+      setCatalogState(null)
+      return
+    }
+    const reqId = crypto.randomUUID()
+    let cancelled = false
+    setPhase('catalog')
+    setStatusMessage(`Reading SSISDB catalog on ${selectedConnection.displayName || selectedConnection.server}...`)
+    setError('')
+    void onListCatalogRef.current({ connectionId: selectedConnection.id, requestId: reqId })
+      .then(result => {
+        if (cancelled || !aliveRef.current) return
+        setCatalogState(result)
+        setFolderName(current => (
+          result.folders.length > 0 && !result.folders.some(f => f.name === current)
+            ? result.folders[0]!.name
+            : current
+        ))
+        setPhase('idle')
+        setStatusMessage('')
+      })
+      .catch(err => {
+        if (cancelled || !aliveRef.current) return
+        setPhase('idle')
+        setStatusMessage('')
+        setError(err instanceof Error ? err.message : 'Could not inspect SSISDB catalog.')
+      })
+    return () => { cancelled = true }
+  }, [selectedConnection?.id])
+
+  const busy = phase !== 'idle'
+  const localSqlAuth = selectedConnection ? authBadgeOf(selectedConnection).isSqlAuth : false
+  const windowsAuthBlocked = catalogState?.windowsAuthBlocked ?? localSqlAuth
+  const windowsAuthMessage = catalogState?.windowsAuthMessage
+    ?? 'Error 27123 (WINDOWS_AUTH_REQUIRED): SSISDB on SQL Server requires Windows Authentication to deploy or export projects. Reconnect with Windows Authentication to deploy; local .ispac builds remain available.'
+
+  const allTierBScripts: readonly SsisTierBDiagnosticView[] = buildResult?.tierBScripts ?? []
+  const combinedWarnings = useMemo(() => {
+    const items = new Set<string>()
+    for (const w of buildResult?.warnings ?? []) items.add(w)
+    for (const w of exportResult?.warnings ?? []) items.add(w)
+    for (const w of catalogState?.warnings ?? []) items.add(w)
+    for (const w of deployResult?.warnings ?? []) items.add(w)
+    return [...items]
+  }, [buildResult, exportResult, catalogState, deployResult])
+
+  const close = useCallback(() => {
+    setPassword('')
+    onClose()
+    returnFocusTo(returnFocus)
+  }, [onClose, returnFocus])
+
+  const cancelActive = useCallback(async () => {
+    if (!activeRequestId) return
+    setStatusMessage('Cancelling active operation...')
+    await onCancelRequest(activeRequestId)
+  }, [activeRequestId, onCancelRequest])
+
+  const runBuild = async (mode: 'ispac' | 'packageDeployment') => {
+    if (!selectedProject || busy) return
+    if (isPasswordLevel(protectionLevel) && !password) {
+      setError(`Enter an encryption password for ${protectionLevel}.`)
+      return
+    }
+    const reqId = crypto.randomUUID()
+    setActiveRequestId(reqId)
+    setPhase(mode === 'ispac' ? 'build' : 'export')
+    setStatusMessage(mode === 'ispac'
+      ? `Building deterministic ${selectedProject.name}.ispac into bin/...`
+      : `Exporting Package Deployment bundle (.dtsx + .dtsConfig) into bin/...`)
+    setError('')
+    setDeployResult(null)
+    try {
+      const result = await onBuild({
+        projectId: selectedProject.id,
+        mode,
+        configuration: configuration.trim() || 'Development',
+        protectionLevel,
+        ...(isPasswordLevel(protectionLevel) ? { password } : {}),
+        cleanGitStripDesignTime: true,
+        requestId: reqId
+      })
+      if (!aliveRef.current) return
+      if (mode === 'ispac') {
+        setBuildResult(result)
+      } else {
+        setExportResult(result)
+      }
+      setStatusMessage(mode === 'ispac'
+        ? `Built ${result.displayOutput} (${formatBytes(result.sizeBytes)}) without modifying source .dtsx files.`
+        : `Exported ${result.packageNames.length} package(s) and ${result.displayDtsConfig ?? '.dtsConfig'} to ${result.displayOutput}.`)
+    } catch (err) {
+      if (!aliveRef.current) return
+      setError(err instanceof Error ? err.message : 'Build failed.')
+      setStatusMessage('')
+    } finally {
+      if (aliveRef.current) {
+        setPhase('idle')
+        setActiveRequestId(null)
+      }
+    }
+  }
+
+  const runDiff = async () => {
+    if (!selectedProject || !selectedConnection || busy) return
+    const trimmedFolder = folderName.trim()
+    const trimmedProject = targetProjectName.trim()
+    if (!trimmedFolder || !trimmedProject) {
+      setError('Specify an SSISDB folder and target project name before running Pre-Deploy Diff.')
+      return
+    }
+    const reqId = crypto.randomUUID()
+    setActiveRequestId(reqId)
+    setPhase('diff')
+    setStatusMessage(`Comparing ${selectedProject.name} against /SSISDB/${trimmedFolder}/${trimmedProject}...`)
+    setError('')
+    try {
+      const result = await onDiff({
+        connectionId: selectedConnection.id,
+        projectId: selectedProject.id,
+        folderName: trimmedFolder,
+        projectName: trimmedProject,
+        ...(buildResult?.artifactId ? { artifactId: buildResult.artifactId } : {}),
+        configuration: configuration.trim() || 'Development',
+        requestId: reqId
+      })
+      if (!aliveRef.current) return
+      setCatalogState(result)
+      setStatusMessage('')
+    } catch (err) {
+      if (!aliveRef.current) return
+      setError(err instanceof Error ? err.message : 'Pre-Deploy Diff failed.')
+      setStatusMessage('')
+    } finally {
+      if (aliveRef.current) {
+        setPhase('idle')
+        setActiveRequestId(null)
+      }
+    }
+  }
+
+  const runDeploy = async (watchAfter: boolean) => {
+    if (!selectedProject || !selectedConnection || busy) return
+    if (!selectedProject.trusted) {
+      setError('Trust this workspace folder before deploying to SSISDB.')
+      return
+    }
+    if (windowsAuthBlocked) {
+      setError(windowsAuthMessage)
+      return
+    }
+    if (isPasswordLevel(protectionLevel) && !password) {
+      setError(`Enter an encryption password for ${protectionLevel}.`)
+      return
+    }
+    const trimmedFolder = folderName.trim()
+    const trimmedProject = targetProjectName.trim()
+    if (!trimmedFolder || !trimmedProject) {
+      setError('Enter a target SSISDB folder and project name.')
+      return
+    }
+
+    const reqId = crypto.randomUUID()
+    setActiveRequestId(reqId)
+    setPhase('deploy')
+    setError('')
+    setDeployResult(null)
+    setStatusMessage(`Streaming ${selectedProject.name}.ispac to /SSISDB/${trimmedFolder}/${trimmedProject}...`)
+
+    const serverLabel = selectedConnection.displayName || selectedConnection.server
+    const longRun = onBeginLongRun?.(selectedConnection.id, serverLabel, msg => {
+      if (aliveRef.current) setError(msg)
+    })
+
+    try {
+      const result = await onDeploy({
+        connectionId: selectedConnection.id,
+        projectId: selectedProject.id,
+        folderName: trimmedFolder,
+        projectName: trimmedProject,
+        ...(buildResult?.artifactId ? { artifactId: buildResult.artifactId } : {}),
+        configuration: configuration.trim() || 'Development',
+        protectionLevel,
+        ...(isPasswordLevel(protectionLevel) ? { password } : {}),
+        createFolderIfMissing,
+        requestId: reqId
+      })
+      if (!aliveRef.current) return
+      setDeployResult(result)
+      if (!result.ok) {
+        setError(result.errorMessage || 'Deployment to SSISDB failed.')
+        setStatusMessage('')
+        return
+      }
+      setStatusMessage(
+        `Deployed ${result.projectName} to /SSISDB/${result.folderName}`
+        + (result.operationId ? ` (Operation #${result.operationId})` : '')
+        + ` in ${result.elapsedMs} ms.`
+      )
+      if (watchAfter && onWatchOperations) {
+        close()
+        onWatchOperations(selectedConnection.id)
+      }
+    } catch (err) {
+      if (!aliveRef.current) return
+      setError(err instanceof Error ? err.message : 'Deployment to SSISDB failed.')
+      setStatusMessage('')
+    } finally {
+      longRun?.dispose()
+      if (aliveRef.current) {
+        setPhase('idle')
+        setActiveRequestId(null)
+      }
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    trapFocus(event)
+    if (event.key === 'Escape' && !busy) {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+  }
+
+  const canDeploy = !!selectedProject
+    && selectedProject.trusted
+    && !!selectedConnection
+    && !windowsAuthBlocked
+    && !isUserKeyLevel(protectionLevel)
+    && !busy
+
+  const diff = catalogState?.diff
+
+  return <div className="modal-backdrop">
+    <form
+      className="connection-modal ssis-modal ssis-deploy-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-deploy-title"
+      aria-describedby="ssis-deploy-desc"
+      noValidate
+      onSubmit={event => { event.preventDefault(); void runDeploy(true) }}
+      onKeyDown={onKeyDown}
+    >
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-deploy" /></span>
+          <h2 id="ssis-deploy-title">
+            {selectedProject ? `Build & Deploy ${selectedProject.name}.ispac` : 'Build & Deploy to SSISDB'}
+          </h2>
+          {selectedProject && <span className="ssis-pill accent">
+            {selectedProject.deploymentModel === 'Package' ? 'Package Deployment Model' : 'Project Deployment Model'}
+          </span>}
+        </div>
+        <button type="button" className="icon-button" aria-label="Close Build and Deploy" disabled={busy} onClick={close}>
+          <Icon name="close" />
+        </button>
+      </div>
+
+      <div className="connection-scroll ssis-modal-body">
+        <p className="field-note" id="ssis-deploy-desc">
+          Build a deterministic OPC <code>.ispac</code> into <code>bin/</code> without modifying source <code>.dtsx</code> files, inspect Pre-Deploy Diff, or stream directly to <code>SSISDB.catalog.deploy_project</code>.
+        </p>
+
+        {selectedProject && !selectedProject.trusted && <div className="ssis-deploy-banner tone-warn" role="alert">
+          <Icon name="warning" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Restricted (Untrusted) Workspace</strong>
+            <span>Building and deploying to SSISDB are blocked until you trust this workspace folder.</span>
+          </div>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={busy}
+            onClick={() => void onTrustWorkspace(selectedProject.id)}
+          >
+            <Icon name="workspace-trusted" />
+            <span>Trust Folder</span>
+          </button>
+        </div>}
+
+        {selectedConnection && windowsAuthBlocked && <div className="ssis-deploy-banner tone-err" role="alert">
+          <Icon name="shield" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Error 27123 — Windows Authentication Required (WINDOWS_AUTH_REQUIRED)</strong>
+            <span>{windowsAuthMessage}</span>
+          </div>
+        </div>}
+
+        {isUserKeyLevel(protectionLevel) && <div className="ssis-deploy-banner tone-warn" role="status">
+          <Icon name="lock" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>DPAPI UserKey Fails Closed Off-Windows / Without DPAPI</strong>
+            <span>Cross-platform <code>.ispac</code> builds refuse <code>{protectionLevel}</code>. Select <code>DontSaveSensitive</code>, <code>ServerStorage</code>, or a password protection level.</span>
+          </div>
+        </div>}
+
+        {(allTierBScripts.length > 0 || combinedWarnings.length > 0) && <div className="ssis-deploy-banner tone-warn" role="status">
+          <Icon name="info" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>
+              {allTierBScripts.length > 0
+                ? `Tier B .NET Script Runtime Prerequisite (${allTierBScripts.length} script${allTierBScripts.length === 1 ? '' : 's'})`
+                : 'Build & Deployment Warnings'}
+            </strong>
+            {combinedWarnings.map(w => <span key={w}>{w}</span>)}
+          </div>
+        </div>}
+
+        <div className="ssis-form-grid">
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-project">SSIS project</label>
+            <select
+              ref={projectSelectRef}
+              id="ssis-deploy-project"
+              value={selectedProject?.id ?? ''}
+              disabled={busy || loadedProjects.length === 0}
+              onChange={event => { setProjectId(event.target.value); setError('') }}
+            >
+              {loadedProjects.length === 0 && <option value="">No loaded .dtproj project</option>}
+              {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.packages.length} pkg)</option>)}
+            </select>
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-conn">Target SQL Server (Varia Connections)</label>
+            <select
+              id="ssis-deploy-conn"
+              value={selectedConnection?.id ?? ''}
+              disabled={busy || sqlConnections.length === 0}
+              onChange={event => { setConnectionId(event.target.value); setError('') }}
+            >
+              {sqlConnections.length === 0 && <option value="">Connect to SQL Server in SQL Workbench first</option>}
+              {sqlConnections.map(c => <option key={c.id} value={c.id}>{connectionLabel(c)}</option>)}
+            </select>
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-folder">SSISDB folder</label>
+            <input
+              id="ssis-deploy-folder"
+              list="ssis-deploy-folder-list"
+              type="text"
+              value={folderName}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={event => { setFolderName(event.target.value); setError('') }}
+            />
+            <datalist id="ssis-deploy-folder-list">
+              {(catalogState?.folders ?? []).map(f => <option key={f.folderId} value={f.name} />)}
+            </datalist>
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-target-project">SSISDB project name</label>
+            <input
+              id="ssis-deploy-target-project"
+              type="text"
+              value={targetProjectName}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={event => { setTargetProjectName(event.target.value); setError('') }}
+            />
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-protection">Built .ispac protection level</label>
+            <select
+              id="ssis-deploy-protection"
+              value={protectionLevel}
+              disabled={busy}
+              onChange={event => { setProtectionLevel(event.target.value as SsisProtectionLevel); setError('') }}
+            >
+              {ssisProtectionLevels.map(level => <option key={level} value={level}>{protectionLabels[level]}</option>)}
+            </select>
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-deploy-config">Build configuration</label>
+            <select
+              id="ssis-deploy-config"
+              value={configuration}
+              disabled={busy}
+              onChange={event => setConfiguration(event.target.value)}
+            >
+              <option value="Development">Development</option>
+              <option value="Release">Release</option>
+            </select>
+          </div>
+
+          {isPasswordLevel(protectionLevel) && <div className="ssis-form-field ssis-form-span">
+            <label htmlFor="ssis-deploy-password">Archive encryption password</label>
+            <div className="ssis-password-row">
+              <input
+                id="ssis-deploy-password"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                disabled={busy}
+                autoComplete="new-password"
+                placeholder="Required for password-encrypted .ispac"
+                onChange={event => { setPassword(event.target.value); setError('') }}
+              />
+              <button
+                type="button"
+                className="ui-button ssis-password-toggle"
+                data-control-variant="secondary"
+                aria-pressed={showPassword}
+                disabled={busy}
+                onClick={() => setShowPassword(v => !v)}
+              >
+                <Icon name="eye" />
+                <span>{showPassword ? 'Hide' : 'Show'}</span>
+              </button>
+            </div>
+          </div>}
+
+          <div className="ssis-form-field ssis-form-span">
+            <label className="ssis-checkbox-row">
+              <input
+                type="checkbox"
+                checked={createFolderIfMissing}
+                disabled={busy}
+                onChange={event => setCreateFolderIfMissing(event.target.checked)}
+              />
+              <span>Create SSISDB folder automatically if it does not exist</span>
+            </label>
+          </div>
+        </div>
+
+        <section className="ssis-diff-section" aria-label="Pre-Deploy Diff">
+          <div className="ssis-diff-header">
+            <div className="ssis-diff-title-row">
+              <strong>Pre-Deploy Diff</strong>
+              {diff && <span className={`ssis-pill ${diff.isNewProject ? 'info' : 'neutral'}`}>
+                {diff.isNewProject
+                  ? 'New SSISDB project'
+                  : diff.remoteRevisionLsn ? `Revision LSN ${diff.remoteRevisionLsn}` : 'Existing project'}
+              </span>}
+              {diff && <span className="ssis-diff-counts">
+                <span className="ssis-pill ok">+{diff.addedCount}</span>
+                <span className="ssis-pill warn">~{diff.modifiedCount}</span>
+                <span className="ssis-pill err">-{diff.removedCount}</span>
+              </span>}
+            </div>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={busy || !selectedProject || !selectedConnection}
+              onClick={() => void runDiff()}
+            >
+              <Icon name="refresh" />
+              <span>Compare with SSISDB</span>
+            </button>
+          </div>
+
+          {diff ? <div className="ssis-diff-table-wrap">
+            <table className="ssis-diff-table">
+              <thead>
+                <tr>
+                  <th>Change</th>
+                  <th>Type</th>
+                  <th>Item</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {diff.items.length === 0 ? <tr>
+                  <td colSpan={4} className="ssis-diff-empty">No package, parameter, or connection differences detected.</td>
+                </tr> : diff.items.map(item => {
+                  const badge = changeBadge(item.change)
+                  return <tr key={`${item.category}:${item.name}`}>
+                    <td><span className={`ssis-pill ${badge.tone}`}>{badge.label}</span></td>
+                    <td className="ssis-diff-cat">{item.category}</td>
+                    <td className="ssis-diff-name">{item.name}</td>
+                    <td className="ssis-diff-detail">{item.detail}</td>
+                  </tr>
+                })}
+              </tbody>
+            </table>
+          </div> : <div className="ssis-diff-placeholder">
+            Click <strong>Compare with SSISDB</strong> to inspect added, modified, or removed packages, parameters, and connections before deploying (sensitive values stay redacted).
+          </div>}
+        </section>
+
+        {buildResult && <div className="ssis-deploy-banner tone-ok" role="status">
+          <Icon name="check" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Built {buildResult.displayOutput}</strong>
+            <span>
+              {formatBytes(buildResult.sizeBytes)} · {buildResult.packageNames.length} package(s) · {buildResult.projectParameterCount} param(s) · {buildResult.injectedScriptCount} injected script(s)
+              {buildResult.sha256Hex ? ` · SHA-256 ${buildResult.sha256Hex.slice(0, 12)}` : ''}
+            </span>
+          </div>
+        </div>}
+
+        {exportResult && <div className="ssis-deploy-banner tone-info" role="status">
+          <Icon name="package" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Package Deployment Exported to {exportResult.displayOutput}</strong>
+            <span>
+              {exportResult.packageNames.length} .dtsx package(s)
+              {exportResult.displayDtsConfig ? ` · ${exportResult.displayDtsConfig}` : ''}
+              {exportResult.displayMsdbManifest ? ` · ${exportResult.displayMsdbManifest}` : ''}
+            </span>
+          </div>
+        </div>}
+
+        {deployResult?.ok && <div className="ssis-deploy-banner tone-ok" role="status">
+          <Icon name="check" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Deployed {deployResult.projectName} to /SSISDB/{deployResult.folderName}</strong>
+            <span>
+              Streamed {formatBytes(deployResult.ispacSizeBytes)}
+              {deployResult.operationId ? ` · Operation #${deployResult.operationId}` : ''}
+              {deployResult.folderCreated ? ' · Created folder' : ''}
+              {` · ${deployResult.elapsedMs} ms`}
+            </span>
+          </div>
+        </div>}
+
+        {statusMessage && busy && <div className="ssis-deploy-progress" role="status">
+          <Icon name="sync" />
+          <span className="ssis-deploy-progress-text">{statusMessage}</span>
+          {activeRequestId && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            onClick={() => void cancelActive()}
+          >
+            <Icon name="debug-stop" />
+            <span>Cancel</span>
+          </button>}
+        </div>}
+
+        {error && <div className="ssis-deploy-banner tone-err" role="alert">
+          <Icon name="error" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Deployment Notice</strong>
+            <span>{error}</span>
+          </div>
+        </div>}
+      </div>
+
+      <div className="ssis-deploy-footer">
+        <div className="ssis-deploy-footer-left">
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={busy || !selectedProject || !selectedProject.trusted || isUserKeyLevel(protectionLevel)}
+            onClick={() => void runBuild('ispac')}
+          >
+            <Icon name="package" />
+            <span>Build .ispac</span>
+          </button>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={busy || !selectedProject || !selectedProject.trusted || isUserKeyLevel(protectionLevel)}
+            onClick={() => void runBuild('packageDeployment')}
+          >
+            <Icon name="archive" />
+            <span>Export Package Model</span>
+          </button>
+        </div>
+
+        <div className="ssis-deploy-footer-right">
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+            Close
+          </button>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={!canDeploy}
+            onClick={() => void runDeploy(false)}
+          >
+            <Icon name="ssis-deploy" />
+            <span>Deploy Only</span>
+          </button>
+          <button
+            type="submit"
+            className="ui-button primary"
+            disabled={!canDeploy}
+          >
+            <span>Deploy &amp; Watch in SSISDB Operations</span>
+            <Icon name="arrow-right" />
+          </button>
+        </div>
+      </div>
+    </form>
+  </div>
+}

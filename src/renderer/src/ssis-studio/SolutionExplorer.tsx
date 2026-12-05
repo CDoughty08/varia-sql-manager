@@ -38,6 +38,7 @@ export interface SolutionExplorerProps {
   readonly onDismissError: () => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
+  readonly onDeploy?: (projectId?: string) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -121,7 +122,8 @@ export default function SolutionExplorer({
   onManageVault,
   onDismissError,
   onOpenPackage,
-  onOpenScript
+  onOpenScript,
+  onDeploy
 }: SolutionExplorerProps) {
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
   const query = filter.trim().toLowerCase()
@@ -227,6 +229,12 @@ export default function SolutionExplorer({
         <button type="button" className="ui-button icon-button" title="Open Solution / Project…" aria-label="Open Solution or Project" disabled={busy} onClick={onOpenSolution}>
           <Icon name="folder-opened" />
         </button>
+        <button type="button" className="ui-button icon-button" title="Import from SSISDB or .ispac…" aria-label="Import from SSISDB or .ispac" disabled={busy} onClick={onImportSsisdb}>
+          <Icon name="ssis-import" />
+        </button>
+        {hasWorkspace && workspace.projects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="ui-button icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
+          <Icon name="ssis-deploy" />
+        </button>}
         {hasWorkspace && <button type="button" className="ui-button icon-button" title="Collapse All" aria-label="Collapse All" onClick={collapseAll}>
           <Icon name="collapse-all" />
         </button>}

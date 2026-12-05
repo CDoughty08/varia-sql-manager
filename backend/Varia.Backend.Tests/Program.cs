@@ -266,6 +266,12 @@ if (args is [SsisScriptProxyProtocolChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS script proxy protocol checks.");
     return;
 }
+if (args is [SsisDeployChecks.Argument])
+{
+    await SsisDeployChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS deploy & import checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -834,6 +840,7 @@ if (liveGroup is null)
         ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),
         ("SsisLineage", () => SsisLineageChecks.RunAsync(Check, json)),
         ("SsisScriptProxy", () => SsisScriptProxyProtocolChecks.RunAsync(Check)),
+        ("SsisDeploy", () => SsisDeployChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
@@ -1404,6 +1411,7 @@ try
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
+    await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
     Check(LiveGroups.Covers(reached), "the live suites are LiveGroups.Suites, in order: " + string.Join(", ", reached));
     Console.WriteLine(liveGroup is null

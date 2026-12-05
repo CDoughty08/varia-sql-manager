@@ -2237,3 +2237,148 @@ internal sealed record SsisStudioRefreshMetadataResult(
     List<string> Warnings,
     SsisStudioLoadDataFlowResult? DataFlow = null,
     string? Code = null);
+
+// PR 5A: Cross-Platform .ispac Builder, Pre-Deploy Diff, Streaming SSISDB Deploy & SSISDB/.ispac Import
+internal sealed record SsisStudioCompiledScriptRefDto(
+    string PackageName,
+    string TargetId,
+    string AssemblyPath,
+    string? Tier = null,
+    string? AssemblyName = null,
+    string? TierBWorkerPath = null,
+    string? TierBWorkerFileName = null,
+    string? TierBDeliveryMode = null);
+internal sealed record SsisStudioBuildIspacArgs(
+    string RootPath,
+    string ProjectPath,
+    bool Trusted,
+    string? Mode = null,
+    string? Configuration = null,
+    string? ProtectionLevel = null,
+    string? Password = null,
+    string? OutputDirectory = null,
+    string? MsdbFolderPath = null,
+    bool? CleanGitStripDesignTime = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null);
+internal sealed record SsisStudioTierBDiagnosticDto(
+    string PackageName,
+    string ScriptName,
+    string SourcePath,
+    string TargetFramework,
+    string DeliveryMode,
+    string ProxyPathParameter);
+internal sealed record SsisStudioBuildIspacResult(
+    string Mode,
+    string ProjectName,
+    string? IspacPath,
+    string StagedBinDirectory,
+    string? ExportDirectory,
+    string? DtsConfigPath,
+    string? MsdbManifestPath,
+    long SizeBytes,
+    string? Sha256Hex,
+    string ProtectionLevel,
+    string TargetServerVersion,
+    List<string> PackageNames,
+    List<string> ConnectionManagerNames,
+    int ProjectParameterCount,
+    int InjectedScriptCount,
+    List<SsisStudioTierBDiagnosticDto> TierBScripts,
+    bool HasProxyPathParameter,
+    List<string> Warnings);
+internal sealed record SsisStudioDiffDeployArgs(
+    string ConnectionId,
+    bool ListCatalogOnly = false,
+    bool? IncludeCatalogList = null,
+    string? RootPath = null,
+    string? ProjectPath = null,
+    string? IspacPath = null,
+    string? Configuration = null,
+    string? FolderName = null,
+    string? ProjectName = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioCatalogProjectDto(
+    long ProjectId,
+    string Name,
+    string? Description,
+    long ObjectVersionLsn,
+    string? LastDeployedTime,
+    int PackageCount);
+internal sealed record SsisStudioCatalogFolderDto(
+    long FolderId,
+    string Name,
+    string? Description,
+    List<SsisStudioCatalogProjectDto> Projects);
+internal sealed record SsisStudioIspacDiffItemDto(
+    string Category,
+    string Name,
+    string Change,
+    string Detail);
+internal sealed record SsisStudioIspacDiffDto(
+    bool IsNewProject,
+    long? RemoteRevisionLsn,
+    string? RemoteLastDeployed,
+    int AddedCount,
+    int RemovedCount,
+    int ModifiedCount,
+    int UnchangedCount,
+    List<SsisStudioIspacDiffItemDto> Items);
+internal sealed record SsisStudioDiffDeployResult(
+    bool CatalogAvailable,
+    string AuthMode,
+    int EngineEdition,
+    bool WindowsAuthBlocked,
+    string? WindowsAuthMessage,
+    string? CatalogError,
+    string? CatalogErrorCode,
+    List<SsisStudioCatalogFolderDto> Folders,
+    SsisStudioIspacDiffDto? Diff,
+    List<string> Warnings);
+internal sealed record SsisStudioDeployProjectArgs(
+    string ConnectionId,
+    string RootPath,
+    string IspacPath,
+    string FolderName,
+    string ProjectName,
+    bool Trusted,
+    bool CreateFolderIfMissing = false);
+internal sealed record SsisStudioDeployProjectResult(
+    bool Ok,
+    string FolderName,
+    string ProjectName,
+    long? OperationId,
+    bool FolderCreated,
+    long IspacSizeBytes,
+    long ElapsedMs,
+    string? ErrorCode,
+    string? ErrorMessage);
+internal sealed record SsisStudioImportProjectArgs(
+    string Source,
+    string DestinationRoot,
+    string? ConnectionId = null,
+    string? FolderName = null,
+    string? ProjectName = null,
+    string? IspacPath = null,
+    string? ProjectNameOverride = null,
+    string? Password = null,
+    bool? CleanGitMode = null,
+    bool? ExtractScripts = null,
+    bool? CreateSolution = null);
+internal sealed record SsisStudioImportProjectResult(
+    bool Ok,
+    string ProjectName,
+    string DestinationRoot,
+    string? SolutionPath,
+    string ProjectFilePath,
+    string ProtectionLevel,
+    string TargetServerVersion,
+    List<string> ImportedPackages,
+    List<string> ImportedConnectionManagers,
+    int ProjectParameterCount,
+    int ExtractedScriptCount,
+    long TotalUncompressedBytes,
+    long ElapsedMs,
+    List<string> Warnings);

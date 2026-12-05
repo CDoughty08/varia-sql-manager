@@ -28,7 +28,7 @@ public static class LiveGroups
         ("RenameDatabase", 23), ("Detach", 25), ("ActionProgress", 3), ("Attach", 2), ("Restore", 27), ("Login", 12), ("LoginListing", 0), ("LoginAction", 3), ("LoginDelete", 2), ("Unlock", 3),
         ("LoginProperties", 2), ("Securables", 3), ("LoginKinds", 1), ("DatabaseProperties", 43), ("TableProperties", 1),
         ("Designer", 10), ("NewDatabase", 1), ("Ssis", 51), ("Activity", 1), ("ActivitySource", 28), ("ActivityResources", 6), ("ActivityQuery", 0), ("ActivityAction", 0), ("SsisCreate", 0),
-        ("Entra", 0), ("Agent", 31)
+        ("Entra", 0), ("Agent", 31), ("SsisDeploy", 3)
     ];
 
     /// <summary>
