@@ -8,7 +8,7 @@ export const updateSettings = [
   {
     key: 'environment.updates.checkAutomatically', page: 'environment.productUpdates', label: 'Automatically check for updates', type: 'boolean', default: true,
     keywords: ['update', 'upgrade', 'version', 'release', 'github', 'proxy'],
-    description: 'Checks Varia SQL Manager\'s releases on GitHub shortly after start-up and every four hours while it runs. Help › Check for Updates checks at any time. The check reads one small file from github.com through the system\'s proxy settings and sends nothing about you or your servers.'
+    description: 'Checks Varia SQL Manager\'s releases on GitHub shortly after start-up and every four hours while it runs. Help › Check for Updates checks at any time. The check reads one small file from github.com through the Update checks route of Environment › Network and sends nothing about you or your servers.'
   },
   {
     key: 'environment.updates.downloadAutomatically', page: 'environment.productUpdates', label: 'Automatically download updates', type: 'boolean', default: true, enabledBy: 'environment.updates.checkAutomatically', varia: true,

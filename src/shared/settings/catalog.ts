@@ -19,6 +19,7 @@ import { statusBarSettings } from './status-bar'
 import { textEditorSettings } from './text-editor'
 import { monacoAdvancedSettings } from './monaco-advanced'
 import { updateSettings } from './updates'
+import { networkSettings } from './network'
 import type { SettingDef, SettingPage } from './types'
 
 export type { SettingDef, SettingPage } from './types'
@@ -38,13 +39,14 @@ const settingAreas = [
   activityMonitorSettings,
   integrationServicesSettings,
   updateSettings,
+  networkSettings,
   bigQuerySettings
 ] as const
 
 type Def = typeof settingAreas[number][number]
 export type SettingKey = Def['key']
-type ValueOf<D> = D extends { readonly type: 'enum'; readonly values: readonly { readonly value: infer V }[] } ? V : D extends { readonly type: 'integer' } ? number : boolean
-/** Every setting's value: a boolean, an integer, or one of an enum's values. */
+type ValueOf<D> = D extends { readonly type: 'enum'; readonly values: readonly { readonly value: infer V }[] } ? V : D extends { readonly type: 'integer' } ? number : D extends { readonly type: 'text' } ? string : boolean
+/** Every setting's value: a boolean, an integer, one of an enum's values, or text. */
 export type SettingsValues = { readonly [D in Def as D['key']]: ValueOf<D> }
 export type SettingValue<K extends SettingKey> = SettingsValues[K]
 /** The keys of boolean settings: the ones commands toggle. */

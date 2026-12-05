@@ -29,7 +29,7 @@ import { LanguageRequests } from './backend/language-requests'
 import { cancellableRequests, connectionRequestLimits, RendererRequests } from './backend/renderer-requests'
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
-import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
+import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptAgentKind } from '../shared/agent/kept'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
@@ -40,6 +40,8 @@ import { LayoutStore } from './layout-store'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
+import { ProxyCredentialStore, proxyCredentialsFile } from './proxy-credentials'
+import { NetworkProxy, updaterProxyConfig, usesNetworkRoutes } from './network-proxy'
 import { ConnectionAuthenticationGuard } from './connection-authentication'
 import { ConnectionOpenService, validateOpenedConnection } from './connection-open'
 import { ConnectionSessionCheckpoint } from './connection-session-checkpoint'
@@ -1141,6 +1143,20 @@ app.whenReady().then(async () => {
   const testStorage = testSeams ? process.env.VARIA_TEST_SAFE_STORAGE : undefined
   const secretCipher = smokeProfile ? lockedCipher() : testStorage === 'test' ? testCipher() : testStorage === 'none' ? lockedCipher('no-keyring') : safeStorageCipher(safeStorage, process.platform)
   const savedPasswords = new SavedPasswordStore(join(app.getPath('userData'), profileFiles.savedPasswords.current), secretCipher)
+  // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by
+  // Chromium on a session of its own that follows the system's settings, and the proxy sign-in, which only main reads.
+  const proxyCredentials = new ProxyCredentialStore(join(app.getPath('userData'), proxyCredentialsFile), secretCipher)
+  const proxyResolver = session.fromPartition('varia-network', { cache: false })
+  const networkProxy = new NetworkProxy({
+    request: (params, generation) => backend.request('network.configure', params, { generation }),
+    onState: listener => backend.onState(listener), read: () => settings.current(),
+    resolve: url => proxyResolver.resolveProxy(url), signIn: () => proxyCredentials.current()
+  })
+  settings.onDidLoad(() => networkProxy.settingsChanged())
+  settings.onDidChange(() => networkProxy.settingsChanged())
+  proxyCredentials.onDidChange(() => networkProxy.credentialsChanged())
+  // A laptop that slept may wake on another network: Chromium is asked again.
+  powerMonitor.on('resume', () => networkProxy.networkChanged())
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
@@ -1438,6 +1454,8 @@ app.whenReady().then(async () => {
     try {
       const validated = validateRequest(method, params)
       if (closeApproved && (['connections.connect', 'connections.databases', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
+      if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
       if (method === 'connections.connect') {
         if (closeApproved) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
         if (!connectionOpen) throw new Error('The connection owner is unavailable.')
@@ -1615,6 +1633,9 @@ app.whenReady().then(async () => {
     clear: async () => indexStoreClearedSchema.parse(await backend.request('explorer.indexStore.clear', {}))
   }))
   handle('varia:index-store-storage', async () => secretStorageStateSchema.parse(await searchIndexKeys.storage()))
+  handle('varia:proxy-sign-in', () => proxyCredentials.state())
+  handle('varia:proxy-sign-in-save', value => { const signIn = proxySignInSaveSchema.parse(value); return proxyCredentials.save(signIn.user, signIn.password, signIn.proxy) })
+  handle('varia:proxy-sign-in-remove', () => proxyCredentials.remove())
   handle('varia:files-open', async () => {
     const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })
     if (selected.canceled) return { files: [], errors: [] }
@@ -1981,12 +2002,25 @@ function startUpdater(settingsLoaded: Promise<unknown>): void {
   // Its own in-memory session: the system proxy and certificate store, no cookies or cache, and none of the page's rules.
   const network = session.fromPartition('varia-updates', { cache: false })
   network.setUserAgent(`Varia-SQL-Manager/${app.getVersion()} (${process.platform}; ${process.arch})`)
+  // Options › Environment › Network's route for update checks; a check waits for the latest one to be set.
+  let proxyKey = '', proxySet: Promise<unknown> = Promise.resolve()
+  const applyProxy = () => {
+    const config = updaterProxyConfig(settings.current()), key = JSON.stringify(config)
+    if (key === proxyKey) return
+    proxyKey = key
+    proxySet = proxySet.then(() => network.setProxy(config)).then(() => network.closeAllConnections()).catch(() => {})
+  }
+  applyProxy()
+  void settingsLoaded.then(applyProxy, () => {})
+  // A read that succeeds after a failed first one is a load, not a change.
+  settings.onDidLoad(applyProxy)
+  settings.onDidChange(applyProxy)
   const feed = testUpdateFeed
   updater = new Updater({
     currentVersion: app.getVersion(), kind: target.kind, arch: process.arch, enabled: app.isPackaged || !!feed,
     feedUrl: feed ? new URL(updateManifestName, feed).href : updateFeedUrl,
     assetUrl: feed ? (version, name) => new URL(`download/v${encodeURIComponent(version)}/${encodeURIComponent(name)}`, feed).href : assetUrl,
-    fetch: (url, init) => network.fetch(url, { ...init, cache: 'no-store', redirect: 'follow' }), secureOnly: !feed,
+    fetch: async (url, init) => { await proxySet; return network.fetch(url, { ...init, cache: 'no-store', redirect: 'follow' }) }, secureOnly: !feed,
     downloadDir: target.downloadDir, privateDir: target.privateDir,
     ...(target.staging ? { staging: helperStaging(target.staging, { env: process.env, record: stagingRecord() }) } : {}),
     settings: () => ({ checkAutomatically: settings.current()['environment.updates.checkAutomatically'], downloadAutomatically: settings.current()['environment.updates.downloadAutomatically'] }),

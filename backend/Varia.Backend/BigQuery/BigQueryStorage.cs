@@ -19,8 +19,8 @@ internal interface IBigQueryStorageRead : IDisposable
 }
 
 /// <summary>
-/// The Storage Read API over gRPC on a channel Varia owns: HTTP/2 through <see cref="SocketsHttpHandler"/> with the system
-/// proxy (CONNECT for TLS) and certificate store, as REST calls use, the connection's pinned credential on every call, and a
+/// The Storage Read API over gRPC on a channel Varia owns: HTTP/2 through <see cref="SocketsHttpHandler"/> on the Storage
+/// Read route (docs/network.md; CONNECT for TLS) and the certificate store, as REST calls use, the connection's pinned credential on every call, and a
 /// bounded message size. The emulator's plaintext port gets an insecure channel, in emulator mode only.
 /// </summary>
 internal sealed class GrpcStorageRead : IBigQueryStorageRead
@@ -63,11 +63,11 @@ internal sealed class GrpcStorageRead : IBigQueryStorageRead
         return settings;
     }
 
-    /// <summary>The channel's handler: the system proxy (or the one given), the platform's certificate store, keep-alive
-    /// pings for long reads, and several HTTP/2 connections for parallel streams.</summary>
+    /// <summary>The channel's handler: the Storage Read route (or the proxy given), the platform's certificate store,
+    /// keep-alive pings for long reads, and several HTTP/2 connections for parallel streams.</summary>
     internal static SocketsHttpHandler Handler(IWebProxy? proxy) => new()
     {
-        Proxy = proxy ?? HttpClient.DefaultProxy,
+        Proxy = proxy ?? Network.NetworkRoutes.Shared.ProxyFor(Network.NetworkUse.BigQueryStorage),
         UseProxy = true,
         EnableMultipleHttp2Connections = true,
         // Short: an endpoint a firewall drops costs this much before REST reads the result.

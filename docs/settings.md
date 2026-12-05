@@ -19,6 +19,7 @@ from Microsoft's documentation, so Varia keeps its own.
   - Product Updates (`environment.productUpdates`)
   - Live Data (`environment.liveData`)
   - Object Explorer (`environment.objectExplorer`)
+  - Network (`environment.network`)
   - Connections (`environment.connections`)
 - Text Editor
   - General (`textEditor.general`)
@@ -108,7 +109,7 @@ How Varia SQL Manager finds, downloads and installs new releases.
 
 | Setting key | Label | Type and bounds | Default | SSMS default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `environment.updates.checkAutomatically` | Automatically check for updates | Boolean | True |  | All | At once | Checks Varia SQL Manager's releases on GitHub shortly after start-up and every four hours while it runs. Help › Check for Updates checks at any time. The check reads one small file from github.com through the system's proxy settings and sends nothing about you or your servers. |
+| `environment.updates.checkAutomatically` | Automatically check for updates | Boolean | True |  | All | At once | Checks Varia SQL Manager's releases on GitHub shortly after start-up and every four hours while it runs. Help › Check for Updates checks at any time. The check reads one small file from github.com through the Update checks route of Environment › Network and sends nothing about you or your servers. |
 | `environment.updates.downloadAutomatically` | Automatically download updates | Boolean | True |  | All | At once | Downloads a new release in the background as soon as a check finds it, and verifies it against the release's checksum; the status bar shows its progress. Nothing installs until you choose Restart to Update. While it is False, the status bar offers the update and Help › Download Update downloads it. macOS builds do not download updates (they are not code signed): there a check only says that a release exists, whatever this is set to. Not in SSMS. Greyed while `environment.updates.checkAutomatically` is False. |
 
 ### Environment › Live Data
@@ -133,6 +134,23 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | `objectExplorer.autoExpandSingleChild` | Auto-expand single children | Boolean | True |  | All | At once | When you expand a node whose only child can expand too, keep expanding down to the first node with more than one child, and select it. Each level loads as it goes; selecting another row stops it. Not in SSMS. |
 | `objectExplorer.pinnedServerHeadersTop` | Pinned server headers at top | Integer 0–10 | 2 |  | All | At once | Maximum number of off-screen server headers to show at the top of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. Not in SSMS. |
 | `objectExplorer.pinnedServerHeadersBottom` | Pinned server headers at bottom | Integer 0–10 | 2 |  | All | At once | Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. Not in SSMS. |
+
+### Environment › Network
+
+How Varia SQL Manager reaches BigQuery, Microsoft Entra sign-in and its update checks through a proxy. New requests use a change at once; open connections keep theirs until they close. Not in SSMS.
+
+Sections: **Default route** (What every kind of traffic uses unless Per use says otherwise), **Per use** (Each kind of traffic can take its own route).
+
+| Section | Setting key | Label | Type and bounds | Default | SSMS default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Default route | `environment.network.proxy` | Proxy | One of `automatic` (Automatic (system settings)), `none` (None (connect directly)), `manual` (Proxy server below) | Automatic (system settings) |  | All | At once | How BigQuery, Microsoft Entra sign-in and update checks reach the internet. Automatic follows the operating system's proxy settings, including a proxy auto-configuration (PAC) script; on Linux, the desktop's settings or the HTTPS_PROXY and NO_PROXY variables. None connects directly. Proxy server below uses the Proxy server and Bypass settings. Instance metadata and this computer are always reached directly. SQL Server connections never use a proxy. Not in SSMS. |
+| Default route | `environment.network.proxyServer` | Proxy server | Text, at most 512 characters | (empty) |  | All | At once | The proxy that Proxy server below uses: http://, https:// (TLS to the proxy), socks4:// or socks5://, a host and a port, such as http://proxy.example.com:8080. Without a scheme it is http. A proxy that asks for a user name and password signs in with Proxy sign-in below. While it is empty, Proxy server below behaves as Automatic. Not in SSMS. |
+| Default route | `environment.network.proxyBypass` | Bypass proxy for | Text, at most 2,048 characters | (empty) |  | All | At once | Hosts Proxy server below reaches directly, separated by semicolons: a host name, *.domain or .domain for a domain and its subdomains, an address, or &lt;local> for names without a dot. Automatic uses the system's own exceptions instead. Not in SSMS. |
+| Default route | `environment.network.proxyIntegratedSignIn` | Sign in to the proxy as the signed-in user | Boolean | True |  | All | At once | When a proxy asks who you are, answers as the user signed in to the computer (Windows sign-in, or a Kerberos ticket on macOS and Linux) for BigQuery and Microsoft Entra sign-in. It answers only Negotiate, Kerberos and NTLM challenges, never sending a password. A Proxy sign-in below is used instead for the proxies the routes name. Update checks always answer such challenges as Chromium does. Not in SSMS. |
+| Per use | `environment.network.bigQuery` | BigQuery | One of `default` (Use the Proxy setting), `automatic` (Automatic (system settings)), `none` (None (connect directly)), `manual` (Proxy server below) | Use the Proxy setting |  | All | At once | How Varia reaches the network for BigQuery (its API, and Google sign-in and token requests). Use the Proxy setting follows Proxy above; the other choices override it for BigQuery (its API, and Google sign-in and token requests) alone. Proxy server below uses the Proxy server and Bypass settings. Not in SSMS. |
+| Per use | `environment.network.bigQueryStorage` | BigQuery Storage Read | One of `default` (Use the Proxy setting), `automatic` (Automatic (system settings)), `none` (None (connect directly)), `manual` (Proxy server below) | Use the Proxy setting |  | All | At once | How Varia reaches the network for BigQuery Storage Read (the fast gRPC result reader over HTTP/2). Use the Proxy setting follows Proxy above; the other choices override it for BigQuery Storage Read (the fast gRPC result reader over HTTP/2) alone. Proxy server below uses the Proxy server and Bypass settings. Not in SSMS. |
+| Per use | `environment.network.entra` | Microsoft Entra sign-in | One of `default` (Use the Proxy setting), `automatic` (Automatic (system settings)), `none` (None (connect directly)), `manual` (Proxy server below) | Use the Proxy setting |  | All | At once | How Varia reaches the network for Microsoft Entra sign-in. Use the Proxy setting follows Proxy above; the other choices override it for Microsoft Entra sign-in alone. Proxy server below uses the Proxy server and Bypass settings. Not in SSMS. |
+| Per use | `environment.network.updates` | Update checks | One of `default` (Use the Proxy setting), `automatic` (Automatic (system settings)), `none` (None (connect directly)), `manual` (Proxy server below) | Use the Proxy setting |  | All | At once | How Varia reaches the network for update checks and downloads. Use the Proxy setting follows Proxy above; the other choices override it for update checks and downloads alone. Proxy server below uses the Proxy server and Bypass settings. Not in SSMS. |
 
 ### Environment › Connections
 
@@ -472,4 +490,4 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (200 today).
+A patch holds at most one entry per setting (208 today).

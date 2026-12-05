@@ -657,13 +657,13 @@ internal static partial class BigQueryExecutionChecks
         }
     }
 
-    /// <summary>The proxy check: the Storage Read channel goes through the system proxy with CONNECT, as
+    /// <summary>The proxy check: the Storage Read channel goes through its route's proxy with CONNECT, as
     /// Google's endpoint needs TLS, and an unreachable proxy is a REST fallback, not a failed query.</summary>
     static async Task StorageProxyAsync(Action<bool, string> check)
     {
         using (var handler = GrpcStorageRead.Handler(null))
-            check(handler.UseProxy && ReferenceEquals(handler.Proxy, HttpClient.DefaultProxy) && handler.EnableMultipleHttp2Connections,
-                "the Storage Read channel uses the system proxy (HttpClient.DefaultProxy) and the platform's certificate store");
+            check(handler.UseProxy && handler.Proxy is Varia.Backend.Network.RoutedProxy { Use: Varia.Backend.Network.NetworkUse.BigQueryStorage } && handler.EnableMultipleHttp2Connections,
+                "the Storage Read channel uses the Storage Read route (the system proxy until Options sets one) and the platform's certificate store");
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
