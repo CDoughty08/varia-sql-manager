@@ -468,4 +468,84 @@ describe('ScriptBuildRunner', () => {
     expect(afterQuit.ok).toBe(false)
     expect(afterQuit.code).toBe('BUILD_CANCELLED')
   })
+
+  it('dispatches Tier B (.NET 8+ Proxy) worker & shim builds under Workspace Trust, staging containment, scrubbed env, and MSBuild hardening', async () => {
+    const { workspaceRoot, stagingDir, nuGetConfigPath } = makeTempStage()
+    const workerProj = join(stagingDir, 'worker.csproj')
+    const shimProj = join(stagingDir, 'shim.csproj')
+    writeFileSync(workerProj, '<Project />')
+    writeFileSync(shimProj, '<Project />')
+
+    // 1. Untrusted workspace is refused without spawning any process.
+    let spawned = 0
+    const untrustedRunner = new ScriptBuildRunner({
+      isWorkspaceTrusted: async () => false,
+      resolveSpawn: () => {
+        spawned++
+        return { command: process.execPath, args: ['-e', 'process.exit(0)'] }
+      }
+    })
+    const blocked = await untrustedRunner.runTierBBuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      workerProjectFilePath: workerProj,
+      shimProjectFilePath: shimProj,
+      nuGetConfigPath,
+      buildShim: true
+    })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.code).toBe('WORKSPACE_UNTRUSTED')
+    expect(spawned).toBe(0)
+
+    // 2. Escaping shimProjectFilePath is refused.
+    const outsideShim = join(workspaceRoot, 'OutsideShim.csproj')
+    writeFileSync(outsideShim, '<Project />')
+    const trustedRunner = new ScriptBuildRunner({
+      isWorkspaceTrusted: async () => true,
+      resolveSpawn: () => {
+        spawned++
+        return { command: process.execPath, args: ['-e', 'process.exit(0)'] }
+      }
+    })
+    const escaped = await trustedRunner.runTierBBuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      workerProjectFilePath: workerProj,
+      shimProjectFilePath: outsideShim,
+      nuGetConfigPath,
+      buildShim: true
+    })
+    expect(escaped.ok).toBe(false)
+    expect(escaped.code).toBe('BUILD_FAILED')
+    expect(escaped.error).toContain('escapes')
+    expect(spawned).toBe(0)
+
+    // 3. Trusted Tier B build runs hardened restore + build on worker (and shim when buildShim=true).
+    const recorded: Array<{ phase: string; args: readonly string[] }> = []
+    const buildRunner = new ScriptBuildRunner({
+      isWorkspaceTrusted: async () => true,
+      resolveSpawn: (phase, spec) => {
+        recorded.push({ phase, args: [...spec.args] })
+        return { command: process.execPath, args: ['-e', 'process.stdout.write("Build succeeded.\\n")'] }
+      }
+    })
+    const ok = await buildRunner.runTierBBuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      workerProjectFilePath: workerProj,
+      shimProjectFilePath: shimProj,
+      nuGetConfigPath,
+      buildShim: true
+    })
+    expect(ok.ok).toBe(true)
+    expect(recorded.map(r => r.phase)).toEqual(['restore', 'build', 'restore', 'build'])
+    for (const entry of recorded) {
+      expect(entry.args).toContain('/p:ImportDirectoryBuildProps=false')
+      expect(entry.args).toContain('/p:ImportDirectoryBuildTargets=false')
+      expect(entry.args).toContain('/p:RunAnalyzers=false')
+    }
+  })
 })

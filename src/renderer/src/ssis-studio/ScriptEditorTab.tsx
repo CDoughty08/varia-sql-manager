@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { SsisStudioApi } from '../../../shared/contracts'
+import type { SsisProxyDeliveryMode, SsisScriptTier } from '../../../shared/ssis-studio/scripts'
 import type {
   ScriptLangCompletionItem,
   ScriptLangDiagnosticItem,
@@ -22,6 +23,8 @@ export type ScriptEditorApi = Pick<
   | 'scriptHover'
   | 'scriptDefinition'
   | 'buildScriptTierA'
+  | 'buildScriptTierB'
+  | 'setScriptTier'
   | 'closeScriptSession'
 >
 
@@ -29,6 +32,7 @@ export interface ScriptEditorTabProps {
   readonly session: SsisScriptEditorSession
   readonly api?: ScriptEditorApi
   readonly onTrustWorkspace?: () => void
+  readonly onSessionChange?: (next: SsisScriptEditorSession) => void
   readonly onClose?: () => void
   readonly initialDiagnostics?: readonly ScriptLangDiagnosticItem[]
   readonly initialBuildOutcome?: SsisScriptTierABuildOutcome | null
@@ -86,9 +90,10 @@ const editDebounceMs = 180
  * Build runs strictly through Main's Trust-gated `ScriptBuildRunner` and surfaces `PEReader` native-DLL warnings.
  */
 export default function ScriptEditorTab({
-  session,
+  session: initialSession,
   api,
   onTrustWorkspace,
+  onSessionChange,
   onClose,
   initialDiagnostics = [],
   initialBuildOutcome = null,
@@ -96,6 +101,13 @@ export default function ScriptEditorTab({
 }: ScriptEditorTabProps) {
   const workbench = useWorkbench()
   const resolvedApi: ScriptEditorApi | undefined = api ?? (typeof window !== 'undefined' ? window.varia?.ssisStudio : undefined)
+
+  const [session, setSession] = useState<SsisScriptEditorSession>(initialSession)
+  const [switchingTier, setSwitchingTier] = useState(false)
+
+  useEffect(() => {
+    setSession(initialSession)
+  }, [initialSession])
 
   const defaultFile = useMemo(() => {
     if (initialActiveFileKey) {
@@ -374,8 +386,63 @@ export default function ScriptEditorTab({
     await saveFileByKey(activeKeyRef.current)
   }, [saveFileByKey])
 
-  const handleBuildTierA = useCallback(async () => {
-    if (!resolvedApi?.buildScriptTierA) return
+  const deliveryMode: SsisProxyDeliveryMode = session.proxyDeliveryMode ?? 'proxyPath'
+  const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
+
+  const handleSetTier = useCallback(async (nextTier: SsisScriptTier, nextDelivery?: SsisProxyDeliveryMode) => {
+    const resolvedDelivery: SsisProxyDeliveryMode = nextDelivery ?? deliveryMode
+    if (switchingTier) return
+    if (nextTier === session.tier && (nextTier === 'tierA' || resolvedDelivery === deliveryMode)) return
+
+    if (!resolvedApi?.setScriptTier) {
+      // Pure UI fallback when rendered without a live main IPC bridge.
+      const localNext: SsisScriptEditorSession = {
+        ...session,
+        tier: nextTier,
+        proxyDeliveryMode: nextTier === 'tierB' ? resolvedDelivery : undefined,
+        targetFramework: nextTier === 'tierB' ? 'net8.0' : 'net472'
+      }
+      setSession(localNext)
+      onSessionChange?.(localNext)
+      setStatusMessage(nextTier === 'tierB'
+        ? `Switched to Tier B (.NET 8+ Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}).`
+        : 'Switched to Tier A (net472 native).')
+      return
+    }
+
+    setSwitchingTier(true)
+    try {
+      for (const key of [...dirtyKeysRef.current]) {
+        const ok = await saveFileByKey(key)
+        if (!ok) return
+      }
+      const res = await resolvedApi.setScriptTier({
+        sessionId: session.sessionId,
+        tier: nextTier,
+        ...(nextTier === 'tierB' ? { proxyDeliveryMode: resolvedDelivery } : {})
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return
+      }
+      setSession(res.value)
+      onSessionChange?.(res.value)
+      workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      setStatusMessage(nextTier === 'tierB'
+        ? `Tier B (.NET 8+ Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}`
+        : 'Tier A (net472) active.')
+    } finally {
+      if (mountedRef.current) setSwitchingTier(false)
+    }
+  }, [switchingTier, session, deliveryMode, resolvedApi, saveFileByKey, onSessionChange, workbench.ssisStudio])
+
+  const handleBuildScript = useCallback(async () => {
+    const isTierB = session.tier === 'tierB'
+    const buildTierB = resolvedApi?.buildScriptTierB
+    const buildTierA = resolvedApi?.buildScriptTierA
+    if (isTierB && !buildTierB) return
+    if (!isTierB && !buildTierA) return
     if (!session.trusted) {
       setStatusMessage('Cannot build scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.')
       setBottomTab('build')
@@ -384,25 +451,28 @@ export default function ScriptEditorTab({
     setBuilding(true)
     setBottomTab('build')
     try {
-      // Save all dirty files before invoking Main's Tier A build pipeline.
+      // Save all dirty files before invoking Main's ScriptBuildRunner.
       for (const key of [...dirtyKeysRef.current]) {
         const ok = await saveFileByKey(key)
         if (!ok) return
       }
-      const res = await resolvedApi.buildScriptTierA({ sessionId: session.sessionId })
+      const res = isTierB
+        ? await buildTierB!({ sessionId: session.sessionId, proxyDeliveryMode: deliveryMode })
+        : await buildTierA!({ sessionId: session.sessionId })
       if (!mountedRef.current) return
       if (res.ok) {
         setBuildOutcome(res.value)
+        const label = isTierB ? 'Tier B (.NET 8+ Proxy)' : 'Tier A (net472)'
         setStatusMessage(res.value.ok
-          ? `Tier A build succeeded (${res.value.assemblyName ?? session.scriptName}) in ${res.value.durationMs} ms.`
-          : (res.value.error ?? 'Tier A build failed.'))
+          ? `${label} build succeeded (${res.value.assemblyName ?? session.scriptName}) in ${res.value.durationMs} ms.`
+          : (res.value.error ?? `${label} build failed.`))
       } else {
         setStatusMessage(res.error)
       }
     } finally {
       if (mountedRef.current) setBuilding(false)
     }
-  }, [resolvedApi, session.trusted, session.sessionId, session.scriptName, saveFileByKey])
+  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, deliveryMode, saveFileByKey])
 
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
@@ -625,7 +695,40 @@ export default function ScriptEditorTab({
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
         <strong className="ssis-script-title">{session.scriptName}</strong>
         <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
-        <span className="ssis-pill accent">{session.tier === 'tierB' ? 'Tier B · .NET Proxy' : 'Tier A · net472'}</span>
+        <div className="ssis-tier-switch" role="group" aria-label="Script execution tier">
+          <button
+            type="button"
+            className={`ssis-tier-btn${session.tier === 'tierA' ? ' is-active' : ''}`}
+            aria-pressed={session.tier === 'tierA'}
+            disabled={switchingTier || building}
+            title="Tier A: Native .NET Framework 4.7.2 assembly bundled with embedded AssemblyResolve"
+            onClick={() => { void handleSetTier('tierA') }}
+          >
+            Tier A · net472
+          </button>
+          <button
+            type="button"
+            className={`ssis-tier-btn${session.tier === 'tierB' ? ' is-active' : ''}`}
+            aria-pressed={session.tier === 'tierB'}
+            disabled={switchingTier || building}
+            title="Tier B: Out-of-process .NET 8+ Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)"
+            onClick={() => { void handleSetTier('tierB', deliveryMode) }}
+          >
+            Tier B · .NET 8+ Proxy
+          </button>
+        </div>
+        {session.tier === 'tierB' && <button
+          type="button"
+          className="ssis-delivery-pill"
+          disabled={switchingTier || building}
+          title={deliveryMode === 'proxyPath'
+            ? 'Enterprise pre-deployed read-only directory ($Project::ProxyPath) — click to switch to SHA-256 Verified Cache'
+            : 'SHA-256 verified cache extraction (VARIA_SSIS_PROXY_CACHE, CurrentUser DACL) — click to switch to $Project::ProxyPath'}
+          onClick={() => { void handleSetTier('tierB', deliveryMode === 'proxyPath' ? 'verifiedCache' : 'proxyPath') }}
+        >
+          <Icon name={deliveryMode === 'proxyPath' ? 'workspace-trusted' : 'lock'} />
+          <span>{deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache (SHA-256)'}</span>
+        </button>}
         <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
         {!session.trusted && <span className="ssis-pill warn">
           <Icon name="warning" />
@@ -684,12 +787,16 @@ export default function ScriptEditorTab({
         <button
           type="button"
           className="ui-button primary"
-          disabled={building || !session.trusted}
-          title={session.trusted ? 'Build Tier A (net472) script assembly via Main ScriptBuildRunner' : 'Trust this workspace folder to build scripts'}
-          onClick={() => { void handleBuildTierA() }}
+          disabled={building || switchingTier || !session.trusted}
+          title={session.trusted
+            ? (session.tier === 'tierB'
+              ? 'Build Tier B (.NET 8+ Proxy) worker & shim via Main ScriptBuildRunner'
+              : 'Build Tier A (net472) script assembly via Main ScriptBuildRunner')
+            : 'Trust this workspace folder to build scripts'}
+          onClick={() => { void handleBuildScript() }}
         >
           <Icon name="tools" />
-          <span>{building ? 'Building...' : 'Build Script'}</span>
+          <span>{building ? 'Building...' : (session.tier === 'tierB' ? 'Build Proxy' : 'Build Script')}</span>
         </button>
 
         {onClose && <button
@@ -773,7 +880,9 @@ export default function ScriptEditorTab({
         </div>}
 
         <div className="ssis-script-files-footer">
-          <span>AdhocWorkspace · {session.referenceCount} allowlisted refs</span>
+          <span>
+            AdhocWorkspace · {session.referenceCount} allowlisted refs{session.tier === 'tierB' && hasSdkRef ? ' · ScriptSdk' : ''}
+          </span>
         </div>
       </aside>
 
@@ -790,7 +899,7 @@ export default function ScriptEditorTab({
           </span>}
           <span className="ssis-script-crumb-spacer" />
           <span className="ssis-script-crumb-meta">
-            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? 'net8.0' : 'net472'}
+            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? `${session.targetFramework ?? 'net8.0'} · 10k batch` : 'net472'}
           </span>
         </div>
 
@@ -845,15 +954,21 @@ export default function ScriptEditorTab({
                   </button>
                 </li>)}
               </ul>}
-          </div> : <div className="ssis-script-build-panel" role="tabpanel" aria-label="Tier A Build Output">
+          </div> : <div className="ssis-script-build-panel" role="tabpanel" aria-label={session.tier === 'tierB' ? 'Tier B Proxy Build Output' : 'Tier A Build Output'}>
             {!buildOutcome ? <div className="ssis-script-empty-panel">
               <Icon name="tools" />
-              <span>{session.trusted ? 'Click Build Script to compile this Tier A (net472) script via Main ScriptBuildRunner.' : 'Workspace is in Restricted Mode. Trust this workspace folder to run dotnet build.'}</span>
+              <span>{session.trusted
+                ? (session.tier === 'tierB'
+                  ? `Click Build Proxy to compile this Tier B (.NET 8+ Proxy · ${deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}) script via Main ScriptBuildRunner.`
+                  : 'Click Build Script to compile this Tier A (net472) script via Main ScriptBuildRunner.')
+                : 'Workspace is in Restricted Mode. Trust this workspace folder to run dotnet build.'}</span>
             </div> : <div className="ssis-script-build-details">
               <div className={`ssis-script-build-summary ${buildOutcome.ok ? 'is-ok' : 'is-error'}`}>
                 <Icon name={buildOutcome.ok ? 'pass' : 'error'} />
                 <strong>{buildOutcome.ok ? `Build succeeded in ${buildOutcome.durationMs} ms` : (buildOutcome.error ?? 'Build failed')}</strong>
                 {buildOutcome.assemblyName && <span>Assembly: {buildOutcome.assemblyName} ({buildOutcome.assemblyByteLength ?? 0} bytes)</span>}
+                {buildOutcome.workerSha256Hex && <span>SHA-256: {buildOutcome.workerSha256Hex.slice(0, 12)}</span>}
+                {buildOutcome.deliveryMode && <span>Delivery: {buildOutcome.deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}</span>}
               </div>
 
               {buildOutcome.warnings.length > 0 && <div className="ssis-script-native-warnings" role="alert">

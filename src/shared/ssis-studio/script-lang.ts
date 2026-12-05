@@ -2,7 +2,13 @@
 import { z } from 'zod'
 import { scriptLangLimits, type ScriptLangCompletionItem, type ScriptLangDiagnosticItem, type ScriptLangState } from '../ssis-lang-host/methods'
 import type { SsisTargetServerVersion } from './contracts'
-import type { SsisScriptBuildDiagnostic, SsisScriptBuildWarning, SsisScriptKind, SsisScriptTier } from './scripts'
+import type {
+  SsisProxyDeliveryMode,
+  SsisScriptBuildDiagnostic,
+  SsisScriptBuildWarning,
+  SsisScriptKind,
+  SsisScriptTier
+} from './scripts'
 
 export interface SsisScriptEditorFile {
   readonly projectId: string
@@ -29,6 +35,9 @@ export interface SsisScriptEditorSession {
   readonly scriptName: string
   readonly kind: SsisScriptKind
   readonly tier: SsisScriptTier
+  readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+  readonly targetFramework?: string
+  readonly batchSize?: number
   readonly targetServerVersion: SsisTargetServerVersion
   readonly sourcePath: string
   readonly trusted: boolean
@@ -95,6 +104,11 @@ export interface SsisScriptTierABuildOutcome {
   readonly assemblyByteLength?: number
   readonly embeddedDependencies?: readonly string[]
   readonly missingReferences?: readonly string[]
+  readonly tier?: SsisScriptTier
+  readonly workerSha256Hex?: string
+  readonly deliveryMode?: SsisProxyDeliveryMode
+  readonly shimCompiled?: boolean
+  readonly companionFileCount?: number
 }
 
 export type { ScriptLangCompletionItem, ScriptLangDiagnosticItem, ScriptLangState }
@@ -154,3 +168,17 @@ export const ssisScriptBuildTierASchema = z.object({
   buildId: z.uuid().optional()
 }).strict()
 export type SsisScriptBuildTierAInput = z.infer<typeof ssisScriptBuildTierASchema>
+
+export const ssisScriptBuildTierBSchema = z.object({
+  sessionId: safeIdSchema,
+  buildId: z.uuid().optional(),
+  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional()
+}).strict()
+export type SsisScriptBuildTierBInput = z.infer<typeof ssisScriptBuildTierBSchema>
+
+export const ssisScriptSetTierSchema = z.object({
+  sessionId: safeIdSchema,
+  tier: z.enum(['tierA', 'tierB']),
+  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional()
+}).strict()
+export type SsisScriptSetTierInput = z.infer<typeof ssisScriptSetTierSchema>

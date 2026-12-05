@@ -467,6 +467,90 @@ describe('ScriptEditorTab', () => {
       vi.useRealTimers()
     }
   })
+
+  it('switches between Tier A (net472) and Tier B (.NET 8+ Proxy), toggles delivery mode, and dispatches Tier B build', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: { registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })), setActiveScriptSession: vi.fn() }
+    }
+
+    const tierBSession = (delivery: 'proxyPath' | 'verifiedCache' = 'proxyPath'): SsisScriptEditorSession => ({
+      ...sampleSession(true),
+      sessionId: `sess-tierb-${delivery}`,
+      tier: 'tierB',
+      proxyDeliveryMode: delivery,
+      targetFramework: 'net8.0',
+      batchSize: 10_000,
+      referenceNames: ['System.Private.CoreLib.dll', 'Varia.Ssis.ScriptSdk.dll']
+    })
+
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 2, fileCount: 3 } })),
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      setScriptTier: vi.fn(async input => ({ ok: true as const, value: tierBSession(input.proxyDeliveryMode ?? 'proxyPath') })),
+      buildScriptTierB: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          ok: true,
+          buildId: '00000000-0000-4000-8000-000000000002',
+          durationMs: 95,
+          stdout: 'Tier B worker built.',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: [],
+          assemblyName: 'ST_FetchPartnerCsv.Worker',
+          assemblyByteLength: 12_288,
+          tier: 'tierB',
+          workerSha256Hex: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+          deliveryMode: 'verifiedCache',
+          shimCompiled: true
+        } satisfies SsisScriptTierABuildOutcome
+      })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } }))
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+
+    await act(async () => {
+      root!.render(
+        createElement(WorkbenchProvider, {
+          workbench: workbench as never,
+          children: createElement(ScriptEditorTab, { session: sampleSession(true), api })
+        })
+      )
+    })
+
+    // Click Tier B (.NET 8+ Proxy) selector button.
+    const tierBBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Tier B'))!
+    await act(async () => { tierBBtn.click() })
+    expect(api.setScriptTier).toHaveBeenCalledWith({ sessionId: 'sess-1', tier: 'tierB', proxyDeliveryMode: 'proxyPath' })
+    expect(container.textContent).toContain('$Project::ProxyPath')
+    expect(container.textContent).toContain('ScriptSdk')
+    expect(container.textContent).toContain('net8.0')
+
+    // Click Delivery Mode pill to toggle to Verified Cache (SHA-256).
+    const deliveryBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('$Project::ProxyPath'))!
+    await act(async () => { deliveryBtn.click() })
+    expect(api.setScriptTier).toHaveBeenLastCalledWith({ sessionId: 'sess-tierb-proxyPath', tier: 'tierB', proxyDeliveryMode: 'verifiedCache' })
+    expect(container.textContent).toContain('Verified Cache (SHA-256)')
+
+    // Click Build Proxy to dispatch buildScriptTierB and display SHA-256 digest & delivery mode.
+    const buildBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Build Proxy'))!
+    await act(async () => { buildBtn.click() })
+    expect(api.buildScriptTierB).toHaveBeenCalledWith({ sessionId: 'sess-tierb-verifiedCache', proxyDeliveryMode: 'verifiedCache' })
+    expect(container.textContent).toContain('SHA-256: abcdef012345')
+    expect(container.textContent).toContain('Delivery: Verified Cache')
+  })
 })
 
 describe('SsisScriptEditorHost bounds & atomic validation', () => {
@@ -564,6 +648,15 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
         content: '#r "evil.dll"\npublic class Mutated {}\n'
       })).rejects.toThrow(/forbidden/)
       expect(await readFile(mainPath, 'utf8')).toBe('public class Original {}\n')
+
+      // 5. Opening via a contained .cs file path (as Solution Explorer script nodes provide) resolves its containing folder cleanly.
+      const openedFromFile = await makeHost().openScript({
+        projectId: 'proj-1',
+        sourcePath: 'scripts/AtomicSave/ScriptMain.cs',
+        scriptName: 'AtomicSave'
+      })
+      expect(openedFromFile.sourcePath).toBe('scripts/AtomicSave')
+      expect(openedFromFile.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})
     }

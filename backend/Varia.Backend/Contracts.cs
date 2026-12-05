@@ -1617,6 +1617,51 @@ internal sealed record SsisStudioScriptsDiscoverRefsResult(
     List<SsisStudioRefAssemblyDto> Resolved,
     List<string> Missing);
 
+// PR 4B: Tier B (.NET 8+ Script Proxy) staging & finalization
+internal sealed record SsisStudioScriptsStageTierBArgs(
+    string RootPath,
+    string StagingRoot,
+    string SourcePath,
+    string BundledSdkDir,
+    string? TargetServerVersion = null,
+    string? PackagePath = null,
+    string? TargetId = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    List<string>? NuGetPackageSources = null,
+    string? TargetFramework = null,
+    string? ProxyDeliveryMode = null,
+    int? BatchSize = null);
+internal sealed record SsisStudioScriptsStageTierBResult(
+    string StagingDir,
+    string WorkerProjectFilePath,
+    string ShimProjectFilePath,
+    string NuGetConfigPath,
+    string WorkerOutputDir,
+    string ShimOutputDir,
+    string VstaProjectName,
+    string WorkerTargetFramework,
+    string DeliveryMode,
+    int BatchSize,
+    string TargetBand,
+    string ReferenceSourceKind,
+    List<string> MissingReferences,
+    List<SsisStudioSharedLibraryStagedDto> SharedLibraries,
+    List<string> Warnings);
+internal sealed record SsisStudioScriptsFinalizeTierBArgs(
+    string StagingRoot,
+    string WorkerOutputDir,
+    string VstaProjectName,
+    string? ShimOutputDir = null);
+internal sealed record SsisStudioScriptsFinalizeTierBResult(
+    string WorkerAssemblyName,
+    int WorkerAssemblyByteLength,
+    string WorkerSha256Hex,
+    int CompanionFileCount,
+    bool ShimCompiled,
+    int ShimAssemblyByteLength,
+    List<SsisStudioScriptBuildWarningDto> Warnings);
+
 // PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
 internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
 internal sealed record SsisStudioProjectParamWriteDto(

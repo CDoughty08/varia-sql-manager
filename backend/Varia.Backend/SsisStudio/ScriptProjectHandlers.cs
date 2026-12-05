@@ -336,3 +336,134 @@ internal sealed class DiscoverScriptRefsHandler : ISsisStudioHandler
             [.. result.Missing]));
     }
 }
+
+internal sealed class StageTierBScriptHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.stageTierB";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsStageTierBArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.StagingRoot, "stagingRoot", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.BundledSdkDir, "bundledSdkDir", SsisStudioLimits.MaxPathChars);
+        if (args.PackagePath is not null) SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.TargetId is not null) SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.ConfiguredRefDir is not null) SsisStudioLimits.RequireBounded(args.ConfiguredRefDir, "configuredRefDir", SsisStudioLimits.MaxPathChars);
+        if (args.LocalRefCacheRoot is not null) SsisStudioLimits.RequireBounded(args.LocalRefCacheRoot, "localRefCacheRoot", SsisStudioLimits.MaxPathChars);
+        if (args.TargetFramework is not null) SsisStudioLimits.RequireBounded(args.TargetFramework, "targetFramework", 32);
+        if (args.ProxyDeliveryMode is not null) SsisStudioLimits.RequireBounded(args.ProxyDeliveryMode, "proxyDeliveryMode", 32);
+
+        if (args.NuGetPackageSources is { Count: > 16 })
+        {
+            throw new RequestException("INVALID_PARAMS", "At most 16 NuGet package sources may be specified.");
+        }
+        if (args.NuGetPackageSources is not null)
+        {
+            foreach (var src in args.NuGetPackageSources)
+            {
+                SsisStudioLimits.RequireBounded(src, "nuGetPackageSources", SsisStudioLimits.MaxPathChars);
+            }
+        }
+
+        var targetVersion = SsisTargetServerVersion.SqlServer2022;
+        if (!string.IsNullOrWhiteSpace(args.TargetServerVersion)
+            && !SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out targetVersion))
+        {
+            throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersion.");
+        }
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        DtsxPackage? package = null;
+        string? resolvedPkg = null;
+        if (!string.IsNullOrWhiteSpace(args.PackagePath))
+        {
+            resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+            package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+        }
+
+        var refOptions = new SsisReferenceDiscoveryOptions(
+            ConfiguredRefDir: args.ConfiguredRefDir,
+            LocalCacheRoot: args.LocalRefCacheRoot,
+            AllowSyntheticStubs: false,
+            SearchLocalWindowsSql: true);
+
+        var staged = TierBProjectStager.Stage(new TierBStagingRequest(
+            SolutionRoot: canonicalRoot,
+            StagingRoot: args.StagingRoot,
+            SourcePath: args.SourcePath,
+            TargetServerVersion: targetVersion,
+            BundledSdkDir: args.BundledSdkDir,
+            PackagePath: resolvedPkg,
+            Package: package,
+            TargetId: args.TargetId,
+            ReferenceOptions: refOptions,
+            NuGetPackageSources: args.NuGetPackageSources,
+            TargetFramework: args.TargetFramework,
+            ProxyDeliveryMode: args.ProxyDeliveryMode,
+            BatchSize: args.BatchSize ?? TierBProjectStager.DefaultBatchSize));
+
+        return Task.FromResult<object>(new SsisStudioScriptsStageTierBResult(
+            staged.StagingDir,
+            staged.WorkerProjectFilePath,
+            staged.ShimProjectFilePath,
+            staged.NuGetConfigPath,
+            staged.WorkerOutputDir,
+            staged.ShimOutputDir,
+            staged.VstaProjectName,
+            staged.WorkerTargetFramework,
+            staged.DeliveryMode,
+            staged.BatchSize,
+            staged.TargetBand,
+            staged.ReferenceSourceKind,
+            [.. staged.MissingReferences],
+            staged.SharedLibraries.Select(l => new SsisStudioSharedLibraryStagedDto(
+                l.SourceRelativePath,
+                l.AssemblyName,
+                l.TargetFramework,
+                l.SourceFileCount)).ToList(),
+            [.. staged.Warnings]));
+    }
+}
+
+internal sealed class FinalizeTierBScriptHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.finalizeTierB";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsFinalizeTierBArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.StagingRoot, "stagingRoot", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.WorkerOutputDir, "workerOutputDir", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.VstaProjectName, "vstaProjectName", 128);
+        SsisScriptManifestSerializer.ValidateVstaProjectName(args.VstaProjectName);
+        if (args.ShimOutputDir is not null) SsisStudioLimits.RequireBounded(args.ShimOutputDir, "shimOutputDir", SsisStudioLimits.MaxPathChars);
+
+        var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(args.StagingRoot);
+        var containedWorkerOut = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, args.WorkerOutputDir);
+        string? containedShimOut = null;
+        if (!string.IsNullOrWhiteSpace(args.ShimOutputDir))
+        {
+            containedShimOut = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, args.ShimOutputDir);
+        }
+
+        var inspection = TierBProjectStager.InspectBuildOutput(containedWorkerOut, args.VstaProjectName, containedShimOut);
+
+        return Task.FromResult<object>(new SsisStudioScriptsFinalizeTierBResult(
+            inspection.WorkerAssemblyName,
+            inspection.WorkerAssemblyBytes.Length,
+            inspection.WorkerSha256Hex,
+            inspection.CompanionFileCount,
+            inspection.ShimAssemblyBytes is { Length: > 0 },
+            inspection.ShimAssemblyBytes?.Length ?? 0,
+            inspection.Warnings.Select(w => new SsisStudioScriptBuildWarningDto(
+                w.Code,
+                w.Kind,
+                w.AssemblyName,
+                w.RelativePath,
+                w.Message)).ToList()));
+    }
+}

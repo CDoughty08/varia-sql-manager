@@ -345,7 +345,9 @@ const api: VariaApi = {
     scriptHover: input => ipcRenderer.invoke('varia:ssis-studio-script-hover', input),
     scriptDefinition: input => ipcRenderer.invoke('varia:ssis-studio-script-definition', input),
     closeScriptSession: input => ipcRenderer.invoke('varia:ssis-studio-script-close', input),
-    buildScriptTierA: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tiera', input)
+    buildScriptTierA: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tiera', input),
+    buildScriptTierB: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tierb', input),
+    setScriptTier: input => ipcRenderer.invoke('varia:ssis-studio-script-set-tier', input)
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

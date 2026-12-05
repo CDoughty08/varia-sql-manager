@@ -1,0 +1,319 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Varia.Ssis.ScriptProxyShim;
+
+namespace Varia.SsisHost.Tests;
+
+internal static class SsisScriptProxyWindowsChecks
+{
+    public static void Run(Action<bool, string> check, Action<Action, string> checkThrowsAny)
+    {
+        CheckSecuredPipeDaclAndSingleInstance(check);
+        CheckJobObjectKillsOrphanChild(check);
+        CheckConnectTimeoutVsExitRace(check);
+        CheckDeliveryModesDaclAndSha256(check, checkThrowsAny);
+        Check10kRowBatchOverSecuredNamedPipe(check);
+    }
+
+    private static void CheckSecuredPipeDaclAndSingleInstance(Action<bool, string> check)
+    {
+        var name1 = SecuredProxyPipeServer.GeneratePipeName();
+        var name2 = SecuredProxyPipeServer.GeneratePipeName();
+        check(name1.StartsWith(SecuredProxyPipeServer.PipeNamePrefix, StringComparison.Ordinal)
+            && name1.Length == SecuredProxyPipeServer.PipeNamePrefix.Length + 64
+            && !string.Equals(name1, name2, StringComparison.Ordinal),
+            "CSPRNG pipe names are unique 256-bit hex tokens");
+
+        var currentUserSid = WindowsIdentity.GetCurrent().User!;
+        var everyoneSid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+
+        using var server = SecuredProxyPipeServer.Create();
+        var acl = server.Stream.GetAccessControl();
+        check(acl.AreAccessRulesProtected, "Named Pipe DACL has inheritance protection enabled (AreAccessRulesProtected == true)");
+
+        var rules = acl.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<PipeAccessRule>()
+            .ToList();
+
+        check(rules.Count == 1, $"Named Pipe DACL has exactly 1 ACE (found {rules.Count})");
+        check(rules[0].IdentityReference.Equals(currentUserSid), "Named Pipe DACL ACE targets WindowsIdentity.GetCurrent().User");
+        check(rules[0].AccessControlType == AccessControlType.Allow, "Named Pipe DACL ACE is AccessControlType.Allow");
+        check((rules[0].PipeAccessRights & PipeAccessRights.FullControl) == PipeAccessRights.FullControl, "Named Pipe DACL grants FullControl to owner");
+        check(!rules.Any(r => r.AccessControlType == AccessControlType.Deny), "Named Pipe DACL contains ZERO Deny ACEs (no Deny Everyone self-lockout)");
+        check(!rules.Any(r => r.IdentityReference.Equals(everyoneSid)), "Named Pipe DACL contains ZERO Everyone ACEs");
+
+        // Second concurrent server instance on the same pipe name MUST fail (maxNumberOfServerInstances: 1).
+        var secondServerBlocked = false;
+        try
+        {
+            using var duplicate = SecuredProxyPipeServer.Create(server.PipeName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            secondServerBlocked = true;
+        }
+        check(secondServerBlocked, "maxNumberOfServerInstances: 1 refuses a second server instance on the same pipe name");
+
+        // Current user client with TokenImpersonationLevel.None MUST be able to connect (proving no self-lockout!).
+        var waitTask = server.Stream.WaitForConnectionAsync();
+        using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+        client.Connect(5000);
+        waitTask.GetAwaiter().GetResult();
+        check(server.Stream.IsConnected && client.IsConnected, "CurrentUser client connects cleanly with TokenImpersonationLevel.None");
+    }
+
+    private static void CheckJobObjectKillsOrphanChild(Action<bool, string> check)
+    {
+        var job = new WindowsJobObject();
+        Process? child = null;
+        try
+        {
+            child = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/c ping -n 60 127.0.0.1 > nul",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            })!;
+            job.AssignProcess(child);
+            check(!child.HasExited, "Assigned child process is alive inside WindowsJobObject");
+
+            // Disposing the Job Object closes the last handle, triggering JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE immediately.
+            job.Dispose();
+            var exited = child.WaitForExit(5000);
+            check(exited && child.HasExited, "Closing WindowsJobObject terminates child process immediately with zero orphans");
+        }
+        finally
+        {
+            job.Dispose();
+            if (child != null)
+            {
+                try { if (!child.HasExited) child.Kill(); } catch { }
+                child.Dispose();
+            }
+        }
+    }
+
+    private static void CheckConnectTimeoutVsExitRace(Action<bool, string> check)
+    {
+        // 1. Immediate startup crash fails fast (< 3s even with 15s connect timeout) with PROXY_EXITED_BEFORE_CONNECT & stderr.
+        var sw = Stopwatch.StartNew();
+        ProxyStartupException? exitError = null;
+        try
+        {
+            using var _ = ProxyProcessHost.StartAndConnect(new ProxyStartOptions
+            {
+                HostExecutable = "cmd.exe",
+                CustomArguments = "/c echo missing-net8-runtime 1>&2 & exit /b 42",
+                ConnectTimeoutMs = 15_000,
+            });
+        }
+        catch (ProxyStartupException ex)
+        {
+            exitError = ex;
+        }
+        sw.Stop();
+        check(exitError != null && exitError.Code == "PROXY_EXITED_BEFORE_CONNECT", "Immediate child exit wins race with PROXY_EXITED_BEFORE_CONNECT");
+        check(exitError?.ExitCode == 42, $"Captured child exit code 42 (got {exitError?.ExitCode})");
+        check(sw.ElapsedMilliseconds < 5000, $"Child exit race failed fast in {sw.ElapsedMilliseconds} ms (did not wait 15s timeout)");
+        check(exitError?.Stderr.Contains("missing-net8-runtime") == true, "Captured child stderr diagnostics on startup crash");
+
+        // 2. Hung child that never connects fails cleanly at bounded ConnectTimeoutMs with PROXY_CONNECT_TIMEOUT.
+        ProxyStartupException? timeoutError = null;
+        var swTimeout = Stopwatch.StartNew();
+        try
+        {
+            using var _ = ProxyProcessHost.StartAndConnect(new ProxyStartOptions
+            {
+                HostExecutable = "cmd.exe",
+                CustomArguments = "/c ping -n 30 127.0.0.1 > nul",
+                ConnectTimeoutMs = 250,
+            });
+        }
+        catch (ProxyStartupException ex)
+        {
+            timeoutError = ex;
+        }
+        swTimeout.Stop();
+        check(timeoutError != null && timeoutError.Code == "PROXY_CONNECT_TIMEOUT", "Hung child fails cleanly with PROXY_CONNECT_TIMEOUT");
+        check(swTimeout.ElapsedMilliseconds < 5000, $"Connect timeout fired promptly in {swTimeout.ElapsedMilliseconds} ms");
+    }
+
+    private static void CheckDeliveryModesDaclAndSha256(Action<bool, string> check, Action<Action, string> checkThrowsAny)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-proxy-delivery-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Mode 1: $Project::ProxyPath pre-deployed read-only directory.
+            var preDeployed = Path.Combine(tempRoot, "predeployed");
+            Directory.CreateDirectory(preDeployed);
+            var workerBytes = Encoding.UTF8.GetBytes("MZ-simulated-tierb-worker-binary-payload-v1");
+            var expectedSha = ProxyDeliveryResolver.ComputeSha256Hex(workerBytes);
+            File.WriteAllBytes(Path.Combine(preDeployed, "MyTask.Worker.dll"), workerBytes);
+
+            var mode1 = ProxyDeliveryResolver.ResolveFromProxyPath(preDeployed, "MyTask.Worker.dll", expectedSha);
+            check(mode1.Mode == ProxyDeliveryMode.ProxyPath && mode1.Sha256Hex == expectedSha,
+                "$Project::ProxyPath resolves pre-deployed worker and verifies SHA-256");
+
+            checkThrowsAny(() => ProxyDeliveryResolver.ResolveFromProxyPath(preDeployed, "MyTask.Worker.dll", new string('0', 64)),
+                "$Project::ProxyPath rejects SHA-256 mismatch");
+            checkThrowsAny(() => ProxyDeliveryResolver.ResolveFromProxyPath(preDeployed, "../escape.dll"),
+                "$Project::ProxyPath refuses path traversal");
+
+            // Mode 2: VARIA_SSIS_PROXY_CACHE DACL-protected atomic extraction.
+            var cacheRoot = Path.Combine(tempRoot, "proxy-cache");
+            var payloadFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MyTask.Worker.dll"] = workerBytes,
+                ["MyTask.Worker.runtimeconfig.json"] = Encoding.UTF8.GetBytes("{\"runtimeOptions\":{\"tfm\":\"net8.0\"}}"),
+            };
+
+            var extracted = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot);
+            check(extracted.Mode == ProxyDeliveryMode.VerifiedCache && !extracted.FromCache && File.Exists(extracted.WorkerAssemblyPath),
+                "Verified cache extracts worker atomically on cache miss");
+
+            // Verify explicit protected CurrentUser-only DirectorySecurity DACL on cacheRoot & versionDir!
+            var currentUserSid = WindowsIdentity.GetCurrent().User!;
+            var everyoneSid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+            foreach (var dir in new[] { cacheRoot, extracted.WorkerDirectory })
+            {
+                var dirSec = Directory.GetAccessControl(dir);
+                check(dirSec.AreAccessRulesProtected, $"Cache dir '{Path.GetFileName(dir)}' has AreAccessRulesProtected == true");
+                var dirRules = dirSec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                    .Cast<FileSystemAccessRule>()
+                    .ToList();
+                check(dirRules.Count == 1
+                    && dirRules[0].IdentityReference.Equals(currentUserSid)
+                    && dirRules[0].AccessControlType == AccessControlType.Allow
+                    && !dirRules.Any(r => r.AccessControlType == AccessControlType.Deny)
+                    && !dirRules.Any(r => r.IdentityReference.Equals(everyoneSid)),
+                    $"Cache dir '{Path.GetFileName(dir)}' has ONLY CurrentUser Allow ACE and ZERO Deny/Everyone ACEs");
+            }
+
+            // Concurrent cache hits across 8 threads succeed cleanly.
+            var hitTasks = Enumerable.Range(0, 8)
+                .Select(_ => Task.Run(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot)))
+                .ToArray();
+            var hits = Task.WhenAll(hitTasks).GetAwaiter().GetResult();
+            check(hits.All(h => h.FromCache && h.Sha256Hex == expectedSha), "Concurrent Data Flow threads safely share SHA-256 verified cache hit");
+
+            // Tampering with cached file on disk is detected and cleanly overwritten with verified bytes!
+            File.WriteAllBytes(extracted.WorkerAssemblyPath, Encoding.UTF8.GetBytes("TAMPERED"));
+            var healed = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot);
+            check(!healed.FromCache && ProxyDeliveryResolver.ComputeFileSha256Hex(healed.WorkerAssemblyPath) == expectedSha,
+                "Tampered cached worker is rejected by SHA-256 re-check and atomically repaired");
+
+            // Wrong embedded payload digest is refused BEFORE touching cache.
+            checkThrowsAny(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, new string('f', 64), cacheRoot),
+                "Wrong embedded payload SHA-256 is refused before extraction");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static void Check10kRowBatchOverSecuredNamedPipe(Action<bool, string> check)
+    {
+        var schema = new[]
+        {
+            new ShimColumnSchema(0, "Id", 1, ShimDataType.DT_I4),
+            new ShimColumnSchema(1, "Label", 2, ShimDataType.DT_STR, length: 64, codePage: 1252),
+            new ShimColumnSchema(2, "Amount", 3, ShimDataType.DT_NUMERIC, precision: 18, scale: 2),
+        };
+
+        using var server = SecuredProxyPipeServer.Create();
+        var serverTask = Task.Run(() =>
+        {
+            server.Stream.WaitForConnection();
+            var batchesSeen = 0;
+            while (ProxyBatchCodec.TryReadFrame(server.Stream, out var kind, out _, out var payload))
+            {
+                if (kind == ShimMessageKind.BatchInput)
+                {
+                    batchesSeen++;
+                    ProxyBatchCodec.DecodeBatch(payload, out var s, out var rows, out var eor);
+                    for (var i = 0; i < rows.Count; i++)
+                    {
+                        rows[i].SetValue(2, Convert.ToDecimal(rows[i].Values[2]) + 1.00m);
+                    }
+                    var reply = ProxyBatchCodec.EncodeBatch(s, rows, eor);
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, reply);
+                    if (eor) break;
+                }
+            }
+            return batchesSeen;
+        });
+
+        using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+        client.Connect(5000);
+
+        var input = new MemoryBufferAdapter(schema, 22_500);
+        var output = new MemoryBufferAdapter(schema, 0);
+        var pumped = ProxyBatchCodec.PumpBatches(client, input, output, ProxyBatchCodec.DefaultBatchSize);
+        var batches = serverTask.GetAwaiter().GetResult();
+
+        check(pumped == 22_500 && batches == 3, $"PumpBatches streamed 22,500 rows in 3 secured pipe batches (10k + 10k + 2.5k; got {batches})");
+        check(output.Rows.Count == 22_500 && output.EndOfRowset, "Output buffer received all 22,500 transformed rows + EndOfRowset");
+        check(Convert.ToDecimal(output.Rows[0].Values[2]) == 1.00m && Convert.ToDecimal(output.Rows[22_499].Values[2]) == 22_500.00m,
+            "Round-tripped values over net472 secured Named Pipe match expected mutations");
+    }
+
+    private sealed class MemoryBufferAdapter : ISsisPipelineBufferAdapter
+    {
+        public IReadOnlyList<ShimColumnSchema> Schema { get; }
+        public List<ShimRow> Rows { get; } = new List<ShimRow>();
+        private int _cursor = -1;
+        private bool _endOfRowset;
+
+        public MemoryBufferAdapter(IReadOnlyList<ShimColumnSchema> schema, int seedCount)
+        {
+            Schema = schema;
+            for (var i = 0; i < seedCount; i++)
+            {
+                var r = new ShimRow(schema.Count);
+                r.SetValue(0, i);
+                r.SetValue(1, "Row-\u20AC" + i);
+                r.SetValue(2, (decimal)i);
+                Rows.Add(r);
+            }
+        }
+
+        public bool EndOfRowset => _endOfRowset || (_cursor >= Rows.Count - 1 && Rows.Count > 0);
+        public bool NextRow()
+        {
+            if (_cursor + 1 >= Rows.Count) { _endOfRowset = true; return false; }
+            _cursor++;
+            return true;
+        }
+        public bool IsNull(int columnIndex) => Rows[_cursor].Nulls[columnIndex];
+        public object? GetValue(int columnIndex) => Rows[_cursor].Values[columnIndex];
+        public void SetValue(int columnIndex, object? value) => Rows[_cursor].SetValue(columnIndex, value);
+        public void SetNull(int columnIndex) => Rows[_cursor].SetValue(columnIndex, null);
+        public void DirectRow(int outputId) => Rows[_cursor].DirectedOutputId = outputId;
+        public void DirectRowToError(int errorCode, int errorColumn, int errorOutputId)
+        {
+            Rows[_cursor].DirectedOutputId = errorOutputId;
+            Rows[_cursor].ErrorCode = errorCode;
+            Rows[_cursor].ErrorColumn = errorColumn;
+        }
+        public void AddRow()
+        {
+            Rows.Add(new ShimRow(Schema.Count));
+            _cursor = Rows.Count - 1;
+        }
+        public void SetEndOfRowset() => _endOfRowset = true;
+    }
+}

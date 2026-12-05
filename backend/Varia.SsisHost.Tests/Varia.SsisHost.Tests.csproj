@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
     <ProjectReference Include="../Varia.SsisHost/Varia.SsisHost.csproj" />
   </ItemGroup>
 </Project>

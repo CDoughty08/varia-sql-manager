@@ -14,13 +14,16 @@ import {
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
   ssisScriptBuildTierASchema,
+  ssisScriptBuildTierBSchema,
   ssisScriptCloseSchema,
   ssisScriptDiagnosticsSchema,
   ssisScriptOpenSchema,
   ssisScriptPositionSchema,
   ssisScriptSaveFileSchema,
+  ssisScriptSetTierSchema,
   ssisScriptUpdateSchema,
   type SsisScriptBuildTierAInput,
+  type SsisScriptBuildTierBInput,
   type SsisScriptCloseInput,
   type SsisScriptCompleteResult,
   type SsisScriptDefinitionResult,
@@ -32,18 +35,19 @@ import {
   type SsisScriptOpenInput,
   type SsisScriptPositionInput,
   type SsisScriptSaveFileInput,
+  type SsisScriptSetTierInput,
   type SsisScriptSharedLibraryView,
   type SsisScriptTierABuildOutcome,
   type SsisScriptUpdateInput
 } from '../../shared/ssis-studio/script-lang.ts'
-import type { SsisScriptKind, SsisScriptTier, SsisStudioScriptMainMethods } from '../../shared/ssis-studio/scripts.ts'
+import type { SsisProxyDeliveryMode, SsisScriptKind, SsisScriptTier, SsisStudioScriptMainMethods } from '../../shared/ssis-studio/scripts.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ScriptBuildRunner } from './script-build-runner'
 
 export interface SsisScriptBackendClient {
-  request<M extends 'ssisStudio.scripts.stageTierA' | 'ssisStudio.scripts.finalizeTierA'>(
+  request<M extends 'ssisStudio.scripts.stageTierA' | 'ssisStudio.scripts.finalizeTierA' | 'ssisStudio.scripts.stageTierB' | 'ssisStudio.scripts.finalizeTierB'>(
     method: M,
     params: SsisStudioScriptMainMethods[M]['params']
   ): Promise<SsisStudioScriptMainMethods[M]['result']>
@@ -53,14 +57,18 @@ export interface SsisScriptEditorHostDeps {
   readonly scriptLang: Pick<ScriptLangSupervisor, 'request' | 'state'>
   readonly registry: Pick<SsisWorkspaceRegistry, 'get'>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
-  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
   readonly backend?: SsisScriptBackendClient
+  readonly bundledSdkDir?: string
 }
 
 interface ParsedManifest {
   readonly kind?: SsisScriptKind
   readonly vstaProjectName?: string
   readonly tier?: SsisScriptTier
+  readonly targetFramework?: string
+  readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+  readonly batchSize?: number
   readonly targetServerVersion?: SsisTargetServerVersion
   readonly sharedLibraries?: readonly { readonly path: string; readonly targetFramework?: string }[]
 }
@@ -77,6 +85,11 @@ interface TrackedScriptSession {
   readonly projectId: string
   readonly canonicalRoot: string
   readonly sourcePath: string
+  readonly scriptName: string
+  readonly packageName: string
+  readonly kind: SsisScriptKind
+  readonly tier: SsisScriptTier
+  readonly proxyDeliveryMode: SsisProxyDeliveryMode
   readonly vstaProjectName: string
   readonly targetServerVersion: SsisTargetServerVersion
   readonly files: Map<string, TrackedSessionFile>
@@ -179,11 +192,16 @@ export class SsisScriptEditorHost {
     }
 
     const canonicalRoot = handle.canonicalRoot
-    const scriptDir = await resolveContainedPath(canonicalRoot, input.sourcePath)
-    const scriptDirStat = await stat(scriptDir).catch(() => null)
+    const resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath)
+    const inputStat = await stat(resolvedInputPath).catch(() => null)
+    const scriptDir = inputStat?.isFile()
+      ? await resolveContainedPath(canonicalRoot, relative(canonicalRoot, dirname(resolvedInputPath)))
+      : resolvedInputPath
+    const scriptDirStat = inputStat?.isFile() ? await stat(scriptDir).catch(() => null) : inputStat
     if (!scriptDirStat || !scriptDirStat.isDirectory()) {
       throw new SsisPathViolationError(`Externalized script folder '${input.sourcePath}' does not exist.`)
     }
+    const normalizedSourcePath = relative(canonicalRoot, scriptDir).replace(/\\/g, '/')
 
     // Read optional varia.script.json manifest strictly inside scriptDir.
     let manifest: ParsedManifest = {}
@@ -206,6 +224,11 @@ export class SsisScriptEditorHost {
     const projectName = sanitizeIdentifier(rawScriptName, 'SsisScript')
     const kind: SsisScriptKind = input.kind ?? (manifest.kind === 'scriptComponent' ? 'scriptComponent' : 'scriptTask')
     const tier: SsisScriptTier = manifest.tier === 'tierB' ? 'tierB' : 'tierA'
+    const proxyDeliveryMode: SsisProxyDeliveryMode = manifest.proxyDeliveryMode === 'verifiedCache' ? 'verifiedCache' : 'proxyPath'
+    const targetFramework = tier === 'tierB' ? (manifest.targetFramework || 'net8.0') : 'net472'
+    const batchSize = typeof manifest.batchSize === 'number' && manifest.batchSize >= 1 && manifest.batchSize <= 100_000
+      ? Math.trunc(manifest.batchSize)
+      : 10_000
     const targetServerVersion: SsisTargetServerVersion =
       manifest.targetServerVersion === 'SQLServer2019' || manifest.targetServerVersion === 'SQLServer2025'
         ? manifest.targetServerVersion
@@ -242,7 +265,7 @@ export class SsisScriptEditorHost {
         projectName,
         isSharedLibrary: false,
         relativePath: entry.relativePath,
-        displayPath: `${input.sourcePath.replace(/\\/g, '/')}/${entry.relativePath}`,
+        displayPath: `${normalizedSourcePath}/${entry.relativePath}`,
         content,
         readOnly,
         language: 'csharp'
@@ -260,7 +283,7 @@ export class SsisScriptEditorHost {
         projectName,
         isSharedLibrary: false,
         relativePath: 'varia.script.json',
-        displayPath: `${input.sourcePath.replace(/\\/g, '/')}/varia.script.json`,
+        displayPath: `${normalizedSourcePath}/varia.script.json`,
         content: manifestText,
         readOnly: true,
         language: 'json'
@@ -356,7 +379,7 @@ export class SsisScriptEditorHost {
     let generation = 0
     const opened = await this.deps.scriptLang.request('scriptLang.openSession', {
       projectName,
-      targetFramework: tier === 'tierB' ? 'net8.0' : 'net472',
+      targetFramework,
       tier,
       targetServerVersion,
       files: langPrimaryFiles,
@@ -371,7 +394,12 @@ export class SsisScriptEditorHost {
       generation,
       projectId: input.projectId,
       canonicalRoot,
-      sourcePath: input.sourcePath.replace(/\\/g, '/'),
+      sourcePath: normalizedSourcePath,
+      scriptName: rawScriptName,
+      packageName: input.packageName ?? '',
+      kind,
+      tier,
+      proxyDeliveryMode,
       vstaProjectName: manifest.vstaProjectName || projectName,
       targetServerVersion,
       files: trackedFiles
@@ -384,8 +412,11 @@ export class SsisScriptEditorHost {
       scriptName: rawScriptName,
       kind,
       tier,
+      proxyDeliveryMode,
+      targetFramework,
+      batchSize,
       targetServerVersion,
-      sourcePath: input.sourcePath.replace(/\\/g, '/'),
+      sourcePath: normalizedSourcePath,
       trusted,
       version: opened.version,
       files: editorFiles,
@@ -631,6 +662,191 @@ export class SsisScriptEditorHost {
     }
   }
 
+  /**
+   * Switches a script session between Tier A (`net472`) and Tier B (`.NET 8+ Proxy`) and/or updates
+   * its enterprise delivery mode (`$Project::ProxyPath` vs. SHA-256 verified cache), persisting `varia.script.json`
+   * atomically and reopening the Roslyn `AdhocWorkspace` session so `Varia.Ssis.ScriptSdk` references resolve live.
+   */
+  async setScriptTier(rawInput: SsisScriptSetTierInput): Promise<SsisScriptEditorSession> {
+    const input = ssisScriptSetTierSchema.parse(rawInput)
+    const session = this.requireSession(input.sessionId)
+    const scriptDir = await resolveContainedPath(session.canonicalRoot, session.sourcePath)
+    const manifestRel = relative(session.canonicalRoot, join(scriptDir, 'varia.script.json'))
+    const manifestPath = await resolveContainedPath(session.canonicalRoot, manifestRel)
+
+    let rawManifest: Record<string, unknown> = {
+      schemaVersion: 1,
+      kind: session.kind,
+      vstaProjectName: session.vstaProjectName,
+      language: 'CSharp',
+      targetServerVersion: session.targetServerVersion,
+      entryPoint: 'Main'
+    }
+    const existingText = await readFile(manifestPath, 'utf8').catch(() => null)
+    if (existingText) {
+      try {
+        const parsed = JSON.parse(existingText) as Record<string, unknown>
+        if (parsed && typeof parsed === 'object') rawManifest = parsed
+      } catch {
+        // Re-seed clean manifest if unreadable.
+      }
+    }
+
+    const nextDelivery: SsisProxyDeliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
+    rawManifest.tier = input.tier
+    if (input.tier === 'tierB') {
+      rawManifest.targetFramework = 'net8.0'
+      rawManifest.proxyDeliveryMode = nextDelivery
+      rawManifest.proxyPathParameter = typeof rawManifest.proxyPathParameter === 'string' && rawManifest.proxyPathParameter
+        ? rawManifest.proxyPathParameter
+        : '$Project::ProxyPath'
+      rawManifest.batchSize = typeof rawManifest.batchSize === 'number' ? rawManifest.batchSize : 10_000
+    } else {
+      rawManifest.targetFramework = 'net472'
+      delete rawManifest.proxyDeliveryMode
+    }
+
+    await writeUtf8Atomic(manifestPath, JSON.stringify(rawManifest, null, 2) + '\n')
+    await this.closeSession({ sessionId: session.sessionId })
+
+    return this.openScript({
+      projectId: session.projectId,
+      sourcePath: session.sourcePath,
+      scriptName: session.scriptName,
+      packageName: session.packageName || undefined,
+      kind: session.kind
+    })
+  }
+
+  /**
+   * Builds a Tier B (`.NET 8+` Script Proxy) script strictly through Main's Workspace-Trust-gated
+   * `ScriptBuildRunner` against the bundled offline `resources/ssis-sdk` feed.
+   */
+  async buildTierB(rawInput: SsisScriptBuildTierBInput): Promise<SsisScriptTierABuildOutcome> {
+    const input = ssisScriptBuildTierBSchema.parse(rawInput)
+    const session = this.requireSession(input.sessionId)
+    const buildId = input.buildId ?? randomUUID()
+    const startedAt = Date.now()
+
+    const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
+    if (!trusted) {
+      return {
+        ok: false,
+        buildId,
+        code: 'WORKSPACE_UNTRUSTED',
+        error: 'Cannot build Tier B SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+        outputTruncated: false,
+        diagnostics: [],
+        warnings: [],
+        tier: 'tierB'
+      }
+    }
+
+    if (!this.deps.backend || !this.deps.buildRunner?.runTierBBuild || !this.deps.bundledSdkDir) {
+      return {
+        ok: false,
+        buildId,
+        code: 'BUILD_FAILED',
+        error: 'Tier B script build services or bundled SDK directory are not available in this session.',
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+        outputTruncated: false,
+        diagnostics: [],
+        warnings: [],
+        tier: 'tierB'
+      }
+    }
+
+    const stagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
+    try {
+      const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
+      const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {
+        rootPath: session.canonicalRoot,
+        stagingRoot,
+        sourcePath: session.sourcePath,
+        bundledSdkDir: this.deps.bundledSdkDir,
+        targetServerVersion: session.targetServerVersion,
+        proxyDeliveryMode: deliveryMode
+      })
+
+      const buildShim = staged.missingReferences.length === 0
+      const buildResult = await this.deps.buildRunner.runTierBBuild({
+        buildId,
+        workspaceRoot: session.canonicalRoot,
+        stagingDir: staged.stagingDir,
+        workerProjectFilePath: staged.workerProjectFilePath,
+        shimProjectFilePath: staged.shimProjectFilePath,
+        nuGetConfigPath: staged.nuGetConfigPath,
+        buildShim,
+        targetServerVersion: session.targetServerVersion
+      })
+
+      if (!buildResult.ok) {
+        return {
+          ok: false,
+          buildId,
+          code: buildResult.code ?? 'BUILD_FAILED',
+          error: buildResult.error,
+          durationMs: Date.now() - startedAt,
+          stdout: buildResult.stdout,
+          stderr: buildResult.stderr,
+          outputTruncated: buildResult.outputTruncated,
+          diagnostics: buildResult.diagnostics,
+          warnings: [],
+          missingReferences: staged.missingReferences,
+          tier: 'tierB',
+          deliveryMode: staged.deliveryMode
+        }
+      }
+
+      const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierB', {
+        stagingRoot,
+        workerOutputDir: staged.workerOutputDir,
+        vstaProjectName: staged.vstaProjectName,
+        ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
+      })
+
+      return {
+        ok: true,
+        buildId,
+        durationMs: Date.now() - startedAt,
+        stdout: buildResult.stdout,
+        stderr: buildResult.stderr,
+        outputTruncated: buildResult.outputTruncated,
+        diagnostics: buildResult.diagnostics,
+        warnings: finalized.warnings,
+        assemblyName: finalized.workerAssemblyName,
+        assemblyByteLength: finalized.workerAssemblyByteLength,
+        missingReferences: staged.missingReferences,
+        tier: 'tierB',
+        workerSha256Hex: finalized.workerSha256Hex,
+        deliveryMode: staged.deliveryMode,
+        shimCompiled: finalized.shimCompiled,
+        companionFileCount: finalized.companionFileCount
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        buildId,
+        code: 'STAGE_FAILED',
+        error: error instanceof Error ? error.message : 'Tier B script staging or finalization failed.',
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+        outputTruncated: false,
+        diagnostics: [],
+        warnings: [],
+        tier: 'tierB'
+      }
+    } finally {
+      await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
   reset(): void {
     this.sessions.clear()
   }
@@ -686,4 +902,6 @@ export function registerSsisScriptLangIpc(deps: SsisScriptLangIpcDeps): void {
   register('varia:ssis-studio-script-definition', arg => host.definition(arg as SsisScriptPositionInput), 'Could not resolve C# definition.')
   register('varia:ssis-studio-script-close', arg => host.closeSession(arg as SsisScriptCloseInput), 'Could not close C# script session.')
   register('varia:ssis-studio-script-build-tiera', arg => host.buildTierA(arg as SsisScriptBuildTierAInput), 'Could not build Tier A C# script.')
+  register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), 'Could not build Tier B (.NET 8+ Proxy) C# script.')
+  register('varia:ssis-studio-script-set-tier', arg => host.setScriptTier(arg as SsisScriptSetTierInput), 'Could not switch script execution tier.')
 }

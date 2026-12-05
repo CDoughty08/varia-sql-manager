@@ -37,7 +37,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -93,10 +93,11 @@ describe('Release builds', () => {
     expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
     expect(prepareScript).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
     expect(prepareScript).toContain('dotnet publish backend/Varia.Updater/Varia.Updater.csproj -c Release -r ${rid} -o artifacts/updater')
+    expect(prepareScript).toContain('node scripts/build-ssis-sdk.mjs --configuration Release --locked-mode --output artifacts/ssis-sdk')
     expect(prepareScript).toContain('node scripts/build-ssis-host.mjs --configuration Release --locked-mode --output artifacts/ssis-host')
     expect(prepareScript).not.toContain('sqltools')
     expect(readFileSync('electron-builder.yml', 'utf8')).not.toContain('sqltools')
-    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
     const windows = release.slice(release.indexOf('rid: win-x64'), release.indexOf('- runner: ubuntu'))
     expect(windows).toMatch(/target: --win nsis portable zip --x64\n/)
     expect(windows).toMatch(/asset: \|\n {14}dist\/\*\.exe\n {14}dist\/\*\.zip\n/)
@@ -124,6 +125,18 @@ describe('Release builds', () => {
       writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe'), '')
       expect(ssisHostProblem('win32', ssisProject)).toBeNull()
     } finally { rmSync(ssisProject, { recursive: true, force: true }) }
+    const { ssisSdkProblem } = createRequire(import.meta.url)('../build/ssis-sdk-check.cjs')
+    expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const ssisSdk = ssisSdkProblem\(context\.packager\.projectDir\)\n {2}if \(ssisSdk\) throw new Error\(ssisSdk\)/)
+    expect(ssisSdkProblem(join('artifacts', 'no-such-project'))).toMatch(/build-ssis-sdk\.mjs/)
+    const sdkProject = mkdtempSync(join(tmpdir(), 'varia-ssis-sdk-check-'))
+    try {
+      mkdirSync(join(sdkProject, 'artifacts', 'ssis-sdk'), { recursive: true })
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'), Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('lib/net8.0/Varia.Ssis.ScriptSdk.dll' + '0'.repeat(64))]))
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'), Buffer.concat([Buffer.from('MZ'), Buffer.alloc(128)]))
+      expect(ssisSdkProblem(sdkProject)).toBeNull()
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'), Buffer.alloc(128))
+      expect(ssisSdkProblem(sdkProject)).toMatch(/not a valid \.nupkg/)
+    } finally { rmSync(sdkProject, { recursive: true, force: true }) }
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
     const { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))

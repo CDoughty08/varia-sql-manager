@@ -91,6 +91,10 @@ public sealed class SsisScriptManifest
     public string Language { get; set; } = "CSharp";
     public string TargetServerVersion { get; set; } = "SQLServer2022";
     public string Tier { get; set; } = "tierA";
+    public string? TargetFramework { get; set; }
+    public string? ProxyDeliveryMode { get; set; }
+    public string? ProxyPathParameter { get; set; }
+    public int? BatchSize { get; set; }
     public string EntryPoint { get; set; } = "Main";
     public List<string> ReadOnlyVariables { get; init; } = [];
     public List<string> ReadWriteVariables { get; init; } = [];
@@ -179,6 +183,22 @@ public static partial class SsisScriptManifestSerializer
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script tier '{manifest.Tier}'.");
         }
+        if (manifest.TargetFramework is not null && !IsAllowedScriptTfm(manifest.Tier, manifest.TargetFramework))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Unsupported script targetFramework '{manifest.TargetFramework}' for tier '{manifest.Tier}'.");
+        }
+        if (manifest.ProxyDeliveryMode is not null && manifest.ProxyDeliveryMode is not ("proxyPath" or "verifiedCache"))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported proxyDeliveryMode '{manifest.ProxyDeliveryMode}' (expected 'proxyPath' or 'verifiedCache').");
+        }
+        if (manifest.ProxyPathParameter is not null && (manifest.ProxyPathParameter.Length == 0 || manifest.ProxyPathParameter.Length > 128 || manifest.ProxyPathParameter.IndexOfAny(['\0', '\r', '\n', '"', '\'']) >= 0))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Invalid proxyPathParameter name.");
+        }
+        if (manifest.BatchSize.HasValue && (manifest.BatchSize.Value < 1 || manifest.BatchSize.Value > 100_000))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script batchSize must be between 1 and 100000.");
+        }
         if (manifest.ReadOnlyVariables.Count > SsisScriptLimits.MaxVariables
             || manifest.ReadWriteVariables.Count > SsisScriptLimits.MaxVariables
             || manifest.ReadOnlyVariables.Count + manifest.ReadWriteVariables.Count > SsisScriptLimits.MaxVariables)
@@ -222,9 +242,18 @@ public static partial class SsisScriptManifestSerializer
         foreach (var lib in manifest.SharedLibraries)
         {
             _ = SsisPathGuard.NormalizeRelativeSsisPath(lib.Path);
-            if (lib.TargetFramework is not null && !IsAllowedTierASharedTfm(lib.TargetFramework))
+            if (lib.TargetFramework is not null)
             {
-                throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library target framework '{lib.TargetFramework}' is not supported for Tier A (allowed: netstandard2.0, net472).");
+                var allowed = manifest.Tier == "tierB"
+                    ? IsAllowedTierBSharedTfm(lib.TargetFramework)
+                    : IsAllowedTierASharedTfm(lib.TargetFramework);
+                if (!allowed)
+                {
+                    var expected = manifest.Tier == "tierB"
+                        ? "net8.0, net10.0, net11.0, netstandard2.0, netstandard2.1"
+                        : "netstandard2.0, net472";
+                    throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library target framework '{lib.TargetFramework}' is not supported for {manifest.Tier} (allowed: {expected}).");
+                }
             }
         }
     }
@@ -232,6 +261,21 @@ public static partial class SsisScriptManifestSerializer
     internal static bool IsAllowedTierASharedTfm(string tfm) =>
         tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
         || tfm.Equals("net472", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsAllowedTierBSharedTfm(string tfm) =>
+        tfm.Equals("net8.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("net9.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("net11.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("netstandard2.1", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsAllowedScriptTfm(string tier, string tfm) =>
+        tier == "tierB"
+            ? (tfm.Equals("net8.0", StringComparison.OrdinalIgnoreCase)
+                || tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase)
+                || tfm.Equals("net11.0", StringComparison.OrdinalIgnoreCase))
+            : tfm.Equals("net472", StringComparison.OrdinalIgnoreCase);
 
     internal static List<string> ParseVariableCsv(string? csv)
     {

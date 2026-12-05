@@ -35,6 +35,7 @@ internal static class Program
         RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
+        RunSuite("Tier B net472 ScriptProxyShim PipeSecurity ACL, Job Object, timeout/exit race & DACL cache", () => SsisScriptProxyWindowsChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
 
         Console.WriteLine($"Varia.SsisHost.Tests: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
