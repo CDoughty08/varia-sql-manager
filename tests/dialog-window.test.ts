@@ -411,13 +411,15 @@ describe('DialogWindow', () => {
     expect(doc.querySelector('[aria-label="Restore window"]')).not.toBeNull()
     expect(JSON.parse(localStorage.getItem('varia.dialogWindow.ssisEditor') ?? '{}')).toEqual({ x: 120, y: 80, width: 1080, height: 770 })
 
-    // A stale in-flight toggle resolving after the child window closes must not mutate state.
+    // Unmounting while a maximize toggle is in flight (after DPI-mismatched OS resize) must not overwrite saved normal bounds.
     await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Restore window"]')!.click() })
-    fake.child.closed = true
-    await act(async () => { fake.emit('pagehide') })
+    Object.assign(fake.child, { innerWidth: 1080, innerHeight: 770, outerWidth: 1080, outerHeight: 770 })
     await act(async () => { resolveToggle({ ok: true, value: { maximized: false } }); await Promise.resolve() })
-    // Fallback mode renders cleanly with no unhandled errors.
-    expect(host.querySelector('.modal-backdrop [role="dialog"]')).not.toBeNull()
+    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Maximize window"]')!.click() })
+    Object.assign(fake.child, { innerWidth: 1600, innerHeight: 900, outerWidth: 1600, outerHeight: 900 })
+    act(() => { root.unmount() })
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.ssisEditor') ?? '{}')).toEqual({ x: 120, y: 80, width: 1080, height: 770 })
+    await act(async () => { resolveToggle({ ok: true, value: { maximized: true } }); await Promise.resolve() })
   })
   it('autofocuses the initial target element inside child OS dialog windows for SSIS modals when dialogWindows is true', async () => {
     const cases: Array<{ name: string; element: ReturnType<typeof createElement>; expectedSelector: string }> = [

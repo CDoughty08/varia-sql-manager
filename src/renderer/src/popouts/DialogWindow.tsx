@@ -282,12 +282,12 @@ export default function DialogWindow({
     return () => {
       closing = true
       maximizeSeqRef.current++
-      togglingMaximizeRef.current = false
       clearInterval(poll)
       cancelPendingSave()
+      saveNow()
+      togglingMaximizeRef.current = false
       if (cancelSaveTimerRef.current === cancelPendingSave) cancelSaveTimerRef.current = undefined
       if (saveNowRef.current === saveNow) saveNowRef.current = undefined
-      saveNow()
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
