@@ -8,10 +8,11 @@ import { gestureIds } from '../src/shared/commands/gestures'
 import { guideIds, guideMetadata, isGuideId, matchingGuides } from '../src/shared/help/catalog'
 import { lessonCommand, lessonShortcut, settingValueLabel } from '../src/shared/help/references'
 import { defaultSettings, settingKeys } from '../src/shared/settings/catalog'
+import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
 import { GuideAction } from '../src/renderer/src/help/References'
-import { BigQueryResultsSample, MultiServerSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome } from '../src/renderer/src/help/Samples'
+import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome, ssisStudioSampleSummary } from '../src/renderer/src/help/Samples'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { documentFixture } from './fixtures/documents'
@@ -49,6 +50,7 @@ describe('Getting Started registration and dependencies', () => {
     expect(matchingGuides('  ENTRA ')).toEqual(['connect'])
     expect(matchingGuides('gcloud key file')).toEqual(['bigquery'])
     expect(matchingGuides('cross-engine')).toEqual(['multi-server-query'])
+    expect(matchingGuides('ispac column lineage')).toEqual(['ssis-studio'])
     expect(matchingGuides('not-a-feature')).toEqual([])
     expect(matchingGuides('')).toEqual(guideIds)
     for (const value of ['constructor', '__proto__', '../connect', 'connect'.repeat(1000), null]) expect(isGuideId(value)).toBe(false)
@@ -97,6 +99,29 @@ describe('Multi-server query sample', () => {
       expect(html).toContain('Coordinated Transaction is available')
       expect(fixture.api.execute).not.toHaveBeenCalled()
     } finally { fixture.dispose() }
+  })
+})
+
+describe('SSIS Studio workflow sample', () => {
+  it('describes Restricted Mode and Trusted Tier A / Tier B outcomes accurately', () => {
+    expect(ssisStudioSampleSummary('restricted')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: false })
+    expect(ssisStudioSampleSummary('trustedTierA')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
+    expect(ssisStudioSampleSummary('trustedTierA').scriptRuntime).toContain('4.7.2')
+    expect(ssisStudioSampleSummary('trustedTierB')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
+    expect(ssisStudioSampleSummary('trustedTierB').scriptRuntime).toContain(defaultTierBDisplayName)
+  })
+  it('follows ssisStudio.enabled setting and never calls the backend', () => {
+    const enabled = workbenchFixture(), disabled = workbenchFixture({ settings: { 'ssisStudio.enabled': false } })
+    try {
+      const enabledHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: enabled as unknown as Workbench, children: createElement(SsisStudioWorkflowSample) }))
+      const disabledHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: disabled as unknown as Workbench, children: createElement(SsisStudioWorkflowSample) }))
+      expect(enabledHtml).toContain('Restricted Mode')
+      expect(enabledHtml).toContain('Blocked until folder is trusted')
+      expect(enabledHtml).toContain('Enable SSIS Studio workspace setting (On)')
+      expect(disabledHtml).toContain('Enable SSIS Studio workspace setting (Off)')
+      expect(enabled.api.execute).not.toHaveBeenCalled()
+      expect(disabled.api.execute).not.toHaveBeenCalled()
+    } finally { enabled.dispose(); disabled.dispose() }
   })
 })
 

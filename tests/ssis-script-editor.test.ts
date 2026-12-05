@@ -776,6 +776,33 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       expect(switched.runtimeDeployment).toBe('selfContained')
       const savedManifest = JSON.parse(await readFile(join(validDir, 'varia.script.json'), 'utf8')) as Record<string, unknown>
       expect(savedManifest.runtimeDeployment).toBe('selfContained')
+
+      // 7. Opening a project-relative script path inside a nested multi-project .sln resolves cleanly within canonicalRoot.
+      const nestedScriptDir = join(canonicalRoot, 'SubProj', 'scripts', 'LoadSales', 'EnrichRates')
+      await mkdir(nestedScriptDir, { recursive: true })
+      await writeFile(join(nestedScriptDir, 'ScriptMain.cs'), 'public class Enrich {}\n', 'utf8')
+      const nestedHost = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 1001, runtime: '.NET 11', platform: process.platform },
+          request: vi.fn(async (method: string) => {
+            if (method === 'scriptLang.open') return { sessionId: 'sess-nested', version: 1, fileCount: 1, referenceCount: 4 }
+            return { sessionId: 'sess-nested', version: 1, items: [], truncated: false }
+          }) as never
+        },
+        registry: {
+          get: (id: string) => id === 'proj-sub'
+            ? { id, kind: 'project', canonicalRoot, canonicalPath: join(canonicalRoot, 'SubProj', 'SubProj.dtproj'), isExternal: false }
+            : undefined
+        },
+        trust: { isTrusted: async () => true }
+      })
+      const openedNested = await nestedHost.openScript({
+        projectId: 'proj-sub',
+        sourcePath: 'scripts/LoadSales/EnrichRates/ScriptMain.cs',
+        scriptName: 'EnrichRates'
+      })
+      expect(openedNested.sourcePath).toBe('SubProj/scripts/LoadSales/EnrichRates')
+      expect(openedNested.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})
     }

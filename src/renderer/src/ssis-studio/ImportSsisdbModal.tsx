@@ -9,8 +9,10 @@ import type {
   SsisPickedIspacFile
 } from '../../../shared/ssis-studio/deploy'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface ImportSsisdbModalProps {
@@ -78,13 +80,25 @@ export default function ImportSsisdbModal({
   const [error, setError] = useState('')
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null)
 
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const aliveRef = useRef(true)
+  const [formEl, setFormEl] = useState<HTMLFormElement | null>(null)
 
   useEffect(() => {
     aliveRef.current = true
     return () => { aliveRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (!formEl) return
+    const target =
+      formEl.querySelector<HTMLElement>('#ssis-import-conn:not(:disabled)')
+      ?? formEl.querySelector<HTMLElement>('.ssis-mode-tab[aria-checked="true"]:not(:disabled)')
+      ?? formEl.querySelector<HTMLElement>('.ssis-modal-body input:not(:disabled), .ssis-modal-body select:not(:disabled), .ssis-modal-body button:not(:disabled)')
+    ;(target ?? formEl).focus()
+  }, [formEl])
 
   const onListCatalogRef = useRef(onListCatalog)
   onListCatalogRef.current = onListCatalog
@@ -272,7 +286,7 @@ export default function ImportSsisdbModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -285,27 +299,30 @@ export default function ImportSsisdbModal({
       ? !!pickedFile
       : !!selectedConnection && !windowsAuthBlocked && !!selectedFolder && !!selectedProject)
 
-  return <div className="modal-backdrop">
+  const headingTitle = 'Import SSIS Project from SSISDB or .ispac'
+
+  return <DialogWindow kind="ssisImport" title={headingTitle} onClose={() => { if (!busy) close() }}>
     <form
+      ref={setFormEl}
       className="connection-modal ssis-modal ssis-import-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-import-title"
       aria-describedby="ssis-import-desc"
+      tabIndex={-1}
       noValidate
       onSubmit={event => { event.preventDefault(); void submit() }}
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-import" /></span>
-          <h2 id="ssis-import-title">Import SSIS Project from SSISDB or .ispac</h2>
-          <span className="ssis-pill info">Reverse-Engineer to Clean Git</span>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Import SSIS Project" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-import-title"
+        title={headingTitle}
+        icon="ssis-import"
+        badges={<span className="ssis-pill info">Reverse-Engineer to Clean Git</span>}
+        closeLabel="Close Import SSIS Project"
+        disabled={busy}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-import-desc">
@@ -540,5 +557,5 @@ export default function ImportSsisdbModal({
         </div>
       </div>
     </form>
-  </div>
+  </DialogWindow>
 }

@@ -7,7 +7,9 @@ import type { SsisProjectSummary, SsisVaultListResult } from '../src/shared/ssis
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
+import DeployModal from '../src/renderer/src/ssis-studio/DeployModal'
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
+import ImportSsisdbModal from '../src/renderer/src/ssis-studio/ImportSsisdbModal'
 import NewProjectModal from '../src/renderer/src/ssis-studio/NewProjectModal'
 import UnlockModal from '../src/renderer/src/ssis-studio/UnlockModal'
 import VaultModal from '../src/renderer/src/ssis-studio/VaultModal'
@@ -209,12 +211,18 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       '.ssis-ed-footer > .ui-button',
       '.ssis-expr-footer > .ui-button',
       '.ssis-modal > .dialog-footer button',
+      '.ssis-deploy-footer button',
       '.ssis-ed-table .ui-field'
     ]) {
       const decls = declMap(sel)
       expect(decls.get('height'), sel).toBe('30px')
       expect(decls.get('box-sizing'), sel).toBe('border-box')
     }
+
+    // Flex-growing diff table and import catalog list expand in resizable / maximizable OS windows
+    expect(declMap('.ssis-diff-section').get('flex')).toBe('1 1 auto')
+    expect(declMap('.dialog-window-root .ssis-diff-table-wrap').get('max-height')).toBe('none')
+    expect(declMap('.dialog-window-root .ssis-import-catalog-list').get('max-height')).toBe('none')
 
     // Flex-column body containers ready for resizable / maximizable OS windows
     for (const sel of ['.ssis-ed-body', '.ssis-ed-stack', '.ssis-modal-body', '.ssis-expr-body', '.ssis-cm-editor-body']) {
@@ -328,6 +336,14 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       {
         name: 'ExpressionEditorModal',
         el: createElement(ExpressionEditorModal, { request: { projectId: sampleProject.id, targetLabel: 'Task', propertyName: 'TimeOut', initialExpression: '' }, evaluate: vi.fn(async () => ({ valid: true, isNull: false, resultType: 'DT_I4', resultValue: '30', diagnostics: [], tokens: [], referencedVariables: [] })), onApply: vi.fn(), onCancel: vi.fn() })
+      },
+      {
+        name: 'DeployModal',
+        el: createElement(DeployModal, { projects: [sampleProject], connections: [], onTrustWorkspace: vi.fn(async () => {}), onBuild: vi.fn(async () => ({}) as never), onListCatalog: vi.fn(async () => ({}) as never), onDiff: vi.fn(async () => ({}) as never), onDeploy: vi.fn(async () => ({}) as never), onCancelRequest: vi.fn(async () => {}), onClose: vi.fn() })
+      },
+      {
+        name: 'ImportSsisdbModal',
+        el: createElement(ImportSsisdbModal, { connections: [], onListCatalog: vi.fn(async () => ({}) as never), onPickIspacFile: vi.fn(async () => null), onPickFolder: vi.fn(async () => null), onImport: vi.fn(async () => ({}) as never), onCancelRequest: vi.fn(async () => {}), onClose: vi.fn() })
       }
     ]
 
@@ -335,7 +351,7 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       const host = mount(item.el)
       expect(host.querySelector('.ssis-ed-checks-col'), `${item.name} must not use lopsided .ssis-ed-checks-col`).toBeNull()
       expect(host.querySelector('td.ssis-ed-row-actions'), `${item.name} must wrap row actions inside td.ssis-ed-actions-cell`).toBeNull()
-      const footerButtons = host.querySelectorAll('.ssis-ed-footer button, .dialog-footer button')
+      const footerButtons = host.querySelectorAll('.ssis-ed-footer button, .dialog-footer button, .ssis-deploy-footer button')
       expect(footerButtons.length, `${item.name} footer buttons`).toBeGreaterThanOrEqual(2)
       for (const btn of footerButtons) {
         expect(btn.classList.contains('ui-button'), `${item.name} footer button "${btn.textContent}" uses ui-button`).toBe(true)

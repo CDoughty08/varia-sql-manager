@@ -21,8 +21,10 @@ import {
   formatDotNetTfmLabel
 } from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface DeployModalProps {
@@ -162,9 +164,12 @@ export default function DeployModal({
   const [error, setError] = useState('')
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null)
 
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const aliveRef = useRef(true)
-  const projectSelectRef = useRef<HTMLSelectElement>(null)
+  const [formEl, setFormEl] = useState<HTMLFormElement | null>(null)
+  const [projectSelectEl, setProjectSelectEl] = useState<HTMLSelectElement | null>(null)
   const newFolderInputRef = useRef<HTMLInputElement>(null)
   const newProjectInputRef = useRef<HTMLInputElement>(null)
   const creatingNewFolderRef = useRef(creatingNewFolder)
@@ -172,9 +177,20 @@ export default function DeployModal({
 
   useEffect(() => {
     aliveRef.current = true
-    projectSelectRef.current?.focus()
     return () => { aliveRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (projectSelectEl && !projectSelectEl.disabled) {
+      projectSelectEl.focus()
+      return
+    }
+    if (!formEl) return
+    const target = formEl.querySelector<HTMLElement>(
+      '#ssis-deploy-conn:not(:disabled), .ssis-modal-body input:not(:disabled), .ssis-modal-body select:not(:disabled), .ssis-modal-body button:not(:disabled)'
+    )
+    ;(target ?? formEl).focus()
+  }, [projectSelectEl, formEl])
 
   // Sync defaults when user changes selected project.
   useEffect(() => {
@@ -543,10 +559,10 @@ export default function DeployModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
       event.preventDefault()
       event.stopPropagation()
-      if (browseCatalogOpen) {
+      if (event.key === 'Escape' && browseCatalogOpen) {
         setBrowseCatalogOpen(false)
       } else {
         close()
@@ -562,32 +578,32 @@ export default function DeployModal({
     && !busy
 
   const diff = catalogState?.diff
+  const headingTitle = selectedProject ? `Build & Deploy ${selectedProject.name}.ispac` : 'Build & Deploy to SSISDB'
 
-  return <div className="modal-backdrop">
+  return <DialogWindow kind="ssisDeploy" title={headingTitle} onClose={() => { if (!busy) close() }}>
     <form
+      ref={setFormEl}
       className="connection-modal ssis-modal ssis-deploy-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-deploy-title"
       aria-describedby="ssis-deploy-desc"
+      tabIndex={-1}
       noValidate
       onSubmit={event => { event.preventDefault(); void runDeploy(true) }}
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-deploy" /></span>
-          <h2 id="ssis-deploy-title">
-            {selectedProject ? `Build & Deploy ${selectedProject.name}.ispac` : 'Build & Deploy to SSISDB'}
-          </h2>
-          {selectedProject && <span className="ssis-pill accent">
-            {selectedProject.deploymentModel === 'Package' ? 'Package Deployment Model' : 'Project Deployment Model'}
-          </span>}
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Build and Deploy" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-deploy-title"
+        title={headingTitle}
+        icon="ssis-deploy"
+        badges={selectedProject ? <span className="ssis-pill accent">
+          {selectedProject.deploymentModel === 'Package' ? 'Package Deployment Model' : 'Project Deployment Model'}
+        </span> : undefined}
+        closeLabel="Close Build and Deploy"
+        disabled={busy}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-deploy-desc">
@@ -714,7 +730,7 @@ export default function DeployModal({
           <div className="ssis-form-field">
             <label htmlFor="ssis-deploy-project">SSIS project</label>
             <select
-              ref={projectSelectRef}
+              ref={setProjectSelectEl}
               id="ssis-deploy-project"
               value={selectedProject?.id ?? ''}
               disabled={busy || loadedProjects.length === 0}
@@ -1210,5 +1226,5 @@ export default function DeployModal({
         </div>
       </div>
     </form>
-  </div>
+  </DialogWindow>
 }

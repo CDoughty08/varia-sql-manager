@@ -15,6 +15,8 @@ import UnlockModal from '../src/renderer/src/ssis-studio/UnlockModal'
 import NewProjectModal from '../src/renderer/src/ssis-studio/NewProjectModal'
 import VaultModal from '../src/renderer/src/ssis-studio/VaultModal'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
+import DeployModal from '../src/renderer/src/ssis-studio/DeployModal'
+import ImportSsisdbModal from '../src/renderer/src/ssis-studio/ImportSsisdbModal'
 import SsisEditorModal from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -508,6 +510,39 @@ describe('DialogWindow', () => {
           onClose: vi.fn()
         }),
         expectedSelector: 'input[aria-label="Execute SQL Task Name"]'
+      },
+      {
+        name: 'DeployModal',
+        element: createElement(DeployModal, {
+          projects: [{
+            id: 'p1', name: 'RetailDW', projectKey: 'k1', relativePath: 'RetailDW.dtproj', isExternal: false, trusted: true, state: 'loaded',
+            vaultUnlocked: false, startup: true, deploymentModel: 'Project', targetServerVersion: 'SQLServer2022',
+            protectionLevel: 'DontSaveSensitive', requiresPassword: false, hasProjectParams: false, projectParamCount: 0,
+            sensitiveParamCount: 0, packages: [], connectionManagers: [], externalScripts: [], variaLayouts: []
+          }],
+          connections: [],
+          onTrustWorkspace: vi.fn(async () => {}),
+          onBuild: vi.fn(async () => ({}) as never),
+          onListCatalog: vi.fn(async () => ({}) as never),
+          onDiff: vi.fn(async () => ({}) as never),
+          onDeploy: vi.fn(async () => ({}) as never),
+          onCancelRequest: vi.fn(async () => {}),
+          onClose: vi.fn()
+        }),
+        expectedSelector: '#ssis-deploy-project'
+      },
+      {
+        name: 'ImportSsisdbModal',
+        element: createElement(ImportSsisdbModal, {
+          connections: [],
+          onListCatalog: vi.fn(async () => ({}) as never),
+          onPickIspacFile: vi.fn(async () => null),
+          onPickFolder: vi.fn(async () => null),
+          onImport: vi.fn(async () => ({}) as never),
+          onCancelRequest: vi.fn(async () => {}),
+          onClose: vi.fn()
+        }),
+        expectedSelector: '.ssis-mode-tab[aria-checked="true"]'
       }
     ]
 
@@ -515,7 +550,7 @@ describe('DialogWindow', () => {
       const host = document.createElement('div')
       document.body.append(host)
       const fake = fakeChild()
-      vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+      const openSpy = vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
       const workbench = { platform: 'win32', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
       const root = createRoot(host)
       await act(async () => {
@@ -524,6 +559,13 @@ describe('DialogWindow', () => {
       const expectedEl = fake.child.document.querySelector(testCase.expectedSelector)
       expect(expectedEl, testCase.name).not.toBeNull()
       expect(fake.child.document.activeElement, testCase.name).toBe(expectedEl)
+      if (testCase.name === 'DeployModal') {
+        expect(openSpy.mock.calls[0]?.[1]).toMatch(/^varia-dialog-ssisDeploy-/)
+        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+      } else if (testCase.name === 'ImportSsisdbModal') {
+        expect(openSpy.mock.calls[0]?.[1]).toMatch(/^varia-dialog-ssisImport-/)
+        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+      }
       act(() => { root.unmount() })
       host.remove()
       vi.restoreAllMocks()
