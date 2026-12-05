@@ -58,7 +58,7 @@ internal sealed partial class SqlService
         if (!bigQuery.Environment.StorageRead || connection.StorageRefused is not null || Environment.TickCount64 < Interlocked.Read(ref connection.StoragePausedUntil)) return null;
         try
         {
-            var (session, _) = await bigQuery.OpenReadSessionAsync(connection, window.Table, window.Plan, GoogleSqlScanner.HasTopLevelOrderBy(window.Args.Sql), token);
+            var (session, _) = await bigQuery.OpenReadSessionAsync(connection, window.Table, window.Plan, window.Ordered, token);
             return session;
         }
         catch (Exception error) when (!token.IsCancellationRequested && error is not OutOfMemoryException) { return null; }
@@ -94,7 +94,7 @@ internal sealed partial class SqlService
             using (page)
             {
                 var count = page.RowCount;
-                var charge = 2L * page.Bytes;
+                var charge = page.RetainedBytes + page.Bytes;
                 ReserveExport(set, charge);
                 try
                 {

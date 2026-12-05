@@ -27,7 +27,7 @@ internal sealed partial class SqlService
     /// is the rows this result keeps (a script child's share of Maximum rows); QueryMaxRows, when set, is the Maximum rows a new
     /// query from the result (a rerun, a BigQuery-side view) runs with.</summary>
     internal sealed record BigQueryWindow(QueryArgs Args, BigQueryConnection Connection, string Project, string JobId, string? Location, TableReference Table,
-        BigQueryColumnPlan Plan, double RowCost, long TotalRows, bool Child, long CacheBytes, int? QueryMaxRows = null);
+        BigQueryColumnPlan Plan, double RowCost, long TotalRows, bool Child, long CacheBytes, int? QueryMaxRows = null, bool Ordered = true);
 
     internal enum BigQueryResidence { Automatic, Memory, Windowed }
 
@@ -114,10 +114,11 @@ internal sealed partial class SqlService
             if (residenceCoordinator is not null) room /= residenceCoordinator.RemainingTargets;
             fits = FitsInMemory(rowCost, wanted, room);
         }
+        var ordered = IsOrderedSql(string.IsNullOrWhiteSpace(args.Sql) ? job?.Configuration?.Query?.Query : args.Sql);
         if (residence == BigQueryResidence.Automatic && fits) return await KeepInMemoryAsync();
         var table = await DestinationAsync(connection, project, jobId, location, job, token);
         if (table is null) return null;
-        var context = new BigQueryWindow(args, connection, project, jobId, location, table, plan, rowCost, total, child, CacheBytesOf(args.WindowCacheMiB), queryMaxRows);
+        var context = new BigQueryWindow(args, connection, project, jobId, location, table, plan, rowCost, total, child, CacheBytesOf(args.WindowCacheMiB), queryMaxRows, ordered);
         var remote = Window(context, set);
         // The first page stays readable at once: rebuilt per block, so each page lies inside one.
         var seed = new List<RemotePage>();
@@ -139,7 +140,7 @@ internal sealed partial class SqlService
             var found = await DestinationAsync(connection, project, jobId, location, job, token);
             if (found is not null)
             {
-                window(new BigQueryWindow(args, connection, project, jobId, location, found, plan, rowCost, total, child, CacheBytesOf(args.WindowCacheMiB), queryMaxRows));
+                window(new BigQueryWindow(args, connection, project, jobId, location, found, plan, rowCost, total, child, CacheBytesOf(args.WindowCacheMiB), queryMaxRows, ordered));
                 set.SwitchesOnRefusal = true;
             }
             return null;
@@ -394,7 +395,7 @@ internal sealed partial class SqlService
             BigQueryReadSession? readSession;
             // A script child's rows load through REST, as its query.execute read them: the text is the whole script's, so
             // whether its order matters (an ORDER BY inside EXECUTE IMMEDIATE or a procedure) cannot be read from it.
-            try { readSession = window.Child ? null : await BigQueryStorageSessionAsync(loadArgs, connection, window.Project, window.JobId, window.Location, window.Plan, first, messages, token); }
+            try { readSession = window.Child ? null : await BigQueryStorageSessionAsync(loadArgs, connection, window.Project, window.JobId, window.Location, window.Plan, first, messages, token, ordered: window.Ordered); }
             catch
             {
                 first.Dispose();
