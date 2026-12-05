@@ -3,7 +3,7 @@
 SSIS Studio is a dedicated workspace inside Varia SQL Manager for authoring, scripting, packaging, deploying, and locally running SQL Server Integration Services (SSIS) solutions without Visual Studio or VSTA.
 
 - **Cross-platform authoring and packaging (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files, design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
-- **Windows native execution and COM tooling:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, DPAPI protection, and local package execution with Pause-at-Start debugging.
+- **Windows native execution and COM tooling:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), dynamic **Installed Extensions** Toolbox discovery for 3rd-party Control Flow tasks and Data Flow components, classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, DPAPI protection, and local package execution with Pause-at-Start debugging.
 
 Enable or hide the workspace switcher in **Tools › Options › Integration Services › Enable SSIS Studio workspace** (`ssisStudio.enabled`, on by default).
 
@@ -78,6 +78,7 @@ Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with t
 - **Data Flow & Interactive Column Lineage:** Renders Sources, Transforms, Destinations, and Data vs. Error Output paths. Click any column in the **Column Lineage Inspector** to highlight its full upstream origin and downstream hops across the canvas — tracking renames, Derived Column expressions, Data Conversion type casts, error branches, and diagnostics (`CYCLE_DETECTED`, `BROKEN_LINEAGE_ID`, `DANGLING_PROPERTY_LINEAGE_ID`, `MISSING_EXTERNAL_COLUMN`).
 - **Explicit Metadata Refresh:** Never runs automatically on open. In Trusted Mode, click **Refresh Metadata** on a Data Flow task to invoke `Varia.SsisHost` `ReinitializeMetaData` on Windows, or cross-platform constant parameterized `sp_describe_first_result_set` / Flat File column inference.
 - **Event Handlers:** Author and manage package-level and executable-level event handlers (`OnError`, `OnPreExecute`, `OnPostExecute`, `OnWarning`, etc.) on the same Control Flow canvas.
+- **Installed Extensions Toolbox Discovery (Windows):** In Trusted Mode on Windows with a local SSIS runtime, both the Control Flow and Data Flow Toolboxes include a collapsible **Installed Extensions** section populated dynamically from `Varia.SsisHost` via `ManagedDTS` (verified live against the SQL Server 2025 Feature Pack for Azure). Discovered 3rd-party Control Flow tasks and Data Flow Sources, Transforms, and Destinations support drag-and-drop or click insertion, are session-cached per target SQL Server version band without breaking zero-MB standby idle behavior, and stay gated in Restricted Mode.
 
 ---
 
@@ -183,3 +184,4 @@ In Trusted Mode on Windows with a local SSIS runtime installed, the package desi
 | Pre-Deploy Diff, `SSISDB` Deploy & `SSISDB` Import | Full (Windows Auth / Kerberos) | Full (Kerberos for box SQL Server) | Full (Kerberos for box SQL Server) |
 | Local Execution, Partial Subset Run & Pause at Start | Full (`Varia.SsisHost`) | — | — |
 | Classic WinForms `IDtsTaskUI` / `IDtsComponentUI` Hosting | Full (`Varia.SsisHost`) | — | — |
+| Dynamic 3rd-Party Installed Extensions Toolbox Discovery | Full (`Varia.SsisHost`) | — | — |
