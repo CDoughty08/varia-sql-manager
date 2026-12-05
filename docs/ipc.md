@@ -327,6 +327,11 @@ noted where it matters.
 | `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. |
 | `ssisStudio.savePackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Persists scoped package variables canonically in `.dtsx`, refusing `System::` writes and sensitive plaintext payloads. |
 | `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. |
+| `ssisStudio.listConnections` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Lists project `.conmgr` and package `<DTS:ConnectionManagers>` with scrubbed connection strings, `hasPassword` flags only, and `PropertyExpression` metadata. |
+| `ssisStudio.saveConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Saves a project `.conmgr` or package connection manager, merging any staged `connectionPassword` write-only secret slot in backend memory under the project's `ProtectionLevel`. |
+| `ssisStudio.deleteConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Deletes a project `.conmgr` or package connection manager and scrubs its session secret slot. |
+| `ssisStudio.moveConnectionScope` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Promotes a package connection manager to project `.conmgr` scope or demotes a project `.conmgr` into a package while preserving backend-held credentials. |
+| `ssisStudio.testConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 45 s. Workspace-Trust-gated (`trusted: true` required in main & backend); SQL Server only when `connectionId` is supplied (`Providers.cs`); tests SQL Server cross-platform via `Microsoft.Data.SqlClient` with credential-scrubbed diagnostics and signals non-SQL providers for Windows `Varia.SsisHost`. |
 | `activity.details` | invoke; `cancelActivity` (closing Details) | unary | live (live gates) | 15 s, budget 10 s |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
@@ -2860,7 +2865,7 @@ and reports that block skipped.
 - **Standby lifecycle & non-Windows degradation.** `SsisHostSupervisor` starts in `standby` (0 MB, no process spawned) until a Windows SSIS Studio operation requests it. On Linux and macOS, `probe()` returns `{ supported: false, reason: 'windows-only' }` without spawning and other sidecar RPCs fail with `UNSUPPORTED_PLATFORM`. Crashes are isolated to `Varia.SsisHost` (never disturbing `Varia.Backend` or live SQL connections), requests are generation-fenced and never re-sent, and `will-quit` stops `SsisHostSupervisor` unconditionally (even when `backendStopped || !backend`) before `Varia.Updater` swaps files.
 - **Non-STA protocol I/O isolation.** `Varia.SsisHost` runs its Protocol v2 reader, writer and `PING`/`PONG` heartbeat on dedicated MTA background threads, strictly isolated from its `[STAThread]` WinForms `StaDispatcher` pump so modal COM/WinForms dialogs never trip the heartbeat watchdog.
 - **Zero compile-time `Microsoft.SqlServer.*` references.** `Varia.SsisHost` probes and loads installed SQL Server 2019/2022/2025 `ManagedDTS` (`15.0`/`16.0`/`17.0`) assemblies at runtime via `Assembly.Load` and emits interface proxies dynamically via `System.Reflection.Emit.TypeBuilder`.
-- **Methods and `SensitiveMethods` zeroing.** `ssisHostSensitiveMethods` (`ssisHost.stage.chunk`, `ssisHost.dpapi.protect`, `ssisHost.dpapi.unprotect`) equals `SsisHostDispatcher.SensitiveMethods`: main zeroes encoded request frames after writing, `Varia.SsisHost` zeroes raw request buffers after decoding (and zeroes `ssisHost.dpapi.unprotect` response frames after writing).
+- **Methods and `SensitiveMethods` zeroing.** `ssisHostSensitiveMethods` (`ssisHost.stage.chunk`, `ssisHost.dpapi.protect`, `ssisHost.dpapi.unprotect`, `ssisHost.connection.test`) equals `SsisHostDispatcher.SensitiveMethods`: main zeroes encoded request frames after writing, `Varia.SsisHost` zeroes raw request buffers after decoding (and zeroes `ssisHost.dpapi.unprotect` response frames after writing).
 
 | Method | Deadline | Sensitive | Notes |
 | --- | --- | --- | --- |
@@ -2871,6 +2876,7 @@ and reports that block skipped.
 | `ssisHost.stage.abort` | 10 s | no | Releases a staged snapshot and immediately zeroes all allocated buffers |
 | `ssisHost.dpapi.protect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) protect (≤ 1 MiB plaintext, ≤ 1 KiB optional entropy); transient buffers zeroed |
 | `ssisHost.dpapi.unprotect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) unprotect (≤ 2 MiB ciphertext, ≤ 1 KiB optional entropy); request and response frames zeroed |
+| `ssisHost.connection.test` | 45 s | yes | Windows non-SQL SSIS connection manager tester (OLE DB, Flat File, Excel, HTTP, SMTP, File, custom via `OleDbConnection` / runtime `ManagedDTS` reflection); request frame zeroed and all diagnostics credential-scrubbed |
 
 ## Testing
 

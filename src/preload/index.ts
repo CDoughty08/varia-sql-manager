@@ -316,6 +316,12 @@ const api: VariaApi = {
     getPackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-get-package-variables', input),
     savePackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-save-package-variables', input),
     evaluateExpression: input => ipcRenderer.invoke('varia:ssis-studio-evaluate-expression', input),
+    listConnections: projectId => ipcRenderer.invoke('varia:ssis-studio-list-connections', { projectId }),
+    saveConnection: input => ipcRenderer.invoke('varia:ssis-studio-save-connection', input),
+    deleteConnection: input => ipcRenderer.invoke('varia:ssis-studio-delete-connection', input),
+    moveConnectionScope: input => ipcRenderer.invoke('varia:ssis-studio-move-connection-scope', input),
+    testConnection: input => ipcRenderer.invoke('varia:ssis-studio-test-connection', input),
+    openInSqlWorkbench: input => ipcRenderer.invoke('varia:ssis-studio-open-in-sql-workbench', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

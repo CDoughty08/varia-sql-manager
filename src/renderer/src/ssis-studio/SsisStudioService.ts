@@ -18,14 +18,33 @@ import type {
   SsisSaveProjectParamsInput
 } from '../../../shared/ssis-studio/expressions'
 import type { SsisSetSecretInput } from '../../../shared/ssis-studio/contracts'
+import type {
+  SsisConnectionManagerView,
+  SsisConnectionScope,
+  SsisDeleteConnectionManagerInput,
+  SsisMoveConnectionScopeInput,
+  SsisOpenInSqlWorkbenchInput,
+  SsisSaveConnectionManagerInput,
+  SsisSqlWorkbenchBridgePlan,
+  SsisTestConnectionInput,
+  SsisTestConnectionResult
+} from '../../../shared/ssis-studio/connections'
+import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import { SnapshotStore } from '../core/store'
-import type { Disposable, ExternalStore } from '../core/types'
+import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
 import type { WorkspaceService } from '../services/workspace'
 
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
   readonly trusted: boolean
+}
+
+export interface SsisConnectionEditorState {
+  readonly mode: 'create' | 'edit'
+  readonly projectId: string
+  readonly initialScope?: SsisConnectionScope
+  readonly connection?: SsisConnectionManagerView
 }
 
 export interface SsisStudioSnapshot {
@@ -42,6 +61,12 @@ export interface SsisStudioSnapshot {
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
+  readonly activeTab: 'overview' | 'connections'
+  readonly connectionsByProject: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
+  readonly connectionsLoading: boolean
+  readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
+  readonly testingConnectionIds: readonly string[]
+  readonly connectionEditor: SsisConnectionEditorState | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -81,6 +106,7 @@ class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
  */
 export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> implements Disposable {
   private disposed = false
+  private connectionsRefreshSeq = 0
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
   private readonly contextStore: SsisContextStore
@@ -102,7 +128,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     documentRevision: id => this.dirtyMap.get(id)?.doc.revision
   }
 
-  constructor(private readonly api: SsisStudioConfirmApi, private readonly workspace?: Pick<WorkspaceService, 'switchTo'>) {
+  constructor(
+    private readonly api: SsisStudioConfirmApi,
+    private readonly workspace?: Pick<WorkspaceService, 'switchTo'>,
+    private readonly events?: { emit(event: WorkbenchEvent): void }
+  ) {
     const initialWorkspace = emptySsisWorkspace(api.platform)
     super({
       workspace: initialWorkspace,
@@ -117,7 +147,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       vaultModalOpen: false,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
-      dirtyDocuments: []
+      dirtyDocuments: [],
+      activeTab: 'overview',
+      connectionsByProject: {},
+      connectionsLoading: false,
+      testResults: {},
+      testingConnectionIds: [],
+      connectionEditor: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -146,12 +182,26 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const unlockStillValid = current.unlockModalProjectId && workspace.projects.some(p => p.id === current.unlockModalProjectId && p.state === 'locked')
       ? current.unlockModalProjectId
       : null
-    this.patch({ workspace, unlockModalProjectId: unlockStillValid })
+    const workspaceCleared = workspace.kind === 'none'
+    this.patch({
+      workspace,
+      unlockModalProjectId: unlockStillValid,
+      ...(workspaceCleared ? {
+        activeTab: 'overview',
+        connectionsByProject: {},
+        testResults: {},
+        testingConnectionIds: [],
+        connectionEditor: null
+      } : {})
+    })
     const solutionOpen = workspace.kind !== 'none'
     const trusted = workspace.trusted
     const prevContext = this.contextStore.getSnapshot()
     if (prevContext.solutionOpen !== solutionOpen || prevContext.trusted !== trusted) {
       this.contextStore.set({ solutionOpen, trusted })
+    }
+    if (!workspaceCleared && this.api.ssisStudio?.listConnections) {
+      void this.refreshConnectionsForWorkspace(workspace)
     }
   }
 
@@ -248,10 +298,236 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   setFilter(filter: string): void { this.patch({ filter }) }
-  selectNode(selectedNodeKey: string | null): void { this.patch({ selectedNodeKey }) }
+  selectNode(selectedNodeKey: string | null): void {
+    const opensConnections = !!selectedNodeKey && (selectedNodeKey.includes(':connections') || selectedNodeKey.startsWith('conn:'))
+    this.patch({ selectedNodeKey, ...(opensConnections ? { activeTab: 'connections' } : {}) })
+  }
   clearError(): void { this.patch({ error: '' }) }
   clearNotice(): void { this.patch({ notice: '' }) }
   showNotice(notice: string): void { this.patch({ notice }) }
+  setActiveTab(activeTab: 'overview' | 'connections'): void { this.patch({ activeTab }) }
+
+  openConnectionsTab(): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ activeTab: 'connections', error: '' })
+    void this.refreshConnections()
+  }
+
+  openConnectionEditor(state: SsisConnectionEditorState): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ connectionEditor: state, error: '' })
+  }
+
+  closeConnectionEditor(): void {
+    this.patch({ connectionEditor: null })
+  }
+
+  activeProjectId(): string | undefined {
+    const { workspace, selectedNodeKey } = this.getSnapshot()
+    if (workspace.kind === 'standalone') return workspace.standalonePackage?.id ?? workspace.solutionId
+    if (selectedNodeKey) {
+      const parts = selectedNodeKey.split(':')
+      if (parts.length >= 2) {
+        const match = workspace.projects.find(p => p.id === parts[1] && p.state === 'loaded')
+        if (match) return match.id
+      }
+    }
+    const startup = workspace.startupProjectId
+      ? workspace.projects.find(p => p.id === workspace.startupProjectId && p.state === 'loaded')
+      : undefined
+    return startup?.id ?? workspace.projects.find(p => p.state === 'loaded')?.id
+  }
+
+  async refreshConnections(projectId?: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listConnections || this.disposed) return
+    const targetIds = projectId
+      ? [projectId]
+      : this.getSnapshot().workspace.kind === 'standalone'
+        ? [this.getSnapshot().workspace.standalonePackage?.id ?? this.getSnapshot().workspace.solutionId].filter((id): id is string => !!id)
+        : this.getSnapshot().workspace.projects.filter(p => p.state === 'loaded').map(p => p.id)
+    if (targetIds.length === 0) return
+
+    const seq = ++this.connectionsRefreshSeq
+    this.patch({ connectionsLoading: true })
+    try {
+      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
+      for (const id of targetIds) {
+        const res = await ssis.listConnections(id)
+        if (this.disposed || seq !== this.connectionsRefreshSeq) return
+        if (res.ok) fetched[id] = res.value
+      }
+      if (seq !== this.connectionsRefreshSeq) return
+      this.patch({ connectionsByProject: { ...this.getSnapshot().connectionsByProject, ...fetched } })
+    } finally {
+      if (!this.disposed && seq === this.connectionsRefreshSeq) this.patch({ connectionsLoading: false })
+    }
+  }
+
+  private async refreshConnectionsForWorkspace(workspace: SsisWorkspaceSnapshot): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listConnections || this.disposed) return
+    const ids = workspace.kind === 'standalone'
+      ? [workspace.standalonePackage?.id ?? workspace.solutionId].filter((id): id is string => !!id)
+      : workspace.projects.filter(p => p.state === 'loaded').map(p => p.id)
+    if (ids.length === 0) return
+    const seq = ++this.connectionsRefreshSeq
+    const nextMap: Record<string, readonly SsisConnectionManagerView[]> = {}
+    for (const id of ids) {
+      const res = await ssis.listConnections(id)
+      if (this.disposed || seq !== this.connectionsRefreshSeq) return
+      if (res.ok) nextMap[id] = res.value
+    }
+    if (seq !== this.connectionsRefreshSeq) return
+    this.patch({ connectionsByProject: nextMap })
+  }
+
+  async discardDraftConnectionSecret(projectId: string, ownerId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.setSecret || this.disposed) return
+    await ssis.setSecret({
+      projectId,
+      slotKind: 'connectionPassword',
+      ownerId,
+      secretName: 'Password',
+      value: ''
+    }).catch(() => {})
+  }
+
+  async saveConnection(input: SsisSaveConnectionManagerInput, pendingPassword?: string): Promise<SsisConnectionManagerView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.saveConnection) throw new Error('SSIS Studio IPC is unavailable.')
+    if (pendingPassword && pendingPassword.length > 0 && !input.clearPassword && input.secretSlotOwnerId) {
+      unwrap(await ssis.setSecret({
+        projectId: input.projectId,
+        slotKind: 'connectionPassword',
+        ownerId: input.secretSlotOwnerId,
+        secretName: 'Password',
+        value: pendingPassword
+      }))
+    }
+    const saved = unwrap(await ssis.saveConnection(input))
+    if (!this.disposed) {
+      await this.refreshConnections(input.projectId)
+      this.patch({ notice: `Saved connection manager "${saved.name}".` })
+    }
+    return saved
+  }
+
+  async deleteConnection(input: SsisDeleteConnectionManagerInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.deleteConnection) return
+    await this.runBusy(async () => {
+      unwrap(await ssis.deleteConnection!(input))
+      const nextTests = { ...this.getSnapshot().testResults }
+      delete nextTests[input.connectionManagerId]
+      this.patch({ testResults: nextTests })
+      await this.refreshConnections(input.projectId)
+    })
+  }
+
+  async moveConnectionScope(input: SsisMoveConnectionScopeInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.moveConnectionScope) return
+    await this.runBusy(async () => {
+      const moved = unwrap(await ssis.moveConnectionScope!(input))
+      await this.refreshConnections(input.projectId)
+      this.patch({
+        notice: moved.scope === 'project'
+          ? `Promoted "${moved.name}" to Project scope (.conmgr).`
+          : `Demoted "${moved.name}" to Package scope (${moved.packageName ?? 'package'}).`
+      })
+    })
+  }
+
+  async testConnection(input: SsisTestConnectionInput, pendingPassword?: string): Promise<SsisTestConnectionResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.testConnection) throw new Error('SSIS Studio IPC is unavailable.')
+    if (pendingPassword && pendingPassword.length > 0 && input.draft && !input.draft.clearPassword && input.draft.secretSlotOwnerId) {
+      unwrap(await ssis.setSecret({
+        projectId: input.projectId,
+        slotKind: 'connectionPassword',
+        ownerId: input.draft.secretSlotOwnerId,
+        secretName: 'Password',
+        value: pendingPassword
+      }))
+    }
+    const id = input.connectionManagerId
+    if (id) {
+      this.patch({ testingConnectionIds: [...new Set([...this.getSnapshot().testingConnectionIds, id])] })
+    }
+    try {
+      const result = unwrap(await ssis.testConnection(input))
+      if (!this.disposed && id) {
+        this.patch({ testResults: { ...this.getSnapshot().testResults, [id]: result } })
+      }
+      return result
+    } finally {
+      if (!this.disposed && id) {
+        this.patch({ testingConnectionIds: this.getSnapshot().testingConnectionIds.filter(item => item !== id) })
+      }
+    }
+  }
+
+  async testAllConnections(projectId?: string, subset?: readonly SsisConnectionManagerView[]): Promise<void> {
+    const targetId = projectId ?? this.activeProjectId()
+    const list = subset ?? (targetId ? (this.getSnapshot().connectionsByProject[targetId] ?? []) : [])
+    for (const conn of list) {
+      if (this.disposed) return
+      await this.testConnection({
+        projectId: conn.projectId,
+        scope: conn.scope,
+        ...(conn.packageId ? { packageId: conn.packageId } : {}),
+        connectionManagerId: conn.id
+      }).catch(() => {})
+    }
+  }
+
+  async editConnectionExpression(conn: SsisConnectionManagerView, propertyName: string, currentExpression: string): Promise<void> {
+    const hook = getExpressionEditorHook()
+    if (!hook) {
+      this.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })
+      return
+    }
+    const res = await openExpressionEditor({
+      projectId: conn.projectId,
+      ...(conn.packageId ? { packageId: conn.packageId } : {}),
+      targetLabel: conn.name,
+      propertyName,
+      initialExpression: currentExpression
+    })
+    if (this.disposed || !res.accepted) return
+    const trimmed = res.expression.trim()
+    const nextExpressions = [
+      ...conn.propertyExpressions.filter(item => item.name !== propertyName),
+      ...(trimmed ? [{ name: propertyName, expression: trimmed }] : [])
+    ]
+    await this.saveConnection({
+      projectId: conn.projectId,
+      scope: conn.scope,
+      ...(conn.packageId ? { packageId: conn.packageId } : {}),
+      originalId: conn.id,
+      name: conn.name,
+      creationName: conn.creationName,
+      ...(conn.description ? { description: conn.description } : {}),
+      delayValidation: conn.delayValidation,
+      retainSameConnection: conn.retainSameConnection,
+      connectionString: conn.sanitizedConnectionString,
+      secretSlotOwnerId: conn.secretSlotOwnerId,
+      propertyExpressions: nextExpressions
+    })
+  }
+
+  async openInSqlWorkbench(input: SsisOpenInSqlWorkbenchInput): Promise<SsisSqlWorkbenchBridgePlan | undefined> {
+    const openBridge = this.api.ssisStudio?.openInSqlWorkbench
+    if (!openBridge) return undefined
+    return this.runBusy(async () => {
+      const plan = unwrap(await openBridge(input))
+      this.workspace?.switchTo('sql')
+      this.events?.emit({ type: 'ssis.openInSqlWorkbench', plan })
+      return plan
+    })
+  }
 
   openUnlockModal(projectId: string): void {
     this.workspace?.switchTo('ssis')

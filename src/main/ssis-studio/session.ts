@@ -74,6 +74,8 @@ export interface SsisStudioSessionDeps {
   readonly authorizeExternalProject: (request: ExternalProjectAuthorizationRequest) => Promise<boolean>
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
+  readonly onConnectionSecretSet?: (projectId: string, ownerId: string, value: string) => void
+  readonly onProjectSecretsCleared?: (projectId?: string) => void
 }
 
 interface ActiveProjectRecord {
@@ -354,6 +356,7 @@ export class SsisStudioSessionService {
   async closeSolution(): Promise<SsisWorkspaceSnapshot> {
     const sessionId = this.active.solutionSessionId
     this.deps.vault.scrubAllSessions()
+    this.deps.onProjectSecretsCleared?.()
     this.deps.registry.clearWorkspaceHandles()
     this.active = emptyWorkspaceState()
 
@@ -385,6 +388,7 @@ export class SsisStudioSessionService {
   async unloadProject(projectId: string): Promise<SsisWorkspaceSnapshot> {
     const record = this.requireProject(projectId)
     this.deps.vault.scrubProjectSession(projectId)
+    this.deps.onProjectSecretsCleared?.(projectId)
     if (this.active.solutionSessionId) {
       await this.requestBackend('ssisStudio.unloadProject', {
         solutionSessionId: this.active.solutionSessionId,
@@ -564,16 +568,174 @@ export class SsisStudioSessionService {
   }
 
   async setSecret(input: SsisSetSecretInput): Promise<{ readonly stored: boolean }> {
-    const rec = this.requireProject(input.projectId)
-    if (!this.active.solutionSessionId) throw new Error('No SSIS workspace session is active.')
-    return this.requestBackend('ssisStudio.setSecret', {
-      solutionSessionId: this.active.solutionSessionId,
-      projectKey: rec.projectKey,
+    const ctx = this.resolveConnectionProject(input.projectId)
+    const stored = await this.requestBackend('ssisStudio.setSecret', {
+      solutionSessionId: ctx.solutionSessionId,
+      projectKey: ctx.projectKey,
       slotKind: input.slotKind,
       ownerId: input.ownerId,
       secretName: input.secretName,
       value: input.value
     }, input.requestId)
+    if (stored.stored && input.slotKind === 'connectionPassword') {
+      this.deps.onConnectionSecretSet?.(input.projectId, input.ownerId, input.value)
+    }
+    return stored
+  }
+
+  /** Read-only workspace project/standalone context used by sibling main-process SSIS Studio services (PR 2C). */
+  resolveConnectionProject(projectId: string): {
+    readonly solutionSessionId: string
+    readonly projectId: string
+    readonly projectName: string
+    readonly projectKey: string
+    readonly canonicalRoot: string
+    readonly canonicalPath: string
+    readonly isStandalone: boolean
+    readonly targetServerVersion?: SsisTargetServerVersion
+    readonly packages: readonly SsisPackageNode[]
+  } {
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+
+    if (this.active.kind === 'standalone' && this.active.standalonePackage && this.active.canonicalRoot && this.active.canonicalPath) {
+      if (projectId === this.active.solutionId || projectId === this.active.standalonePackage.id) {
+        return {
+          solutionSessionId: sessionId,
+          projectId: this.active.standalonePackage.id,
+          projectName: this.active.standalonePackage.name,
+          projectKey: `standalone:${canonicalPathHash(this.active.canonicalPath, this.deps.registry.platform)}`,
+          canonicalRoot: this.active.canonicalRoot,
+          canonicalPath: this.active.canonicalPath,
+          isStandalone: true,
+          packages: [this.active.standalonePackage]
+        }
+      }
+    }
+
+    const rec = this.requireProject(projectId)
+    return {
+      solutionSessionId: sessionId,
+      projectId: rec.handle.id,
+      projectName: rec.name,
+      projectKey: rec.projectKey,
+      canonicalRoot: rec.handle.canonicalRoot,
+      canonicalPath: rec.handle.canonicalPath,
+      isStandalone: false,
+      targetServerVersion: rec.summary.targetServerVersion,
+      packages: rec.summary.packages
+    }
+  }
+
+  /** Reloads a project's Solution Explorer metadata after connection manager edits without churning existing file handles. */
+  async refreshProjectSummary(projectId: string): Promise<void> {
+    const rec = this.active.projects.get(projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!rec || !sessionId || rec.summary.state !== 'loaded') return
+    const prev = rec.summary
+    const refreshed = await this.requestBackend('ssisStudio.openProject', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey
+    })
+    const trusted = await this.deps.trust.isTrusted(rec.handle.canonicalRoot)
+    const keyOf = (rel: string) => {
+      const norm = rel.replaceAll('\\', '/')
+      return this.deps.registry.platform === 'linux' ? norm : norm.toLowerCase()
+    }
+    const prevPkgIds = new Map(prev.packages.map(p => [keyOf(p.relativePath), p.id]))
+    const prevCmIds = new Map(prev.connectionManagers.map(c => [keyOf(c.relativePath), c.id]))
+    const prevScriptIds = new Map(prev.externalScripts.map(s => [keyOf(s.relativePath), s.id]))
+    const prevLayoutIds = new Map(prev.variaLayouts.map(l => [keyOf(l.relativePath), l.id]))
+
+    const packages: SsisPackageNode[] = []
+    for (const pkg of refreshed.packages) {
+      const existingId = prevPkgIds.get(keyOf(pkg.relativePath))
+      const id = existingId && this.deps.registry.get(existingId)
+        ? existingId
+        : (await this.deps.registry.registerContainedFile(rec.handle.id, pkg.relativePath).catch(() => null))?.id
+      if (!id) continue
+      packages.push({
+        id,
+        name: pkg.name,
+        relativePath: pkg.relativePath,
+        entryPoint: pkg.entryPoint,
+        ...(pkg.dtsId ? { dtsId: pkg.dtsId } : {}),
+        protectionLevel: pkg.protectionLevel,
+        executableCount: pkg.executableCount,
+        hasLayoutSidecar: pkg.hasLayoutSidecar
+      })
+    }
+
+    const connectionManagers: SsisConnectionSummary[] = []
+    for (const conn of refreshed.connectionManagers) {
+      const existingId = prevCmIds.get(keyOf(conn.relativePath))
+      const id = existingId && this.deps.registry.get(existingId)
+        ? existingId
+        : (await this.deps.registry.registerContainedFile(rec.handle.id, conn.relativePath).catch(() => null))?.id
+      if (!id) continue
+      connectionManagers.push({
+        id,
+        name: conn.name,
+        relativePath: conn.relativePath,
+        creationName: conn.creationName,
+        hasSensitive: conn.hasSensitive
+      })
+    }
+
+    const externalScripts: SsisScriptNode[] = []
+    for (const script of refreshed.externalScripts) {
+      const existingId = prevScriptIds.get(keyOf(script.relativePath))
+      const id = existingId && this.deps.registry.get(existingId)
+        ? existingId
+        : (await this.deps.registry.registerContainedFile(rec.handle.id, script.relativePath).catch(() => null))?.id
+      if (!id) continue
+      externalScripts.push({
+        id,
+        name: script.name,
+        relativePath: script.relativePath,
+        packageName: script.packageName,
+        taskName: script.taskName
+      })
+    }
+
+    const variaLayouts: SsisLayoutNode[] = []
+    for (const layout of refreshed.variaLayouts) {
+      const existingId = prevLayoutIds.get(keyOf(layout.relativePath))
+      const id = existingId && this.deps.registry.get(existingId)
+        ? existingId
+        : (await this.deps.registry.registerContainedFile(rec.handle.id, layout.relativePath).catch(() => null))?.id
+      if (!id) continue
+      variaLayouts.push({ id, name: layout.name, relativePath: layout.relativePath })
+    }
+
+    rec.summary = {
+      ...prev,
+      name: refreshed.name,
+      trusted,
+      deploymentModel: refreshed.deploymentModel,
+      targetServerVersion: refreshed.targetServerVersion,
+      protectionLevel: refreshed.protectionLevel,
+      requiresPassword: refreshed.requiresPassword,
+      hasProjectParams: refreshed.hasProjectParams,
+      projectParamCount: refreshed.projectParamCount,
+      sensitiveParamCount: refreshed.sensitiveParamCount,
+      packages,
+      connectionManagers,
+      externalScripts,
+      variaLayouts
+    }
+    await this.emitWorkspaceChanged()
+  }
+
+  /** Routes a modular SSIS Studio backend request through this session's `requestId` cancellation tracker. */
+  requestTrackedBackend<M extends SsisStudioBackendMethod>(
+    method: M,
+    params: SsisStudioMainMethods[M]['params'],
+    requestId?: string
+  ): Promise<SsisStudioMainMethods[M]['result']> {
+    return this.requestBackend(method, params, requestId)
   }
 
   async getProjectParams(projectId: string, requestId?: string): Promise<SsisProjectParamsSnapshot> {
@@ -727,6 +889,7 @@ export class SsisStudioSessionService {
   /** Called on renderer reload/crash or will-quit: scrubs all main-memory session passwords and handles. */
   reset(): void {
     this.deps.vault.scrubAllSessions()
+    this.deps.onProjectSecretsCleared?.()
     this.deps.registry.clearAll()
     for (const entries of this.inflight.values()) {
       for (const entry of entries) {

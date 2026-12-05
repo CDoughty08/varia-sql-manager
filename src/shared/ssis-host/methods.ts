@@ -82,6 +82,23 @@ export interface SsisHostMethods {
     params: { protectedBase64: string; entropyBase64?: string }
     result: { dataBase64: string }
   }
+  'ssisHost.connection.test': {
+    params: {
+      readonly creationName: string
+      readonly connectionString: string
+      readonly timeoutSeconds?: number
+      readonly targetBand?: SsisHostTargetBand
+      readonly workspaceRoot?: string
+    }
+    result: {
+      readonly ok: boolean
+      readonly status: 'succeeded' | 'failed' | 'unsupported'
+      readonly elapsedMs: number
+      readonly message: string
+      readonly details?: string
+      readonly code?: string
+    }
+  }
 }
 
 export type SsisHostMethod = keyof SsisHostMethods
@@ -104,7 +121,8 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.stage.commit': { kind: 'unary', deadlineMs: 15_000 },
   'ssisHost.stage.abort': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.dpapi.protect': { kind: 'unary', deadlineMs: 10_000, sensitive: true },
-  'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true }
+  'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true },
+  'ssisHost.connection.test': { kind: 'unary', deadlineMs: 45_000, sensitive: true }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */

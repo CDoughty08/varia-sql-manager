@@ -36,6 +36,7 @@ import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
 import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
 import SsisStudioShell from './ssis-studio/Shell'
+import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
 import { useCommandEnabled } from './core/useCommand'
 import { lostHint } from './query-context'
@@ -334,6 +335,28 @@ export default function App() {
         })
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
+      if (event.type === 'ssis.openInSqlWorkbench') {
+        const { plan } = event
+        const wantServer = normalizeSsisServerName(plan.server)
+        const wantAuth = plan.authentication
+        const wantUser = plan.user?.trim().toLowerCase() ?? ''
+        const liveMatch = workbench.connections.liveSqlServer().find(conn => {
+          if (conn.options.provider === 'bigquery') return false
+          if (normalizeSsisServerName(conn.options.server) !== wantServer) return false
+          if (conn.options.authentication !== wantAuth) return false
+          if (wantAuth === 'sql') {
+            return (conn.options.username?.trim().toLowerCase() ?? '') === wantUser
+          }
+          return true
+        })
+        if (liveMatch) {
+          selectConnectionRoot(liveMatch.id)
+          workspaceRef.current?.reveal('explorer')
+          documents.newQuery('', undefined, liveMatch.id, plan.database || liveMatch.database)
+        } else {
+          triggerConnect({ kind: 'open', engine: 'sqlserver', options: plan.options })
+        }
+      }
       if (event.type === 'help.aboutRequested') setShowAbout(count => count + 1)
     })
     return () => subscription.dispose()

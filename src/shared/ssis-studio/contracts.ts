@@ -2,6 +2,8 @@
 // Erasable TypeScript where imported by Node scripts.
 import type { SsisStudioExpressionMainMethods } from './expressions.ts'
 
+import type { SsisStudioConnectionMainMethods } from './connections.ts'
+
 export const ssisTargetVersions = ['SQLServer2019', 'SQLServer2022', 'SQLServer2025'] as const
 export type SsisTargetServerVersion = typeof ssisTargetVersions[number]
 
@@ -276,7 +278,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult

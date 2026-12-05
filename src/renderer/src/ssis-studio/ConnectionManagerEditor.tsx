@@ -1,0 +1,865 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  buildSsisConnectionString,
+  classifySsisConnectionKind,
+  connectionKindLabel,
+  connectionSecretSlotOwnerId,
+  defaultCreationNameForKind,
+  sanitizeSsisConnectionString,
+  ssisConnectionExpressionProperties,
+  ssisConnectionKinds,
+  type SsisConnectionKind,
+  type SsisConnectionManagerView,
+  type SsisConnectionParsedFields,
+  type SsisConnectionScope,
+  type SsisPropertyExpressionView,
+  type SsisSaveConnectionManagerInput,
+  type SsisTestConnectionInput,
+  type SsisTestConnectionResult
+} from '../../../shared/ssis-studio/connections'
+import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
+import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
+import { focusToReturn, returnFocusTo } from '../core/focus'
+import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import { trapFocus } from '../trap-focus'
+
+export interface ConnectionManagerEditorProps {
+  readonly mode: 'create' | 'edit'
+  readonly project: SsisProjectSummary
+  readonly isStandalone?: boolean
+  readonly standalonePackage?: SsisPackageNode
+  readonly initialScope?: SsisConnectionScope
+  readonly initialConnection?: SsisConnectionManagerView
+  readonly trusted: boolean
+  readonly onSave: (input: SsisSaveConnectionManagerInput, pendingPassword?: string) => Promise<void>
+  readonly onTest: (input: SsisTestConnectionInput, pendingPassword?: string) => Promise<SsisTestConnectionResult>
+  readonly onDiscardDraftSecret?: (projectId: string, ownerId: string) => void
+  readonly onTrustWorkspace?: (projectId?: string) => Promise<void>
+  readonly onClose: () => void
+}
+
+function supportsPasswordForKind(kind: SsisConnectionKind): boolean {
+  return kind === 'oledb' || kind === 'adonet' || kind === 'http' || kind === 'smtp' || kind === 'custom'
+}
+
+/**
+ * Calm Pro modal editor for SSIS Connection Managers (OLE DB, ADO.NET, Flat File, HTTP, SMTP, File, Excel, Custom).
+ * Enforces write-only password entry (routed strictly via `ssisStudio.setSecret`), parameterized `fx` property
+ * expression chips wired to PR 2A's `expression-hook.ts`, and Workspace-Trust-gated Test Connection.
+ */
+export default function ConnectionManagerEditor({
+  mode,
+  project,
+  isStandalone = false,
+  standalonePackage,
+  initialScope,
+  initialConnection,
+  trusted,
+  onSave,
+  onTest,
+  onDiscardDraftSecret,
+  onTrustWorkspace,
+  onClose
+}: ConnectionManagerEditorProps) {
+  const packages = useMemo<readonly SsisPackageNode[]>(
+    () => (isStandalone && standalonePackage ? [standalonePackage] : project.packages),
+    [isStandalone, standalonePackage, project.packages]
+  )
+
+  const initialKind: SsisConnectionKind = initialConnection
+    ? initialConnection.kind
+    : 'oledb'
+  const initialFields: SsisConnectionParsedFields = initialConnection
+    ? initialConnection.parsedFields
+    : {
+        server: '',
+        database: '',
+        provider: 'MSOLEDBSQL.1',
+        integratedSecurity: true,
+        encrypt: true,
+        trustServerCertificate: false
+      }
+
+  const [scope, setScope] = useState<SsisConnectionScope>(
+    isStandalone ? 'package' : (initialConnection?.scope ?? initialScope ?? 'project')
+  )
+  const [packageId, setPackageId] = useState<string>(
+    initialConnection?.packageId ?? packages[0]?.id ?? ''
+  )
+  const [kind, setKind] = useState<SsisConnectionKind>(initialKind)
+  const [customCreationName, setCustomCreationName] = useState<string>(
+    initialConnection?.creationName ?? defaultCreationNameForKind(initialKind)
+  )
+  const [name, setName] = useState<string>(initialConnection?.name ?? '')
+  const [description, setDescription] = useState<string>(initialConnection?.description ?? '')
+  const [delayValidation, setDelayValidation] = useState<boolean>(initialConnection?.delayValidation ?? false)
+  const [retainSameConnection, setRetainSameConnection] = useState<boolean>(initialConnection?.retainSameConnection ?? false)
+
+  // Structured non-secret fields
+  const [server, setServer] = useState<string>(initialFields.server ?? '')
+  const [database, setDatabase] = useState<string>(initialFields.database ?? '')
+  const [provider, setProvider] = useState<string>(initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'))
+  const [integratedSecurity, setIntegratedSecurity] = useState<boolean>(
+    initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false)
+  )
+  const [userId, setUserId] = useState<string>(initialFields.userId ?? '')
+  const [encrypt, setEncrypt] = useState<boolean>(initialFields.encrypt ?? true)
+  const [trustServerCertificate, setTrustServerCertificate] = useState<boolean>(initialFields.trustServerCertificate ?? false)
+  const [filePath, setFilePath] = useState<string>(initialFields.filePath ?? '')
+  const [url, setUrl] = useState<string>(initialFields.url ?? '')
+  const [smtpServer, setSmtpServer] = useState<string>(initialFields.smtpServer ?? '')
+  const [useWindowsAuth, setUseWindowsAuth] = useState<boolean>(initialFields.useWindowsAuth ?? true)
+  const [enableSsl, setEnableSsl] = useState<boolean>(initialFields.enableSsl ?? true)
+  const [timeoutSeconds, setTimeoutSeconds] = useState<string>(initialFields.timeoutSeconds ? String(initialFields.timeoutSeconds) : '15')
+  const [rawOverride, setRawOverride] = useState<string>(
+    initialKind === 'custom' ? (initialConnection?.sanitizedConnectionString ?? '') : ''
+  )
+
+  // Write-only password state: NEVER populated with a decrypted password.
+  const [hadStoredPassword] = useState<boolean>(initialConnection?.hasPassword ?? false)
+  const [passwordInput, setPasswordInput] = useState<string>('')
+  const [showPassword, setShowPassword] = useState<boolean>(false)
+  const [clearPassword, setClearPassword] = useState<boolean>(false)
+
+  // Property expressions (fx)
+  const [expressions, setExpressions] = useState<readonly SsisPropertyExpressionView[]>(
+    initialConnection?.propertyExpressions ?? []
+  )
+  const [addingExpr, setAddingExpr] = useState<boolean>(false)
+  const [newExprProp, setNewExprProp] = useState<string>('ConnectionString')
+  const [newExprText, setNewExprText] = useState<string>('')
+
+  const [testing, setTesting] = useState<boolean>(false)
+  const [testResult, setTestResult] = useState<SsisTestConnectionResult | null>(null)
+  const [saving, setSaving] = useState<boolean>(false)
+  const [error, setError] = useState<string>('')
+
+  const [returnFocus] = useState(focusToReturn)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const aliveRef = useRef(true)
+  // Always allocate an ephemeral draft slot so Test Connection + Cancel never mutates the live stored password.
+  const [draftSlotId] = useState<string>(() =>
+    connectionSecretSlotOwnerId(scope, `draft-${crypto.randomUUID()}`)
+  )
+  const stagedDraftSecretRef = useRef(false)
+  const discardDraftRef = useRef(onDiscardDraftSecret)
+  discardDraftRef.current = onDiscardDraftSecret
+
+  useEffect(() => {
+    aliveRef.current = true
+    nameRef.current?.focus()
+    return () => {
+      aliveRef.current = false
+      if (stagedDraftSecretRef.current) {
+        stagedDraftSecretRef.current = false
+        discardDraftRef.current?.(project.id, draftSlotId)
+      }
+    }
+  }, [project.id, draftSlotId])
+
+  const effectiveCreationName = kind === 'custom'
+    ? (customCreationName.trim() || 'OLEDB')
+    : (initialConnection && initialConnection.kind === kind ? initialConnection.creationName : defaultCreationNameForKind(kind))
+
+  const preservedBaseConnectionString = initialConnection && initialConnection.kind === kind
+    ? initialConnection.sanitizedConnectionString
+    : undefined
+
+  const computedConnectionString = useMemo(() => {
+    if (kind === 'custom') return sanitizeSsisConnectionString(rawOverride).sanitized
+    const parsedTimeout = Number.parseInt(timeoutSeconds, 10)
+    const fields: SsisConnectionParsedFields = {
+      server: server.trim() || undefined,
+      database: database.trim() || undefined,
+      provider: provider.trim() || undefined,
+      integratedSecurity,
+      userId: userId.trim() || undefined,
+      encrypt,
+      trustServerCertificate,
+      filePath: filePath.trim() || undefined,
+      url: url.trim() || undefined,
+      smtpServer: smtpServer.trim() || undefined,
+      useWindowsAuth,
+      enableSsl,
+      timeoutSeconds: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : undefined
+    }
+    return buildSsisConnectionString(kind, fields, preservedBaseConnectionString)
+  }, [
+    kind, rawOverride, server, database, provider, integratedSecurity, userId,
+    encrypt, trustServerCertificate, filePath, url, smtpServer, useWindowsAuth, enableSsl, timeoutSeconds,
+    preservedBaseConnectionString
+  ])
+
+  const close = () => {
+    if (stagedDraftSecretRef.current) {
+      stagedDraftSecretRef.current = false
+      onDiscardDraftSecret?.(project.id, draftSlotId)
+    }
+    setPasswordInput('')
+    onClose()
+    returnFocusTo(returnFocus)
+  }
+
+  const handleKindChange = (nextKind: SsisConnectionKind) => {
+    setKind(nextKind)
+    if (nextKind === 'custom') {
+      setCustomCreationName(effectiveCreationName)
+      setRawOverride(computedConnectionString)
+    } else if (nextKind === 'excel' && !provider.toLowerCase().includes('ace')) {
+      setProvider('Microsoft.ACE.OLEDB.12.0')
+    } else if (nextKind === 'oledb' && provider.toLowerCase().includes('ace')) {
+      setProvider('MSOLEDBSQL.1')
+    }
+    setTestResult(null)
+    setError('')
+  }
+
+  const handleOpenExpressionHook = async (propertyName: string, currentValue: string) => {
+    const hook = getExpressionEditorHook()
+    if (hook) {
+      const res = await openExpressionEditor({
+        projectId: project.id,
+        ...(scope === 'package' && packageId ? { packageId } : {}),
+        targetLabel: name.trim() || 'Connection Manager',
+        propertyName,
+        initialExpression: currentValue
+      })
+      if (!aliveRef.current || !res.accepted) return
+      const trimmed = res.expression.trim()
+      setExpressions(prev => {
+        const filtered = prev.filter(item => item.name !== propertyName)
+        return trimmed ? [...filtered, { name: propertyName, expression: trimmed }] : filtered
+      })
+      return
+    }
+    // Inline expression fallback before PR 2B Expression Editor modal is registered.
+    setNewExprProp(propertyName)
+    setNewExprText(currentValue)
+    setAddingExpr(true)
+  }
+
+  const commitInlineExpression = () => {
+    const prop = newExprProp.trim()
+    const expr = newExprText.trim()
+    if (!prop) return
+    setExpressions(prev => {
+      const filtered = prev.filter(item => item.name !== prop)
+      return expr ? [...filtered, { name: prop, expression: expr }] : filtered
+    })
+    setAddingExpr(false)
+    setNewExprText('')
+  }
+
+  const removeExpression = (propName: string) => {
+    setExpressions(prev => prev.filter(item => item.name !== propName))
+  }
+
+  const handleTest = async () => {
+    if (testing || saving) return
+    setError('')
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const parsedTimeout = Number.parseInt(timeoutSeconds, 10)
+      const clampedTimeout = Number.isFinite(parsedTimeout) ? Math.min(60, Math.max(1, parsedTimeout)) : 15
+      const hasTypedPassword = !clearPassword && passwordInput.length > 0
+      if (hasTypedPassword) stagedDraftSecretRef.current = true
+      const result = await onTest({
+        projectId: project.id,
+        scope,
+        ...(scope === 'package' && packageId ? { packageId } : {}),
+        ...(initialConnection ? { connectionManagerId: initialConnection.id } : {}),
+        draft: {
+          creationName: effectiveCreationName,
+          connectionString: computedConnectionString,
+          ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
+          ...(clearPassword ? { clearPassword: true } : {})
+        },
+        timeoutSeconds: clampedTimeout
+      }, hasTypedPassword ? passwordInput : undefined)
+      if (!aliveRef.current) return
+      setTestResult(result)
+    } catch (err) {
+      if (!aliveRef.current) return
+      setTestResult({
+        ok: false,
+        status: 'failed',
+        engine: 'none',
+        elapsedMs: 0,
+        message: err instanceof Error ? err.message : 'Connection test failed.'
+      })
+    } finally {
+      if (aliveRef.current) setTesting(false)
+    }
+  }
+
+  const handleSubmit = async () => {
+    if (saving || testing) return
+    const trimmedName = name.trim()
+    if (!trimmedName) {
+      setError('Enter a name for the connection manager.')
+      nameRef.current?.focus()
+      return
+    }
+    if (scope === 'package' && !packageId) {
+      setError('Select a target package for this package-scoped connection manager.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const hasTypedPassword = !clearPassword && passwordInput.length > 0
+      if (hasTypedPassword) stagedDraftSecretRef.current = true
+      await onSave({
+        projectId: project.id,
+        scope,
+        ...(scope === 'package' ? { packageId } : {}),
+        ...(mode === 'edit' && initialConnection ? { originalId: initialConnection.id } : {}),
+        name: trimmedName,
+        creationName: effectiveCreationName,
+        ...(description.trim() ? { description: description.trim() } : { description: '' }),
+        delayValidation,
+        retainSameConnection,
+        connectionString: computedConnectionString,
+        ...(clearPassword ? { clearPassword: true } : {}),
+        ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
+        propertyExpressions: expressions
+      }, hasTypedPassword ? passwordInput : undefined)
+      if (!aliveRef.current) return
+      stagedDraftSecretRef.current = false
+      setPasswordInput('')
+      close()
+    } catch (err) {
+      if (!aliveRef.current) return
+      setError(err instanceof Error ? err.message : 'Could not save connection manager.')
+      setSaving(false)
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    trapFocus(event)
+    if (event.key === 'Escape' && !saving) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (addingExpr) {
+        setAddingExpr(false)
+        return
+      }
+      close()
+    }
+  }
+
+  const showSqlFields = kind === 'oledb' || kind === 'adonet'
+  const showPasswordRow = supportsPasswordForKind(kind) && !(showSqlFields && integratedSecurity) && !(kind === 'smtp' && useWindowsAuth)
+  const suggestedProps = ssisConnectionExpressionProperties[kind] ?? ['ConnectionString']
+  const effectiveHasPassword = (!clearPassword && (hadStoredPassword || passwordInput.length > 0))
+  const detectedKindLabel = connectionKindLabel(classifySsisConnectionKind(effectiveCreationName, computedConnectionString))
+
+  return <div className="modal-backdrop">
+    <form
+      className="connection-modal ssis-modal ssis-cm-editor-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-cm-editor-title"
+      noValidate
+      onSubmit={event => { event.preventDefault(); void handleSubmit() }}
+      onKeyDown={onKeyDown}
+    >
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="plug" /></span>
+          <h2 id="ssis-cm-editor-title">
+            {mode === 'create' ? 'New Connection Manager' : `Edit Connection Manager — ${initialConnection?.name ?? ''}`}
+          </h2>
+          <span className={`ssis-pill ${scope === 'project' ? 'accent' : 'neutral'}`}>
+            {scope === 'project' ? 'Project' : 'Package'}
+          </span>
+        </div>
+        <button type="button" className="icon-button" aria-label="Close Connection Manager Editor" disabled={saving} onClick={close}>
+          <Icon name="close" />
+        </button>
+      </div>
+
+      <div className="connection-scroll ssis-modal-body ssis-cm-editor-body">
+        <div className="ssis-cm-form-grid">
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-name">Name</label>
+            <input
+              ref={nameRef}
+              id="ssis-cm-name"
+              type="text"
+              value={name}
+              disabled={saving}
+              placeholder="e.g. DW_Prod"
+              onChange={event => { setName(event.target.value); setError('') }}
+            />
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-kind">Provider Type</label>
+            <select
+              id="ssis-cm-kind"
+              value={kind}
+              disabled={saving}
+              onChange={event => handleKindChange(event.target.value as SsisConnectionKind)}
+            >
+              {ssisConnectionKinds.map(option => <option key={option} value={option}>
+                {connectionKindLabel(option)}
+              </option>)}
+            </select>
+          </div>
+
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-scope">Scope</label>
+            <select
+              id="ssis-cm-scope"
+              value={scope}
+              disabled={saving || mode === 'edit' || isStandalone}
+              onChange={event => setScope(event.target.value as SsisConnectionScope)}
+            >
+              {!isStandalone && <option value="project">Project (.conmgr — shared across packages)</option>}
+              <option value="package">Package (stored inside .dtsx)</option>
+            </select>
+          </div>
+
+          {scope === 'package' && <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-package">Target Package</label>
+            <select
+              id="ssis-cm-package"
+              value={packageId}
+              disabled={saving || mode === 'edit' || packages.length <= 1}
+              onChange={event => setPackageId(event.target.value)}
+            >
+              {packages.map(pkg => <option key={pkg.id} value={pkg.id}>{pkg.name}</option>)}
+            </select>
+          </div>}
+        </div>
+
+        {/* Provider-specific structured fields */}
+        {showSqlFields && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Server &amp; Database</span>
+            <span className="ssis-pill info">{detectedKindLabel}</span>
+          </div>
+          <div className="ssis-cm-form-grid">
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-server">Server / Data Source</label>
+              <input
+                id="ssis-cm-server"
+                type="text"
+                value={server}
+                disabled={saving}
+                placeholder="sql-prod.corp.local,1433"
+                onChange={event => setServer(event.target.value)}
+              />
+            </div>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-db">Initial Catalog / Database</label>
+              <input
+                id="ssis-cm-db"
+                type="text"
+                value={database}
+                disabled={saving}
+                placeholder="FinanceDW"
+                onChange={event => setDatabase(event.target.value)}
+              />
+            </div>
+            {kind === 'oledb' && <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-provider">OLE DB Provider</label>
+              <input
+                id="ssis-cm-provider"
+                type="text"
+                value={provider}
+                disabled={saving}
+                placeholder="MSOLEDBSQL.1"
+                onChange={event => setProvider(event.target.value)}
+              />
+            </div>}
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-auth">Authentication</label>
+              <select
+                id="ssis-cm-auth"
+                value={integratedSecurity ? 'windows' : 'sql'}
+                disabled={saving}
+                onChange={event => setIntegratedSecurity(event.target.value === 'windows')}
+              >
+                <option value="windows">Windows Authentication (Integrated Security)</option>
+                <option value="sql">SQL Server Login (User ID &amp; Password)</option>
+              </select>
+            </div>
+            {!integratedSecurity && <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-user">User ID</label>
+              <input
+                id="ssis-cm-user"
+                type="text"
+                value={userId}
+                disabled={saving}
+                placeholder="svc_etl_loader"
+                onChange={event => setUserId(event.target.value)}
+              />
+            </div>}
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-timeout">Connect Timeout (seconds)</label>
+              <input
+                id="ssis-cm-timeout"
+                type="number"
+                min={1}
+                max={60}
+                value={timeoutSeconds}
+                disabled={saving}
+                onChange={event => setTimeoutSeconds(event.target.value)}
+              />
+            </div>
+          </div>
+          <div className="ssis-cm-checks-row">
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={encrypt} disabled={saving} onChange={event => setEncrypt(event.target.checked)} />
+              <span>Encrypt connection (TLS)</span>
+            </label>
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={trustServerCertificate} disabled={saving} onChange={event => setTrustServerCertificate(event.target.checked)} />
+              <span>Trust Server Certificate</span>
+            </label>
+          </div>
+        </div>}
+
+        {(kind === 'flatfile' || kind === 'file') && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>{kind === 'flatfile' ? 'Flat File Path' : 'File / Folder Path'}</span>
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-filepath">Path</label>
+            <input
+              id="ssis-cm-filepath"
+              type="text"
+              value={filePath}
+              disabled={saving}
+              placeholder="data/inbound/partner_errors.csv"
+              onChange={event => setFilePath(event.target.value)}
+            />
+          </div>
+        </div>}
+
+        {kind === 'excel' && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Excel Workbook</span>
+            <span className="ssis-pill neutral">Windows Host</span>
+          </div>
+          <div className="ssis-cm-form-grid">
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-excel-path">Workbook File Path</label>
+              <input
+                id="ssis-cm-excel-path"
+                type="text"
+                value={filePath}
+                disabled={saving}
+                placeholder="data/monthly_budget.xlsx"
+                onChange={event => setFilePath(event.target.value)}
+              />
+            </div>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-excel-provider">ACE OLE DB Provider</label>
+              <input
+                id="ssis-cm-excel-provider"
+                type="text"
+                value={provider}
+                disabled={saving}
+                placeholder="Microsoft.ACE.OLEDB.12.0"
+                onChange={event => setProvider(event.target.value)}
+              />
+            </div>
+          </div>
+        </div>}
+
+        {kind === 'http' && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>HTTP Endpoint</span>
+          </div>
+          <div className="ssis-cm-form-grid">
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-url">Server URL</label>
+              <input
+                id="ssis-cm-url"
+                type="url"
+                value={url}
+                disabled={saving}
+                placeholder="https://api.partner.example/v2/rates"
+                onChange={event => setUrl(event.target.value)}
+              />
+            </div>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-http-user">Server User Name (optional)</label>
+              <input
+                id="ssis-cm-http-user"
+                type="text"
+                value={userId}
+                disabled={saving}
+                placeholder="api_client"
+                onChange={event => setUserId(event.target.value)}
+              />
+            </div>
+          </div>
+        </div>}
+
+        {kind === 'smtp' && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>SMTP Mail Server</span>
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-smtp">SMTP Server (host[:port])</label>
+            <input
+              id="ssis-cm-smtp"
+              type="text"
+              value={smtpServer}
+              disabled={saving}
+              placeholder="smtp.corp.local:587"
+              onChange={event => setSmtpServer(event.target.value)}
+            />
+          </div>
+          <div className="ssis-cm-checks-row">
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={useWindowsAuth} disabled={saving} onChange={event => setUseWindowsAuth(event.target.checked)} />
+              <span>Use Windows Authentication</span>
+            </label>
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={enableSsl} disabled={saving} onChange={event => setEnableSsl(event.target.checked)} />
+              <span>Enable SSL / TLS</span>
+            </label>
+          </div>
+        </div>}
+
+        {kind === 'custom' && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Custom Provider</span>
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-creation">CreationName</label>
+            <input
+              id="ssis-cm-creation"
+              type="text"
+              value={customCreationName}
+              disabled={saving}
+              placeholder="ODATA / SFTP / Custom"
+              onChange={event => setCustomCreationName(event.target.value)}
+            />
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-raw">Non-Secret Connection String</label>
+            <input
+              id="ssis-cm-raw"
+              type="text"
+              value={rawOverride}
+              disabled={saving}
+              placeholder="Service Document Url=https://..."
+              onChange={event => setRawOverride(event.target.value)}
+            />
+          </div>
+        </div>}
+
+        {/* Write-Only Password Section */}
+        {showPasswordRow && <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Credentials (Write-Only)</span>
+            {effectiveHasPassword
+              ? <span className="ssis-pill ok"><Icon name="lock" /><span>Password Stored</span></span>
+              : <span className="ssis-pill neutral">No Password</span>}
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-password">
+              {hadStoredPassword && !clearPassword ? 'Replace stored password (leave blank to preserve)' : 'Password'}
+            </label>
+            <div className="ssis-password-row">
+              <input
+                id="ssis-cm-password"
+                type={showPassword ? 'text' : 'password'}
+                value={passwordInput}
+                disabled={saving}
+                autoComplete="new-password"
+                spellCheck={false}
+                placeholder={hadStoredPassword && !clearPassword ? 'Stored in backend memory — enter new password to replace' : 'Enter password (write-only)'}
+                onChange={event => {
+                  setPasswordInput(event.target.value)
+                  if (event.target.value.length > 0) setClearPassword(false)
+                }}
+              />
+              <button
+                type="button"
+                className="ui-button ssis-password-toggle"
+                data-control-variant="secondary"
+                aria-pressed={showPassword}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                disabled={saving}
+                onClick={() => setShowPassword(value => !value)}
+              >
+                <Icon name="eye" />
+                <span>{showPassword ? 'Hide' : 'Show'}</span>
+              </button>
+              {hadStoredPassword && !clearPassword && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={saving}
+                onClick={() => { setClearPassword(true); setPasswordInput('') }}
+              >
+                <Icon name="trash" />
+                <span>Clear</span>
+              </button>}
+            </div>
+            <p className="field-note">
+              Existing passwords are never sent back to the UI. New passwords travel exclusively over Varia&apos;s write-only secret slot (`ssisStudio.setSecret`).
+            </p>
+          </div>
+        </div>}
+
+        {/* Parameterized Property Expressions (fx) */}
+        <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Parameterized Expressions (fx)</span>
+            <button
+              type="button"
+              className="ui-button ssis-fx-add-btn"
+              data-control-variant="secondary"
+              disabled={saving}
+              onClick={() => {
+                const nextProp = suggestedProps.find(prop => !expressions.some(e => e.name === prop)) ?? 'ConnectionString'
+                void handleOpenExpressionHook(nextProp, '')
+              }}
+            >
+              <Icon name="ssis-expression" />
+              <span>Add Expression</span>
+            </button>
+          </div>
+
+          {expressions.length === 0 && !addingExpr && <p className="field-note">
+            No property expressions configured. Parameterize <code>ConnectionString</code> or <code>ServerName</code> with <code>@[$Project::...]</code> for environment-safe deployments.
+          </p>}
+
+          {expressions.length > 0 && <div className="ssis-cm-fx-list">
+            {expressions.map(expr => <div key={expr.name} className="ssis-cm-fx-row">
+              <button
+                type="button"
+                className="ssis-fx-chip"
+                title={`Edit ${expr.name} expression`}
+                onClick={() => void handleOpenExpressionHook(expr.name, expr.expression)}
+              >
+                <Icon name="ssis-expression" />
+                <span className="ssis-fx-prop">{expr.name}:</span>
+                <span className="ssis-fx-val">{expr.expression}</span>
+              </button>
+              <button
+                type="button"
+                className="ui-button icon-button"
+                aria-label={`Remove ${expr.name} expression`}
+                disabled={saving}
+                onClick={() => removeExpression(expr.name)}
+              >
+                <Icon name="close" />
+              </button>
+            </div>)}
+          </div>}
+
+          {addingExpr && <div className="ssis-cm-fx-inline">
+            <select
+              aria-label="Expression property"
+              value={newExprProp}
+              onChange={event => setNewExprProp(event.target.value)}
+            >
+              {suggestedProps.map(prop => <option key={prop} value={prop}>{prop}</option>)}
+            </select>
+            <input
+              type="text"
+              aria-label="SSIS expression"
+              value={newExprText}
+              placeholder='@[$Project::DwConnectionString]'
+              onChange={event => setNewExprText(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitInlineExpression() } }}
+            />
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={commitInlineExpression}>
+              <Icon name="check" />
+              <span>Apply</span>
+            </button>
+            <button type="button" className="ui-button icon-button" aria-label="Cancel expression edit" onClick={() => setAddingExpr(false)}>
+              <Icon name="close" />
+            </button>
+          </div>}
+        </div>
+
+        {/* Options & Sanitized Preview */}
+        <div className="ssis-cm-section">
+          <div className="ssis-cm-section-hdr">
+            <span>Options &amp; Sanitized Connection String</span>
+          </div>
+          <div className="ssis-form-field">
+            <label htmlFor="ssis-cm-desc">Description</label>
+            <input
+              id="ssis-cm-desc"
+              type="text"
+              value={description}
+              disabled={saving}
+              placeholder="Optional description"
+              onChange={event => setDescription(event.target.value)}
+            />
+          </div>
+          <div className="ssis-cm-checks-row">
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={delayValidation} disabled={saving} onChange={event => setDelayValidation(event.target.checked)} />
+              <span>DelayValidation</span>
+            </label>
+            <label className="ssis-checkbox-row">
+              <input type="checkbox" checked={retainSameConnection} disabled={saving} onChange={event => setRetainSameConnection(event.target.checked)} />
+              <span>RetainSameConnection</span>
+            </label>
+          </div>
+          <div className="ssis-cm-str-preview" title={computedConnectionString}>
+            {computedConnectionString || '(empty connection string)'}
+          </div>
+        </div>
+
+        {/* Workspace Trust & Test Connection Result Banner */}
+        {!trusted && <div className="ssis-cm-trust-note" role="status">
+          <Icon name="warning" />
+          <span>Test Connection is blocked in Restricted (Untrusted) Mode to prevent untrusted repositories from initiating outbound connections or COM provider activation.</span>
+          {onTrustWorkspace && <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => void onTrustWorkspace(project.id)}>
+            <Icon name="workspace-trusted" />
+            <span>Trust Folder</span>
+          </button>}
+        </div>}
+
+        {testResult && <div className={`ssis-cm-test-feedback status-${testResult.status}`} role="status">
+          <Icon name={testResult.ok ? 'pass' : testResult.status === 'untrusted' || testResult.status === 'unsupported' ? 'warning' : 'error'} />
+          <div className="ssis-cm-test-copy">
+            <strong>{testResult.message}</strong>
+            <span>
+              {testResult.engine !== 'none' ? `${testResult.engine === 'sqlclient' ? 'SqlClient' : 'Varia.SsisHost'} · ` : ''}
+              {testResult.elapsedMs} ms
+              {testResult.details ? ` · ${testResult.details}` : ''}
+            </span>
+          </div>
+        </div>}
+
+        {error && <p className="connect-error" role="alert">{error}</p>}
+      </div>
+
+      <DialogFooter
+        leading={<button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={saving || testing}
+          title={trusted ? 'Test connection using current editor fields' : 'Workspace Trust required to test connections'}
+          onClick={() => void handleTest()}
+        >
+          <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} />
+          <span>{testing ? 'Testing…' : 'Test Connection'}</span>
+        </button>}
+        trailing={<>
+          <button type="button" disabled={saving} onClick={close}>Cancel</button>
+          <button className="primary" type="submit" disabled={saving || !name.trim()}>
+            {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
+          </button>
+        </>}
+      />
+    </form>
+  </div>
+}

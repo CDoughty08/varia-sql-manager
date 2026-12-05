@@ -32,6 +32,7 @@ internal static class Program
         RunSuite("ProbeHandler band detection", CheckProbeHandler);
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);
+        RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
 
@@ -586,6 +587,169 @@ internal static class Program
         stdin.Close();
         Check(proc.WaitForExit(5000), "Live Varia.SsisHost.exe exited within 5 s of stdin EOF");
         Check(proc.ExitCode == 0, $"Live Varia.SsisHost.exe exit code was 0 (got {proc.ExitCode})");
+    }
+
+    private static void CheckConnectionTestHandler()
+    {
+        using var dispatcher = new SsisHostDispatcher(new MockDtsLocator());
+        Check(dispatcher.Methods.Contains("ssisHost.connection.test"), "SsisHostDispatcher registers ssisHost.connection.test");
+        Check(dispatcher.IsSensitiveRequest("ssisHost.connection.test"), "ssisHost.connection.test is SensitiveRequest");
+        Check(!dispatcher.IsSensitiveResponse("ssisHost.connection.test"), "ssisHost.connection.test is not SensitiveResponse");
+
+        // 1. Real Flat File connection test (existing file vs missing file vs NT device path refusal).
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssishost-conn-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var csvPath = Path.Combine(tempDir, "orders.csv");
+            File.WriteAllText(csvPath, "Id,Amount\n1,42.50\n");
+
+            using var ctx1 = new RequestContext(1, "ssisHost.connection.test", 5000);
+            var okResult = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FLATFILE",
+                    ["connectionString"] = csvPath,
+                    ["timeoutSeconds"] = 5L,
+                    ["workspaceRoot"] = tempDir
+                },
+                ctx1).GetAwaiter().GetResult();
+            Check(okResult["ok"] is true, "Existing flat file connection succeeds");
+            Check((string?)okResult["status"] == "succeeded", "Existing flat file status is succeeded");
+
+            using var ctx2 = new RequestContext(2, "ssisHost.connection.test", 5000);
+            var missingResult = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FLATFILE",
+                    ["connectionString"] = Path.Combine(tempDir, "does-not-exist.csv")
+                },
+                ctx2).GetAwaiter().GetResult();
+            Check(missingResult["ok"] is false, "Missing flat file fails");
+            Check((string?)missingResult["code"] == "FILE_NOT_FOUND", "Missing flat file returns FILE_NOT_FOUND");
+
+            using var ctx3 = new RequestContext(3, "ssisHost.connection.test", 5000);
+            var deviceResult = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FILE",
+                    ["connectionString"] = @"\\.\PhysicalDrive0"
+                },
+                ctx3).GetAwaiter().GetResult();
+            Check(deviceResult["ok"] is false, "NT device path refused");
+            Check((string?)deviceResult["code"] == "PATH_VIOLATION", "NT device path returns PATH_VIOLATION");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        // 2. Credential scrubbing from error messages and details.
+        var leakyHandler = new ConnectionTestHandler(
+            executor: (req, _) => Task.FromResult(new HostConnectionTestOutcome(
+                Ok: false,
+                Status: "failed",
+                ElapsedMs: 12,
+                Message: $"Login failed for Provider=OraOLEDB;Password=TopSecret99!;Pwd=AlsoHidden123; raw=TopSecret99!",
+                Details: "Failed with Access Token=BearerTok_XYZ99 and ClientSecret=\"QuotedSec!\" and AlsoHidden123",
+                Code: "CONNECTION_FAILED")));
+        using var ctx4 = new RequestContext(4, "ssisHost.connection.test", 5000);
+        var scrubbed = (Dictionary<string, object?>)leakyHandler.HandleAsync(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["creationName"] = "OLEDB",
+                ["connectionString"] = "Provider=OraOLEDB.Oracle;Data Source=ORCL;User ID=etl;Password=TopSecret99!;Pwd=AlsoHidden123;ClientSecret=\"QuotedSec!\""
+            },
+            ctx4).GetAwaiter().GetResult();
+        var msg = (string?)scrubbed["message"] ?? string.Empty;
+        var details = (string?)scrubbed["details"] ?? string.Empty;
+        Check(!msg.Contains("TopSecret99!") && !msg.Contains("AlsoHidden123"), "Message scrubs passwords");
+        Check(!details.Contains("BearerTok_XYZ99") && !details.Contains("QuotedSec!") && !details.Contains("AlsoHidden123"), "Details scrubs tokens and secrets");
+        Check(msg.Contains("[REDACTED]") && details.Contains("[REDACTED]"), "Redacted marker present");
+
+        // 3. Strict parameter validation (unknown keys, invalid targetBand, out-of-range timeout).
+        using var ctx5 = new RequestContext(5, "ssisHost.connection.test", 5000);
+        CheckThrows<RequestException>(() =>
+            dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FLATFILE",
+                    ["connectionString"] = "a.csv",
+                    ["extra"] = "nope"
+                },
+                ctx5).GetAwaiter().GetResult(),
+            "Reject unknown key");
+        using var ctx6 = new RequestContext(6, "ssisHost.connection.test", 5000);
+        CheckThrows<RequestException>(() =>
+            dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FLATFILE",
+                    ["connectionString"] = "a.csv",
+                    ["timeoutSeconds"] = 999L
+                },
+                ctx6).GetAwaiter().GetResult(),
+            "Reject timeout > 60");
+
+        // 4. NT device path variants (\??\, /??/, \/, /\) refused.
+        foreach (var badDevice in new[] { @"\??\C:\Windows\win.ini", "/??/C:/Windows/win.ini", @"\/server\share", @"/\server/share" })
+        {
+            using var devCtx = new RequestContext(7, "ssisHost.connection.test", 5000);
+            var devRes = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FILE",
+                    ["connectionString"] = badDevice
+                },
+                devCtx).GetAwaiter().GetResult();
+            Check(devRes["ok"] is false && (string?)devRes["code"] == "PATH_VIOLATION", $"NT device prefix rejected: {badDevice}");
+        }
+
+        // 5. IPv6 SMTP literal parsing ([::1]:587, [::1], ::1, smtp.local:2525).
+        var p1 = ConnectionTestHandler.ParseSmtpHostPort("[::1]:587", 25);
+        Check(p1.Host == "::1" && p1.Port == 587, "ParseSmtpHostPort parses [::1]:587");
+        var p2 = ConnectionTestHandler.ParseSmtpHostPort("[::1]", 587);
+        Check(p2.Host == "::1" && p2.Port == 587, "ParseSmtpHostPort parses [::1]");
+        var p3 = ConnectionTestHandler.ParseSmtpHostPort("::1", 25);
+        Check(p3.Host == "::1" && p3.Port == 25, "ParseSmtpHostPort parses bare IPv6 ::1");
+        var p4 = ConnectionTestHandler.ParseSmtpHostPort("smtp.contoso.local:2525", 25);
+        Check(p4.Host == "smtp.contoso.local" && p4.Port == 2525, "ParseSmtpHostPort parses host:port");
+
+        // 6. TargetInvocationException unwrapping and bounded timeout cancellation for sync COM/ManagedDTS providers.
+        var tieOutcome = ConnectionTestHandler.RunBoundedSyncProviderTestAsync(
+            () => throw new System.Reflection.TargetInvocationException(new InvalidOperationException("Real provider auth failure")),
+            Stopwatch.StartNew(),
+            CancellationToken.None,
+            "CUSTOM_DTS").GetAwaiter().GetResult();
+        Check(!tieOutcome.Ok && (tieOutcome.Details ?? string.Empty).Contains("Real provider auth failure"),
+            "RunBoundedSyncProviderTestAsync unwraps TargetInvocationException inner message");
+
+        using var shortCts = new CancellationTokenSource(50);
+        CheckThrows<OperationCanceledException>(() =>
+            ConnectionTestHandler.RunBoundedSyncProviderTestAsync(
+                () =>
+                {
+                    Thread.Sleep(5000);
+                    return new HostConnectionTestOutcome(true, "succeeded", 5000, "Late");
+                },
+                Stopwatch.StartNew(),
+                shortCts.Token,
+                "HUNG_DTS").GetAwaiter().GetResult(),
+            "RunBoundedSyncProviderTestAsync cancels hung sync provider on timeout");
+
+        // 7. User Password, ProxyPassword, and short 2-char secret scrubbing.
+        var shortSecrets = ConnectionTestHandler.ExtractSecretValues("User Password=UsrSec1!;ProxyPassword=PrxSec2!;Password=xy;");
+        var scrubbedShort = ConnectionTestHandler.ScrubDiagnostics(
+            "User Password=UsrSec1!; ProxyPassword=PrxSec2!; literal 'xy' failed",
+            shortSecrets);
+        Check(!scrubbedShort.Contains("UsrSec1!") && !scrubbedShort.Contains("PrxSec2!") && !scrubbedShort.Contains("'xy'"),
+            "SsisHost ScrubDiagnostics redacts User Password, ProxyPassword, and delimited 2-char secrets");
     }
 
     private static void WriteFrame(Stream stream, FrameKind kind, uint id, uint arg, byte[] body)

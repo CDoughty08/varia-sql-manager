@@ -13,7 +13,10 @@ internal sealed class SsisStudioDispatcher : IDisposable
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
     internal SsisStudioWorkspaceState State { get; }
 
-    public SsisStudioDispatcher(SsisStudioWorkspaceState? state = null, IEnumerable<ISsisStudioHandler>? extraHandlers = null)
+    public SsisStudioDispatcher(
+        SsisStudioWorkspaceState? state = null,
+        IEnumerable<ISsisStudioHandler>? extraHandlers = null,
+        SsisConnectionTestService? connectionTestService = null)
     {
         State = state ?? new SsisStudioWorkspaceState();
         Register(new OpenSolutionHandler(State));
@@ -35,6 +38,11 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new GetPackageVariablesHandler(State));
         Register(new SavePackageVariablesHandler(State));
         Register(new EvaluateExpressionHandler(State));
+        Register(new ListConnectionsHandler(State));
+        Register(new SaveConnectionHandler(State));
+        Register(new DeleteConnectionHandler(State));
+        Register(new MoveConnectionScopeHandler(State));
+        Register(new TestConnectionHandler(connectionTestService ?? new SsisConnectionTestService(State)));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

@@ -11,3 +11,11 @@ export {
   type ScriptBuildCommandSpec,
   type ScriptBuildRunnerOptions
 } from './script-build-runner'
+export {
+  SsisConnectionsService,
+  findMatchingSqlProfile,
+  registerSsisConnectionsIpc,
+  type SsisConnectionsServiceDeps,
+  type SsisHostConnectionTestClient,
+  type SsisResolvedConnectionProject
+} from './connections'
