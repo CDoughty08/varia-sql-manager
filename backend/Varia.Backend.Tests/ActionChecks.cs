@@ -93,7 +93,7 @@ internal static class ActionChecks
     {
         var results = ActionSql.Lint().ToList();
         var problems = results.SelectMany(result => result.Problems.Select(problem => result.Name + ": " + problem)).ToList();
-        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 2 + 6 * 5 + 21 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
+        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 4 + 2 + 6 * 5 + 21 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
                 + Catalog.Logins.Securables.Types.Count * PermissionSql.Forms.Count * 2 + 4 + TableAlter.Lint(Catalog).Count() + Varia.Backend.Agent.AgentSql.LintWrites().Count() + CredentialSql.Lint().Count(), "every executable and catalog statement passes the lint at every band, SQL Server Agent's msdb writes, New Database's, Attach's and New Login's and Login Properties' builders and facts, Check Names, User Mapping's reads, the Securables page's and Table Properties' statements included (" + results.Count + "): " + string.Join("; ", problems.Take(5)));
         // Every DATABASE/SCHEMA HAS_PERMS_BY_NAME call quotes the name behind a 256-byte DATALENGTH guard so dotted/bracketed names are never misread.
         var permChecks = new[]
@@ -283,15 +283,18 @@ internal static class ActionChecks
         // restores bind database_id alone (MODIFY NAME changes create_date), while non-restore templates refuse id-only bindings.
         var boundRenameClose = ActionService.Plan(close with { Identity = read }, database);
         var boundRenameFree = ActionService.Plan(Rename(database, "B") with { Identity = read }, database);
+        var renameBinding = binding with { Rename = true };
         var idOnlyRestore = ActionSql.Executable(boundRenameClose[2]);
-        check(boundRenameFree.Single().Bound == binding && ActionSql.Executable(boundRenameFree.Single()).StartsWith(ActionSql.DatabaseCheck, StringComparison.Ordinal)
-            && boundRenameClose[0].Bound == binding && boundRenameClose[1].Bound == binding && boundRenameClose[3].Bound == binding
-            && boundRenameClose[2].Bound == new DatabaseBinding(binding.Id) && boundRenameClose[4].Bound == new DatabaseBinding(binding.Id)
-            && ActionSql.Executable(boundRenameClose[0]).StartsWith(ActionSql.DatabaseCheck, StringComparison.Ordinal)
-            && ActionSql.Executable(boundRenameClose[1]).StartsWith(ActionSql.DatabaseCheck, StringComparison.Ordinal)
-            && ActionSql.Executable(boundRenameClose[3]).StartsWith(ActionSql.RestoreCheck, StringComparison.Ordinal)
+        var allRenameBatches = boundRenameClose.Concat(boundRenameFree).Select(item => ActionSql.Executable(item)).ToList();
+        check(boundRenameFree.Single().Bound == renameBinding && ActionSql.Executable(boundRenameFree.Single()).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && boundRenameClose[0].Bound == renameBinding && boundRenameClose[1].Bound == renameBinding && boundRenameClose[3].Bound == renameBinding
+            && boundRenameClose[2].Bound == new DatabaseBinding(binding.Id, Rename: true) && boundRenameClose[4].Bound == new DatabaseBinding(binding.Id, Rename: true)
+            && ActionSql.Executable(boundRenameClose[0]).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && ActionSql.Executable(boundRenameClose[1]).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && ActionSql.Executable(boundRenameClose[3]).StartsWith(ActionSql.RenameRestoreCheck, StringComparison.Ordinal)
             && idOnlyRestore.StartsWith(ActionSql.RestoreIdCheck, StringComparison.Ordinal)
             && ActionSql.Executable(boundRenameClose[4]).StartsWith(ActionSql.RestoreIdCheck, StringComparison.Ordinal)
+            && allRenameBatches.All(text => !text.Contains("Delete Object", StringComparison.Ordinal))
             && ActionService.ScriptText(boundRenameClose) == ActionService.ScriptText(plan)
             && boundRenameClose.All(item => Fits(item) == "accepted")
             && Fits(new PlannedStatement(ActionTemplate.RenameDatabase, "master", ["AppData", "B"], Bound: new(binding.Id))) == "refused"
@@ -301,7 +304,7 @@ internal static class ActionChecks
             && ActionSql.LintExecutable(idOnlyRestore, ActionTemplate.SetMultiUser, bound: true, idOnly: true).Count == 0
             && ActionSql.LintExecutable(ActionSql.RestoreIdCheck + ActionSql.Executable(ActionTemplate.RenameDatabase), ActionTemplate.RenameDatabase, bound: true, idOnly: true).Count > 0
             && ActionSql.LintExecutable(ActionSql.RestoreIdCheck + ActionSql.Executable(ActionTemplate.DropDatabase), ActionTemplate.DropDatabase, bound: true).Count > 0,
-            "a database rename carrying an identity binds SINGLE_USER, MODIFY NAME and pre-rename restore to (database_id, create_date), binds post-rename restores to database_id alone, scripts the same text, and refuses id-only bindings on non-restore templates");
+            "a database rename carrying an identity binds SINGLE_USER, MODIFY NAME and pre-rename restore to (database_id, create_date) with Rename refusal wording (never naming Delete Object), binds post-rename restores to database_id alone, scripts the same text, and refuses id-only bindings on non-restore templates");
         check(ActionService.StepTitle(ActionTemplate.SetOffline) == "Take database offline" && ActionService.StepTitle(ActionTemplate.SetOfflineRollback) == "Close connections and take database offline"
             && ActionService.StepTitle(ActionTemplate.SetOnline) == "Bring database online", "the state steps have their own titles");
     }

@@ -518,28 +518,33 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private async readRunMessage(id: string, grid: LiveGrid, run: HistoryRunKey): Promise<void> {
     const read = (this.runReads.get(id) ?? 0) + 1
     this.runReads.set(id, read)
+    const fallback = () => {
+      if (this.runReads.get(id) !== read || this.disposed) return
+      const current = this.get(id)
+      if (current?.run?.job === run.job && current.run.instance === run.instance && !current.selectedStep && !current.message)
+        void this.readMessage(id)
+    }
     const snapshot = grid.getSnapshot(), table = snapshot.table, row = snapshot.selection?.active.row
-    if (!table || row === undefined || row < 0 || row >= table.descriptor.rowsAvailable) return
+    if (!table || row === undefined || row < 0 || row >= table.descriptor.rowsAvailable) { fallback(); return }
     const columns = historySpec.tables![0].columns.length
     let window: Awaited<ReturnType<LiveTable['handle']['getWindow']>>
     try {
       window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: false })
     } catch (error) {
-      if (this.runReads.get(id) !== read || this.disposed || isTransientResultError(error)) return
-      onUnexpectedError(error)
+      if (this.runReads.get(id) !== read || this.disposed) return
+      fallback()
+      if (!isTransientResultError(error)) onUnexpectedError(error)
       return
     }
-    if (this.runReads.get(id) !== read || this.disposed || !window.count) return
+    if (this.runReads.get(id) !== read || this.disposed) return
+    if (!window.count) { fallback(); return }
     const current = this.get(id)
     if (!current?.run || current.run.job !== run.job || current.run.instance !== run.instance || current.selectedStep) return
     const cell = (column: string) => {
       const idx = runColumns[column]
       return window.flags && (window.flags[idx] & 1) !== 0 ? '' : window.text[idx] ?? ''
     }
-    if (cell('runKey').toLowerCase() !== historyRunKeyText(run)) {
-      if (current.stepsFor === historyRunKeyText(run) && !current.message) void this.readMessage(id)
-      return
-    }
+    if (cell('runKey').toLowerCase() !== historyRunKeyText(run)) { fallback(); return }
     // Finished runs show the job outcome row's (step 0) message in runMessage; orphan runs show a synthetic explanation in table 0 and wait for headStep.
     if (outcomeLabels.has(cell('runOutcome'))) {
       void this.readMessage(id, { message: cell('runMessage'), stepId: 0, runDate: parseHistoryRunDate(cell('runDate')) })

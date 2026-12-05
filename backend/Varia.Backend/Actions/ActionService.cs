@@ -1165,17 +1165,18 @@ internal sealed partial class ActionService : IDisposable
     /// which the describe refuses first.</summary>
     internal static List<PlannedStatement> RenameDatabasePlan(string name, string newName, bool closeConnections, int userAccess, DatabaseBinding? bound = null)
     {
-        var rename = new PlannedStatement(ActionTemplate.RenameDatabase, "master", [name, newName], Bound: bound);
+        var renameBound = bound is { } database ? database with { Rename = true } : null;
+        var rename = new PlannedStatement(ActionTemplate.RenameDatabase, "master", [name, newName], Bound: renameBound);
         if (!closeConnections || userAccess == 1) return [rename];
         var restore = userAccess == 2 ? ActionTemplate.SetRestrictedUser : ActionTemplate.SetMultiUser;
         // MODIFY NAME gives the database a new create_date (sys.databases: "created or renamed"), so post-rename restores bind by database_id alone.
-        var byId = bound is { } database ? new DatabaseBinding(database.Id) : null;
+        var byId = bound is { } idOnly ? new DatabaseBinding(idOnly.Id, Rename: true) : null;
         return
         [
-            new(ActionTemplate.SetSingleUser, "master", [name], Bound: bound),
+            new(ActionTemplate.SetSingleUser, "master", [name], Bound: renameBound),
             rename,
             new(restore, "master", [newName], Bound: byId),
-            new(restore, "master", [name], StepKind.Compensation, 0, statuses => statuses[1] != "done", Bound: bound),
+            new(restore, "master", [name], StepKind.Compensation, 0, statuses => statuses[1] != "done", Bound: renameBound),
             new(restore, "master", [newName], StepKind.Compensation, 0, statuses => statuses[1] == "cancelled" || (statuses[1] == "done" && statuses[2] != "done"), Bound: byId)
         ];
     }

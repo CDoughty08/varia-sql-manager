@@ -94,6 +94,8 @@ describe('the draft', () => {
     expect(draftPurge(draft({ purgeCount: '0' }))).toEqual({ problem: agentPropertiesText.purgeRange })
     expect(draftPurge(draft({ purgeCount: '1000' }))).toEqual({ problem: agentPropertiesText.purgeRange })
     expect(draftPurge(draft({ purgeCount: '3', purgeUnit: 3 }))).toEqual({ count: 3, unit: 3 })
+    expect(agentPropertiesText.laterPagesNote).not.toContain('in SSMS')
+    expect(agentPropertiesText.laterPagesNote).toContain('msdb.dbo.sp_set_sqlagent_properties')
   })
 })
 

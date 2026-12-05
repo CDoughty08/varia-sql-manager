@@ -585,5 +585,31 @@ describe('the Log File Viewer', () => {
     await settled()
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
     expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:30`, state: 'ready', text: 'Step 1 finished cleanly.' })
+
+    // A transient RESULT_RELEASED getWindow error or empty window on table 0 falls back to agentHistoryMessage instead of stranding message undefined.
+    api.agentHistoryMessage.mockClear()
+    api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { elapsedMs: 1, message: 'Fallback message.' } })
+    const transientTable = {
+      handle: { getWindow: async () => { throw Object.assign(new Error('released'), { code: 'RESULT_RELEASED' }) } },
+      descriptor: { rowsAvailable: 1, columns: [] }
+    } as unknown as LiveTable
+    runsGrid.snapshot = { activeKey: `${nightly}:40`, table: transientTable, selection: { active: { row: 0, col: 0 } } }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'c1', jobId: nightly, instanceId: 40 }))
+    expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:40`, state: 'ready', text: 'Fallback message.' })
+
+    api.agentHistoryMessage.mockClear()
+    const emptyWindowTable = {
+      handle: { getWindow: async () => ({ first: 0, count: 0, colStart: 0, colEnd: 0, text: [], flags: new Uint8Array(0) }) },
+      descriptor: { rowsAvailable: 1, columns: [] }
+    } as unknown as LiveTable
+    runsGrid.snapshot = { activeKey: `${backup}:41`, table: emptyWindowTable, selection: { active: { row: 0, col: 0 } } }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'c1', jobId: backup, instanceId: 41 }))
+    expect(logViewer.get(id)?.message).toEqual({ key: `${backup}:41`, state: 'ready', text: 'Fallback message.' })
   })
 })

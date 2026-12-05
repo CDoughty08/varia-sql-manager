@@ -238,7 +238,8 @@ internal static class RenameDatabaseLiveChecks
         ActionExecuteResult? raceStop = null;
         using (var context = new RequestContext(1, "actions.execute", RequestLane.Actions, 0))
         {
-            var boundRenameText = ActionSql.Executable(new PlannedStatement(ActionTemplate.RenameDatabase, "master", [db, renamed], Bound: ActionService.BoundOf(raceIdentity)));
+            var boundRenameText = ActionSql.Executable(new PlannedStatement(ActionTemplate.RenameDatabase, "master", [db, renamed],
+                Bound: ActionService.BoundOf(raceIdentity) is { } raceBound ? raceBound with { Rename = true } : null));
             ActionService.ReaderEnded = command =>
             {
                 if (command.CommandText == boundRenameText

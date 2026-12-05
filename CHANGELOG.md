@@ -2,13 +2,13 @@
 
 ## [Unreleased]
 
-- **Object Actions, Scripting, and SQL Server Agent hardening:**
-  - Quoted database and schema names in `HAS_PERMS_BY_NAME` permission checks behind a 256-byte `DATALENGTH(QUOTENAME(...))` guard so databases and schemas with dots or brackets are no longer skipped or misread (including Delete Login's mapped-user scan).
-  - Bound database Rename steps (`SET SINGLE_USER`, `MODIFY NAME`, and pre-rename access restore) to the database's `(database_id, create_date)` identity, bound post-rename access restores by `database_id`, and resolved a Stop race at the `MODIFY NAME` commit instant so access is restored under whichever name owns the database.
-  - Caught unexpected non-SQL exceptions in the object action step runner as neutral `BACKEND_ERROR` values without leaking raw exception text while preserving completed-step reporting and compensation steps.
-  - Added a warning when scripting a credential with `CREATE` or `DROP And CREATE` explaining that SQL Server catalog views omit `SECRET` and that it must be supplied before running.
-  - Skipped unnecessary `agent.historyMessage` requests in Log File Viewer when the grid already holds the full message, and narrowed non-sysadmin `sp_help_jobhistory` fallback reads with optional `stepId` and `runDate`.
-  - Reworded SQL Server Agent step, mail, and CPU-idle guidance strings to offer cross-platform T-SQL / `Script Job As › CREATE` / query window remedies instead of Windows-only SSMS instructions.
+- **Object Actions, Scripting, and SQL Server Agent fixes:**
+  - Permission checks for databases and schemas now quote names with dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
+  - Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode.
+  - Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
+  - Scripting a credential with `CREATE` or `DROP And CREATE` now shows a warning that SQL Server does not store the secret in catalog views and that `SECRET` must be supplied before running.
+  - Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
+  - Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 
 ## [0.10.1] - 2026-12-04

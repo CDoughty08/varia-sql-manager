@@ -28,7 +28,7 @@ internal enum ActionTemplate
 /// rename, which changes create_date) its create_date. SQL Server checks them in the statement's own batch, right before it
 /// (<see cref="ActionSql.CheckOf(ActionTemplate, DatabaseBinding)"/>), so a database that took the name after the preflight
 /// (while Varia's pools left it, or SET SINGLE_USER or Rename When Free waited) is never closed, renamed, dropped or given access.</summary>
-internal sealed record DatabaseBinding(int Id, DateTime? Created = null);
+internal sealed record DatabaseBinding(int Id, DateTime? Created = null, bool Rename = false);
 
 /// <summary>The principal a guarded DROP was planned for (D4c): its SID, and for a login its principal_id and create_date. SQL Server
 /// checks them in the statement's own batch, waiting behind any change to the row, and rolls the DROP back when the name it quoted
@@ -293,7 +293,10 @@ internal static partial class ActionSql
     /// one does not repeat its advice.</summary>
     internal const string NotTheDatabaseRestored = "N'The database with this name is not the one Delete Object read, so Varia did not restore its access. The database Varia set to single-user may still be single-user under another name.'";
 
-    /// <summary>Why the access a post-rename restore was left alone: another database has the name now, so the one Varia set to
+    /// <summary>Why a bound Rename statement left a database alone: another database has taken the name since Object Explorer read it.</summary>
+    internal const string NotTheRenamedDatabase = "N'The database with this name is not the one that was read: it was renamed, dropped or replaced since, perhaps while Varia waited for its connections to close. Varia did not rename it. Refresh Object Explorer and try again.'";
+
+    /// <summary>Why the access a Rename compensation was left alone: another database has the name now, so the one Varia set to
     /// single-user may still be single-user under another name.</summary>
     internal const string NotTheDatabaseRestoredById = "N'The database with this name is not the one that was read, so Varia did not restore its access. The database Varia set to single-user may still be single-user under another name.'";
 
@@ -307,9 +310,17 @@ internal static partial class ActionSql
     public const string DatabaseCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id AND d.create_date = @created) THROW 50010, "
         + NotTheDatabase + ", 1;\n";
 
-    /// <summary><see cref="DatabaseCheck"/> for the access a compensation restores, whose refusal says what it leaves behind.</summary>
+    /// <summary><see cref="DatabaseCheck"/> for a database Rename, advising refreshing Object Explorer rather than closing Delete Object.</summary>
+    public const string RenameDatabaseCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id AND d.create_date = @created) THROW 50010, "
+        + NotTheRenamedDatabase + ", 1;\n";
+
+    /// <summary><see cref="DatabaseCheck"/> for the access a Delete compensation restores, whose refusal says what it leaves behind.</summary>
     public const string RestoreCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id AND d.create_date = @created) THROW 50010, "
         + NotTheDatabaseRestored + ", 1;\n";
+
+    /// <summary><see cref="DatabaseCheck"/> for the access a Rename pre-rename compensation restores, without naming Delete Object.</summary>
+    public const string RenameRestoreCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id AND d.create_date = @created) THROW 50010, "
+        + NotTheDatabaseRestoredById + ", 1;\n";
 
     /// <summary>A post-rename restore's check: MODIFY NAME gives the database a new create_date, so post-rename restores bind by
     /// database_id (@id) and name (@p1) alone, else 50010 (NOT_FOUND) before anything runs.</summary>
@@ -320,9 +331,12 @@ internal static partial class ActionSql
     public static string CheckOf(ActionTemplate template) => template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RestoreCheck : DatabaseCheck;
 
     /// <summary>The check a bound statement of <paramref name="template"/> runs first for <paramref name="bound"/>: id-only for
-    /// post-rename access restores (whose <see cref="DatabaseBinding.Created"/> is null), else database_id and create_date.</summary>
+    /// post-rename access restores (whose <see cref="DatabaseBinding.Created"/> is null), rename-specific messages for Rename Database,
+    /// else Delete Object's database_id and create_date checks.</summary>
     public static string CheckOf(ActionTemplate template, DatabaseBinding bound) =>
-        bound.Created is null && template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RestoreIdCheck : CheckOf(template);
+        bound.Created is null && template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RestoreIdCheck
+        : bound.Rename ? (template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RenameRestoreCheck : RenameDatabaseCheck)
+        : CheckOf(template);
 
     /// <summary>The batch a planned statement runs: its template's, after its check (<see cref="CheckOf(ActionTemplate, DatabaseBinding)"/>)
     /// when it is bound. A dry run selects the statement alone, as Script shows it.</summary>
@@ -655,8 +669,8 @@ internal static partial class ActionSql
         "N'SERVER ROLE'", "N'dbcreator'",
         // Detach's permission and the login kind its files note reads (Database, DetachInside).
         "N'db_owner'", "N'SQL LOGIN'",
-        // Restore Database's cleanup (DropRestoring), and a database's Delete or Rename bound to the database it read (DatabaseCheck, RestoreIdCheck).
-        NotRestoring, NotTheDatabase, NotTheDatabaseRestored, NotTheDatabaseRestoredById,
+        // Restore Database's cleanup (DropRestoring), and a database's Delete or Rename bound to the database it read (DatabaseCheck, RenameDatabaseCheck, RestoreIdCheck).
+        NotRestoring, NotTheDatabase, NotTheRenamedDatabase, NotTheDatabaseRestored, NotTheDatabaseRestoredById,
         // A login's Delete (D4c): DROP LOGIN and the mapped-user scan's call (MappedUserCall).
         "N'DROP LOGIN '", "N'@sid varbinary(85), @take int'", "N'VIEW DEFINITION'", "N'ALTER ANY USER'",
         // Its guarded DROPs (PrincipalBinding).
@@ -847,8 +861,10 @@ internal static partial class ActionSql
                 yield return (template + (dry ? " (dry run)" : ""), LintExecutable(Executable(template, dry), template));
         foreach (var template in Enum.GetValues<ActionTemplate>().Where(DatabaseBound))
             yield return (template + " (bound)", LintExecutable(Executable(new PlannedStatement(template, "master", [.. Enumerable.Repeat("x", ParameterCount(template))], Bound: new(1, DateTime.UnixEpoch))), template, bound: true));
+        foreach (var template in new[] { ActionTemplate.SetSingleUser, ActionTemplate.RenameDatabase, ActionTemplate.SetMultiUser, ActionTemplate.SetRestrictedUser })
+            yield return (template + " (rename bound)", LintExecutable(Executable(new PlannedStatement(template, "master", [.. Enumerable.Repeat("x", ParameterCount(template))], Bound: new(1, DateTime.UnixEpoch, Rename: true))), template, bound: true));
         foreach (var template in new[] { ActionTemplate.SetMultiUser, ActionTemplate.SetRestrictedUser })
-            yield return (template + " (bound by id)", LintExecutable(Executable(new PlannedStatement(template, "master", ["x"], Bound: new(1))), template, bound: true, idOnly: true));
+            yield return (template + " (bound by id)", LintExecutable(Executable(new PlannedStatement(template, "master", ["x"], Bound: new(1, Rename: true))), template, bound: true, idOnly: true));
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
             foreach (var kind in new[] { "table", "view", "procedure", "function" }) yield return (kind + " band " + band, LintCatalog(Object(kind, band), band, database: true));
