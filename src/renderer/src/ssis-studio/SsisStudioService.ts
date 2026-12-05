@@ -36,6 +36,13 @@ import type {
   SsisSavePackageLayoutInput,
   SsisSavePackageLayoutResult
 } from '../../../shared/ssis-studio/graph'
+import type {
+  SsisOpenWinFormsInput,
+  SsisWinFormsActiveSession,
+  SsisWinFormsBringToFrontResult,
+  SsisWinFormsForceCloseResult,
+  SsisWinFormsOpenResult
+} from '../../../shared/ssis-studio/winforms'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import type {
   ScriptLangDiagnosticItem,
@@ -91,6 +98,7 @@ export interface SsisStudioSnapshot {
   readonly activeScriptSession: SsisScriptEditorSession | null
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
+  readonly winFormsSession: SsisWinFormsActiveSession | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -183,7 +191,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activePackageId: null,
       activeScriptSession: null,
       activeScriptDiagnostics: [],
-      activeScriptBuildOutcome: null
+      activeScriptBuildOutcome: null,
+      winFormsSession: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -198,6 +207,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (this.disposed) return
         this.patch({ recent })
       }))
+      if (ssis.onWinFormsChanged) {
+        this.unsubscribers.push(ssis.onWinFormsChanged(winFormsSession => {
+          if (this.disposed) return
+          this.patch({ winFormsSession })
+        }))
+      }
       void this.hydrate()
     }
   }
@@ -277,11 +292,17 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     try {
-      const [ws, recent, vault] = await Promise.all([ssis.getWorkspace(), ssis.listRecent(), ssis.listVault()])
+      const [ws, recent, vault, wf] = await Promise.all([
+        ssis.getWorkspace(),
+        ssis.listRecent(),
+        ssis.listVault(),
+        ssis.getWinFormsState ? ssis.getWinFormsState() : Promise.resolve({ ok: true as const, value: null })
+      ])
       if (this.disposed) return
       if (ws.ok) this.applyWorkspace(ws.value)
       if (recent.ok) this.patch({ recent: recent.value })
       if (vault.ok) this.patch({ vault: vault.value })
+      if (wf.ok) this.patch({ winFormsSession: wf.value })
     } catch {
       // Initial hydration is best-effort; user actions report errors directly.
     }
@@ -948,6 +969,39 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
     if (ssis?.closeScriptSession) {
       await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
+    }
+  }
+
+  async openWinFormsEditor(input: SsisOpenWinFormsInput): Promise<SsisWinFormsOpenResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.openWinFormsEditor) {
+      return {
+        supported: false,
+        reason: 'host-unavailable',
+        message: 'Native Windows WinForms editor bridge is unavailable in this session.'
+      }
+    }
+    return unwrap(await ssis.openWinFormsEditor(input))
+  }
+
+  async bringWinFormsToFront(): Promise<SsisWinFormsBringToFrontResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.bringWinFormsToFront) {
+      return { focused: false, active: false, hasWindow: false }
+    }
+    return unwrap(await ssis.bringWinFormsToFront())
+  }
+
+  async forceCloseWinFormsHost(): Promise<SsisWinFormsForceCloseResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.forceCloseWinFormsHost) {
+      this.patch({ winFormsSession: null })
+      return { closed: false, hadActiveSession: false }
+    }
+    try {
+      return unwrap(await ssis.forceCloseWinFormsHost())
+    } finally {
+      if (!this.disposed) this.patch({ winFormsSession: null })
     }
   }
 

@@ -62,6 +62,13 @@ import type {
 } from './ssis-studio/contracts.ts'
 import type { SsisStudioScriptMainMethods } from './ssis-studio/scripts.ts'
 import type {
+  SsisOpenWinFormsInput,
+  SsisWinFormsActiveSession,
+  SsisWinFormsBringToFrontResult,
+  SsisWinFormsForceCloseResult,
+  SsisWinFormsOpenResult
+} from './ssis-studio/winforms.ts'
+import type {
   SsisEvaluateExpressionInput,
   SsisEvaluateExpressionResult,
   SsisPackageVariablesSnapshot,
@@ -1559,9 +1566,14 @@ export interface SsisStudioApi {
   loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
   savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
+  getWinFormsState?(): Promise<ApiResult<SsisWinFormsActiveSession | null>>
+  openWinFormsEditor?(input: SsisOpenWinFormsInput): Promise<ApiResult<SsisWinFormsOpenResult>>
+  bringWinFormsToFront?(): Promise<ApiResult<SsisWinFormsBringToFrontResult>>
+  forceCloseWinFormsHost?(): Promise<ApiResult<SsisWinFormsForceCloseResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
+  onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>

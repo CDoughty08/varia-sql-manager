@@ -9,7 +9,9 @@ const mode = process.argv[2] ?? 'ok'
 const arg = process.argv[3]
 const parser = new FrameParser({ maxBody: limits.requestBody, direction: 'toBackend' })
 const stages = new Map()
+const committedStages = new Map()
 const abortedIds = []
+let activeWinFormsSessionId = null
 let generation = 0
 let helloSent = false
 
@@ -44,9 +46,9 @@ function handleRequest(id, envelope) {
         dpapiAvailable: true,
         staReady: true,
         bands: [
-          { band: '15.0', sqlVersion: '2019', installed: targetBand === '15.0' },
-          { band: '16.0', sqlVersion: '2022', installed: true, assemblyVersion: '16.0.0.0' },
-          { band: '17.0', sqlVersion: '2025', installed: targetBand === '17.0' }
+          { band: '15.0', sqlVersion: '2019', installed: mode !== 'no-bands' && targetBand === '15.0' },
+          { band: '16.0', sqlVersion: '2022', installed: mode !== 'no-bands', assemblyVersion: '16.0.0.0' },
+          { band: '17.0', sqlVersion: '2025', installed: mode !== 'no-bands' && targetBand === '17.0' }
         ]
       })
       return
@@ -106,6 +108,7 @@ function handleRequest(id, envelope) {
         })
         return
       }
+      committedStages.set(params.stageId, full)
       respondOk(id, {
         stageId: params.stageId,
         committed: true,
@@ -115,6 +118,7 @@ function handleRequest(id, envelope) {
       return
     }
     case 'ssisHost.stage.abort': {
+      committedStages.delete(params.stageId)
       const existed = stages.delete(params.stageId)
       if (existed) {
         abortedIds.push(params.stageId)
@@ -142,6 +146,51 @@ function handleRequest(id, envelope) {
         status: 'succeeded',
         elapsedMs: 9,
         message: `Mock host verified ${params.creationName} connection.`
+      })
+      return
+    }
+    case 'ssisHost.winforms.open': {
+      let xml = ''
+      if (params.stageId) {
+        const buf = committedStages.get(params.stageId)
+        if (!buf) return respondErr(id, 'NOT_FOUND', 'Committed stage not found.')
+        xml = buf.toString('utf8')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      } else if (params.packageXmlBase64) {
+        xml = Buffer.from(params.packageXmlBase64, 'base64').toString('utf8')
+      } else {
+        return respondErr(id, 'INVALID_PARAMS', 'stageId or packageXmlBase64 required.')
+      }
+
+      if (mode === 'winforms-hang') {
+        activeWinFormsSessionId = params.sessionId ?? 'active'
+        process.stderr.write(`mock-ssishost: winforms open hanging (${activeWinFormsSessionId})\n`)
+        return
+      }
+      if (mode === 'winforms-cancel') {
+        respondOk(id, {
+          changed: false,
+          cancelled: true,
+          dialogResult: 'Cancel'
+        })
+        return
+      }
+      const updatedXml = xml.replace('</DTS:Executable>', '<!-- winforms-edited --></DTS:Executable>')
+      respondOk(id, {
+        changed: true,
+        cancelled: false,
+        dialogResult: 'OK',
+        updatedXml
+      })
+      return
+    }
+    case 'ssisHost.winforms.bringToFront': {
+      const active = activeWinFormsSessionId !== null && (!params?.sessionId || params.sessionId === activeWinFormsSessionId)
+      respondOk(id, {
+        focused: active,
+        active,
+        hasWindow: active
       })
       return
     }

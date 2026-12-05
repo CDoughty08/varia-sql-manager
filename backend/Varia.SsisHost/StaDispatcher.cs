@@ -9,6 +9,7 @@ namespace Varia.SsisHost;
 /// <summary>Dedicated [STAThread] WinForms message-pump thread isolated from the non-STA Protocol v2 I/O threads.</summary>
 internal sealed class StaDispatcher : IDisposable
 {
+    private static int visualStylesEnabled;
     private readonly Thread thread;
     private readonly ManualResetEventSlim ready = new(false);
     private readonly object gate = new();
@@ -99,7 +100,8 @@ internal sealed class StaDispatcher : IDisposable
         ApplicationContext? context = null;
         try
         {
-            Application.EnableVisualStyles();
+            if (Interlocked.Exchange(ref visualStylesEnabled, 1) == 0)
+                Application.EnableVisualStyles();
             control = new Control();
             // Force creation of the underlying Win32 HWND on this STA thread so BeginInvoke always marshals cleanly.
             _ = control.Handle;

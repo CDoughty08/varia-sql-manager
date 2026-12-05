@@ -44,6 +44,7 @@ internal static class SsisStudioChecks
         await CheckPathGuardDefenseInDepthAsync(check, json);
         await CheckConnectionsAndTestServiceAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
+        await CheckWinFormsPackageXmlHandlersAsync(check, json);
     }
 
     private static void CheckLanesAndSensitivity(Action<bool, string> check)
@@ -66,7 +67,9 @@ internal static class SsisStudioChecks
             "ssisStudio.testConnection",
             "ssisStudio.loadPackageGraph",
             "ssisStudio.savePackageGraph",
-            "ssisStudio.savePackageLayout"
+            "ssisStudio.savePackageLayout",
+            "ssisStudio.readPackageXml",
+            "ssisStudio.applyPackageXml"
         ];
         using var service = new SqlService();
         foreach (var method in methods)
@@ -83,6 +86,8 @@ internal static class SsisStudioChecks
         check(!SqlService.SensitiveMethods.Contains("ssisStudio.loadPackageGraph"), "loadPackageGraph is not Sensitive");
         check(!SqlService.SensitiveMethods.Contains("ssisStudio.savePackageGraph"), "savePackageGraph is not Sensitive");
         check(!SqlService.SensitiveMethods.Contains("ssisStudio.savePackageLayout"), "savePackageLayout is not Sensitive");
+        check(!SqlService.SensitiveMethods.Contains("ssisStudio.readPackageXml"), "readPackageXml is not Sensitive");
+        check(SqlService.SensitiveMethods.Contains("ssisStudio.applyPackageXml"), "applyPackageXml is Sensitive");
     }
 
     private static async Task CheckCreateOpenLoadUnloadCloseAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -1165,6 +1170,169 @@ internal static class SsisStudioChecks
                 "savePackageLayout preserves unknown top-level sidecar sections (e.g. PR 4A-1 scripts)");
             check(preservedJson.Contains("Package\\\\DF1", StringComparison.Ordinal),
                 "savePackageLayout preserves existing dataFlows sidecar section when incoming dataFlows is empty");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckWinFormsPackageXmlHandlersAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-winforms-xml-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+
+            // 1. Clean Git Mode canonical save (strips <DTS:DesignTimeProperties> returned by WinForms).
+            var cleanPkg = new DtsxPackage
+            {
+                ObjectName = "WinFormsClean",
+                DtsId = "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
+                RefId = "Package",
+                ProtectionLevel = SsisProtectionLevel.DontSaveSensitive
+            };
+            var cleanPath = Path.Combine(tempDir, "WinFormsClean.dtsx");
+            File.WriteAllText(cleanPath, DtsxSerializer.Write(cleanPkg, DtsxSaveMode.CleanGit));
+
+            var readRes = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, cleanPath), json),
+                json,
+                CancellationToken.None);
+            check(readRes.PackageName == "WinFormsClean" && readRes.CleanGitMode && readRes.PackageXml.Contains("WinFormsClean"), "readPackageXml returns canonical XML & CleanGitMode=true");
+
+            // Simulate WinForms dialog adding an Execute SQL Task AND injecting noisy <DTS:DesignTimeProperties>.
+            var modifiedXml = readRes.PackageXml.Replace(
+                "</DTS:Executable>",
+                """
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\ExecSqlFromWinForms" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="ExecSqlFromWinForms" />
+                  </DTS:Executables>
+                  <DTS:DesignTimeProperties><![CDATA[<LayoutInfo />]]></DTS:DesignTimeProperties>
+                </DTS:Executable>
+                """);
+
+            // Test gzip+base64 transport path as well.
+            byte[] gzBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    var utf8 = System.Text.Encoding.UTF8.GetBytes(modifiedXml);
+                    gz.Write(utf8, 0, utf8.Length);
+                }
+                gzBytes = ms.ToArray();
+            }
+
+            var applyRes = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(
+                    tempDir,
+                    cleanPath,
+                    PackageXmlGzipBase64: Convert.ToBase64String(gzBytes),
+                    CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(applyRes.Saved && applyRes.ExecutableCount == 1, "applyPackageXml saves WinForms changes via gzip transport");
+            var savedDisk = File.ReadAllText(cleanPath);
+            check(savedDisk.Contains("ExecSqlFromWinForms"), "applyPackageXml persisted WinForms task changes");
+            check(!savedDisk.Contains("DesignTimeProperties"), "applyPackageXml stripped DesignTimeProperties in Clean Git Mode");
+
+            // 2. Fail closed on UserKey (DPAPI) encrypted packages (both read and apply must refuse!).
+            var userKeyPkg = new DtsxPackage
+            {
+                ObjectName = "UserKeyPkg",
+                DtsId = "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}",
+                RefId = "Package",
+                ProtectionLevel = SsisProtectionLevel.EncryptSensitiveWithUserKey
+            };
+            var userKeyPath = Path.Combine(tempDir, "UserKeyPkg.dtsx");
+            File.WriteAllText(userKeyPath, DtsxSerializer.Write(userKeyPkg, DtsxSaveMode.CleanGit));
+
+            string? userKeyReadErr = null;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.readPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, userKeyPath), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { userKeyReadErr = ex.Code; }
+            check(userKeyReadErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"readPackageXml fails closed on UserKey ({userKeyReadErr})");
+
+            string? userKeyApplyErr = null;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyPath, PackageXml: readRes.PackageXml), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { userKeyApplyErr = ex.Code; }
+            check(userKeyApplyErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"applyPackageXml fails closed on UserKey ({userKeyApplyErr})");
+
+            // 3. Fail closed on locked password-protected package, and prevent downgrade when unlocked!
+            var pwdPkg = new DtsxPackage
+            {
+                ObjectName = "PwdPkg",
+                DtsId = "{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}",
+                RefId = "Package",
+                ProtectionLevel = SsisProtectionLevel.EncryptAllWithPassword
+            };
+            var pwdPlain = DtsxSerializer.Write(pwdPkg, DtsxSaveMode.CleanGit);
+            var pwdEncrypted = SsisPasswordCrypto.Default.EncryptPackageXml(pwdPlain, "VariaWinForms!23".AsSpan(), SsisProtectionLevel.EncryptAllWithPassword);
+            var pwdPath = Path.Combine(tempDir, "PwdPkg.dtsx");
+            File.WriteAllText(pwdPath, pwdEncrypted);
+
+            string? lockedReadErr = null;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.readPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, pwdPath), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { lockedReadErr = ex.Code; }
+            check(lockedReadErr == SsisErrorCodes.InvalidPassword, $"readPackageXml fails closed on locked password package ({lockedReadErr})");
+
+            // Unlock session and verify read decrypts + apply re-encrypts even if incoming XML had DontSaveSensitive!
+            var sessionId = dispatcher.State.CreateOrGetSession();
+            dispatcher.State.SetProjectPassword(sessionId, "proj-pwd", "VariaWinForms!23");
+
+            var unlockedRead = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, pwdPath, sessionId, "proj-pwd"), json),
+                json,
+                CancellationToken.None);
+            check(unlockedRead.PackageName == "PwdPkg", "Unlocked password-protected package read decrypts in memory");
+
+            var downgradedAttempt = unlockedRead.PackageXml.Replace("DTS:ProtectionLevel=\"3\"", "DTS:ProtectionLevel=\"0\"");
+            var reEncrypted = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, pwdPath, sessionId, "proj-pwd", PackageXml: downgradedAttempt), json),
+                json,
+                CancellationToken.None);
+            check(reEncrypted.Saved && reEncrypted.ProtectionLevel == "EncryptAllWithPassword", "applyPackageXml refuses silent encryption downgrade and preserves EncryptAllWithPassword");
+            var diskPwdXml = File.ReadAllText(pwdPath);
+            check(diskPwdXml.Contains("EncryptedData", StringComparison.Ordinal), "Saved password-protected package remains encrypted on disk");
+
+            // 4. Sensitive response wire-frame zeroing for ssisStudio.readPackageXml on Varia.Backend.
+            using var sql = new SqlService();
+            check(sql.SensitiveResponse("ssisStudio.readPackageXml"), "SqlService marks ssisStudio.readPackageXml as SensitiveResponse");
+            check(!sql.SensitiveResponse("ssisStudio.loadPackageGraph"), "Non-sensitive ssisStudio reads are not marked SensitiveResponse");
+            using var sink = new MemoryStream();
+            var outbound = new Varia.Backend.Protocol.Outbound(sink, () => { });
+            outbound.Start();
+            var secretFrame = System.Text.Encoding.UTF8.GetBytes("DECRYPTED_SSIS_SECRET_XML_PAYLOAD");
+            check(outbound.Control(secretFrame, droppable: false, sensitive: true), "Outbound queues sensitive response frame");
+            outbound.Complete(TimeSpan.FromSeconds(5));
+            check(secretFrame.All(b => b == 0), "Outbound zeroes sensitive response frame bytes after writing");
+            check(System.Text.Encoding.UTF8.GetString(sink.ToArray()) == "DECRYPTED_SSIS_SECRET_XML_PAYLOAD", "Outbound wrote full payload before zeroing buffer");
         }
         finally
         {

@@ -175,6 +175,23 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
       }
+    }),
+    commands.register('ssisCanvas.openWinFormsEditor', {
+      when: args => {
+        const snap = ssisStudio.getSnapshot()
+        if (!snap.workspace.hostState.supported || snap.winFormsSession !== null) return false
+        const target = ssisCanvasOf(args)
+        const pkgId = target?.packageId
+        if (pkgId) {
+          const ownerProject = snap.workspace.projects.find(p => p.packages.some(pkg => pkg.id === pkgId))
+          if (ownerProject) return ownerProject.trusted
+        }
+        return snap.workspace.trusted
+      },
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.openWinFormsEditor?.(target?.nodeId)
+      }
     })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

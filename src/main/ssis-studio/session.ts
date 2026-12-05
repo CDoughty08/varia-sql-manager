@@ -919,6 +919,7 @@ export class SsisStudioSessionService {
     readonly canonicalRoot: string
     readonly canonicalPath: string
     readonly relativePath: string
+    readonly targetServerVersion?: SsisTargetServerVersion
   } {
     const handle = this.deps.registry.get(packageId)
     if (!handle || (handle.kind !== 'file' && handle.kind !== 'standalone')) {
@@ -946,7 +947,8 @@ export class SsisStudioSessionService {
           ...(this.active.solutionSessionId ? { solutionSessionId: this.active.solutionSessionId } : {}),
           canonicalRoot: handle.canonicalRoot,
           canonicalPath: handle.canonicalPath,
-          relativePath: pkg.relativePath
+          relativePath: pkg.relativePath,
+          targetServerVersion: rec.summary.targetServerVersion
         }
       }
     }

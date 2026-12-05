@@ -11,6 +11,7 @@ import type { ObjectIndexProgress } from '../shared/explorer/search'
 import type { SettingsState } from '../shared/settings/schema'
 import type { UpdateState } from '../shared/updates'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studio/contracts.ts'
+import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -325,6 +326,10 @@ const api: VariaApi = {
     loadPackageGraph: packageId => ipcRenderer.invoke('varia:ssis-studio-load-package-graph', { packageId }),
     savePackageGraph: input => ipcRenderer.invoke('varia:ssis-studio-save-package-graph', input),
     savePackageLayout: input => ipcRenderer.invoke('varia:ssis-studio-save-package-layout', input),
+    getWinFormsState: () => ipcRenderer.invoke('varia:ssis-studio-winforms-state'),
+    openWinFormsEditor: input => ipcRenderer.invoke('varia:ssis-studio-winforms-open', input),
+    bringWinFormsToFront: () => ipcRenderer.invoke('varia:ssis-studio-winforms-bring-to-front'),
+    forceCloseWinFormsHost: () => ipcRenderer.invoke('varia:ssis-studio-winforms-force-close'),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
@@ -335,6 +340,11 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, items: readonly SsisRecentView[]) => callback(items)
       ipcRenderer.on('varia:ssis-studio-recent-changed', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-recent-changed', listener) }
+    },
+    onWinFormsChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, session: SsisWinFormsActiveSession | null) => callback(session)
+      ipcRenderer.on('varia:ssis-studio-winforms-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-winforms-changed', listener) }
     },
     scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
     openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),

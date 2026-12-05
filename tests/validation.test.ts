@@ -603,7 +603,7 @@ describe('IPC validation', () => {
       })
       .sort()
     expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
-    expect(ssisHostSensitiveResponseMethods).toEqual(['ssisHost.dpapi.unprotect'])
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
   })
   it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
     const ssisStudioMethods = [
@@ -633,7 +633,9 @@ describe('IPC validation', () => {
       'ssisStudio.testConnection',
       'ssisStudio.loadPackageGraph',
       'ssisStudio.savePackageGraph',
-      'ssisStudio.savePackageLayout'
+      'ssisStudio.savePackageLayout',
+      'ssisStudio.readPackageXml',
+      'ssisStudio.applyPackageXml'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -655,6 +657,21 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.readPackageXml'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.readPackageXml'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
+
+    // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
+    const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')
+    const respMatch = /SensitiveResponseMethods\s*=\s*\[([^\]]+)\]/.exec(sqlServiceSource)
+    expect(respMatch).not.toBeNull()
+    const csharpSensitiveResponses = [...respMatch![1].matchAll(/"([^"]+)"/g)].map(item => item[1]).sort()
+    const tsSensitiveResponses = Object.entries(methodPolicies)
+      .filter(([, policy]) => policy.sensitiveResponse === true)
+      .map(([name]) => name)
+      .sort()
+    expect(tsSensitiveResponses).toEqual(csharpSensitiveResponses)
+    expect(tsSensitiveResponses).toEqual(['ssisStudio.readPackageXml'])
   })
   it('keeps Varia.Ssis.ScriptLangHost sidecar methods isolated from Varia.Backend schemas and matching C# ScriptLangMethodNames', () => {
     expect(scriptLangMethods.length).toBeGreaterThan(0)

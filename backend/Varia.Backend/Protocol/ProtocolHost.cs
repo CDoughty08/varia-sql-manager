@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -18,6 +19,8 @@ internal interface IRequestDispatcher : IDisposable
     bool AnswersStop(string method);
     /// <summary>Whether a request's frame may carry a secret (methodPolicies' sensitive): its body and JSON buffer are zeroed after parsing.</summary>
     bool Sensitive(string method);
+    /// <summary>Whether a request's response frame may carry sensitive data (methodPolicies' sensitiveResponse): its serialized buffers and wire frame are zeroed after writing.</summary>
+    bool SensitiveResponse(string method) => false;
     (long GlobalBytes, long QueryBytes) ResultBudget { get; }
     Task<object> DispatchAsync(string method, JsonElement parameters, JsonSerializerOptions json, RequestContext? context);
     void CancelAll();
@@ -251,6 +254,7 @@ internal sealed class ProtocolHost
         {
             JsonElement parameters;
             var sensitive = dispatcher!.Sensitive(context.Method);
+            var sensitiveResponse = dispatcher!.SensitiveResponse(context.Method);
             try { parameters = JsonBridge.ParseControl(body.AsSpan(start, length), sensitive); }
             catch (ProtocolException) { throw new RequestException("INVALID_PARAMS", "Invalid request parameters."); }
             // The frame body holds the secret in clear text; managed strings made from it cannot be zeroed.
@@ -268,15 +272,19 @@ internal sealed class ProtocolHost
             }
             var result = await dispatcher!.DispatchAsync(context.Method, parameters, json, context).ConfigureAwait(false);
             byte[] answer;
-            try { answer = Result(result); }
+            try { answer = Result(result, sensitiveResponse); }
             catch
             {
                 context.Unsent?.Invoke();
                 throw;
             }
             // A CANCEL or the deadline answered first: the result is dropped, so what it stored for main goes too.
-            if (context.TrySettle()) Respond(context.Id, answer, context.IsStream);
-            else context.Dropped?.Invoke();
+            if (context.TrySettle()) Respond(context.Id, answer, context.IsStream, sensitiveResponse);
+            else
+            {
+                if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
+                context.Dropped?.Invoke();
+            }
         }
         catch (Exception error) { Respond(context, Failure(context, error)); }
         finally
@@ -321,15 +329,30 @@ internal sealed class ProtocolHost
         };
     }
 
-    private byte[] Result(object result)
+    private byte[] Result(object result, bool sensitive = false)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MsgPackWriter(buffer);
-        writer.WriteMapHeader(1);
-        writer.WriteString("result");
-        JsonBridge.FromJson(JsonSerializer.SerializeToUtf8Bytes(result, json), writer, depth: 1);
-        if (buffer.WrittenCount > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
-        return buffer.WrittenSpan.ToArray();
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(result, json);
+        var initialCapacity = sensitive
+            ? Math.Min(responseLimit + 4096, checked(jsonBytes.Length * 2 + 1024))
+            : Math.Clamp(jsonBytes.Length + 64, 256, 1 << 20);
+        var buffer = new ArrayBufferWriter<byte>(initialCapacity);
+        try
+        {
+            var writer = new MsgPackWriter(buffer);
+            writer.WriteMapHeader(1);
+            writer.WriteString("result");
+            JsonBridge.FromJson(jsonBytes, writer, depth: 1);
+            if (buffer.WrittenCount > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
+            return buffer.WrittenSpan.ToArray();
+        }
+        finally
+        {
+            if (sensitive)
+            {
+                CryptographicOperations.ZeroMemory(jsonBytes);
+                CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
+            }
+        }
     }
 
     private static byte[] Error(string code, string message, ErrorDetails? details = null)
@@ -371,12 +394,13 @@ internal sealed class ProtocolHost
         if (context.TrySettle()) Respond(context.Id, body, context.IsStream);
     }
 
-    private void Respond(uint id, byte[] body, bool stream)
+    private void Respond(uint id, byte[] body, bool stream, bool sensitive = false)
     {
         var frame = Frames.Encode(FrameKind.Response, id, 0, body);
+        if (sensitive) CryptographicOperations.ZeroMemory(body);
         // A stream's terminal RESPONSE follows its DATA frames on the bulk lane.
-        if (stream) outbound.Bulk(frame);
-        else outbound.Control(frame);
+        if (stream) outbound.Bulk(frame, sensitive);
+        else outbound.Control(frame, droppable: false, sensitive: sensitive);
     }
 
     private void SendData(RequestContext context, uint sequence, byte[] body)

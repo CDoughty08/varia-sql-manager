@@ -20,6 +20,7 @@ import TrustBanner from './TrustBanner'
 import UnlockModal from './UnlockModal'
 import VariablesDock from './VariablesDock'
 import VaultModal from './VaultModal'
+import WinFormsOverlay from './WinFormsOverlay'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -1097,6 +1098,11 @@ export default function SsisStudioShell({
           setExprModalState(null)
           current.resolve({ accepted: false, expression: current.request.initialExpression })
         }}
+      />}
+      {studioState.winFormsSession && <WinFormsOverlay
+        session={studioState.winFormsSession}
+        onBringToFront={() => ssisStudio.bringWinFormsToFront()}
+        onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
       />}
     </div>
   </SsisShellContext.Provider>

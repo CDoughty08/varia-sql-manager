@@ -1924,3 +1924,25 @@ internal sealed record SsisStudioSavePackageGraphArgs(
 internal sealed record SsisStudioSavePackageGraphResult(bool Saved, bool LayoutSaved, int ExecutableCount);
 internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
 internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);
+internal sealed record SsisStudioReadPackageXmlArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioReadPackageXmlResult(
+    string PackageName,
+    string ProtectionLevel,
+    bool CleanGitMode,
+    string PackageXml);
+internal sealed record SsisStudioApplyPackageXmlArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? PackageXml = null,
+    string? PackageXmlGzipBase64 = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioApplyPackageXmlResult(
+    bool Saved,
+    int ExecutableCount,
+    string ProtectionLevel);

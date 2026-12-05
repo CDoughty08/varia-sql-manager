@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Varia.SsisHost.Handlers;
 using Varia.SsisHost.Protocol;
 using Varia.SsisHost.Runtime;
+using Varia.SsisHost.WinForms;
 
 namespace Varia.SsisHost;
 
@@ -16,14 +17,15 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.stage.chunk",
         "ssisHost.dpapi.protect",
         "ssisHost.dpapi.unprotect",
-        "ssisHost.connection.test"
+        "ssisHost.connection.test",
+        "ssisHost.winforms.open"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
     private readonly List<string> methodNames = new();
     private readonly List<IDisposable> ownedDisposables = new();
 
-    public SsisHostDispatcher(IManagedDtsLocator? locator = null, StaDispatcher? staDispatcher = null)
+    public SsisHostDispatcher(IManagedDtsLocator? locator = null, StaDispatcher? staDispatcher = null, IWin32WindowFocus? windowFocus = null)
     {
         var dtsLocator = locator ?? new WindowsManagedDtsLocator();
         StageStore = new StageStore();
@@ -31,6 +33,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         RuntimeLoader = new RuntimeAssemblyLoader(dtsLocator);
         AdapterEmitter = new DynamicAdapterEmitter();
         StaDispatcher = staDispatcher;
+        ModalTracker = new WinFormsModalTracker();
+        WindowFocus = windowFocus ?? new Win32WindowFocus();
 
         Register(new ProbeHandler(dtsLocator, staReady: () => staDispatcher?.IsReady ?? false));
         Register(new StageBeginHandler(StageStore));
@@ -40,12 +44,16 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new DpapiProtectHandler());
         Register(new DpapiUnprotectHandler());
         Register(new ConnectionTestHandler(RuntimeLoader));
+        Register(new WinFormsOpenHandler(StageStore, RuntimeLoader, AdapterEmitter, () => StaDispatcher, ModalTracker, WindowFocus));
+        Register(new WinFormsBringToFrontHandler(ModalTracker, WindowFocus));
     }
 
     public StageStore StageStore { get; }
     public RuntimeAssemblyLoader RuntimeLoader { get; }
     public DynamicAdapterEmitter AdapterEmitter { get; }
     public StaDispatcher? StaDispatcher { get; }
+    public WinFormsModalTracker ModalTracker { get; }
+    public IWin32WindowFocus WindowFocus { get; }
 
     public IReadOnlyList<string> Methods => methodNames;
 
@@ -73,7 +81,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
 
     public void CancelAll()
     {
-        // Future execution/UI handlers cancel active work here.
+        ModalTracker.RequestCloseActive(WindowFocus);
     }
 
     public void Dispose()

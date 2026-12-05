@@ -3,3 +3,9 @@ export { SsisHostError, ssisHostFailureMessage, ssisHostSentences } from './erro
 export { runWillQuitShutdown, type WillQuitShutdownDeps } from './shutdown'
 export { ssisHostSpawnSpec, type SsisHostSpawnSpec } from './spawn-spec'
 export { SsisHostSupervisor, type SsisHostRequestOptions, type SsisHostSupervisorDeps } from './supervisor'
+export {
+  WinFormsModalCoordinator,
+  type SsisHostWinFormsClient,
+  type WinFormsModalCoordinatorDeps,
+  type WinFormsModalOpenParams
+} from './winforms-modal'
