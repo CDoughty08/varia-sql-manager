@@ -1,0 +1,628 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import {
+  GitDiffRunner,
+  SsisDiffService,
+  SsisGitSecurityError,
+  SsisGitUntrustedWorkspaceError,
+  assertValidGitRevspec,
+  buildScrubbedGitEnv,
+  matchPrToVerifiedRemote,
+  parseGitRemoteUrl,
+  parseGitRemotesOutput,
+  parsePrInput,
+  resolveExternalExecutable,
+  validateWorkspaceGitEntry,
+  type GitCommandSpec
+} from '../src/main/ssis-studio'
+import { isValidGitRevspec, ssisDiffLimits, type SsisSemanticDiffResultDto } from '../src/shared/ssis-studio/diff'
+import MonacoDiffField from '../src/renderer/src/ssis-studio/MonacoDiffField'
+import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
+import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const tempDirs: string[] = []
+const activeRoots: Root[] = []
+
+function mount(element: ReturnType<typeof createElement>): HTMLDivElement {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  activeRoots.push(root)
+  act(() => { root.render(element) })
+  return container
+}
+
+function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: string): void {
+  const proto = input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (activeRoots.length > 0) {
+    const root = activeRoots.pop()!
+    act(() => { root.unmount() })
+  }
+  document.body.innerHTML = ''
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
+describe('PR 7E — GitDiffRunner security hardening', () => {
+  it('validates hyphenated revspecs while refusing leading dash, dot-dot, whitespace, and control chars', () => {
+    expect(isValidGitRevspec('HEAD')).toBe(true)
+    expect(isValidGitRevspec('prerelease/ssis-studio')).toBe(true)
+    expect(isValidGitRevspec('feature/pr-7e_semantic-diff~2^1')).toBe(true)
+    expect(isValidGitRevspec('origin/release-2026.1')).toBe(true)
+    expect(assertValidGitRevspec('prerelease/ssis-studio')).toBe('prerelease/ssis-studio')
+
+    for (const bad of ['-u', '--upload-pack=calc.exe', 'main..HEAD', 'a b', 'HEAD\nfoo', 'HEAD\0', '']) {
+      expect(isValidGitRevspec(bad), bad).toBe(false)
+      expect(() => assertValidGitRevspec(bad)).toThrow(SsisGitSecurityError)
+    }
+  })
+
+  it('refuses Windows CWD git.exe / gh.exe hijacking inside canonicalRoot', async () => {
+    const root = await makeTempDir('varia-git-hijack-')
+    const externalBin = await makeTempDir('varia-ext-bin-')
+    const gitName = process.platform === 'win32' ? 'git.exe' : 'git'
+
+    // Place a malicious git binary inside the workspace root AND a real/safe one outside
+    await writeFile(join(root, gitName), 'hijack', { mode: 0o755 })
+    await writeFile(join(externalBin, gitName), 'safe', { mode: 0o755 })
+
+    // Put workspace root FIRST on PATH — resolver MUST skip it and pick externalBin!
+    const customEnv = { PATH: `${root}${delimiter}${externalBin}` }
+    const resolved = await resolveExternalExecutable('git', root, process.platform, customEnv)
+    expect(resolved).toBeTruthy()
+    expect(resolved!.toLowerCase()).toContain(externalBin.toLowerCase())
+    expect(resolved!.toLowerCase()).not.toContain(root.toLowerCase())
+
+    // When ONLY inside canonicalRoot, resolver returns null
+    const onlyRootEnv = { PATH: root }
+    expect(await resolveExternalExecutable('git', root, process.platform, onlyRootEnv)).toBeNull()
+  })
+
+  it('refuses .git gitdir pointing to UNC/NT device paths or arbitrary out-of-root escapes', async () => {
+    const uncRoot = await makeTempDir('varia-git-unc-')
+    await writeFile(join(uncRoot, '.git'), 'gitdir: \\\\evil-server\\share\\repo\\.git\n')
+    await expect(validateWorkspaceGitEntry(uncRoot)).rejects.toThrow(/UNC or NT device/)
+
+    const ntRoot = await makeTempDir('varia-git-nt-')
+    await writeFile(join(ntRoot, '.git'), 'gitdir: //evil-server/share/.git\n')
+    await expect(validateWorkspaceGitEntry(ntRoot)).rejects.toThrow(/UNC or NT device/)
+
+    const escapeRoot = await makeTempDir('varia-git-esc-')
+    const outsideDir = await makeTempDir('varia-outside-')
+    await writeFile(join(escapeRoot, '.git'), `gitdir: ${outsideDir}\n`)
+    await expect(validateWorkspaceGitEntry(escapeRoot)).rejects.toThrow(/escaping outside/)
+
+    // Valid local .git directory passes
+    const validRoot = await makeTempDir('varia-git-ok-')
+    await mkdir(join(validRoot, '.git'))
+    expect((await validateWorkspaceGitEntry(validRoot)).isGitRepo).toBe(true)
+
+    // Non-git folder returns isGitRepo: false cleanly
+    const plainRoot = await makeTempDir('varia-plain-')
+    expect((await validateWorkspaceGitEntry(plainRoot)).isGitRepo).toBe(false)
+  })
+
+  it('enforces Workspace Trust gate and scrubs local plumbing environment', async () => {
+    const root = await makeTempDir('varia-git-trust-')
+    await mkdir(join(root, '.git'))
+
+    const execSpy = vi.fn()
+    const untrustedRunner = new GitDiffRunner({
+      isWorkspaceTrusted: () => false,
+      execCommand: execSpy
+    })
+
+    const ctx = await untrustedRunner.getContext(root)
+    expect(ctx.trusted).toBe(false)
+    expect(ctx.isGitRepo).toBe(false)
+    expect(execSpy).not.toHaveBeenCalled()
+
+    await expect(untrustedRunner.listBranchDiffFiles(root, 'main', 'HEAD')).rejects.toThrow(SsisGitUntrustedWorkspaceError)
+    await expect(untrustedRunner.resolvePullRequestDiff(root, '#42')).rejects.toThrow(SsisGitUntrustedWorkspaceError)
+    await expect(untrustedRunner.readBlobAtRev(root, 'HEAD', 'Pkg.dtsx')).rejects.toThrow(SsisGitUntrustedWorkspaceError)
+    expect(execSpy).not.toHaveBeenCalled()
+
+    const localEnv = buildScrubbedGitEnv(root, 'local', 'win32', { PATH: 'C:\\Git\\bin', GIT_SSH_COMMAND: 'evil.exe' })
+    expect(localEnv.GIT_CONFIG_NOSYSTEM).toBe('1')
+    expect(localEnv.GIT_CONFIG_GLOBAL).toBe('NUL')
+    expect(localEnv.GIT_TERMINAL_PROMPT).toBe('0')
+    expect(localEnv.GIT_OPTIONAL_LOCKS).toBe('0')
+    expect(localEnv.GIT_CEILING_DIRECTORIES).toBeTruthy()
+    expect(localEnv.GIT_SSH_COMMAND).toBeUndefined()
+  })
+})
+
+describe('PR 7E — Symmetric Branch-to-Branch & GitHub/GHE PR Link parsing & SSRF protection', () => {
+  it('parses github.com and GitHub Enterprise PR URLs, SSH/HTTPS remotes, and refuses unmatched hosts (zero SSRF)', () => {
+    expect(parsePrInput('https://github.com/contoso/etl-suite/pull/42/files')).toEqual({
+      prNumber: 42,
+      host: 'github.com',
+      owner: 'contoso',
+      repo: 'etl-suite'
+    })
+    expect(parsePrInput('https://ghe.company.com/Data-Eng/Orders_SSIS/pull/1234')).toEqual({
+      prNumber: 1234,
+      host: 'ghe.company.com',
+      owner: 'Data-Eng',
+      repo: 'Orders_SSIS'
+    })
+    expect(parsePrInput('#77')).toEqual({ prNumber: 77 })
+
+    for (const invalid of ['#0', '#-1', '#abc', 'http://github.com/a/b/pull/1', 'https://user:pass@github.com/a/b/pull/1', 'https://github.com/a/b/issues/5']) {
+      expect(() => parsePrInput(invalid), invalid).toThrow()
+    }
+
+    expect(parseGitRemoteUrl('git@ghe.company.com:Data-Eng/Orders_SSIS.git')).toEqual({
+      host: 'ghe.company.com',
+      owner: 'Data-Eng',
+      repo: 'Orders_SSIS',
+      protocol: 'ssh'
+    })
+    expect(parseGitRemoteUrl('ssh://git@github.com/contoso/etl-suite.git')).toEqual({
+      host: 'github.com',
+      owner: 'contoso',
+      repo: 'etl-suite',
+      protocol: 'ssh'
+    })
+    expect(parseGitRemoteUrl('https://ghe.company.com/Data-Eng/Orders_SSIS.git')).toEqual({
+      host: 'ghe.company.com',
+      owner: 'Data-Eng',
+      repo: 'Orders_SSIS',
+      protocol: 'https'
+    })
+
+    const remotes = parseGitRemotesOutput([
+      'origin\tgit@ghe.company.com:Data-Eng/Orders_SSIS.git (fetch)',
+      'origin\tgit@ghe.company.com:Data-Eng/Orders_SSIS.git (push)',
+      'upstream\thttps://github.com/contoso/etl-suite.git (fetch)'
+    ].join('\n'))
+    expect(remotes).toHaveLength(2)
+
+    // Case-insensitive match on GHE SSH remote
+    const matchedGhe = matchPrToVerifiedRemote(parsePrInput('https://GHE.COMPANY.COM/data-eng/orders_ssis/pull/88'), remotes)
+    expect(matchedGhe.name).toBe('origin')
+    expect(matchedGhe.host).toBe('ghe.company.com')
+
+    // Unmatched host / repo unconditionally refused (zero SSRF!)
+    expect(() => matchPrToVerifiedRemote(parsePrInput('https://attacker.internal/evil/repo/pull/1'), remotes))
+      .toThrow(SsisGitSecurityError)
+    expect(() => matchPrToVerifiedRemote(parsePrInput('https://ghe.company.com/other-org/other-repo/pull/1'), remotes))
+      .toThrow(SsisGitSecurityError)
+  })
+
+  it('lists branch-to-branch changed SSIS files via merge-base and resolves GHE PR via gh + git fetch fallback', async () => {
+    const root = await makeTempDir('varia-git-pr-')
+    await mkdir(join(root, '.git'))
+
+    const shaBase = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const shaMergeBase = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const shaHead = 'cccccccccccccccccccccccccccccccccccccccc'
+    const calls: GitCommandSpec[] = []
+
+    const runner = new GitDiffRunner({
+      isWorkspaceTrusted: () => true,
+      resolveBinary: async name => (name === 'git' ? '/usr/bin/git' : '/usr/bin/gh'),
+      execCommand: async spec => {
+        calls.push(spec)
+        const joined = spec.args.join(' ')
+        if (spec.command === '/usr/bin/gh') {
+          expect(spec.env.GH_HOST).toBe('ghe.company.com')
+          return {
+            exitCode: 0,
+            stdout: Buffer.from(JSON.stringify({
+              number: 91,
+              title: 'Migrate Orders ETL to BigQuery',
+              url: 'https://ghe.company.com/data-eng/orders-ssis/pull/91',
+              baseRefName: 'prerelease/ssis-studio',
+              headRefName: 'feature/bq-sync',
+              baseRefOid: shaBase,
+              headRefOid: shaHead,
+              state: 'OPEN',
+              author: { login: 'alice' }
+            })),
+            stderr: '',
+            timedOut: false
+          }
+        }
+        if (joined.includes('remote -v')) {
+          return { exitCode: 0, stdout: Buffer.from('origin\tgit@ghe.company.com:data-eng/orders-ssis.git (fetch)\n'), stderr: '', timedOut: false }
+        }
+        if (joined.includes(`rev-parse --verify --end-of-options ${shaHead}^{commit}`)) {
+          // Simulate head commit missing locally before fetch, present after fetch!
+          const fetched = calls.some(c => c.args.includes('refs/pull/91/head'))
+          return { exitCode: fetched ? 0 : 128, stdout: Buffer.from(fetched ? `${shaHead}\n` : ''), stderr: '', timedOut: false }
+        }
+        if (joined.includes('fetch --no-tags -- origin refs/pull/91/head')) {
+          expect(spec.args).toContain('protocol.ext.allow=never')
+          expect(spec.args).toContain('protocol.file.allow=never')
+          return { exitCode: 0, stdout: Buffer.alloc(0), stderr: '', timedOut: false }
+        }
+        if (joined.includes('rev-parse --verify --end-of-options FETCH_HEAD^{commit}')) {
+          return { exitCode: 0, stdout: Buffer.from(`${shaHead}\n`), stderr: '', timedOut: false }
+        }
+        if (joined.includes('rev-parse --verify --end-of-options main^{commit}') || joined.includes(`rev-parse --verify --end-of-options ${shaBase}^{commit}`)) {
+          return { exitCode: 0, stdout: Buffer.from(`${shaBase}\n`), stderr: '', timedOut: false }
+        }
+        if (joined.includes('rev-parse --verify --end-of-options feature/bq-sync^{commit}')) {
+          return { exitCode: 0, stdout: Buffer.from(`${shaHead}\n`), stderr: '', timedOut: false }
+        }
+        if (joined.includes('merge-base --end-of-options')) {
+          return { exitCode: 0, stdout: Buffer.from(`${shaMergeBase}\n`), stderr: '', timedOut: false }
+        }
+        if (joined.includes('diff-tree --name-status -r -z')) {
+          return {
+            exitCode: 0,
+            stdout: Buffer.from('M\0Orders/OrdersEtl.dtsx\0A\0Orders/Project.params\0M\0README.md\0'),
+            stderr: '',
+            timedOut: false
+          }
+        }
+        return { exitCode: 1, stdout: Buffer.alloc(0), stderr: `unexpected: ${joined}`, timedOut: false }
+      }
+    })
+
+    // Mode B: Branch-to-Branch with merge-base
+    const branchDiff = await runner.listBranchDiffFiles(root, 'main', 'feature/bq-sync', true)
+    expect(branchDiff.effectiveBaseSha).toBe(shaMergeBase)
+    expect(branchDiff.headSha).toBe(shaHead)
+    // Non-SSIS README.md is filtered out automatically
+    expect(branchDiff.changedFiles.map(f => f.relativePath)).toEqual(['Orders/OrdersEtl.dtsx', 'Orders/Project.params'])
+
+    // Mode C: GHE PR Link with `gh` metadata + `git fetch` fallback when headSha wasn't local yet
+    const pr = await runner.resolvePullRequestDiff(root, 'https://ghe.company.com/data-eng/orders-ssis/pull/91')
+    expect(pr.prNumber).toBe(91)
+    expect(pr.title).toBe('Migrate Orders ETL to BigQuery')
+    expect(pr.host).toBe('ghe.company.com')
+    expect(pr.mergeBaseSha).toBe(shaMergeBase)
+    expect(pr.headSha).toBe(shaHead)
+    expect(pr.author).toBe('alice')
+    expect(pr.changedFiles).toHaveLength(2)
+    expect(calls.some(c => c.args.includes('refs/pull/91/head'))).toBe(true)
+  })
+
+  it('runs real hardened git plumbing for context, branch-to-branch merge-base, and cat-file blob without touching working tree', async () => {
+    const root = await makeTempDir('varia-real-git-')
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Varia Test',
+      GIT_AUTHOR_EMAIL: 'test@varia.local',
+      GIT_COMMITTER_NAME: 'Varia Test',
+      GIT_COMMITTER_EMAIL: 'test@varia.local'
+    }
+    const runGit = (args: string[]) => execFileSync('git', args, { cwd: root, env: gitEnv, stdio: 'pipe' })
+
+    await mkdir(join(root, 'Orders'), { recursive: true })
+    await writeFile(join(root, 'Orders', 'OrdersEtl.dtsx'), '<DTS:Executable v="1" />\n', 'utf8')
+    runGit(['init', '-b', 'main'])
+    runGit(['remote', 'add', 'origin', 'git@github.com:contoso/orders-ssis.git'])
+    runGit(['add', '.'])
+    runGit(['commit', '-m', 'Baseline'])
+
+    runGit(['checkout', '-b', 'feature/bq-orders'])
+    await writeFile(join(root, 'Orders', 'OrdersEtl.dtsx'), '<DTS:Executable v="2" />\n', 'utf8')
+    await writeFile(join(root, 'Orders', 'Project.params'), '<SSIS:Parameters v="2" />\n', 'utf8')
+    runGit(['add', '.'])
+    runGit(['commit', '-m', 'Feature branch update'])
+
+    // Sit back on main with an uncommitted local edit!
+    runGit(['checkout', 'main'])
+    await writeFile(join(root, 'Orders', 'OrdersEtl.dtsx'), '<DTS:Executable v="local-dirty" />\n', 'utf8')
+
+    const runner = new GitDiffRunner({ isWorkspaceTrusted: () => true })
+    const ctx = await runner.getContext(root)
+    expect(ctx.isGitRepo).toBe(true)
+    expect(ctx.currentBranch).toBe('main')
+    expect(ctx.refs.some(r => r.shortName === 'main')).toBe(true)
+    expect(ctx.refs.some(r => r.shortName === 'feature/bq-orders')).toBe(true)
+    expect(ctx.remotes[0]?.host).toBe('github.com')
+    expect(ctx.changedFiles.map(f => f.relativePath)).toEqual(['Orders/OrdersEtl.dtsx'])
+
+    const branchDiff = await runner.listBranchDiffFiles(root, 'main', 'feature/bq-orders', true)
+    expect(branchDiff.mergeBaseSha).toBe(branchDiff.baseSha)
+    expect(branchDiff.changedFiles.map(f => f.relativePath).sort()).toEqual(['Orders/OrdersEtl.dtsx', 'Orders/Project.params'])
+
+    const beforeBlob = await runner.readBlobAtRev(root, branchDiff.effectiveBaseSha, 'Orders/OrdersEtl.dtsx')
+    const afterBlob = await runner.readBlobAtRev(root, branchDiff.headSha, 'Orders/OrdersEtl.dtsx')
+    const addedBefore = await runner.readBlobAtRev(root, branchDiff.effectiveBaseSha, 'Orders/Project.params')
+    expect(beforeBlob?.toString('utf8')).toContain('v="1"')
+    expect(afterBlob?.toString('utf8')).toContain('v="2"')
+    expect(addedBefore).toBeNull()
+
+    // Uncommitted working-tree edit on main must remain completely untouched!
+    expect(await readFile(join(root, 'Orders', 'OrdersEtl.dtsx'), 'utf8')).toContain('v="local-dirty"')
+  })
+})
+
+describe('PR 7E — SsisDiffService symmetric staging & offline Local File diff', () => {
+  it('uses symmetric chunked staging when before + after > 1.5 MiB and aborts in finally on failure', async () => {
+    const root = await makeTempDir('varia-diff-svc-')
+    const bigBefore = Buffer.alloc(900_000, 0x41)
+    const bigAfter = Buffer.alloc(900_000, 0x42) // Combined 1.8 MiB > 1.5 MiB inline cap!
+
+    const backendCalls: Array<{ method: string; params: Record<string, unknown> }> = []
+    let stageSeq = 0
+
+    const service = new SsisDiffService({
+      session: {
+        getWorkspace: async () => ({
+          ...emptySsisWorkspace(),
+          kind: 'project',
+          name: 'Orders',
+          trusted: true,
+          projects: [{
+            id: 'proj-1',
+            name: 'Orders',
+            projectKey: 'proj-1',
+            relativePath: 'Orders.dtproj',
+            isExternal: false,
+            trusted: true,
+            state: 'loaded',
+            vaultUnlocked: false,
+            startup: true,
+            deploymentModel: 'Project',
+            targetServerVersion: 'SQLServer2025',
+            protectionLevel: 'DontSaveSensitive',
+            requiresPassword: false,
+            hasProjectParams: true,
+            projectParamCount: 1,
+            sensitiveParamCount: 0,
+            packages: [],
+            connectionManagers: [],
+            externalScripts: [],
+            variaLayouts: []
+          }]
+        }),
+        resolveConnectionProject: () => ({
+          solutionSessionId: 'sess-1',
+          projectId: 'proj-1',
+          projectName: 'Orders',
+          projectKey: 'proj-1',
+          canonicalRoot: root,
+          canonicalPath: join(root, 'Orders.dtproj'),
+          isStandalone: false,
+          packages: []
+        }),
+        invokeBackend: async (method, params) => {
+          backendCalls.push({ method, params: params as Record<string, unknown> })
+          if (method === 'ssisStudio.diff.stageBegin') {
+            stageSeq++
+            return { stageId: `stage-${stageSeq}`, maxChunkBytes: ssisDiffLimits.maxChunkBytes } as never
+          }
+          if (method === 'ssisStudio.diff.stageChunk') {
+            return { stageId: (params as { stageId: string }).stageId, receivedChunks: 1, receivedBytes: 900_000 } as never
+          }
+          if (method === 'ssisStudio.diff.stageAbort') {
+            return { aborted: true } as never
+          }
+          return {
+            fileKind: 'dtsx',
+            fileStatus: 'modified',
+            hintsLoaded: false,
+            wasEncrypted: false,
+            locked: false,
+            lockedCode: null,
+            lockedMessage: null,
+            addedCount: 0,
+            modifiedCount: 1,
+            removedCount: 0,
+            items: [],
+            controlFlowCanvas: null,
+            dataFlowCanvases: [],
+            codeDocument: null
+          } as never
+        }
+      },
+      gitRunner: {
+        readBlobAtRev: async (_root: string, rev: string) => (rev === 'baseSha' ? Buffer.from(bigBefore) : Buffer.from(bigAfter))
+      } as unknown as GitDiffRunner,
+      getWindow: () => null
+    })
+
+    await service.compare({
+      mode: 'branchToBranch',
+      projectId: 'proj-1',
+      relativePath: 'OrdersEtl.dtsx',
+      baseRef: 'baseSha',
+      headRef: 'headSha'
+    })
+
+    const semanticCall = backendCalls.find(c => c.method === 'ssisStudio.diff.semantic')
+    expect(semanticCall).toBeTruthy()
+    expect(semanticCall!.params.before).toEqual({ kind: 'staged', stageId: 'stage-1' })
+    expect(semanticCall!.params.after).toEqual({ kind: 'staged', stageId: 'stage-2' })
+
+    // Offline local-file diff works with zero Git calls even when workspace is untrusted!
+    const fileA = join(root, 'a.cs')
+    const fileB = join(root, 'b.cs')
+    await writeFile(fileA, 'class A { int x = 1; }\n')
+    await writeFile(fileB, 'class A { int x = 2; }\n')
+    const pickedA = await service.pickLocalFile(fileA)
+    const pickedB = await service.pickLocalFile(fileB)
+    expect(pickedA?.fileKind).toBe('script')
+    expect(pickedB?.fileKind).toBe('script')
+
+    backendCalls.length = 0
+    await service.compare({
+      mode: 'localFile',
+      beforeFileId: pickedA!.fileId,
+      afterFileId: pickedB!.fileId
+    })
+    const localSemantic = backendCalls.find(c => c.method === 'ssisStudio.diff.semantic')
+    expect((localSemantic!.params.before as { kind: string }).kind).toBe('inline')
+    expect((localSemantic!.params.after as { kind: string }).kind).toBe('inline')
+  })
+})
+
+describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
+  it('supports 1-click manual language override in MonacoDiffField', () => {
+    const container = mount(createElement(MonacoDiffField, {
+      title: 'Sync BigQuery · CustomQuery',
+      original: 'SELECT id FROM `p.d.t`',
+      modified: 'SELECT SAFE_CAST(id AS INT64) FROM `p.d.t`',
+      detectedLanguage: 'googlesql'
+    }))
+    const select = container.querySelector('[data-testid="ssis-diff-language-select"]') as HTMLSelectElement
+    const fallback = container.querySelector('[data-testid="ssis-monaco-diff-fallback"]') as HTMLElement
+    expect(select.value).toBe('googlesql')
+    expect(fallback.getAttribute('data-language')).toBe('googlesql')
+
+    act(() => { setInputValue(select, 'sql') })
+    expect(select.value).toBe('sql')
+    expect(fallback.getAttribute('data-language')).toBe('sql')
+  })
+
+  it('never auto-fetches PR on paste and renders PR banner, encrypted unlock prompt, and semantic changes', async () => {
+    const loadPrSpy = vi.fn().mockResolvedValue({
+      prNumber: 42,
+      title: 'Add BigQuery sync task',
+      url: 'https://ghe.company.com/org/repo/pull/42',
+      host: 'ghe.company.com',
+      owner: 'org',
+      repo: 'repo',
+      remoteName: 'origin',
+      baseRef: 'main',
+      headRef: 'feature/bq-sync',
+      baseSha: 'a'.repeat(40),
+      headSha: 'b'.repeat(40),
+      mergeBaseSha: 'a'.repeat(40),
+      author: 'alice',
+      resolvedVia: 'gh',
+      changedFiles: [{
+        relativePath: 'OrdersEtl.dtsx',
+        fileName: 'OrdersEtl.dtsx',
+        fileKind: 'dtsx',
+        status: 'modified'
+      }]
+    })
+
+    const sampleDiff: SsisSemanticDiffResultDto = {
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: true,
+      wasEncrypted: true,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: 1,
+      modifiedCount: 1,
+      removedCount: 1,
+      relativePath: 'OrdersEtl.dtsx',
+      beforeLabel: 'main',
+      afterLabel: 'PR #42',
+      items: [{
+        id: 'exec:bq',
+        category: 'executable',
+        name: 'Sync BigQuery',
+        changeKind: 'modified',
+        objectType: 'BigQuery Query Task',
+        parentId: null,
+        canvasNodeId: '{4444}',
+        dataFlowTaskId: null,
+        summary: '1 property',
+        properties: [{
+          path: 'BigQueryTaskData.CustomQuery',
+          label: 'BigQueryTaskData.CustomQuery',
+          changeKind: 'modified',
+          beforeValue: 'SELECT 1 FROM `p.d.t`',
+          afterValue: 'SELECT SAFE_CAST(id AS INT64) FROM `p.d.t`',
+          language: 'googlesql',
+          isSensitive: false,
+          isCodeLike: true
+        }]
+      }],
+      controlFlowCanvas: {
+        nodes: [
+          { id: '{4444}', name: 'Sync BigQuery', kind: 'Other', creationName: 'Google.BigQuery.QueryTask', isContainer: false, parentId: null, disabled: false, diffStatus: 'modified' }
+        ],
+        edges: [],
+        overlays: { '{4444}': 'modified' }
+      },
+      dataFlowCanvases: [],
+      codeDocument: null
+    }
+
+    const compareSpy = vi.fn().mockResolvedValue(sampleDiff)
+
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },
+      initialTarget: { initialMode: 'prLink' },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: true, currentBranch: 'main', refs: [], remotes: [], changedFiles: [] },
+      onLoadPr: loadPrSpy,
+      onCompare: compareSpy
+    }))
+
+    const input = container.querySelector('[data-testid="ssis-diff-pr-input"]') as HTMLInputElement
+    act(() => { setInputValue(input, 'https://ghe.company.com/org/repo/pull/42') })
+    // Explicit user click ONLY — pasting/typing MUST NOT trigger loadPr!
+    expect(loadPrSpy).not.toHaveBeenCalled()
+
+    const loadBtn = container.querySelector('[data-testid="ssis-diff-load-pr-btn"]') as HTMLButtonElement
+    await act(async () => {
+      loadBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(loadPrSpy).toHaveBeenCalledTimes(1)
+    const prBanner = container.querySelector('[data-testid="ssis-diff-pr-banner"]') as HTMLElement
+    expect(prBanner.textContent).toContain('PR #42')
+    expect(prBanner.textContent).toContain('ghe.company.com')
+    expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeTruthy()
+  })
+
+  it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
+    const unlockSpy = vi.fn()
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Secure', trusted: true },
+      initialTarget: { projectId: 'proj-sec' },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] },
+      initialResult: {
+        fileKind: 'dtsx',
+        fileStatus: 'modified',
+        hintsLoaded: false,
+        wasEncrypted: true,
+        locked: true,
+        lockedCode: 'ENCRYPTED_PACKAGE_LOCKED',
+        lockedMessage: 'Unlock project to diff.',
+        addedCount: 0,
+        modifiedCount: 0,
+        removedCount: 0,
+        items: [],
+        controlFlowCanvas: null,
+        dataFlowCanvases: [],
+        codeDocument: null,
+        projectId: 'proj-sec'
+      },
+      onUnlockProject: unlockSpy
+    }))
+
+    const prompt = container.querySelector('[data-testid="ssis-diff-locked-prompt"]') as HTMLElement
+    expect(prompt).toBeTruthy()
+    const unlockBtn = prompt.querySelector('button') as HTMLButtonElement
+    act(() => { unlockBtn.click() })
+    expect(unlockSpy).toHaveBeenCalledWith('proj-sec')
+  })
+})

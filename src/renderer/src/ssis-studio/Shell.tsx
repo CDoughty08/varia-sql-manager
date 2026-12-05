@@ -28,6 +28,7 @@ import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
+import SemanticDiffView from './SemanticDiffView'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -72,6 +73,7 @@ interface SsisShellState {
   readonly openScript: (projectId: string, script: SsisScriptNode) => void
   readonly closeScript: () => void
   readonly openDeployModal: (projectId?: string) => void
+  readonly openSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -129,6 +131,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onOpenPackage={shell.openPackage}
     onOpenScript={shell.openScript}
     onDeploy={shell.openDeployModal}
+    onCompareGitDiff={shell.openSemanticDiff}
   />
 }
 
@@ -169,6 +172,10 @@ function SsisWorkspaceOverview() {
             <Icon name="search" />
             <span>Find in Solution</span>
           </button>}
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openSemanticDiff()}>
+            <Icon name="git-compare" />
+            <span>Git Diff…</span>
+          </button>
           {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => shell.openDeployModal()}>
             <Icon name="ssis-deploy" />
             <span>Build &amp; Deploy…</span>
@@ -789,6 +796,24 @@ function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
   </div>
 }
 
+function SsisSemanticDiffPanel(_props: IDockviewPanelProps) {
+  const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  return <SemanticDiffView
+    key={state.semanticDiffSeq}
+    workspace={state.workspace}
+    initialTarget={state.semanticDiffTarget ?? undefined}
+    onGetContext={input => ssisStudio.getDiffContext(input)}
+    onListBranchFiles={input => ssisStudio.listBranchDiffFiles(input)}
+    onLoadPr={input => ssisStudio.loadPrDiff(input)}
+    onPickLocalFile={() => ssisStudio.pickDiffLocalFile()}
+    onCompare={input => ssisStudio.computeSemanticDiff(input)}
+    onTrustWorkspace={shell.trustWorkspace}
+    onUnlockProject={shell.openUnlockModal}
+  />
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
@@ -797,7 +822,8 @@ const components = {
   ssisVariables: SsisVariablesPanel,
   ssisSearch: SsisSearchPanel,
   ssisPackage: SsisPackagePanel,
-  ssisScript: SsisScriptPanel
+  ssisScript: SsisScriptPanel,
+  ssisSemanticDiff: SsisSemanticDiffPanel
 }
 
 const tabComponents = {
@@ -1044,7 +1070,7 @@ export default function SsisStudioShell({
     if (studioState.workspace.kind === 'none') {
       lastHandledNodeKeyRef.current = null
       for (const panel of [...api.panels]) {
-        if (panel.id.startsWith('ssis-params-') || panel.id.startsWith('ssis-env-matrix-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script') {
+        if (panel.id.startsWith('ssis-params-') || panel.id.startsWith('ssis-env-matrix-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script' || panel.id === 'ssis-semantic-diff') {
           api.removePanel(panel)
         }
       }
@@ -1089,7 +1115,8 @@ export default function SsisStudioShell({
       })
     },
     closeScript: () => { void ssisStudio.closeScript() },
-    openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) }
+    openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) },
+    openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) }
   }), [
     platform,
     studioState.workspace,
@@ -1168,6 +1195,30 @@ export default function SsisStudioShell({
     }
     syncSinglePanelHeaders(api)
   }, [dockReady, studioState.activeScriptSession])
+
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    const existing = api.getPanel('ssis-semantic-diff')
+    if (!studioState.semanticDiffOpen) {
+      if (existing) existing.api.close()
+      syncSinglePanelHeaders(api)
+      return
+    }
+    if (existing) {
+      existing.api.setActive()
+    } else {
+      const ref = api.getPanel('ssis-start')
+      api.addPanel({
+        id: 'ssis-semantic-diff',
+        title: 'Semantic Git Diff',
+        component: 'ssisSemanticDiff',
+        renderer: 'always',
+        ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+      })
+    }
+    syncSinglePanelHeaders(api)
+  }, [dockReady, studioState.semanticDiffOpen, studioState.semanticDiffSeq])
 
   useEffect(() => {
     const api = dockApiRef.current
@@ -1324,6 +1375,8 @@ export default function SsisStudioShell({
         void ssisStudio.closeScript()
       } else if (panel.id === 'ssis-search-dock' && ssisStudio.getSnapshot().searchDockOpen) {
         ssisStudio.closeSearchDock()
+      } else if (panel.id === 'ssis-semantic-diff' && ssisStudio.getSnapshot().semanticDiffOpen) {
+        ssisStudio.closeSemanticDiff()
       }
     })
     const layout = api.onDidLayoutChange(() => {

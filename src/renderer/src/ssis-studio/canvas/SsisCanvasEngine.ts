@@ -8,6 +8,7 @@ import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/s
 import { dataFlowToolboxItemForKind, type SsisColumnTraceDto, type SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import { ComponentIconTextureCache } from './component-icon-textures'
 import type { SsisNodeExecutionStatus, SsisPathRowCountUpdate } from '../../../../shared/ssis-studio/execution'
+import type { SsisDiffOverlayKind } from '../../../../shared/ssis-studio/diff'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
 import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../../core/pixi-lifecycle'
@@ -73,6 +74,7 @@ export interface SsisDataFlowEngineOptions {
   selectedLineageId: string | null
   pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
   attachedViewerPathIds?: ReadonlySet<string>
+  diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
@@ -89,6 +91,7 @@ export interface SsisCanvasOptions {
   selectedNodes: ReadonlySet<string>
   selectedConstraints: ReadonlySet<string>
   nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   camera?: Camera
   interactionMode: 'select' | 'pan'
@@ -380,7 +383,8 @@ export class SsisCanvasEngine {
     selectedConstraints: ReadonlySet<string>,
     interactionMode: 'select' | 'pan',
     nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>,
-    resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
+    resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined,
+    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
@@ -388,6 +392,7 @@ export class SsisCanvasEngine {
     this.options.interactionMode = interactionMode
     this.options.nodeExecutionStatuses = nodeExecutionStatuses
     this.options.resolveTaskIcon = resolveTaskIcon
+    this.options.diffOverlays = diffOverlays
     this.invalidate()
   }
 
@@ -400,7 +405,8 @@ export class SsisCanvasEngine {
     interactionMode: 'select' | 'pan',
     pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>,
     resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined,
-    attachedViewerPathIds?: ReadonlySet<string>
+    attachedViewerPathIds?: ReadonlySet<string>,
+    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -411,6 +417,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.pathRowCounts = pathRowCounts
     this.options.dataFlow.resolveComponentIcon = resolveComponentIcon
     this.options.dataFlow.attachedViewerPathIds = attachedViewerPathIds
+    this.options.dataFlow.diffOverlays = diffOverlays
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -1365,6 +1372,49 @@ export class SsisCanvasEngine {
     return bx - 6
   }
 
+  private resolveDiffOverlay(...keys: readonly (string | undefined)[]): SsisDiffOverlayKind | undefined {
+    const map = this.options.dataFlow?.diffOverlays ?? this.options.diffOverlays
+    if (!map) return undefined
+    for (const key of keys) {
+      if (!key) continue
+      const found = map[key] ?? map[key.toLowerCase()]
+      if (found) return found
+    }
+    return undefined
+  }
+
+  private diffOverlayColor(overlay: SsisDiffOverlayKind): string {
+    const c = this.options.colors
+    if (overlay === 'added') return c.success
+    if (overlay === 'modified') return c.warning
+    return c.error
+  }
+
+  private drawDiffOverlayBadge(
+    g: Graphics,
+    key: string,
+    overlay: SsisDiffOverlayKind,
+    rightX: number,
+    centerY: number,
+    alpha: number,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): number {
+    const tone = this.diffOverlayColor(overlay)
+    const label = overlay === 'added' ? '+ Added' : overlay === 'modified' ? '~ Modified' : '- Removed'
+    const style = this.styled(this.styles.badge, tone)
+    const bw = Math.ceil(this.measure(label, style)) + 12
+    const bh = 18
+    const bx = rightX - bw
+    const by = Math.round(centerY - bh / 2)
+
+    g.roundRect(bx, by, bw, bh, 9)
+      .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
+      .stroke({ color: tone, width: 1.25, alpha: 0.92 })
+
+    putLabel(key, label, bx + bw / 2, by + 2.5, style, 0.5, 1)
+    return bx - 6
+  }
+
   private drawDataFlowCard(
     node: PlacedDataFlowComponent,
     selected: boolean,
@@ -1380,41 +1430,56 @@ export class SsisCanvasEngine {
     const g = this.cardsLayer
     const comp = node.component
     const spec = dataFlowToolboxItemForKind(comp.kind, comp.role)
-    const accent = comp.role === 'Source'
+    const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
+    const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
+    const accent = diffTone ?? (comp.role === 'Source'
       ? c.blue
       : comp.role === 'Destination'
         ? c.success
-        : this.accentColorFor(spec.accent)
-    const alpha = dimmed ? 0.24 : 1
+        : this.accentColorFor(spec.accent))
+    const alpha = dimmed ? 0.24 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
-    // Selection or active lineage halo
+    // Selection, diff overlay halo, or active lineage halo
     if (selected || lit) {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
         .stroke({ color: selected ? c.accent : accent, width: 3, alpha: 0.28 })
+    } else if (diffOverlay && !dimmed) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
     } else if (!dimmed) {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
 
-    // Card surface
+    // Card surface (subtle diff tint for added/modified/removed ghost nodes)
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .fill({ color: selected ? c.selection : c.card, alpha })
+    if (diffOverlay && !selected) {
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: diffTone!, alpha: c.isDark ? 0.09 : 0.06 })
+    }
 
-    // Top 3px role accent stripe (Source blue / Transform accent / Destination green)
+    // Top 3px role/diff accent stripe
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
       .fill({ color: accent, alpha })
 
-    // Card border
-    const borderColor = node.errorCount > 0 && !dimmed
-      ? c.error
-      : selected || lit
-        ? c.accent
-        : hovered
+    // Card border (dashed ghost border when removed)
+    const borderColor = diffTone
+      ? diffTone
+      : node.errorCount > 0 && !dimmed
+        ? c.error
+        : selected || lit
           ? c.accent
-          : c.borderStrong
-    g.roundRect(node.x, node.y, node.width, node.height, r)
-      .stroke({ color: borderColor, width: selected || lit ? 2 : 1.5, alpha })
+          : hovered
+            ? c.accent
+            : c.borderStrong
+    if (diffOverlay === 'removed') {
+      this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected ? 2.2 : 1.8, Math.max(0.75, alpha))
+    } else {
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .stroke({ color: borderColor, width: selected || lit || diffOverlay ? 2 : 1.5, alpha })
+    }
 
     // 26x26 Icon box (renders registered component PNG sprite if available, else crisp Calm Pro vector fallback)
     const iconBoxX = node.x + 10
@@ -1440,8 +1505,11 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Right badges: diagnostic error count or role tag
+    // Right badges: diff overlay badge, diagnostic error count, or role tag
     let rightLimit = node.x + node.width - 10
+    if (diffOverlay) {
+      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
+    }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
       const errStyle = this.styled(this.styles.badge, c.error)
@@ -1557,19 +1625,28 @@ export class SsisCanvasEngine {
     const c = this.options.colors
     const g = this.containersLayer
     const spec = toolboxItemForKind(node.executable.kind)
-    const accent = this.accentColorFor(spec.accent)
+    const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
+    const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
+    const accent = diffTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
-    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : 1
+    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
     if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
         .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.38 : 0.28 })
+    } else if (diffOverlay) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.32 : 0.26 })
     }
 
     // Container body
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .fill({ color: c.containerBg, alpha: c.isDark ? 0.78 * alpha : 0.9 * alpha })
+    if (diffOverlay) {
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: diffTone!, alpha: c.isDark ? 0.08 : 0.05 })
+    }
 
     // Header band
     const hdrH = node.collapsed ? node.height : CONTAINER_HEADER_HEIGHT
@@ -1586,19 +1663,21 @@ export class SsisCanvasEngine {
         .stroke({ color: c.border, width: 1, alpha })
     }
 
-    // Outer border (dashed when disabled)
-    const strokeColor = execStatus === 'failed'
-      ? c.error
-      : execStatus === 'succeeded'
-        ? c.success
-        : execStatus === 'running' || selected || hovered
-          ? c.accent
-          : c.borderStrong
-    if (node.executable.disabled || execStatus === 'skipped') {
-      this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected ? 2 : 1.5, alpha)
+    // Outer border (dashed when disabled, skipped, or diff-removed ghost)
+    const strokeColor = diffTone
+      ? diffTone
+      : execStatus === 'failed'
+        ? c.error
+        : execStatus === 'succeeded'
+          ? c.success
+          : execStatus === 'running' || selected || hovered
+            ? c.accent
+            : c.borderStrong
+    if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
+      this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: strokeColor, width: selected || execStatus === 'running' ? 2 : 1.5, alpha })
+        .stroke({ color: strokeColor, width: selected || execStatus === 'running' || diffOverlay ? 2 : 1.5, alpha })
     }
 
     // Header icon
@@ -1630,8 +1709,11 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Badges on right of header (live execution status + collapsed child count + fx indicator)
+    // Badges on right of header (diff overlay + live execution status + collapsed child count + fx indicator)
     let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
+    if (diffOverlay) {
+      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    }
     if (execStatus) {
       rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
@@ -1686,41 +1768,52 @@ export class SsisCanvasEngine {
     const c = this.options.colors
     const g = this.cardsLayer
     const spec = toolboxItemForKind(node.executable.kind)
-    const accent = this.accentColorFor(spec.accent)
+    const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
+    const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
+    const accent = diffTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
-    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : 1
+    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
-    // Subtle elevation shadow & selection / running ring
+    // Subtle elevation shadow & selection / running / diff ring
     if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
         .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.4 : 0.3 })
+    } else if (diffOverlay) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
     } else {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
 
-    // Card background
+    // Card background (with subtle diff tint)
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .fill({ color: selected ? c.selection : c.card, alpha })
+    if (diffOverlay && !selected) {
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: diffTone!, alpha: c.isDark ? 0.09 : 0.06 })
+    }
 
-    // Top 3px type accent stripe
+    // Top 3px type/diff accent stripe
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
-      .fill({ color: execStatus === 'succeeded' ? c.success : execStatus === 'failed' ? c.error : accent, alpha })
+      .fill({ color: diffTone ?? (execStatus === 'succeeded' ? c.success : execStatus === 'failed' ? c.error : accent), alpha })
 
-    // Border (dashed when disabled or skipped)
-    const borderColor = execStatus === 'failed'
-      ? c.error
-      : execStatus === 'succeeded'
-        ? c.success
-        : execStatus === 'running' || selected || hovered
-          ? c.accent
-          : c.borderStrong
-    if (node.executable.disabled || execStatus === 'skipped') {
-      this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected ? 2 : 1.5, alpha)
+    // Border (dashed when disabled, skipped, or diff-removed ghost)
+    const borderColor = diffTone
+      ? diffTone
+      : execStatus === 'failed'
+        ? c.error
+        : execStatus === 'succeeded'
+          ? c.success
+          : execStatus === 'running' || selected || hovered
+            ? c.accent
+            : c.borderStrong
+    if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
+      this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: borderColor, width: selected || execStatus === 'running' ? 2 : 1.5, alpha })
+        .stroke({ color: borderColor, width: selected || execStatus === 'running' || diffOverlay ? 2 : 1.5, alpha })
     }
 
     // Icon badge (26x26 rounded; renders registered component PNG sprite if available, else Calm Pro vector fallback)
@@ -1747,8 +1840,11 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Optional live execution status badge + fx badge on right
+    // Optional diff overlay badge + live execution status badge + fx badge on right
     let rightLimit = node.x + node.width - 10
+    if (diffOverlay) {
+      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
+    }
     if (execStatus) {
       rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, node.y + 22, alpha, putLabel)
     }

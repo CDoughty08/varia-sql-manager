@@ -84,3 +84,34 @@ export {
   saveSsisBlueprint,
   type SsisStudioBlueprintsIpcDeps
 } from './blueprints'
+export {
+  GitDiffRunner,
+  SsisGitSecurityError,
+  SsisGitUntrustedWorkspaceError,
+  assertValidGitRevspec,
+  buildScrubbedGitEnv,
+  inferSsisDiffFileKind,
+  isPathInsideRoot,
+  isUncOrNtDevicePath,
+  matchPrToVerifiedRemote,
+  normalizeGitRelativePath,
+  parseDiffTreeNameStatusZ,
+  parseForEachRef,
+  parseGitRemoteUrl,
+  parseGitRemotesOutput,
+  parsePorcelainStatusZ,
+  parsePrInput,
+  resolveExternalExecutable,
+  toGitRelativePath,
+  validateWorkspaceGitEntry,
+  type GitCommandResult,
+  type GitCommandSpec,
+  type GitDiffRunnerOptions,
+  type ParsedPrInput
+} from './git-diff-runner'
+export {
+  SsisDiffService,
+  registerSsisStudioDiffIpc,
+  type SsisDiffServiceDeps,
+  type SsisStudioDiffIpcDeps
+} from './diff'

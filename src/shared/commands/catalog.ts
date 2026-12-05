@@ -2131,6 +2131,15 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
     keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
+  },
+  // SSIS Studio Semantic Git Diff (docs/ssis-studio-phase6-7-plan.md, PR 7E).
+  'ssisStudio.compareGitDiff': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',
+    keywords: ['ssis', 'git', 'diff', 'compare', 'branch', 'pr', 'pull', 'request', 'semantic', 'head'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to run Semantic Git Diff.',
+    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

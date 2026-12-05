@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (567)
+## Commands (568)
 
 ### File
 
@@ -524,6 +524,7 @@ keys it uses are listed below.
 | Detach Linked Script to Local Copy (not in the palette) | `ssisCanvas.detachScriptToLocalCopy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Detach to Local Copy |
 | Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
 | Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
 
 ### Tools
 
@@ -1328,6 +1329,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
 | `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |

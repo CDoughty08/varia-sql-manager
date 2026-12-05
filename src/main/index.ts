@@ -13,7 +13,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { GitDiffRunner, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -137,6 +137,8 @@ let ssisStudioSession: SsisStudioSessionService | undefined
 let ssisWinForms: SsisWinFormsService | undefined
 let ssisExecution: SsisExecutionService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
+let gitDiffRunner: GitDiffRunner | undefined
+let ssisDiff: SsisDiffService | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -502,6 +504,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
   ssisScriptEditorHost?.reset()
   void ssisScriptBuildRunner?.killAll(!relaunch)
+  void gitDiffRunner?.killAll()
+  ssisDiff?.reset()
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
@@ -1184,6 +1188,7 @@ app.whenReady().then(async () => {
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
   const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
   ssisScriptBuildRunner = new ScriptBuildRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
+  gitDiffRunner = new GitDiffRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
   const ssisVault = new SsisProjectVault(join(app.getPath('userData'), 'ssis-project-passwords.json'), secretCipher)
   let ssisConnections: SsisConnectionsService | undefined
   ssisStudioSession = new SsisStudioSessionService({
@@ -1253,6 +1258,11 @@ app.whenReady().then(async () => {
     validateClient: ssisHostValidate,
     hostSupported: () => ssisHost?.supported ?? false
   })
+  ssisDiff = new SsisDiffService({
+    session: ssisStudioSession,
+    gitRunner: gitDiffRunner,
+    getWindow: () => mainWindow
+  })
   registerSsisStudioIpc({
     ipcMain,
     trusted,
@@ -1263,6 +1273,7 @@ app.whenReady().then(async () => {
     execution: ssisExecution,
     extensions: ssisExtensions,
     diagnostics: ssisDiagnostics,
+    diff: ssisDiff,
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,
@@ -2107,7 +2118,9 @@ app.on('will-quit', event => {
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
     stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
     stopScriptLang: !scriptLangStopped && scriptLang ? () => scriptLang!.stop() : undefined,
-    stopScriptBuilds: !scriptBuildsStopped && ssisScriptBuildRunner ? () => ssisScriptBuildRunner!.killAll(true) : undefined,
+    stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
+      ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
+      : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),

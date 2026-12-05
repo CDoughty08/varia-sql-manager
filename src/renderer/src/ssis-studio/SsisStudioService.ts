@@ -144,6 +144,18 @@ import type {
   SsisInsertSharedScriptInput,
   SsisInsertSharedScriptResult
 } from '../../../shared/ssis-studio/blueprints'
+import type {
+  SsisBranchDiffListResult,
+  SsisDiffCompareInput,
+  SsisDiffContextInput,
+  SsisDiffListBranchFilesInput,
+  SsisDiffLoadPrInput,
+  SsisDiffMode,
+  SsisDiffPickedFile,
+  SsisGitDiffContextResult,
+  SsisPrDiffResolution,
+  SsisSemanticDiffResultDto
+} from '../../../shared/ssis-studio/diff'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -267,6 +279,14 @@ export interface SsisStudioSnapshot {
   readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
   readonly envPreviewColumnByProject: Readonly<Record<string, string>>
   readonly envPreviewByProject: Readonly<Record<string, SsisProjectEnvPreview>>
+  readonly semanticDiffOpen: boolean
+  readonly semanticDiffSeq: number
+  readonly semanticDiffTarget: {
+    readonly projectId?: string
+    readonly packageId?: string
+    readonly relativePath?: string
+    readonly initialMode?: SsisDiffMode
+  } | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -398,7 +418,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       pendingNavigationTarget: null,
       envMatrixByProject: {},
       envPreviewColumnByProject: {},
-      envPreviewByProject: {}
+      envPreviewByProject: {},
+      semanticDiffOpen: false,
+      semanticDiffSeq: 0,
+      semanticDiffTarget: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -2338,6 +2361,51 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async applyEnvSync(input: SsisEnvApplySyncInput): Promise<SsisEnvApplySyncView> {
     const fn = this.api.ssisStudio?.applyEnvSync
     if (!fn) throw new Error('SSISDB Environment Sync apply bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  openSemanticDiff(target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string; readonly initialMode?: SsisDiffMode }): void {
+    const current = this.getSnapshot()
+    this.patch({
+      semanticDiffOpen: true,
+      semanticDiffSeq: current.semanticDiffSeq + 1,
+      semanticDiffTarget: target ?? null
+    })
+  }
+
+  closeSemanticDiff(): void {
+    const current = this.getSnapshot()
+    if (!current.semanticDiffOpen) return
+    this.patch({ semanticDiffOpen: false, semanticDiffTarget: null })
+  }
+
+  async getDiffContext(input?: SsisDiffContextInput): Promise<SsisGitDiffContextResult> {
+    const fn = this.api.ssisStudio?.getDiffContext
+    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async listBranchDiffFiles(input: SsisDiffListBranchFilesInput): Promise<SsisBranchDiffListResult> {
+    const fn = this.api.ssisStudio?.listBranchDiffFiles
+    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async loadPrDiff(input: SsisDiffLoadPrInput): Promise<SsisPrDiffResolution> {
+    const fn = this.api.ssisStudio?.loadPrDiff
+    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async pickDiffLocalFile(): Promise<SsisDiffPickedFile | null> {
+    const fn = this.api.ssisStudio?.pickDiffLocalFile
+    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    return unwrap(await fn())
+  }
+
+  async computeSemanticDiff(input: SsisDiffCompareInput): Promise<SsisSemanticDiffResultDto> {
+    const fn = this.api.ssisStudio?.computeSemanticDiff
+    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
     return unwrap(await fn(input))
   }
 

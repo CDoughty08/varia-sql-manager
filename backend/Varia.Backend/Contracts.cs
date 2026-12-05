@@ -3019,3 +3019,126 @@ internal sealed record SsisStudioEnvApplySyncResult(
     List<SsisStudioEnvApplyStepResultDto> Steps,
     string? ErrorCode = null,
     string? ErrorMessage = null);
+
+// PR 7E: Semantic SSIS Git Diff (4-Layer + Symmetric In-Memory Blob Staging)
+internal sealed record SsisStudioDiffStageBeginArgs(
+    string SolutionSessionId,
+    long TotalBytes,
+    int ExpectedChunks);
+internal sealed record SsisStudioDiffStageBeginResult(
+    string StageId,
+    int MaxChunkBytes);
+internal sealed record SsisStudioDiffStageChunkArgs(
+    string SolutionSessionId,
+    string StageId,
+    int Index,
+    string DataBase64);
+internal sealed record SsisStudioDiffStageChunkResult(
+    string StageId,
+    int ReceivedChunks,
+    long ReceivedBytes);
+internal sealed record SsisStudioDiffStageAbortArgs(
+    string SolutionSessionId,
+    string StageId);
+internal sealed record SsisStudioDiffStageAbortResult(
+    bool Aborted);
+internal sealed record SsisStudioDiffSideDto(
+    string Kind,
+    string? InlineText = null,
+    string? InlineBase64 = null,
+    string? StageId = null,
+    string? Path = null);
+internal sealed record SsisStudioSemanticDiffArgs(
+    string FileKind,
+    SsisStudioDiffSideDto Before,
+    SsisStudioDiffSideDto After,
+    string? SolutionSessionId = null,
+    string? RootPath = null,
+    string? ProjectDirectory = null,
+    string? ProjectKey = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioSemanticDiffPropertyDto(
+    string Path,
+    string Label,
+    string ChangeKind,
+    string? BeforeValue,
+    string? AfterValue,
+    string Language,
+    bool IsSensitive,
+    bool IsCodeLike);
+internal sealed record SsisStudioSemanticDiffItemDto(
+    string Id,
+    string Category,
+    string Name,
+    string ChangeKind,
+    string? ObjectType,
+    string? ParentId,
+    string? CanvasNodeId,
+    string? DataFlowTaskId,
+    string? Summary,
+    List<SsisStudioSemanticDiffPropertyDto> Properties);
+internal sealed record SsisStudioDiffCanvasNodeDto(
+    string Id,
+    string Name,
+    string Kind,
+    string CreationName,
+    bool IsContainer,
+    string? ParentId,
+    bool Disabled,
+    string DiffStatus);
+internal sealed record SsisStudioDiffCanvasEdgeDto(
+    string Id,
+    string FromId,
+    string ToId,
+    string Value,
+    string EvalOp,
+    string? Expression,
+    bool LogicalAnd,
+    string DiffStatus);
+internal sealed record SsisStudioDiffControlFlowCanvasDto(
+    List<SsisStudioDiffCanvasNodeDto> Nodes,
+    List<SsisStudioDiffCanvasEdgeDto> Edges,
+    Dictionary<string, string> Overlays);
+internal sealed record SsisStudioDiffDataFlowNodeDto(
+    string Id,
+    string Name,
+    string ComponentClassId,
+    string Role,
+    string Kind,
+    string DisplayLabel,
+    int ColumnCount,
+    string DiffStatus);
+internal sealed record SsisStudioDiffDataFlowEdgeDto(
+    string Id,
+    string SourceComponentId,
+    string TargetComponentId,
+    string Name,
+    bool IsErrorOutput,
+    string DiffStatus);
+internal sealed record SsisStudioDiffDataFlowCanvasDto(
+    string TaskId,
+    string TaskName,
+    List<SsisStudioDiffDataFlowNodeDto> Components,
+    List<SsisStudioDiffDataFlowEdgeDto> Paths,
+    Dictionary<string, string> Overlays);
+internal sealed record SsisStudioDiffCodeDocumentDto(
+    string BeforeText,
+    string AfterText,
+    string Language,
+    int AddedLines,
+    int RemovedLines);
+internal sealed record SsisStudioSemanticDiffResult(
+    string FileKind,
+    string FileStatus,
+    bool HintsLoaded,
+    bool WasEncrypted,
+    bool Locked,
+    string? LockedCode,
+    string? LockedMessage,
+    int AddedCount,
+    int ModifiedCount,
+    int RemovedCount,
+    List<SsisStudioSemanticDiffItemDto> Items,
+    SsisStudioDiffControlFlowCanvasDto? ControlFlowCanvas,
+    List<SsisStudioDiffDataFlowCanvasDto> DataFlowCanvases,
+    SsisStudioDiffCodeDocumentDto? CodeDocument);

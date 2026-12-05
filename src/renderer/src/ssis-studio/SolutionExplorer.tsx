@@ -43,6 +43,7 @@ export interface SolutionExplorerProps {
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
   readonly onDeploy?: (projectId?: string) => void
+  readonly onCompareGitDiff?: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
   readonly blueprints?: readonly SsisBlueprintSummaryView[]
@@ -142,6 +143,7 @@ export default function SolutionExplorer({
   onOpenPackage,
   onOpenScript,
   onDeploy,
+  onCompareGitDiff,
   sharedScripts: sharedScriptsProp,
   onOpenSharedScript,
   blueprints: blueprintsProp,
@@ -292,12 +294,16 @@ export default function SolutionExplorer({
     const nodeKind = row.getAttribute('data-ssis-node-kind') as SsisExplorerTarget['nodeKind'] | null
     if (!nodeKind) return null
     const projectId = row.getAttribute('data-ssis-project-id') ?? undefined
+    const packageId = row.getAttribute('data-ssis-package-id') ?? undefined
+    const relativePath = row.getAttribute('data-ssis-relative-path') ?? undefined
     const project = projectId ? workspace.projects.find(item => item.id === projectId) : undefined
     return {
       kind: 'ssisExplorer',
       nodeKind,
       rootId,
       ...(projectId ? { projectId } : {}),
+      ...(packageId ? { packageId } : {}),
+      ...(relativePath ? { relativePath } : {}),
       ...(project ? { projectState: project.state, isStartup: project.startup, trusted: project.trusted } : { trusted: workspace.trusted })
     }
   })
@@ -319,6 +325,9 @@ export default function SolutionExplorer({
         </button>
         {hasWorkspace && workspace.projects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="ui-button icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
           <Icon name="ssis-deploy" />
+        </button>}
+        {hasWorkspace && onCompareGitDiff && <button type="button" className="ui-button icon-button" title="Compare with Git HEAD / Branch / PR…" aria-label="Compare with Git HEAD, Branch, or PR" disabled={busy} onClick={() => onCompareGitDiff()}>
+          <Icon name="git-compare" />
         </button>}
         {hasWorkspace && <button type="button" className="ui-button icon-button" title="Collapse All" aria-label="Collapse All" onClick={collapseAll}>
           <Icon name="collapse-all" />
@@ -553,6 +562,8 @@ export default function SolutionExplorer({
           role="treeitem"
           aria-selected={selectedNodeKey === `pkg:${workspace.standalonePackage.id}`}
           data-ssis-node-kind="package"
+          data-ssis-package-id={workspace.standalonePackage.id}
+          data-ssis-relative-path={workspace.standalonePackage.relativePath}
           onClick={() => onSelectNode(`pkg:${workspace.standalonePackage!.id}`)}
           onDoubleClick={() => onOpenPackage?.({ id: workspace.standalonePackage!.id, name: workspace.standalonePackage!.name })}
         >
@@ -742,6 +753,8 @@ export default function SolutionExplorer({
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="package"
                     data-ssis-project-id={project.id}
+                    data-ssis-package-id={pkg.id}
+                    data-ssis-relative-path={pkg.relativePath}
                     title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
                     onClick={() => onSelectNode(key)}
                     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}

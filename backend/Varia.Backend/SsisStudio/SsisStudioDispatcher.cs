@@ -37,6 +37,10 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.envMatrix.generateSyncScript",
         "ssisStudio.blueprints.list",
         "ssisStudio.blueprints.get",
+        "ssisStudio.diff.stageBegin",
+        "ssisStudio.diff.stageChunk",
+        "ssisStudio.diff.stageAbort",
+        "ssisStudio.diff.semantic",
     };
 
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
@@ -114,6 +118,10 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new InstantiateBlueprintHandler(State));
         Register(new DeleteBlueprintHandler());
         Register(new InsertSharedScriptHandler(State));
+        Register(new SsisDiffStageBeginHandler(State));
+        Register(new SsisDiffStageChunkHandler(State));
+        Register(new SsisDiffStageAbortHandler(State));
+        Register(new SsisSemanticDiffHandler(State));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

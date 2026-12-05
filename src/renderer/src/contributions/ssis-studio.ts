@@ -266,6 +266,17 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
       run: () => {
         triggerSsisDataViewerFind()
       }
+    }),
+    // SSIS Studio Semantic Git Diff (PR 7E)
+    commands.register('ssisStudio.compareGitDiff', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        ssisStudio.openSemanticDiff(target ? {
+          ...(target.projectId ? { projectId: target.projectId } : {}),
+          ...(target.packageId ? { packageId: target.packageId } : {}),
+          ...(target.relativePath ? { relativePath: target.relativePath } : {})
+        } : undefined)
+      }
     })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
