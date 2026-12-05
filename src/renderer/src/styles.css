@@ -6187,7 +6187,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-password-row > input,
 .ssis-folder-row > input { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); line-height: var(--varia-line-sm); width: 100%; min-width: 0; }
 .ssis-password-row, .ssis-folder-row { display: flex; align-items: center; gap: var(--varia-space-2); }
-.ssis-password-row > input, .ssis-folder-row > input { flex: 1; min-width: 0; }
+.ssis-password-row > input, .ssis-folder-row > input, .ssis-folder-row > select { flex: 1; min-width: 0; }
 .ssis-password-row > .ui-button, .ssis-folder-row > .ui-button { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 .ssis-password-toggle { flex: none; display: inline-flex; align-items: center; gap: 5px; }
 .ssis-checkbox-row { display: inline-flex; align-items: flex-start; gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); cursor: pointer; }
@@ -7002,6 +7002,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-diff-section {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 120px;
   gap: var(--varia-space-2);
   border: 1px solid var(--varia-panel-border);
   border-radius: var(--varia-radius-lg);
@@ -7017,7 +7019,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .ssis-diff-title-row { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-diff-counts { display: inline-flex; align-items: center; gap: 4px; }
-.ssis-diff-table-wrap { max-height: 196px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.ssis-diff-table-wrap { flex: 1 1 auto; min-height: 96px; max-height: 220px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
+.dialog-window-root .ssis-diff-table-wrap, .modal-backdrop[data-maximized="true"] .ssis-diff-table-wrap { max-height: none; }
 .ssis-diff-table { width: 100%; border-collapse: collapse; font-size: var(--varia-size-xs); }
 .ssis-diff-table th {
   text-align: left;
@@ -7049,14 +7052,17 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-import-catalog-list {
   display: flex;
   flex-direction: column;
+  flex: 1 1 140px;
+  min-height: 110px;
   gap: 4px;
-  max-height: 180px;
+  max-height: 200px;
   overflow: auto;
   border: 1px solid var(--varia-panel-border);
   border-radius: var(--varia-radius-sm);
   padding: 6px;
   background: var(--varia-editor-background);
 }
+.dialog-window-root .ssis-import-catalog-list, .modal-backdrop[data-maximized="true"] .ssis-import-catalog-list { max-height: none; }
 .ssis-import-catalog-row {
   display: flex;
   align-items: center;
@@ -7098,11 +7104,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   align-items: center;
   justify-content: space-between;
   gap: var(--varia-space-2);
-  padding: 12px 16px;
+  padding: 10px var(--varia-space-4);
   border-top: 1px solid var(--varia-panel-border);
   background: var(--varia-sideBar-background);
   flex-wrap: wrap;
+  flex: none;
 }
+.ssis-deploy-footer button { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
 .ssis-deploy-footer-left, .ssis-deploy-footer-right {
   display: inline-flex;
   align-items: center;

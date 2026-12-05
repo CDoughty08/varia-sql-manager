@@ -89,6 +89,40 @@ export const guideCatalog = {
       'backend/Varia.Backend/MultiQuery/',
       'docs/multi-server-query.md'
     ]
+  },
+  'ssis-studio': {
+    title: 'Build and deploy with SSIS Studio',
+    summary: 'Open SSIS solutions without Visual Studio, edit packages and C# scripts, build .ispac archives and deploy to SSISDB.',
+    keywords: ['SSIS', 'SSIS Studio', 'dtsx', 'dtproj', 'sln', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow', 'Column Lineage', 'Expression Editor', 'Script Task', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault', 'Pause at Start'],
+    sections: [
+      { id: 'switch', title: 'Switch to SSIS Studio' },
+      { id: 'trust', title: 'Open solutions, trust and passwords' },
+      { id: 'design', title: 'Design packages, expressions and scripts' },
+      { id: 'deploy', title: 'Build .ispac, deploy and run locally' },
+      { id: 'trouble', title: 'Common limits and remedies' }
+    ],
+    related: ['connect', 'run-query', 'sql-server-agent'],
+    commands: [
+      { id: 'workspace.toggle', context: 'workbench' },
+      { id: 'ssisStudio.openSolution', context: 'workbench' },
+      { id: 'ssisStudio.newProject', context: 'workbench' },
+      { id: 'ssisStudio.openStandalone', context: 'workbench' },
+      { id: 'ssisStudio.manageVault', context: 'workbench' },
+      { id: 'ssisStudio.closeSolution', context: 'workbench' }
+    ],
+    settings: ['ssisStudio.enabled'],
+    gestures: [],
+    sourceAreas: [
+      'src/shared/ssis-studio/',
+      'src/shared/settings/ssis-studio.ts',
+      'src/main/ssis-studio/',
+      'src/main/ssis-workspace-trust.ts',
+      'src/main/ssis-project-vault.ts',
+      'src/renderer/src/ssis-studio/',
+      'backend/Varia.Ssis.Core/',
+      'backend/Varia.Ssis.ScriptLangHost/',
+      'docs/ssis-studio.md'
+    ]
   }
 } as const satisfies Record<string, GuideMetadata>
 export type GuideId = keyof typeof guideCatalog

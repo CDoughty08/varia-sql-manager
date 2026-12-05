@@ -163,3 +163,58 @@ export function MultiServerSample() {
     <p className="help-muted">Illustration only. Uses Varia’s real statement classifier and Cross-Engine read-only guard on fictional SQL; it never connects or sends queries.</p>
   </figure>
 }
+
+export const ssisStudioSampleModes = [
+  { id: 'restricted', label: 'Restricted Mode' },
+  { id: 'trustedTierA', label: 'Trusted · Tier A (net472)' },
+  { id: 'trustedTierB', label: 'Trusted · Tier B (.NET 11 Proxy)' }
+] as const
+export type SsisStudioSampleMode = (typeof ssisStudioSampleModes)[number]['id']
+
+export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
+  readonly canInspectAndLint: boolean
+  readonly canBuildAndDeploy: boolean
+  readonly scriptRuntime: string
+  readonly guidance: string
+} {
+  if (mode === 'restricted') {
+    return {
+      canInspectAndLint: true,
+      canBuildAndDeploy: false,
+      scriptRuntime: 'Read-only Roslyn AdhocWorkspace (allowlisted refs only)',
+      guidance: 'Safe for untrusted Git repositories: XML browsing, PixiJS Control/Data Flow, Column Lineage, Expression evaluation and Roslyn diagnostics work while script builds, Test Connection, Metadata Refresh, .ispac deploy and local execution stay blocked.'
+    }
+  }
+  if (mode === 'trustedTierB') {
+    return {
+      canInspectAndLint: true,
+      canBuildAndDeploy: true,
+      scriptRuntime: 'Out-of-process .NET 11 worker over CurrentUser-DACL Named Pipe (10,000-row batches)',
+      guidance: 'Trusted folder with Tier B opt-in: compile modern .NET 11 scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, pack deterministic .ispac into bin/ without dirtying .dtsx, and deploy to SSISDB.'
+    }
+  }
+  return {
+    canInspectAndLint: true,
+    canBuildAndDeploy: true,
+    scriptRuntime: 'Native .NET Framework 4.7.2 assembly with zero-GAC embedded AssemblyResolve',
+    guidance: 'Trusted folder with Tier A default: pure-managed NuGet packages and solution-local shared C# libraries bundle into bin/ outputs without SQL Server GAC installs or modifying source .dtsx files.'
+  }
+}
+
+export function SsisStudioWorkflowSample() {
+  const { settings } = useWorkbench(), { values } = useServiceSnapshot(settings)
+  const [mode, setMode] = useState<SsisStudioSampleMode>('restricted')
+  const info = ssisStudioSampleSummary(mode)
+  const switcherState = settingValueLabel('ssisStudio.enabled', values)
+  return <figure className="help-sample"><figcaption>Sample · how Workspace Trust and script tiers shape an SSIS Studio workflow</figcaption>
+    <div className="help-sample-controls" role="group" aria-label="Sample SSIS Studio mode">{ssisStudioSampleModes.map(item =>
+      <button key={item.id} type="button" aria-pressed={item.id === mode} onClick={() => setMode(item.id)}>{item.label}</button>)}</div>
+    <dl className="help-sample-fields">
+      <div><dt>Inspect &amp; Roslyn diagnostics</dt><dd>{info.canInspectAndLint ? 'Available' : 'Blocked'}</dd></div>
+      <div><dt>Build .ispac, Test Connection &amp; Deploy</dt><dd>{info.canBuildAndDeploy ? 'Allowed in Trusted Mode' : 'Blocked until folder is trusted'}</dd></div>
+      <div><dt>Script target</dt><dd>{info.scriptRuntime}</dd></div>
+    </dl>
+    <p role="status">{info.guidance}</p>
+    <p className="help-muted">Follows your Enable SSIS Studio workspace setting ({switcherState}). Fictional illustration only: it opens no files, runs no builds and connects to no server.</p>
+  </figure>
+}

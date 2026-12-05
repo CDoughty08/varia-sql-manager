@@ -16,7 +16,9 @@ only when a summary line stops being true.
   checked.
   The only windows the page may open are popouts and dialog windows (`src/main/popout-windows.ts`, docs/popout-windows.md):
   same-origin `about:blank` children named `varia-popout-<uuid>` (workspace panels), `varia-editor-<uuid>` (OS query
-  popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About), exact bounds on a display, no preload,
+  popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About, and SSIS Studio editors, Expression Editor,
+  Connection Manager, New Project, Vault, Unlock, Build & Deploy, and Import — resizable/maximizable per `dialogWindowKinds`
+  in `src/shared/popouts.ts`, with `toggleDialogMaximize` preserving normal bounds), exact bounds on a display, no preload,
   sandboxed, isolated, no popups or navigation of its own, closed with the page. Their content is the page's DOM through
   React portals, so they send no IPC, and `trusted()` still accepts only the main window's main frame.
 - **Backend methods.** Add one in all five places: `RpcMethods` (`src/shared/contracts.ts`), a strict zod schema in
@@ -860,6 +862,54 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `QUOTENAME` or `REPLACE(… COLLATE Latin1_General_BIN2, N'''', N'''''')`), database name from the catalogue or internal
     `SsisOptions.CreateScratch`. Stop cancels any statement but the restore; a Stop or failure after it removes exactly
     what the request made, waiting at most 30 s per lock.
+- **SSIS Studio** (docs/ssis-studio.md). Runs as a second mounted Dockview root (`visibility: hidden; pointer-events: none`
+  + `inert`, never `display: none`) on a dedicated `ssisStudio` request lane (`RequestLane.SsisStudio`), preserving SQL
+  Workbench sessions and throttling hidden docked SQL live views.
+  - **Opaque handles & dual-side path containment.** The renderer passes only opaque workspace/project/file/artifact IDs over
+    main-only `varia:ssis-studio-*` IPC; path- and password-taking `Varia.Backend` RPCs live strictly in `mainOnlyMethods`
+    (`tests/validation.test.ts`). Both `SsisWorkspaceRegistry` (`src/main/ssis-workspace-registry.ts`) and `SsisPathGuard`
+    in `Varia.Ssis.Core` enforce canonical `realpath` containment, refusing `..` traversal, symlink/reparse escapes, UNC
+    shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
+    user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
+    `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
+    keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
+    `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
+    Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
+    (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,
+    honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
+    inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
+    `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+  - **Three-process isolation & Main-only builds.** `Varia.Backend` holds SQL/Entra/BigQuery secrets and runs only pure
+    `Varia.Ssis.Core` XML/expression/packaging/deploy logic (dedicated `SsisDeployService` with Error `27123` preflight and
+    constant-SQL lint, never overloading renderer `ssis.execute`) — never Roslyn, MSBuild, COM, or build child processes.
+    `ScriptBuildRunner` (`src/main/ssis-studio/script-build-runner.ts`) spawns `dotnet restore`/`build` solely from Electron
+    Main with scrubbed environment, bounded output, MSBuild hardening, and unconditional `will-quit` process-tree cleanup.
+  - **Staged dual-apphost Roslyn (`Varia.Ssis.ScriptLangHost`).** Lazy-spawned `.NET 11` sidecar with its own method-policy
+    table (`src/shared/ssis-lang-host/methods.ts`), zero SQL/Entra/BigQuery credentials, zero `<ProjectReference>`s shared
+    with `Varia.Backend`, and bounded Roslyn `AdhocWorkspace` (allowlisted metadata refs only, analyzers disabled, `#r`/`#load`
+    forbidden). `scripts/package-prepare.mjs` publishes `Varia.Backend` (ReadyToRun) and `Varia.Ssis.ScriptLangHost` (IL-only)
+    into separate staging folders and merges deterministically into `artifacts/release-backend`, hard-failing on any overlapping
+    assembly version mismatch (`build/backend-check.cjs`).
+  - **Zero-SSIS-ref Windows host (`Varia.SsisHost`).** Isolated Windows-only `.NET Framework 4.8` x64 sidecar
+    (`Varia.SsisHost.slnx`, CPM opt-out, zero compile-time `Microsoft.SqlServer.*` references, own method-policy table in
+    `src/shared/ssis-host/methods.ts`). Loads installed `15.0`/`16.0`/`17.0` GAC/DTS assemblies dynamically via
+    `Assembly.Load` and emits `IDTSEvents`/`IServiceProvider` proxies via `Reflection.Emit.TypeBuilder`. Protocol v2 I/O and
+    heartbeats run on non-STA threads separate from the `[STAThread]` WinForms pump; snapshots over 2 MiB transfer in memory
+    via zeroed chunked staging (`ssisHost.stage.*`, 256 MiB cap), and WinForms hosting uses an interactive in-page overlay
+    (never `BrowserWindow.setEnabled(false)`).
+  - **Bundled Tier B SDK, secured Named Pipe & single-source TFM.** `backend/Directory.Build.props` is the single source of
+    truth for `<VariaNetTargetFramework>` and `<VariaScriptSdkTargetFramework>` (`net11.0`, pinned by `tests/backend-tfm.test.ts`
+    and `build/backend-tfm.cjs`). Offline Tier B assets (`Varia.Ssis.ScriptSdk.nupkg` and zero-SSIS-ref `net472`
+    `Varia.Ssis.ScriptProxyShim.dll`) package under `resources/ssis-sdk/` (`build/ssis-sdk-check.cjs`). Tier B execution uses
+    a CSPRNG Named Pipe (passed via env/stdin), `TokenImpersonationLevel.None`, a protected `CurrentUser`-only `Allow` DACL
+    (never `Deny Everyone`), a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and 10,000-row `PipelineBuffer`
+    batching.
+  - **Scoped `LongRun` & unconditional shutdown.** `LongRun` carries `scope: 'server' | 'local'` and `serverTotal`:
+    `ssis.deploy` (`scope: 'server'`) guards Restart SQL Backend, Disconnect, and window close, while `ssis.localRun`
+    (`scope: 'local'`) guards window close/reload without blocking Restart SQL Backend. `will-quit` (`runWillQuitShutdown`)
+    stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, and active `ScriptBuildRunner` child trees
+    unconditionally before `Varia.Updater` swaps files.
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in

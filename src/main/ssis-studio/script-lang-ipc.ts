@@ -200,8 +200,18 @@ export class SsisScriptEditorHost {
     }
 
     const canonicalRoot = handle.canonicalRoot
-    const resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath)
-    const inputStat = await stat(resolvedInputPath).catch(() => null)
+    const projectDir = handle.kind === 'project' ? dirname(handle.canonicalPath) : canonicalRoot
+    let resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath)
+    let inputStat = await stat(resolvedInputPath).catch(() => null)
+    if (!inputStat && projectDir !== canonicalRoot) {
+      const projectCandidate = await resolveContainedPath(projectDir, input.sourcePath)
+      const containedInRoot = await resolveContainedPath(canonicalRoot, relative(canonicalRoot, projectCandidate))
+      const projectStat = await stat(containedInRoot).catch(() => null)
+      if (projectStat) {
+        resolvedInputPath = containedInRoot
+        inputStat = projectStat
+      }
+    }
     const scriptDir = inputStat?.isFile()
       ? await resolveContainedPath(canonicalRoot, relative(canonicalRoot, dirname(resolvedInputPath)))
       : resolvedInputPath
