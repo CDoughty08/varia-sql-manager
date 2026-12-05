@@ -998,12 +998,19 @@ export default function DataFlowView({
     if (!taskMeta) return
     setSaveError('')
     try {
+      const existingNames = new Set((model?.components ?? []).map(c => c.name.toLowerCase()))
+      const baseName = entry.name.trim() || 'Script Component'
+      let requestedName = baseName
+      let suffix = 2
+      while (existingNames.has(requestedName.toLowerCase())) {
+        requestedName = `${baseName} ${suffix++}`
+      }
       const prepared = await ssisStudio.insertSharedScript({
         packageId: packageGraph.packageId,
         kind: 'scriptComponent',
         sharedSourcePath: entry.sourcePath,
         mode,
-        displayName: entry.name,
+        displayName: requestedName,
         targetPrefix: taskMeta.taskRefId
       })
       if (!mountedRef.current) return
@@ -1028,7 +1035,7 @@ export default function DataFlowView({
         setSaveError(error instanceof Error ? error.message : 'Could not insert shared Script Component.')
       }
     }
-  }, [taskMeta, packageGraph.packageId, ssisStudio, commitMutation, openBindingInspectorForScript])
+  }, [taskMeta, model?.components, packageGraph.packageId, ssisStudio, commitMutation, openBindingInspectorForScript])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
     const count = model?.components.length ?? 0
@@ -1126,6 +1133,7 @@ export default function DataFlowView({
       }
     }).catch(err => {
       if (mountedRef.current) {
+        setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
       }
     })

@@ -470,23 +470,90 @@ public static class BlueprintStore
         }
     }
 
+    private const int MaxEmbeddedDirDepth = 8;
+    private const int MaxEmbeddedVisitedDirs = 128;
+
     private static void CollectEmbeddedScriptFiles(
         string blueprintDir,
         string currentDir,
         Dictionary<string, string> output)
     {
-        foreach (var file in Directory.EnumerateFiles(currentDir, "*", SearchOption.AllDirectories))
+        if (!SsisPathGuard.TryResolveContainedPath(blueprintDir, currentDir, out var safeStartDir, out _, allowRoot: false))
         {
-            if (output.Count >= BlueprintLimits.MaxEmbeddedScriptFiles)
+            return;
+        }
+
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var visitedDirs = new HashSet<string>(pathComparer) { safeStartDir };
+        var stack = new Stack<(string Dir, int Depth)>();
+        stack.Push((safeStartDir, 0));
+
+        while (stack.Count > 0 && output.Count < BlueprintLimits.MaxEmbeddedScriptFiles)
+        {
+            var (dir, depth) = stack.Pop();
+
+            IEnumerable<string> files;
+            try
             {
-                break;
+                files = Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly);
             }
-            if (!SsisPathGuard.TryResolveContainedPath(blueprintDir, file, out var safeFile, out _))
+            catch (IOException)
             {
                 continue;
             }
-            var rel = SsisPathGuard.NormalizeRelativeSsisPath(Path.GetRelativePath(blueprintDir, safeFile));
-            output[rel] = ReadBoundedUtf8Text(safeFile, BlueprintLimits.MaxEmbeddedScriptFileBytes, rel);
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                if (output.Count >= BlueprintLimits.MaxEmbeddedScriptFiles)
+                {
+                    break;
+                }
+                if (!SsisPathGuard.TryResolveContainedPath(blueprintDir, file, out var safeFile, out _))
+                {
+                    continue;
+                }
+                var rel = SsisPathGuard.NormalizeRelativeSsisPath(Path.GetRelativePath(blueprintDir, safeFile));
+                output[rel] = ReadBoundedUtf8Text(safeFile, BlueprintLimits.MaxEmbeddedScriptFileBytes, rel);
+            }
+
+            if (depth >= MaxEmbeddedDirDepth || visitedDirs.Count >= MaxEmbeddedVisitedDirs)
+            {
+                continue;
+            }
+
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var subDir in subDirs)
+            {
+                if (visitedDirs.Count >= MaxEmbeddedVisitedDirs)
+                {
+                    break;
+                }
+                if (!SsisPathGuard.TryResolveContainedPath(blueprintDir, subDir, out var safeSubDir, out _, allowRoot: false))
+                {
+                    continue;
+                }
+                if (visitedDirs.Add(safeSubDir))
+                {
+                    stack.Push((safeSubDir, depth + 1));
+                }
+            }
         }
     }
 

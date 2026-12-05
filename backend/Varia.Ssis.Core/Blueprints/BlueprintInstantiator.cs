@@ -29,6 +29,9 @@ public static partial class BlueprintInstantiator
     [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b")]
     private static partial Regex LineageExpressionRefRegex();
 
+    [GeneratedRegex(@"@\[(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)\]|(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])", RegexOptions.IgnoreCase)]
+    private static partial Regex ParamOrVarRefRegex();
+
     private static readonly HashSet<string> LineageBearingPropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "SourceInputColumnLineageID",
@@ -1366,7 +1369,7 @@ public static partial class BlueprintInstantiator
         foreach (var paramSlot in manifest.Slots.Parameters)
         {
             if (!paramSlot.Required) continue;
-            if (!options.ParameterBindings.TryGetValue(paramSlot.Name, out var bound) || string.IsNullOrWhiteSpace(bound))
+            if (!TryLookupParameterBinding(options.ParameterBindings, paramSlot, out var bound) || string.IsNullOrWhiteSpace(bound))
             {
                 if (string.IsNullOrWhiteSpace(paramSlot.DefaultValue))
                 {
@@ -1457,7 +1460,7 @@ public static partial class BlueprintInstantiator
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var slot in manifest.Slots.Parameters)
         {
-            if (!options.ParameterBindings.TryGetValue(slot.Name, out var target) || string.IsNullOrWhiteSpace(target))
+            if (!TryLookupParameterBinding(options.ParameterBindings, slot, out var target) || string.IsNullOrWhiteSpace(target))
             {
                 continue;
             }
@@ -1494,16 +1497,38 @@ public static partial class BlueprintInstantiator
         return value;
     }
 
+    private static bool TryLookupParameterBinding(
+        IReadOnlyDictionary<string, string> bindings,
+        BlueprintParameterSlot slot,
+        out string value)
+    {
+        if (bindings.TryGetValue(slot.Name, out value!))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(slot.OriginalRef) && bindings.TryGetValue(slot.OriginalRef.Trim(), out value!))
+        {
+            return true;
+        }
+        value = string.Empty;
+        return false;
+    }
+
     private static string RebindParamAndVarText(string text, Dictionary<string, string> map)
     {
         if (string.IsNullOrEmpty(text) || map.Count == 0) return text;
-        var result = text;
-        foreach (var (orig, replacement) in map)
+        return ParamOrVarRefRegex().Replace(text, match =>
         {
-            result = result.Replace($"@[{orig}]", $"@[{replacement}]", StringComparison.OrdinalIgnoreCase);
-            result = result.Replace(orig, replacement, StringComparison.OrdinalIgnoreCase);
-        }
-        return result;
+            var bracketed = match.Groups[1].Success;
+            var ns = bracketed ? match.Groups[1].Value : match.Groups[3].Value;
+            var ident = bracketed ? match.Groups[2].Value : match.Groups[4].Value;
+            var fullRef = $"{ns}::{ident}";
+            if (map.TryGetValue(fullRef, out var replacement))
+            {
+                return bracketed ? $"@[{replacement}]" : replacement;
+            }
+            return match.Value;
+        });
     }
 
     private static Dictionary<string, BlueprintScriptRef> IndexScriptRefs(BlueprintManifest manifest)

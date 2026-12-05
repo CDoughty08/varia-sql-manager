@@ -576,6 +576,7 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
         }
 
         string targetId;
+        var effectiveDisplayName = baseName;
         string? objectDataXml = null;
         if (args.Kind == "scriptTask")
         {
@@ -604,7 +605,15 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
             var prefix = !string.IsNullOrWhiteSpace(args.TargetPrefix)
                 ? args.TargetPrefix!.TrimEnd('\\')
                 : $"{package.RefId}\\Data Flow Task";
-            targetId = $"{prefix}\\{baseName}";
+            var existingTargetIds = new HashSet<string>(sidecar.Scripts.Keys, StringComparer.OrdinalIgnoreCase);
+            CollectExistingDataFlowComponentRefIds(package.Executables, existingTargetIds);
+            targetId = $"{prefix}\\{effectiveDisplayName}";
+            var compSuffix = 2;
+            while (existingTargetIds.Contains(targetId))
+            {
+                effectiveDisplayName = $"{baseName} {compSuffix++}";
+                targetId = $"{prefix}\\{effectiveDisplayName}";
+            }
         }
 
         sidecar.Scripts[targetId] = new VariaScriptBinding(
@@ -623,10 +632,30 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
             IsLinked: isLinked,
             TargetId: targetId,
             DtsId: dtsId,
-            DisplayName: baseName,
+            DisplayName: effectiveDisplayName,
             VstaProjectName: vstaProjectName,
             SourcePath: effectiveSourcePath,
             Tier: sharedManifest.Tier,
             ObjectDataXml: objectDataXml));
+    }
+
+    private static void CollectExistingDataFlowComponentRefIds(
+        IEnumerable<DtsxExecutable> executables,
+        HashSet<string> target)
+    {
+        foreach (var exec in executables)
+        {
+            if (exec.DataFlow is not null)
+            {
+                foreach (var comp in exec.DataFlow.Components)
+                {
+                    if (!string.IsNullOrWhiteSpace(comp.RefId)) target.Add(comp.RefId);
+                }
+            }
+            if (exec.Executables.Count > 0)
+            {
+                CollectExistingDataFlowComponentRefIds(exec.Executables, target);
+            }
+        }
     }
 }

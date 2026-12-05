@@ -35,6 +35,7 @@ static class SsisBlueprintChecks
             RunDataFlowIntegerLineageAndSlotWiringChecks(check, tempRoot);
             RunDataFlowFormat8RefIdLineageChecks(check, tempRoot);
             RunScriptBearingBlueprintChecks(check, tempRoot);
+            RunReviewRegressionChecks(check, tempRoot);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
         }
         finally
@@ -881,11 +882,178 @@ static class SsisBlueprintChecks
             && File.Exists(Path.Combine(solRoot, copyRes.SourcePath.Replace('/', Path.DirectorySeparatorChar), SsisScriptManifest.FileName)),
             "ssisStudio.blueprints.insertSharedScript (copy) scaffolds local folder copy with distinct VSTAProjectName");
 
+        // 4b. Duplicate Data Flow Shared Script Component insertion creates collision-free TargetId & preserves both bindings
+        var sharedCompDir = Path.Combine(solRoot, "shared-scripts", "SharedComp");
+        Directory.CreateDirectory(sharedCompDir);
+        File.WriteAllText(Path.Combine(sharedCompDir, "main.cs"), "public class ScriptMain {}\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedCompDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptComponent",
+            IsShared = true,
+            VstaProjectName = null,
+            Language = "CSharp",
+            Tier = "tierA",
+        }), Utf8NoBom);
+
+        var dfInsert1 = (SsisStudioInsertSharedScriptResult)await dispatcher.DispatchAsync(
+            "ssisStudio.blueprints.insertSharedScript",
+            JsonSerializer.SerializeToElement(new SsisStudioInsertSharedScriptArgs(
+                RootPath: solRoot,
+                PackagePath: pkgPath,
+                Kind: "scriptComponent",
+                SharedSourcePath: "shared-scripts/SharedComp",
+                Mode: "linked",
+                DisplayName: "SharedComp",
+                TargetPrefix: "Package\\Load Data"), json),
+            json,
+            CancellationToken.None);
+        var dfInsert2 = (SsisStudioInsertSharedScriptResult)await dispatcher.DispatchAsync(
+            "ssisStudio.blueprints.insertSharedScript",
+            JsonSerializer.SerializeToElement(new SsisStudioInsertSharedScriptArgs(
+                RootPath: solRoot,
+                PackagePath: pkgPath,
+                Kind: "scriptComponent",
+                SharedSourcePath: "shared-scripts/SharedComp",
+                Mode: "linked",
+                DisplayName: "SharedComp",
+                TargetPrefix: "Package\\Load Data"), json),
+            json,
+            CancellationToken.None);
+        var savedSidecar = VariaLayoutSerializer.LoadOrSeedFile(solRoot, pkgPath, pkg, persistIfSeeded: false);
+        check(dfInsert1.DisplayName == "SharedComp"
+            && dfInsert2.DisplayName == "SharedComp 2"
+            && dfInsert1.TargetId != dfInsert2.TargetId
+            && dfInsert1.VstaProjectName != dfInsert2.VstaProjectName
+            && savedSidecar.Scripts.ContainsKey(dfInsert1.TargetId)
+            && savedSidecar.Scripts.ContainsKey(dfInsert2.TargetId)
+            && savedSidecar.Scripts[dfInsert1.TargetId].ProjectName == dfInsert1.VstaProjectName
+            && savedSidecar.Scripts[dfInsert2.TargetId].ProjectName == dfInsert2.VstaProjectName,
+            "Duplicate Data Flow Shared Script Component insertion deduplicates targetId and preserves both .varia.json bindings");
+
         // 5. Delete blueprint via RPC
         var delArgs = JsonSerializer.SerializeToElement(new SsisStudioBlueprintsDeleteArgs(solRoot, "StagingStep"), json);
         var delRes = (SsisStudioBlueprintsDeleteResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.delete", delArgs, json, CancellationToken.None);
         check(delRes.Deleted && BlueprintStore.ListBlueprints(solRoot).Count == 0,
             "ssisStudio.blueprints.delete removes blueprint cleanly");
+    }
+
+    private static void RunReviewRegressionChecks(Action<bool, string> check, string tempRoot)
+    {
+        var solRoot = Path.Combine(tempRoot, "review-regressions");
+        Directory.CreateDirectory(solRoot);
+
+        // 1. Quote-aware connection-string secret stripping (spaced '=', Secret=/UserSecret=, quoted ';'-bearing ApiKey / Client Secret)
+        var secretPkg = new DtsxPackage
+        {
+            ObjectName = "SecretRegressionPkg",
+            DtsId = "{91000000-0000-0000-0000-000000000001}",
+            RefId = "Package",
+        };
+        var secretTask = new DtsxExecutable
+        {
+            DtsId = "{91000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\SecretEdgeTask",
+            ObjectName = "SecretEdgeTask",
+            CreationName = "Microsoft.ExecuteSQLTask",
+        };
+        secretTask.Variables.Add(new DtsxVariable
+        {
+            Namespace = "User",
+            ObjectName = "ConnSpaced",
+            DtsId = "{91000000-0000-0000-0000-000000000003}",
+            Value = "Server=sql01; Password = SpacedSecret99; Database=Sales;",
+        });
+        secretTask.Variables.Add(new DtsxVariable
+        {
+            Namespace = "User",
+            ObjectName = "ConnQuotedSemi",
+            DtsId = "{91000000-0000-0000-0000-000000000004}",
+            Value = "Server=sql01;ApiKey='part1;part2';Client Secret=\"chunkA;chunkB\";Secret=BareSecret1;UserSecret=BareSecret2;Database=Sales;",
+        });
+        secretPkg.Executables.Add(secretTask);
+
+        var secretExport = BlueprintExporter.ExportControlFlow(
+            secretPkg,
+            [secretTask.DtsId],
+            new BlueprintExportOptions("SecretEdgeCases", "Quote-aware secret stripping regression", "1.0.0"));
+
+        check(!secretExport.FragmentXml.Contains("SpacedSecret99", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("part1", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("part2", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("chunkA", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("chunkB", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("BareSecret1", StringComparison.Ordinal)
+            && !secretExport.FragmentXml.Contains("BareSecret2", StringComparison.Ordinal)
+            && secretExport.FragmentXml.Contains("Server=sql01", StringComparison.Ordinal)
+            && secretExport.FragmentXml.Contains("Database=Sales", StringComparison.Ordinal),
+            "BlueprintExporter strips spaced '=', Secret=/UserSecret=, and quoted ';'-bearing ApiKey/Client Secret without leaking fragments");
+
+        // 2. Single-pass token-boundary parameter/variable rebinding (prefix-sharing + swapped bindings)
+        //    AND colliding $Project::BatchId vs $Package::BatchId slot disambiguation
+        var rebindPkg = new DtsxPackage
+        {
+            ObjectName = "RebindRegressionPkg",
+            DtsId = "{92000000-0000-0000-0000-000000000001}",
+            RefId = "Package",
+        };
+        var rebindTask = new DtsxExecutable
+        {
+            DtsId = "{92000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\RebindTask",
+            ObjectName = "RebindTask",
+            CreationName = "Microsoft.ExecuteSQLTask",
+        };
+        rebindTask.PropertyExpressions.Add(new SsisPropertyExpression(
+            "SqlStatementSource",
+            "\"EXEC p \" + @[User::Id] + \" \" + @[User::IdempotencyKey] + \" \" + @[$Project::Env] + \" \" + @[$Project::EnvName] + \" \" + @[User::A] + \" \" + @[User::B] + \" \" + @[$Project::BatchId] + \" \" + @[$Package::BatchId]"));
+        rebindTask.PropertyExpressions.Add(new SsisPropertyExpression("Description", "User::Id,User::IdempotencyKey"));
+        rebindPkg.Executables.Add(rebindTask);
+
+        var rebindExport = BlueprintExporter.ExportControlFlow(
+            rebindPkg,
+            [rebindTask.DtsId],
+            new BlueprintExportOptions("RebindEdgeCases", "Boundary, swap, and param collision regression", "1.0.0"));
+
+        var paramNames = rebindExport.Manifest.Slots.Parameters.Select(p => p.Name).ToList();
+        check(paramNames.Count == paramNames.Distinct(StringComparer.OrdinalIgnoreCase).Count()
+            && paramNames.Contains("$Project::BatchId", StringComparer.OrdinalIgnoreCase)
+            && paramNames.Contains("$Package::BatchId", StringComparer.OrdinalIgnoreCase),
+            "BlueprintExporter disambiguates colliding $Project::BatchId and $Package::BatchId parameter slot names");
+
+        BlueprintStore.SaveBlueprint(solRoot, rebindExport.Manifest, rebindExport.FragmentXml, rebindExport.Layout);
+        var loadedRebind = BlueprintStore.LoadBlueprint(solRoot, "RebindEdgeCases");
+
+        var targetPkg = new DtsxPackage { ObjectName = "TargetRebindPkg", RefId = "Package" };
+        var inst = BlueprintInstantiator.InstantiateControlFlow(
+            targetPkg,
+            loadedRebind,
+            new BlueprintInstantiationOptions
+            {
+                ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Env"] = "$Project::TargetEnv",
+                    ["EnvName"] = "$Project::EnvName",
+                    ["$Project::BatchId"] = "$Project::GlobalBatch",
+                    ["$Package::BatchId"] = "$Package::LocalBatch",
+                },
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Id"] = "User::OrderId",
+                    ["A"] = "User::B",
+                    ["B"] = "User::A",
+                },
+            });
+
+        var expr = inst.AddedExecutables[0].PropertyExpressions.First(e => e.Name == "SqlStatementSource").Expression;
+        var descExpr = inst.AddedExecutables[0].PropertyExpressions.First(e => e.Name == "Description").Expression;
+        check(expr.Contains("@[User::OrderId] + \" \" + @[User::IdempotencyKey]", StringComparison.Ordinal)
+            && expr.Contains("@[$Project::TargetEnv] + \" \" + @[$Project::EnvName]", StringComparison.Ordinal)
+            && descExpr == "User::OrderId,User::IdempotencyKey",
+            "BlueprintInstantiator rebinds User::Id and $Project::Env on whole identifier boundaries without corrupting prefix-sharing names");
+        check(expr.Contains("@[User::B] + \" \" + @[User::A]", StringComparison.Ordinal),
+            "BlueprintInstantiator performs single-pass swapped variable rebinding (User::A <-> User::B) without cascading clobber");
+        check(expr.Contains("@[$Project::GlobalBatch] + \" \" + @[$Package::LocalBatch]", StringComparison.Ordinal),
+            "BlueprintInstantiator binds disambiguated $Project::BatchId and $Package::BatchId slots independently");
     }
 
     private static DtsxExecutable CreateScriptTask(string dtsId, string refId, string name, string vstaName, string csCode)

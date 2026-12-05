@@ -107,8 +107,12 @@ export default function BlueprintInstantiateModal({
 
     const nextParams: Record<string, string> = {}
     for (const slot of blueprint.slots.parameters) {
-      const preferred = availableParameters.find(p => p.toLowerCase().endsWith(`::${slot.name.toLowerCase()}`))
-      nextParams[slot.name] = preferred ?? slot.defaultValue ?? slot.originalRef ?? `$Project::${slot.name}`
+      const bareName = slot.name.includes('::') ? slot.name.slice(slot.name.lastIndexOf('::') + 2) : slot.name
+      const preferred = (slot.originalRef
+        ? availableParameters.find(p => p.toLowerCase() === slot.originalRef!.toLowerCase())
+        : undefined)
+        ?? availableParameters.find(p => p.toLowerCase().endsWith(`::${bareName.toLowerCase()}`))
+      nextParams[slot.name] = preferred ?? slot.defaultValue ?? slot.originalRef ?? `$Project::${bareName}`
     }
     setParamSelection(nextParams)
 
@@ -406,7 +410,7 @@ export default function BlueprintInstantiateModal({
               {availableParameters.map(p => <option key={p} value={p} />)}
             </datalist>
             {blueprint.slots.parameters.map(slot => (
-              <div key={`param:${slot.name}`} className="ssis-bp-slot-row">
+              <div key={`param:${slot.originalRef || slot.name}`} className="ssis-bp-slot-row">
                 <div className="ssis-bp-slot-label">
                   <code>{slot.originalRef || `$Project::${slot.name}`}</code>
                   {slot.required && <span className="ssis-binding-req">req</span>}

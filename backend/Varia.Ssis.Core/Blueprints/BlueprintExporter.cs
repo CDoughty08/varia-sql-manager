@@ -38,13 +38,14 @@ public static partial class BlueprintExporter
         "ClientSecret",
         "Client Secret",
         "User Secret",
+        "UserSecret",
         "ApiKey",
         "Api Key",
         "Token",
         "Secret",
     };
 
-    [GeneratedRegex(@"@\[(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)\]|(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)")]
+    [GeneratedRegex(@"@\[(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)\]|(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])", RegexOptions.IgnoreCase)]
     private static partial Regex ParamOrVarRefRegex();
 
     public static BlueprintExportResult ExportControlFlow(
@@ -169,6 +170,8 @@ public static partial class BlueprintExporter
             ScrubElementDeep(pcsEl);
             root.Add(pcsEl);
         }
+
+        DisambiguateParameterSlotNames(slots);
 
         var fragmentXml = SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
         var manifest = new BlueprintManifest
@@ -365,6 +368,8 @@ public static partial class BlueprintExporter
             new XAttribute("schemaVersion", BlueprintLimits.CurrentSchemaVersion),
             finalPipelineEl);
 
+        DisambiguateParameterSlotNames(slots);
+
         var fragmentXml = SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
         var manifest = new BlueprintManifest
         {
@@ -498,17 +503,25 @@ public static partial class BlueprintExporter
             attr.Remove();
         }
 
-        // Also sanitize plain text inside <property> elements that look like connection strings or named secret properties.
-        if (!el.HasElements && el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
+        // Also sanitize plain text inside <property> elements and any other leaf element (e.g. <DTS:VariableValue>)
+        // that carries connection-string secrets.
+        if (!el.HasElements)
         {
-            var propName = el.Attribute("name")?.Value ?? string.Empty;
-            if (ExtraSensitiveKeyNames.Contains(propName)
-                || propName.Contains("Password", StringComparison.OrdinalIgnoreCase)
-                || propName.Contains("Secret", StringComparison.OrdinalIgnoreCase)
-                || propName.Contains("ApiKey", StringComparison.OrdinalIgnoreCase)
-                || propName.Contains("AccessToken", StringComparison.OrdinalIgnoreCase))
+            if (el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
             {
-                el.Value = string.Empty;
+                var propName = el.Attribute("name")?.Value ?? string.Empty;
+                if (ExtraSensitiveKeyNames.Contains(propName)
+                    || propName.Contains("Password", StringComparison.OrdinalIgnoreCase)
+                    || propName.Contains("Secret", StringComparison.OrdinalIgnoreCase)
+                    || propName.Contains("ApiKey", StringComparison.OrdinalIgnoreCase)
+                    || propName.Contains("AccessToken", StringComparison.OrdinalIgnoreCase))
+                {
+                    el.Value = string.Empty;
+                }
+                else if (LooksLikeConnectionStringWithSecret(el.Value))
+                {
+                    el.Value = StripAllSecretKeys(el.Value);
+                }
             }
             else if (LooksLikeConnectionStringWithSecret(el.Value))
             {
@@ -523,38 +536,151 @@ public static partial class BlueprintExporter
         {
             return false;
         }
-        return value.Contains("Password=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("Pwd=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("AccountKey=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("AccessToken=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("SharedAccessKey=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("SharedAccessSignature=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("ClientSecret=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("ApiKey=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("Token=", StringComparison.OrdinalIgnoreCase);
+        foreach (var segment in SplitConnectionStringSegments(value))
+        {
+            if (TryExtractConnectionStringKey(segment, out var key) && IsSensitiveConnectionKey(key))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string StripAllSecretKeys(string value)
     {
-        var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(value);
-        // Strip additional keys not in ConnectionStringSanitizer (ApiKey, SharedAccessSignature, Token, Secret).
-        var parts = sanitized.Split(';');
-        var kept = new List<string>(parts.Length);
-        foreach (var part in parts)
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var segments = SplitConnectionStringSegments(value);
+        var kept = new List<string>(segments.Count);
+        foreach (var segment in segments)
         {
-            var trimmed = part.Trim();
+            var trimmed = segment.Trim();
             if (trimmed.Length == 0) continue;
-            var eq = trimmed.IndexOf('=');
-            if (eq > 0 && ExtraSensitiveKeyNames.Contains(trimmed[..eq].Trim()))
+            if (TryExtractConnectionStringKey(trimmed, out var key) && IsSensitiveConnectionKey(key))
             {
                 continue;
             }
-            kept.Add(part);
+            kept.Add(segment);
         }
         if (kept.Count == 0) return string.Empty;
         var hadTrailing = value.TrimEnd().EndsWith(';');
         var joined = string.Join(';', kept);
-        return hadTrailing && !joined.EndsWith(';') ? joined + ";" : joined;
+        var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(joined);
+        if (sanitized.Length == 0) return string.Empty;
+        return hadTrailing && !sanitized.EndsWith(';') ? sanitized + ";" : sanitized;
+    }
+
+    private static bool IsSensitiveConnectionKey(string key) =>
+        ExtraSensitiveKeyNames.Contains(key);
+
+    private static List<string> SplitConnectionStringSegments(string value)
+    {
+        var segments = new List<string>();
+        var start = 0;
+        var inSingle = false;
+        var inDouble = false;
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (inSingle)
+            {
+                if (ch == '\'')
+                {
+                    if (i + 1 < value.Length && value[i + 1] == '\'')
+                    {
+                        i++; // escaped single quote ''
+                    }
+                    else
+                    {
+                        inSingle = false;
+                    }
+                }
+            }
+            else if (inDouble)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < value.Length && value[i + 1] == '"')
+                    {
+                        i++; // escaped double quote ""
+                    }
+                    else
+                    {
+                        inDouble = false;
+                    }
+                }
+            }
+            else if (ch == '\'')
+            {
+                inSingle = true;
+            }
+            else if (ch == '"')
+            {
+                inDouble = true;
+            }
+            else if (ch == ';')
+            {
+                segments.Add(value[start..i]);
+                start = i + 1;
+            }
+        }
+
+        if (start < value.Length)
+        {
+            segments.Add(value[start..]);
+        }
+
+        return segments;
+    }
+
+    private static bool TryExtractConnectionStringKey(string segment, out string key)
+    {
+        var inSingle = false;
+        var inDouble = false;
+        for (var i = 0; i < segment.Length; i++)
+        {
+            var ch = segment[i];
+            if (inSingle)
+            {
+                if (ch == '\'')
+                {
+                    if (i + 1 < segment.Length && segment[i + 1] == '\'') i++;
+                    else inSingle = false;
+                }
+            }
+            else if (inDouble)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < segment.Length && segment[i + 1] == '"') i++;
+                    else inDouble = false;
+                }
+            }
+            else if (ch == '\'')
+            {
+                inSingle = true;
+            }
+            else if (ch == '"')
+            {
+                inDouble = true;
+            }
+            else if (ch == '=')
+            {
+                var rawKey = segment[..i].Trim();
+                if (rawKey.Length >= 2 && ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
+                {
+                    rawKey = rawKey[1..^1].Trim();
+                }
+                if (rawKey.Length > 0)
+                {
+                    key = rawKey;
+                    return true;
+                }
+                break;
+            }
+        }
+        key = string.Empty;
+        return false;
     }
 
     private static void StripSensitiveAndBinariesDeep(DtsxExecutable exec)
@@ -567,6 +693,10 @@ public static partial class BlueprintExporter
                 v.Salt = null;
                 v.Iv = null;
                 v.RawEncryptedElement = null;
+            }
+            else if (!string.IsNullOrEmpty(v.Value) && LooksLikeConnectionStringWithSecret(v.Value))
+            {
+                v.Value = StripAllSecretKeys(v.Value);
             }
             DtsxDataFlowPipeline.StripSensitiveList(v.UnknownElements);
         }
@@ -1069,6 +1199,39 @@ public static partial class BlueprintExporter
                         OriginalRef: fullRef,
                         Required: false));
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ensures every parameter slot has a unique <see cref="BlueprintParameterSlot.Name"/> even when a blueprint
+    /// references both <c>$Project::X</c> and <c>$Package::X</c> (disambiguated using <c>OriginalRef</c>).
+    /// </summary>
+    private static void DisambiguateParameterSlotNames(BlueprintSlots slots)
+    {
+        if (slots.Parameters.Count <= 1) return;
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var slot in slots.Parameters)
+        {
+            counts[slot.Name] = counts.GetValueOrDefault(slot.Name) + 1;
+        }
+
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < slots.Parameters.Count; i++)
+        {
+            var slot = slots.Parameters[i];
+            var candidate = counts.GetValueOrDefault(slot.Name) > 1 && !string.IsNullOrWhiteSpace(slot.OriginalRef)
+                ? slot.OriginalRef.Trim()
+                : slot.Name;
+            var unique = candidate;
+            var suffix = 2;
+            while (!used.Add(unique))
+            {
+                unique = $"{candidate} {suffix++}";
+            }
+            if (!unique.Equals(slot.Name, StringComparison.Ordinal))
+            {
+                slots.Parameters[i] = slot with { Name = unique };
             }
         }
     }

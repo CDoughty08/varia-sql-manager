@@ -1421,6 +1421,7 @@ export default function PackageDesignerTab({
       void reloadPackageGraph()
     }).catch(err => {
       if (mountedRef.current) {
+        setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked script to local copy.')
       }
     })
@@ -1955,8 +1956,8 @@ export default function PackageDesignerTab({
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
           onDropExtensionTask={handleDropExtensionTask}
-          onDropSharedScript={handleDropSharedScript}
-          onDropBlueprint={handleDropBlueprint}
+          onDropSharedScript={subTab === 'controlFlow' ? handleDropSharedScript : undefined}
+          onDropBlueprint={subTab === 'controlFlow' ? handleDropBlueprint : undefined}
           resolveTaskIcon={resolveTaskIcon}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {

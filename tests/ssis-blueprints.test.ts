@@ -572,4 +572,39 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
       description: ''
     })
   })
+
+  it('binds disambiguated $Project:: and $Package:: parameter slots independently in BlueprintInstantiateModal', async () => {
+    const collidingBp: SsisBlueprintSummaryView = {
+      ...sampleCfBlueprint,
+      name: 'DualParamBlueprint',
+      slots: {
+        connections: [],
+        parameters: [
+          { name: '$Project::BatchId', originalRef: '$Project::BatchId', required: true },
+          { name: '$Package::BatchId', originalRef: '$Package::BatchId', required: true }
+        ],
+        variables: [],
+        inputColumns: []
+      }
+    }
+    const onInstantiate = vi.fn().mockResolvedValue(undefined)
+    const host = mount(createElement(BlueprintInstantiateModal, {
+      blueprint: collidingBp,
+      connections: sampleConnections,
+      availableParameters: ['$Project::BatchId', '$Package::BatchId'],
+      onInstantiate,
+      onClose: vi.fn()
+    }))
+
+    expect(host.textContent).toContain('Parameters (2)')
+    const form = host.querySelector('form')!
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onInstantiate).toHaveBeenCalledTimes(1)
+    expect(onInstantiate.mock.calls[0]?.[0]?.parameterBindings).toEqual({
+      '$Project::BatchId': '$Project::BatchId',
+      '$Package::BatchId': '$Package::BatchId'
+    })
+  })
 })
