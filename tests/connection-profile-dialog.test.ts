@@ -762,15 +762,18 @@ describe('Save and Test Connection', () => {
     expect(text(view)).toContain('Password saved (leave empty to keep using)')
     discover({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true })
     await act(async () => view.button('Test Connection').click())
+    const expectedNotice = 'The saved password was rejected for this session. Enter the password to try again.'
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
-    expect(text(view)).toContain('The saved password was rejected for this session. Enter the password to try again.')
-    // Reopening the dialog with an initialFailure carrying credentialRejected also shows the notice immediately.
+    expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
+    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain(expectedNotice)
+    // Reopening the dialog with an initialFailure carrying credentialRejected also preserves the notice in both places after loadConnectionLibrary resolves.
     await view.reopen(undefined, {
       initial: saved.options,
       initialFailure: { ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true }
     })
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
-    expect(text(view)).toContain('The saved password was rejected for this session. Enter the password to try again.')
+    expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
+    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain(expectedNotice)
   })
 })
 

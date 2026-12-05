@@ -110,16 +110,19 @@ internal sealed class RequestContext : IDisposable
         // Answer before cancelling the token: its callbacks run newest first, so a handler awaiting it would resume (often
         // inline) and settle with its result ahead of the CANCELLED/TIMEOUT answer main has already acted on, leaking what it stored.
         Announce();
-        WakeCreditWaiter();
         if (offThread) ThreadPool.UnsafeQueueUserWorkItem(static context => context.CancelToken(), this, preferLocal: false);
         else CancelToken();
     }
 
     private void CancelToken()
     {
-        if (Volatile.Read(ref disposed) != 0) return;
-        try { source.Cancel(); }
+        try
+        {
+            if (Volatile.Read(ref disposed) == 0) source.Cancel();
+        }
         catch (ObjectDisposedException) { /* The handler finished concurrently. */ }
+        // Wake credit waiters strictly after source.Cancel() so WaitForAckAsync observes cancellation rather than parking again.
+        finally { WakeCreditWaiter(); }
     }
 
     /// <summary>Adds credit from a CREDIT frame and wakes a producer waiting for it.</summary>

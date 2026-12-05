@@ -148,6 +148,31 @@ internal static class HostChecks
                 check(hugeDeadline.DeadlineMs == uint.MaxValue && hugeDeadline.Reason == CancelReason.None,
                     "RequestContext accepts a uint.MaxValue header deadline without throwing");
 
+            // WaitForAckAsync(CancellationToken.None) must always wake with OperationCanceledException on both
+            // offThread CANCEL and header-deadline expiry, with Token.IsCancellationRequested already true
+            // (so callers like LiveService's `catch (OperationCanceledException) when (token.IsCancellationRequested)` catch it).
+            var ackOffThreadOk = true;
+            for (var i = 0; i < 8 && ackOffThreadOk; i++)
+            {
+                using var ctx = new RequestContext(1000u + (uint)i, "live.subscribe", RequestLane.Live, 0, credit: 64 * 1024, sendCreditedEvent: (_, _) => 1024);
+                ctx.TrySendCreditedEvent(new { ok = true });
+                var waitTask = ctx.WaitForAckAsync(CancellationToken.None);
+                ctx.Cancel(CancelReason.User, offThread: true);
+                try { waitTask.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); ackOffThreadOk = false; }
+                catch (OperationCanceledException) { if (!ctx.Token.IsCancellationRequested) ackOffThreadOk = false; }
+                catch (Exception) { ackOffThreadOk = false; }
+            }
+            var ackExpiredOk = false;
+            using (var ctx = new RequestContext(1020, "live.subscribe", RequestLane.Live, 25, credit: 64 * 1024, sendCreditedEvent: (_, _) => 1024))
+            {
+                ctx.TrySendCreditedEvent(new { ok = true });
+                var waitTask = ctx.WaitForAckAsync(CancellationToken.None);
+                try { waitTask.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { ackExpiredOk = ctx.Reason == CancelReason.Expired && ctx.Token.IsCancellationRequested; }
+            }
+            check(ackOffThreadOk && ackExpiredOk,
+                "WaitForAckAsync(CancellationToken.None) always throws OperationCanceledException with Token.IsCancellationRequested true on off-thread CANCEL and header-deadline expiry");
+
             host.Send(FrameKind.Request, 4, 0, new byte[ProtocolLimits.RequestBody + 1]);
             host.Request(5, "test.echo", new { b = true });
             var tooLarge = host.Next(FrameKind.Response);

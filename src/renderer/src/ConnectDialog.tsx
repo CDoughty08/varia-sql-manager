@@ -461,7 +461,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       const value = unwrap(result)
       showLibrary(value); setStorage(value.passwordStorage); setIdentity(value.windowsIdentity)
-      setNotice(current => [current === forgottenNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
+      setNotice(current => [current === forgottenNotice || current === rejectedNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
       if (fresh.current && !touched.current) setServerType({ type: lastServerType(value.library.profiles, value.bigQuery.profiles) })
     }).catch(reason => { if (alive.current) { setError(message(reason)); setLoaded(true) } })
     return () => {

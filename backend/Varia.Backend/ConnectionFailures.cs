@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Data.SqlClient;
@@ -96,6 +97,13 @@ internal static class ConnectionFailures
     /// unreachable targets cannot saturate SqlClient's process-wide non-pooled async open throttle.</summary>
     internal const int MaxConcurrentUnpooledOpens = 64;
     private static readonly SemaphoreSlim UnpooledOpenGate = new(MaxConcurrentUnpooledOpens, MaxConcurrentUnpooledOpens);
+    private static readonly ConditionalWeakTable<SqlConnection, Task> AbandonedOpens = new();
+
+    /// <summary>True while an abandoned synchronous unpooled open is still executing on its LongRunning thread.
+    /// Callers must skip synchronous Dispose()/Close() on the non-thread-safe SqlConnection and let the abandon
+    /// continuation be the sole disposer once Open() returns.</summary>
+    internal static bool HasPendingAbandonedOpen(SqlConnection connection) =>
+        AbandonedOpens.TryGetValue(connection, out var pending) && !pending.IsCompleted;
 
     /// <summary>True when the connection explicitly disables pooling and would otherwise enter SqlClient's
     /// ProcessorCount-sized s_pendingOpenNonPooled queue under OpenAsync.</summary>
@@ -159,11 +167,14 @@ internal static class ConnectionFailures
             }
             else
             {
+                AbandonedOpens.AddOrUpdate(connection, opening);
                 _ = opening.ContinueWith(static (task, state) =>
                 {
                     _ = task.Exception;
-                    try { ((SqlConnection)state!).Dispose(); }
+                    var conn = (SqlConnection)state!;
+                    try { conn.Dispose(); }
                     catch (Exception error) when (error is not OutOfMemoryException) { }
+                    finally { AbandonedOpens.Remove(conn); }
                 }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
             throw;

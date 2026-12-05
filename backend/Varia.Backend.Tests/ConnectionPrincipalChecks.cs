@@ -817,7 +817,7 @@ internal static class ConnectionPrincipalChecks
         fastClose.Start();
         var acceptedSockets = new List<Socket>();
         var acceptGate = new object();
-        var blockersCount = Math.Max(2, Environment.ProcessorCount);
+        var blockersCount = Math.Min(Math.Max(2, Environment.ProcessorCount), ConnectionFailures.MaxConcurrentUnpooledOpens - 2);
         var allAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var listenersCts = new CancellationTokenSource();
         var acceptBlackhole = Task.Run(async () =>
@@ -896,6 +896,90 @@ internal static class ConnectionPrincipalChecks
             blackhole.Stop();
             fastClose.Stop();
             try { await Task.WhenAll(acceptBlackhole, acceptFastClose).WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+
+        // Cancelled SqlService.Open on a pinned Owned unpooled connection: must skip synchronous DisposeAsync while
+        // Open() is still running, must not fire ClearPool / CloseRejectedConnection / spurious AUTH_IDENTITY when the
+        // delayed Open() raises StateChange(Open), must fence commands, and must dispose via the abandon continuation.
+        using (var sql = new SqlService())
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var syncDone = new ManualResetEventSlim())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true", ServerProfile.Fallback("16.00.1000") with { PrincipalId = "sid:01" }, "master");
+            var rejectedCleanups = 0;
+            Exception? lateOpenError = null;
+            sql.CloseRejectedConnection = conn => { Interlocked.Increment(ref rejectedCleanups); return Task.Run(conn.Dispose); };
+            sql.OpenConnection = (conn, cancel) => ConnectionFailures.OpenUnpooledAsync(conn, cancel, syncOpen: c =>
+            {
+                try
+                {
+                    entered.Set();
+                    release.Wait(15000);
+                    RaiseOpen(c);
+                }
+                catch (Exception error) { lateOpenError = error; throw; }
+                finally { syncDone.Set(); }
+            });
+            var owned = sql.CreateConnection(id, "master", stateful: true);
+            using var cancelOpen = new CancellationTokenSource();
+            var openTask = sql.Open(owned, cancelOpen.Token);
+            check(entered.Wait(15000), "pinned Owned unpooled open enters synchronous Open()");
+            cancelOpen.Cancel();
+            var cancelled = false;
+            try { await openTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { cancelled = true; }
+            var pendingBeforeRelease = ConnectionFailures.HasPendingAbandonedOpen(owned);
+            var keptConnectionStringBeforeRelease = owned.ConnectionString.Length > 0;
+            release.Set();
+            var completedSync = syncDone.Wait(15000);
+            var disposedAfter = SpinWait.SpinUntil(() => owned.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(owned), 15000);
+            var fenced = false;
+            try { CommandTracker.ThrowIfRejected(owned); }
+            catch (RequestException error) { fenced = error.Code == "AUTH_IDENTITY"; }
+            check(cancelled && pendingBeforeRelease && keptConnectionStringBeforeRelease && completedSync && lateOpenError is null && rejectedCleanups == 0 && fenced && disposedAfter,
+                $"cancelled SqlService.Open on a pinned Owned unpooled connection defers disposal, fences commands without spurious AUTH_IDENTITY/ClearPool, and disposes once Open() finishes (cancelled={cancelled}, pending={pendingBeforeRelease}, kept={keptConnectionStringBeforeRelease}, lateErr={lateOpenError?.GetType().Name}, cleanups={rejectedCleanups}, fenced={fenced}, disposed={disposedAfter})");
+        }
+
+        // Cancelled initial QuerySession open in query.execute: abandoned session must be removed from sessions
+        // without synchronous Dispose while Open() is in flight, and the next execute gets a fresh session.
+        using (var sql = new SqlService())
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true", ServerProfile.Fallback("16.00.1000") with { PrincipalId = "sid:01" }, "master");
+            var sessionId = Guid.NewGuid().ToString();
+            var openCalls = 0;
+            SqlConnection? firstConnection = null;
+            SqlConnection? secondConnection = null;
+            sql.OpenConnection = (conn, cancel) =>
+            {
+                if (Interlocked.Increment(ref openCalls) == 1)
+                {
+                    firstConnection = conn;
+                    return ConnectionFailures.OpenUnpooledAsync(conn, cancel, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+                }
+                secondConnection = conn;
+                throw new InvalidOperationException("second-session-reached");
+            };
+            using var firstCtx = new RequestContext(1, "query.execute", RequestLane.Query, 0);
+            var firstArgs = JsonSerializer.SerializeToElement(new QueryArgs(id, sessionId, "master", "SELECT 1;", Guid.NewGuid().ToString(), 100, 30), HostChecks.Json);
+            var firstRun = sql.DispatchAsync("query.execute", firstArgs, HostChecks.Json, firstCtx);
+            check(entered.Wait(15000), "initial QuerySession open enters synchronous Open()");
+            firstCtx.Cancel(CancelReason.User);
+            var firstResult = (QueryResult)await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
+            var sessionsField = typeof(SqlService).GetField("sessions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var sessionCountAfterCancel = (int)sessionsField.GetValue(sql)!.GetType().GetProperty("Count")!.GetValue(sessionsField.GetValue(sql))!;
+            var pendingAfterCancel = firstConnection is not null && ConnectionFailures.HasPendingAbandonedOpen(firstConnection);
+            var notDisposedYet = firstConnection is not null && firstConnection.ConnectionString.Length > 0;
+            release.Set();
+            var firstDisposed = firstConnection is not null && SpinWait.SpinUntil(() => firstConnection.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(firstConnection), 15000);
+
+            var secondArgs = JsonSerializer.SerializeToElement(new QueryArgs(id, sessionId, "master", "SELECT 1;", Guid.NewGuid().ToString(), 100, 30), HostChecks.Json);
+            var secondResult = (QueryResult)await sql.DispatchAsync("query.execute", secondArgs, HostChecks.Json);
+            check(firstResult.Status == "cancelled" && sessionCountAfterCancel == 0 && pendingAfterCancel && notDisposedYet && firstDisposed
+                && secondResult.Status == "failed" && Volatile.Read(ref openCalls) == 2 && secondConnection is not null && !ReferenceEquals(firstConnection, secondConnection),
+                $"cancelled initial QuerySession open removes the abandoned session, defers disposal until Open() finishes, and lets the next execute open a fresh session (status={firstResult.Status}, sessions={sessionCountAfterCancel}, pending={pendingAfterCancel}, disposed={firstDisposed}, secondStatus={secondResult.Status}, opens={Volatile.Read(ref openCalls)})");
         }
     }
 }
