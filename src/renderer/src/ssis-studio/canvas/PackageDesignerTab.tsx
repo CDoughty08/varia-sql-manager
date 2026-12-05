@@ -976,6 +976,7 @@ export default function PackageDesignerTab({
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
     if (!model) return
     if (diag.surface === 'connections') {
+      if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -1024,7 +1025,7 @@ export default function PackageDesignerTab({
     if (diag.surface === 'eventHandlers') {
       setSubTab('eventHandlers')
     }
-  }, [model, ssisStudio])
+  }, [model, projectId, ssisStudio])
 
   const handleToggleOutputDock = useCallback(() => {
     if (outputOpen && activeDockTab === 'output') {

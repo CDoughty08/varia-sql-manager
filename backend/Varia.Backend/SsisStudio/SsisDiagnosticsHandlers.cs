@@ -265,8 +265,6 @@ internal sealed class LintPackageHandler(SsisStudioWorkspaceState state) : ISsis
             projectDir = Path.GetDirectoryName(resolvedProject);
             var projDoc = SsisXml.LoadFile(canonicalRoot, resolvedProject);
             var projXml = SsisXml.WriteCanonical(projDoc);
-            var projRootEncrypted = projDoc.Root is not null
-                && projDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
 
             if (IspacBuilder.LooksPasswordEncrypted(projXml) && !string.IsNullOrEmpty(cachedPassword))
             {
@@ -274,7 +272,11 @@ internal sealed class LintPackageHandler(SsisStudioWorkspaceState state) : ISsis
                 projXml = provider.DecryptDtprojXml(projXml, cachedPassword.AsSpan());
             }
 
-            if (!projRootEncrypted || !IspacBuilder.LooksPasswordEncrypted(projXml))
+            var postProjDoc = SsisXml.Parse(projXml);
+            var postProjEncrypted = postProjDoc.Root is not null
+                && postProjDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
+
+            if (!postProjEncrypted)
             {
                 var project = SsisProjectSerializer.Parse(projXml, Path.GetFileNameWithoutExtension(resolvedProject));
                 projectProtectionLevel = project.ProtectionLevel;
@@ -400,9 +402,10 @@ internal sealed class BuildValidationProjectStreamHandler(
 
         byte[]? ispacBytes = null;
         var transferredToStore = false;
+        MemoryStream? ms = null;
         try
         {
-            using var ms = new MemoryStream();
+            ms = new MemoryStream();
             var warnings = IspacBuilder.BuildToStream(buildRequest, ms, state.PasswordCrypto);
 
             if (ms.Length == 0 || ms.Length > ValidationProjectStreamStore.MaxStreamBytes)
@@ -417,8 +420,9 @@ internal sealed class BuildValidationProjectStreamHandler(
             var packageEntryName = Path.GetFileName(resolvedPackage);
             var projectName = Path.GetFileNameWithoutExtension(resolvedProject);
 
-            // Inspect project metadata for target server version without writing anything.
-            var dtprojRaw = File.ReadAllText(resolvedProject, Encoding.UTF8);
+            // Inspect project metadata for target server version via bounded SsisXml.LoadFile without writing anything.
+            var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedProject);
+            var dtprojRaw = SsisXml.WriteCanonical(dtprojDoc);
             var dtprojXml = IspacBuilder.LooksPasswordEncrypted(dtprojRaw) && !string.IsNullOrEmpty(cachedPassword)
                 ? (state.PasswordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance)
                     .DecryptDtprojXml(dtprojRaw, cachedPassword.AsSpan())
@@ -463,6 +467,14 @@ internal sealed class BuildValidationProjectStreamHandler(
         }
         finally
         {
+            if (ms is not null)
+            {
+                if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+                {
+                    CryptographicOperations.ZeroMemory(seg.Array.AsSpan(seg.Offset, seg.Count));
+                }
+                ms.Dispose();
+            }
             if (ispacBytes is not null && !transferredToStore)
             {
                 CryptographicOperations.ZeroMemory(ispacBytes);

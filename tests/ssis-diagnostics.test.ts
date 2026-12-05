@@ -150,6 +150,41 @@ describe('PR 7G — SsisHostValidateClient & SsisDiagnosticsService contracts', 
     }
   })
 
+  it('SsisHostValidateClient aborts staged snapshot on validatePackage failure in both project and staged standalone modes', async () => {
+    const abortStage = vi.fn(async () => undefined)
+    const fakeHost = {
+      supported: true,
+      probe: vi.fn(async () => ({
+        supported: true,
+        bands: [{ version: '16.0', label: 'SQL Server 2022', installed: true }]
+      })),
+      stageSnapshot: vi.fn(async () => ({ stageId: 'stage-abort-1', generation: 7 })),
+      abortStage,
+      validatePackage: vi.fn(async () => { throw new Error('Simulated host transport failure') })
+    }
+    const client = new SsisHostValidateClient({ host: fakeHost as never, inlineThresholdBytes: 16 })
+
+    await expect(client.validateProject({
+      trusted: true,
+      packageId: 'pkg-1',
+      packageName: 'Main',
+      packageEntryName: 'Main.dtsx',
+      targetBand: '16.0',
+      ispacBytes: Buffer.from('fake-ispac-bytes')
+    })).rejects.toThrow('Simulated host transport failure')
+    expect(abortStage).toHaveBeenCalledWith('stage-abort-1', { generation: 7 })
+
+    abortStage.mockClear()
+    await expect(client.validateStandalone({
+      trusted: true,
+      packageId: 'pkg-2',
+      packageName: 'LargeStandalone',
+      targetBand: '16.0',
+      packageXml: '<DTS:Executable>' + 'A'.repeat(64) + '</DTS:Executable>'
+    })).rejects.toThrow('Simulated host transport failure')
+    expect(abortStage).toHaveBeenCalledWith('stage-abort-1', { generation: 7 })
+  })
+
   it('SsisDiagnosticsService allows offline lintPackage in Restricted Mode while blocking live validatePackage', async () => {
     const invokeBackend = vi.fn(async (method: string) => {
       if (method === 'ssisStudio.diagnostics.lintPackage') {

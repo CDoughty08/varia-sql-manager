@@ -377,6 +377,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
     public const int MaxPasswordChars = 1024;
     private const int MaxArchiveEntries = 1024;
     private const long MaxSingleArchiveEntryBytes = 64L * 1024 * 1024;
+    internal const long MaxCumulativeArchiveBytes = 128L * 1024 * 1024;
 
     private static readonly int MaxInlineBase64Chars = ((MaxInlineBytes + 2) / 3) * 4 + 4;
 
@@ -573,7 +574,8 @@ internal sealed class ValidateHandler : ISsisHostHandler
         byte[] rawBytes,
         int rawLength,
         string packageEntryName,
-        string? packagePassword)
+        string? packagePassword,
+        long cumulativeByteLimit = MaxCumulativeArchiveBytes)
     {
         try
         {
@@ -586,6 +588,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
             }
 
             var foundTargetPackage = false;
+            long cumulativeUncompressedBytes = 0;
             foreach (var entry in archive.Entries)
             {
                 var fullName = entry.FullName.Replace('\\', '/').TrimStart('/');
@@ -606,7 +609,14 @@ internal sealed class ValidateHandler : ISsisHostHandler
                     throw new RequestException("TOO_LARGE", $"Archive entry '{entryName}' exceeds the {MaxSingleArchiveEntryBytes / (1024 * 1024)} MiB in-memory limit.");
                 }
 
-                var xml = ReadBoundedArchiveEntryUtf8(entry);
+                var remainingBudget = cumulativeByteLimit - cumulativeUncompressedBytes;
+                if (remainingBudget <= 0 || entry.Length > remainingBudget)
+                {
+                    throw new RequestException("TOO_LARGE", $"Staged .ispac archive exceeds cumulative uncompressed limit ({cumulativeByteLimit / (1024 * 1024)} MiB).");
+                }
+
+                var xml = ReadBoundedArchiveEntryUtf8(entry, remainingBudget, out var entryBytesRead);
+                cumulativeUncompressedBytes += entryBytesRead;
 
                 if (isTargetPkg)
                 {
@@ -634,24 +644,37 @@ internal sealed class ValidateHandler : ISsisHostHandler
         }
     }
 
-    private static string ReadBoundedArchiveEntryUtf8(ZipArchiveEntry entry)
+    private static string ReadBoundedArchiveEntryUtf8(ZipArchiveEntry entry, long remainingCumulativeBudget, out long bytesRead)
     {
+        var maxForEntry = Math.Min(MaxSingleArchiveEntryBytes, remainingCumulativeBudget);
         using var stream = entry.Open();
         using var ms = new MemoryStream();
         var buffer = new byte[64 * 1024];
-        long total = 0;
-        int read;
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        try
         {
-            total += read;
-            if (total > MaxSingleArchiveEntryBytes)
+            long total = 0;
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
-                throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' exceeds the {MaxSingleArchiveEntryBytes / (1024 * 1024)} MiB uncompressed limit.");
+                total += read;
+                if (total > maxForEntry)
+                {
+                    throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' exceeds the uncompressed in-memory validation limit.");
+                }
+                ms.Write(buffer, 0, read);
             }
-            ms.Write(buffer, 0, read);
+            bytesRead = total;
+            var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
         }
-        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-        return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
+        finally
+        {
+            SecureBuffer.Zero(buffer);
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+            {
+                SecureBuffer.Zero(seg.Array);
+            }
+        }
     }
 
     private static void ValidateXmlEntryNoUserKeyFailClosed(string xml, string entryName, string? packagePassword)

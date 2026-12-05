@@ -684,6 +684,13 @@ SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
             var unlockedRes = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
                 "ssisStudio.diagnostics.buildValidationProjectStream", buildParams, json, CancellationToken.None);
             check(!string.IsNullOrEmpty(unlockedRes.IspacBase64), "buildValidationProjectStream decrypts unlocked password project via SsisStudioWorkspaceState");
+
+            // 5. Offline lintPackage handles a DPAPI EncryptAllWithUserKey <EncryptedData> .dtproj gracefully without throwing.
+            File.WriteAllText(dtprojPath, @"<?xml version=""1.0""?><EncryptedData Type=""http://www.w3.org/2001/04/xmlenc#Element"" xmlns=""http://www.w3.org/2001/04/xmlenc#""><CipherData><CipherValue>DPAPI_USERKEY_BYTES</CipherValue></CipherData></EncryptedData>", Encoding.UTF8);
+            File.WriteAllText(paddedPkg, @"<?xml version=""1.0""?><DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:ProtectionLevel=""0"" />", Encoding.UTF8);
+            var dpapiLintRes = (SsisStudioLintPackageResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.lintPackage", lintParams, json, CancellationToken.None);
+            check(dpapiLintRes.PackageName == "Main", "lintPackage succeeds gracefully when owning .dtproj is DPAPI EncryptAllWithUserKey <EncryptedData>");
         }
         finally
         {

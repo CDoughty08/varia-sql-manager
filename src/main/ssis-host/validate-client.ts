@@ -80,12 +80,16 @@ export class SsisHostValidateClient {
 
     const { host, effectiveBand } = ready
     const xmlBytes = Buffer.from(params.packageXml, 'utf8')
+    let stagedId: string | undefined
+    let stagedGen: number | undefined
     try {
       let req: SsisHostMethods['ssisHost.exec.validate']['params']
       let pinnedGeneration: number | undefined
 
       if (xmlBytes.byteLength > this.inlineThresholdBytes) {
         const staged = await host.stageSnapshot(xmlBytes, { kind: 'package', targetBand: effectiveBand })
+        stagedId = staged.stageId
+        stagedGen = staged.generation
         pinnedGeneration = staged.generation
         req = {
           trusted: true,
@@ -109,6 +113,11 @@ export class SsisHostValidateClient {
         targetBand: effectiveBand
       })
       return this.mapOutcome(params.packageId, params.packageName, raw)
+    } catch (error) {
+      if (stagedId && stagedGen !== undefined) {
+        await host.abortStage?.(stagedId, { generation: stagedGen }).catch(() => {})
+      }
+      throw error
     } finally {
       xmlBytes.fill(0)
     }
@@ -123,12 +132,10 @@ export class SsisHostValidateClient {
     const { host, effectiveBand } = ready
     let stagedId: string | undefined
     let stagedGen: number | undefined
-    let sent = false
     try {
       const staged = await host.stageSnapshot(params.ispacBytes, { kind: 'project', targetBand: effectiveBand })
       stagedId = staged.stageId
       stagedGen = staged.generation
-      sent = true
       const raw = await host.validatePackage({
         trusted: true,
         kind: 'project',
@@ -142,7 +149,7 @@ export class SsisHostValidateClient {
       })
       return this.mapOutcome(params.packageId, params.packageName, raw)
     } catch (error) {
-      if (stagedId && stagedGen !== undefined && !sent) {
+      if (stagedId && stagedGen !== undefined) {
         await host.abortStage?.(stagedId, { generation: stagedGen }).catch(() => {})
       }
       throw error

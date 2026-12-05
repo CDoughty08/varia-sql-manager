@@ -25,6 +25,7 @@ public static class SsisPackageLinter
     public const int MaxDiagnostics = 2_000;
     private const int MaxScriptFolderScanFiles = 256;
     private const int MaxWalkDepth = 32;
+    private const long MaxPeInspectBytes = 32L * 1024 * 1024;
 
     public static IReadOnlyList<LinterRuleDescriptor> AllRules { get; } =
     [
@@ -871,8 +872,11 @@ public static class SsisPackageLinter
                         continue;
                     }
 
-                    // Ensure no symlink inside the script directory escapes canonicalRoot.
-                    var containedFile = SsisPathGuard.ResolveContainedPath(canonicalRoot, file);
+                    // Ensure no symlink inside the script directory escapes canonicalRoot; skip individual invalid entries without aborting the scan.
+                    if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, file, out var containedFile, out _))
+                    {
+                        continue;
+                    }
                     var relName = Path.GetRelativePath(scriptDir, containedFile).Replace('\\', '/');
                     if (IsNativeOrMixedAsset(containedFile, relName))
                     {
@@ -1579,7 +1583,12 @@ public static class SsisPackageLinter
         try
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var pe = new PEReader(stream);
+            if (stream.Length <= 0 || stream.Length > MaxPeInspectBytes)
+            {
+                // Skip oversized binaries without exhausting RAM during offline lint.
+                return false;
+            }
+            using var pe = new PEReader(stream, PEStreamOptions.PrefetchMetadata);
             if (!pe.HasMetadata || pe.PEHeaders.CorHeader is null)
             {
                 return true;

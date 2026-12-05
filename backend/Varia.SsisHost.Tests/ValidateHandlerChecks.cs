@@ -36,6 +36,7 @@ internal static class ValidateHandlerChecks
         CheckStandalonePackageValidationWithoutExecutingTasks(check);
         CheckProjectModeValidationViaOpenProjectRead(check);
         CheckDpapiUserKeyAndLockedPasswordFailClosed(check);
+        CheckArchiveCumulativeUncompressedCap(check);
         CheckNonDroppableCollectorBoundsAndSecretScrubbing(check);
         CheckCancellationStopsValidation(check);
     }
@@ -281,6 +282,30 @@ internal static class ValidateHandlerChecks
 
         check((string?)res["status"] == "cancelled" && (bool?)res["ok"] == false, "Cancelled validation returns status='cancelled'");
         check(SyntheticValidateRuntime.ObservedQueryCancelTrue, "OnQueryCancel returned true when RequestContext was cancelled");
+    }
+
+    private static void CheckArchiveCumulativeUncompressedCap(Action<bool, string> check)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "@Project.manifest",
+                @"<SSIS:Project xmlns:SSIS=""www.microsoft.com/SqlServer/SSIS"" SSIS:ProtectionLevel=""ServerStorage""><SSIS:Properties><SSIS:Property SSIS:Name=""Name"">TestProj</SSIS:Property></SSIS:Properties></SSIS:Project>");
+            WriteZipEntry(zip, "Main.dtsx", CleanPackageXml);
+            WriteZipEntry(zip, "Extra.conmgr", @"<DTS:ConnectionManager xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""C1"" DTS:Description=""" + new string('X', 2048) + @""" />");
+        }
+        var archiveBytes = ms.ToArray();
+
+        var hitLimit = false;
+        try
+        {
+            ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(archiveBytes, archiveBytes.Length, "Main.dtsx", null, cumulativeByteLimit: 1024);
+        }
+        catch (RequestException ex) when (ex.Code == "TOO_LARGE")
+        {
+            hitLimit = true;
+        }
+        check(hitLimit, "ValidateProjectArchiveEncryptionFailClosed enforces cumulative uncompressed byte cap with TOO_LARGE");
     }
 
     private static string StageBytes(StageStore store, byte[] bytes, string kind)
