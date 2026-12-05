@@ -165,14 +165,17 @@ export default function ConstraintEditor({
           </div>
         </div>
 
-        <label className="ssis-ed-check">
-          <input
-            type="checkbox"
-            checked={config.disabled}
-            onChange={event => setConfig(prev => ({ ...prev, disabled: event.target.checked }))}
-          />
-          <span>Disabled</span>
-        </label>
+        <div className="ssis-ed-options-strip" role="group" aria-label="Constraint options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={config.disabled}
+              onChange={event => setConfig(prev => ({ ...prev, disabled: event.target.checked }))}
+            />
+            <span>Disabled</span>
+          </label>
+        </div>
       </div>
     </div>
 

@@ -93,7 +93,8 @@ export function ForLoopEditor({
           </label>
         </div>
 
-        <div className="ssis-ed-checks-row">
+        <div className="ssis-ed-options-strip" role="group" aria-label="Container options">
+          <span className="ssis-ed-options-label">Options</span>
           <label className="ssis-ed-check">
             <input type="checkbox" checked={delayValidation} onChange={event => setDelayValidation(event.target.checked)} />
             <span>DelayValidation</span>
@@ -356,14 +357,16 @@ export function ForEachLoopEditor({
             </label>
           </div>
 
-          <label className="ssis-ed-check">
-            <input
-              type="checkbox"
-              checked={config.traverseSubfolders}
-              onChange={event => setConfig(prev => ({ ...prev, traverseSubfolders: event.target.checked }))}
-            />
-            <span>Traverse subfolders</span>
-          </label>
+          <div className="ssis-ed-checks-row">
+            <label className="ssis-ed-check">
+              <input
+                type="checkbox"
+                checked={config.traverseSubfolders}
+                onChange={event => setConfig(prev => ({ ...prev, traverseSubfolders: event.target.checked }))}
+              />
+              <span>Traverse subfolders</span>
+            </label>
+          </div>
         </div>}
 
         {config.enumeratorKind === 'ADO' && <div className="ssis-ed-card">
@@ -444,7 +447,8 @@ export function ForEachLoopEditor({
           <p className="ssis-ed-hint">Existing Item Enumerator XML definitions are preserved losslessly on save. Use Variable Mappings to bind columns by index.</p>
         </div>}
 
-        <div className="ssis-ed-checks-row">
+        <div className="ssis-ed-options-strip" role="group" aria-label="Container options">
+          <span className="ssis-ed-options-label">Options</span>
           <label className="ssis-ed-check">
             <input type="checkbox" checked={delayValidation} onChange={event => setDelayValidation(event.target.checked)} />
             <span>DelayValidation</span>
@@ -508,7 +512,7 @@ export function ForEachLoopEditor({
                     }}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove variable mapping" onClick={() => removeMapping(row.id)}>
                     <Icon name="trash" />
                   </button>
@@ -546,13 +550,15 @@ export function ForEachLoopEditor({
               </tr> : propertyExpressions.map(pe => <tr key={pe.name}>
                 <td className="ssis-ed-mono">{pe.name}</td>
                 <td className="ssis-ed-mono">{pe.expression}</td>
-                <td className="ssis-ed-row-actions">
-                  <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
-                    <Icon name="ssis-expression" />
-                  </button>
-                  <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} expression`} onClick={() => setExprFor(pe.name, '')}>
-                    <Icon name="trash" />
-                  </button>
+                <td className="ssis-ed-actions-cell">
+                  <div className="ssis-ed-row-actions">
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
+                      <Icon name="ssis-expression" />
+                    </button>
+                    <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} expression`} onClick={() => setExprFor(pe.name, '')}>
+                      <Icon name="trash" />
+                    </button>
+                  </div>
                 </td>
               </tr>)}
             </tbody>

@@ -79,28 +79,28 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
           </label>
         </div>
 
-        <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">FileNameColumnName (optional)</span>
+        <label className="ssis-ed-field">
+          <span className="ssis-ed-label">FileNameColumnName (optional)</span>
+          <input
+            type="text"
+            className="ui-field ssis-ed-mono"
+            aria-label="FileNameColumnName"
+            placeholder="SourceFilePath"
+            value={config.fileNameColumnName}
+            onChange={e => setConfig(prev => ({ ...prev, fileNameColumnName: e.target.value }))}
+          />
+        </label>
+
+        <div className="ssis-ed-options-strip" role="group" aria-label="Flat file source options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
             <input
-              type="text"
-              className="ui-field ssis-ed-mono"
-              aria-label="FileNameColumnName"
-              placeholder="SourceFilePath"
-              value={config.fileNameColumnName}
-              onChange={e => setConfig(prev => ({ ...prev, fileNameColumnName: e.target.value }))}
+              type="checkbox"
+              checked={config.retainNulls}
+              onChange={e => setConfig(prev => ({ ...prev, retainNulls: e.target.checked }))}
             />
+            <span>Retain null values from the source as null values in the data flow</span>
           </label>
-          <div className="ssis-ed-checks-col">
-            <label className="ssis-ed-check">
-              <input
-                type="checkbox"
-                checked={config.retainNulls}
-                onChange={e => setConfig(prev => ({ ...prev, retainNulls: e.target.checked }))}
-              />
-              <span>Retain null values from the source as null values in the data flow</span>
-            </label>
-          </div>
         </div>
 
         <div className="ssis-ed-section-head">
@@ -217,14 +217,17 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
           </label>
         </div>
 
-        <label className="ssis-ed-check">
-          <input
-            type="checkbox"
-            checked={config.overwrite}
-            onChange={e => setConfig(prev => ({ ...prev, overwrite: e.target.checked }))}
-          />
-          <span>Overwrite data in the file</span>
-        </label>
+        <div className="ssis-ed-options-strip" role="group" aria-label="Flat file destination options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={config.overwrite}
+              onChange={e => setConfig(prev => ({ ...prev, overwrite: e.target.checked }))}
+            />
+            <span>Overwrite data in the file</span>
+          </label>
+        </div>
 
         <label className="ssis-ed-field">
           <span className="ssis-ed-label">Header Text (optional)</span>
@@ -302,7 +305,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
                     onChange={e => updateMapping(m.id, { externalColumnName: e.target.value, externalColumnId: '' })}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove flat file column mapping" onClick={() => removeMapping(m.id)}>
                     <Icon name="trash" />
                   </button>

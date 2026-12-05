@@ -189,10 +189,10 @@ export default function UnlockModal({
       </div>
 
       <DialogFooter
-        leading={<button type="button" disabled={busy} onClick={() => void unloadInstead()}>Unload Project Instead</button>}
+        leading={<button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void unloadInstead()}>Unload Project Instead</button>}
         trailing={<>
-          <button type="button" disabled={busy} onClick={close}>Cancel</button>
-          <button className="primary" type="submit" disabled={busy || !password}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
+          <button className="ui-button primary" type="submit" disabled={busy || !password}>
             {busy ? 'Unlocking…' : 'Unlock Project'}
           </button>
         </>}

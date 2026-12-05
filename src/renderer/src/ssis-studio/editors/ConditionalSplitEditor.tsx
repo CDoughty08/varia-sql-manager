@@ -145,7 +145,7 @@ export default function ConditionalSplitEditor({
               {config.branches.length === 0 ? <tr>
                 <td colSpan={4} className="ssis-ed-empty-cell">No conditional branches yet. All rows route to {config.defaultOutputName}.</td>
               </tr> : config.branches.map((branch, idx) => <tr key={branch.id}>
-                <td>
+                <td className="ssis-ed-order-cell">
                   <span className="ssis-pill neutral">{idx + 1}</span>
                 </td>
                 <td>
@@ -178,33 +178,35 @@ export default function ConditionalSplitEditor({
                     </button>
                   </div>
                 </td>
-                <td className="ssis-ed-row-actions">
-                  <button
-                    type="button"
-                    className="ui-button icon-button"
-                    aria-label={`Move ${branch.outputName} up`}
-                    disabled={idx === 0}
-                    onClick={() => moveBranch(idx, -1)}
-                  >
-                    <Icon name="arrow-up" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ui-button icon-button"
-                    aria-label={`Move ${branch.outputName} down`}
-                    disabled={idx === config.branches.length - 1}
-                    onClick={() => moveBranch(idx, 1)}
-                  >
-                    <Icon name="arrow-down" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ui-button icon-button"
-                    aria-label={`Delete ${branch.outputName}`}
-                    onClick={() => removeBranch(branch.id)}
-                  >
-                    <Icon name="trash" />
-                  </button>
+                <td className="ssis-ed-actions-cell">
+                  <div className="ssis-ed-row-actions">
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Move ${branch.outputName} up`}
+                      disabled={idx === 0}
+                      onClick={() => moveBranch(idx, -1)}
+                    >
+                      <Icon name="arrow-up" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Move ${branch.outputName} down`}
+                      disabled={idx === config.branches.length - 1}
+                      onClick={() => moveBranch(idx, 1)}
+                    >
+                      <Icon name="arrow-down" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Delete ${branch.outputName}`}
+                      onClick={() => removeBranch(branch.id)}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
                 </td>
               </tr>)}
             </tbody>

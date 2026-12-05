@@ -151,7 +151,7 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
           />
         </label>}
 
-        {config.accessMode === 'SqlCommand' && <div className="ssis-ed-field">
+        {config.accessMode === 'SqlCommand' && <div className="ssis-ed-field ssis-ed-field-grow">
           <span className="ssis-ed-label">SQL Command (T-SQL)</span>
           <MonacoSqlField
             ariaLabel="OLE DB Source SQL Command"
@@ -348,7 +348,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
 
         {config.accessMode === 'FastLoad' && <div className="ssis-ed-card">
           <div className="ssis-ed-card-title">Fast Load Options</div>
-          <div className="ssis-ed-checks-grid">
+          <div className="ssis-ed-checks-row">
             <label className="ssis-ed-check">
               <input type="checkbox" checked={config.fastLoadKeepIdentity} onChange={e => setConfig(prev => ({ ...prev, fastLoadKeepIdentity: e.target.checked }))} />
               <span>Keep identity</span>
@@ -470,7 +470,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
                     onChange={e => updateMapping(m.id, { externalColumnName: e.target.value, externalColumnId: '' })}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove column mapping" onClick={() => removeMapping(m.id)}>
                     <Icon name="trash" />
                   </button>

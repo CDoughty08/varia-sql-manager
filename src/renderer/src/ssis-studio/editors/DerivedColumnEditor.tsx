@@ -204,7 +204,7 @@ export default function DerivedColumnEditor({
                   <td>
                     <input
                       type="text"
-                      className="ui-field ssis-ed-mono"
+                      className="ui-field ssis-ed-mono ssis-ed-col-name"
                       aria-label="Derived column name"
                       disabled={row.action === 'replace'}
                       value={row.name}
@@ -250,7 +250,7 @@ export default function DerivedColumnEditor({
                   </td>
                   <td>
                     <select
-                      className="ui-field"
+                      className="ui-field ssis-ed-type-select"
                       aria-label="Derived column data type"
                       value={row.dataType}
                       onChange={event => {
@@ -341,7 +341,7 @@ export default function DerivedColumnEditor({
                       </select>
                     </div>
                   </td>
-                  <td>
+                  <td className="ssis-ed-actions-cell">
                     <button
                       type="button"
                       className="ui-button icon-button"
