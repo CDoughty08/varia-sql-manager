@@ -115,3 +115,9 @@ export {
   type SsisDiffServiceDeps,
   type SsisStudioDiffIpcDeps
 } from './diff'
+export {
+  listSsisPerfRuns,
+  loadSsisPerfRun,
+  registerSsisStudioPerfIpc,
+  type SsisStudioPerfIpcDeps
+} from './perf'

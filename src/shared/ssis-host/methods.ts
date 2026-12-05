@@ -245,6 +245,39 @@ export interface SsisHostMethods {
       readonly skippedExecutableIds: readonly string[]
       readonly message: string
       readonly code?: string
+      readonly spans?: readonly {
+        readonly spanId: string
+        readonly nodeId: string
+        readonly parentNodeId?: string
+        readonly executableId?: string
+        readonly executableName: string
+        readonly executablePath?: string
+        readonly kind: string
+        readonly status: 'succeeded' | 'failed' | 'cancelled'
+        readonly startedAtMs: number
+        readonly endedAtMs: number
+        readonly durationMs: number
+        readonly iterationIndex: number
+        readonly rowsProcessed?: number
+        readonly rowsPerSec?: number
+      }[]
+      readonly nodeStats?: readonly {
+        readonly nodeId: string
+        readonly parentNodeId?: string
+        readonly executableId?: string
+        readonly executableName: string
+        readonly executablePath?: string
+        readonly kind: string
+        readonly status: 'succeeded' | 'failed' | 'cancelled'
+        readonly minStartMs: number
+        readonly maxEndMs: number
+        readonly totalDurationMs: number
+        readonly executionCount: number
+        readonly rowsProcessed?: number
+        readonly rowsPerSec?: number
+      }[]
+      readonly spansTruncated?: boolean
+      readonly totalSpanCount?: number
     }
   }
   'ssisHost.exec.resume': {

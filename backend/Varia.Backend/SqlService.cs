@@ -64,7 +64,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.envMatrix.load", "ssisStudio.envMatrix.generateSyncScript", "ssisStudio.envMatrix.applySync",
         "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
         "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript",
-        "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic"
+        "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic",
+        "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -598,7 +599,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.search.query" or "ssisStudio.search.references"
             or "ssisStudio.envMatrix.load" or "ssisStudio.envMatrix.generateSyncScript" or "ssisStudio.envMatrix.applySync"
             or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
-            or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript" => RequestLane.SsisStudio,
+            or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript"
+            or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,

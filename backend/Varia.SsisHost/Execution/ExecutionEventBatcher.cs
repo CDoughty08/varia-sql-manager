@@ -30,13 +30,22 @@ internal sealed class ExecutionLogItem
 
 internal sealed class NodeStatusItem
 {
-    public NodeStatusItem(string? executableId, string? refId, string? name, string status, long? durationMs = null)
+    public NodeStatusItem(
+        string? executableId,
+        string? refId,
+        string? name,
+        string status,
+        long? durationMs = null,
+        long? startedAtMs = null,
+        long? endedAtMs = null)
     {
         ExecutableId = executableId;
         RefId = refId;
         Name = name;
         Status = status;
         DurationMs = durationMs;
+        StartedAtMs = startedAtMs;
+        EndedAtMs = endedAtMs;
     }
 
     public string? ExecutableId { get; }
@@ -44,6 +53,8 @@ internal sealed class NodeStatusItem
     public string? Name { get; }
     public string Status { get; }
     public long? DurationMs { get; }
+    public long? StartedAtMs { get; }
+    public long? EndedAtMs { get; }
 }
 
 internal sealed class RowCountItem
@@ -164,7 +175,14 @@ internal sealed class ExecutionEventBatcher : IDisposable
         if (shouldFlushNow) Flush(essential: false);
     }
 
-    public void EnqueueNodeStatus(string? executableId, string? refId, string? name, string status, long? durationMs = null)
+    public void EnqueueNodeStatus(
+        string? executableId,
+        string? refId,
+        string? name,
+        string status,
+        long? durationMs = null,
+        long? startedAtMs = null,
+        long? endedAtMs = null)
     {
         var key = !string.IsNullOrWhiteSpace(executableId)
             ? executableId!.Trim()
@@ -176,12 +194,24 @@ internal sealed class ExecutionEventBatcher : IDisposable
         lock (gate)
         {
             if (disposed) return;
+            var effectiveStart = startedAtMs;
+            if (!effectiveStart.HasValue && pendingStatuses.TryGetValue(key, out var existing) && existing.StartedAtMs.HasValue)
+            {
+                effectiveStart = existing.StartedAtMs;
+            }
+            var effectiveEnd = endedAtMs;
+            if (effectiveStart.HasValue && effectiveEnd.HasValue && effectiveEnd.Value < effectiveStart.Value)
+            {
+                effectiveEnd = effectiveStart.Value;
+            }
             pendingStatuses[key] = new NodeStatusItem(
                 executableId: string.IsNullOrWhiteSpace(executableId) ? null : Clip(executableId!, MaxSourceChars),
                 refId: string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!, 1024),
                 name: string.IsNullOrWhiteSpace(name) ? null : Clip(name!, MaxSourceChars),
                 status: status,
-                durationMs: durationMs);
+                durationMs: durationMs,
+                startedAtMs: effectiveStart,
+                endedAtMs: effectiveEnd);
         }
     }
 
@@ -257,6 +287,8 @@ internal sealed class ExecutionEventBatcher : IDisposable
                 if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
                 if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
                 if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
+                if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
+                if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
                 list.Add(entry);
             }
             emit(new Dictionary<string, object?>(StringComparer.Ordinal)

@@ -331,6 +331,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             }
 
             // 5. Execute strictly in memory on a worker thread with dynamically emitted IDTSEvents proxy.
+            var runStartTicks = Stopwatch.GetTimestamp();
             var bridge = new DtsEventsBridge(
                 batcher,
                 isCancelled: () => session.IsCancelled,
@@ -355,7 +356,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                             batcher.EnqueueLog("info", "Varia.SsisHost", $".NET Script Proxy child active (PID {pid}).");
                         }
                     }
-                });
+                },
+                runStartTicks: runStartTicks);
 
             if (injectedTaps.Count > 0)
             {
@@ -401,7 +403,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 droppedEvents: batcher.DroppedCount,
                 skippedIds: skippedIds,
                 message: ConnectionTestHandler.ScrubDiagnostics(execResult.Message, secrets),
-                code: execResult.Code);
+                code: execResult.Code,
+                perf: bridge.GetPerformanceOutcome());
         }
         finally
         {
@@ -844,10 +847,20 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         long droppedEvents,
         IReadOnlyList<string> skippedIds,
         string message,
-        string? code = null)
+        string? code = null,
+        ExecutionPerfOutcome? perf = null)
     {
         var skipped = new List<object?>(skippedIds.Count);
         for (var i = 0; i < skippedIds.Count; i++) skipped.Add(skippedIds[i]);
+
+        var effectivePerf = perf ?? ExecutionPerfOutcome.Empty;
+        var wireSpans = new List<object?>(effectivePerf.Spans.Count);
+        for (var i = 0; i < effectivePerf.Spans.Count; i++)
+            wireSpans.Add(effectivePerf.Spans[i].ToWire());
+
+        var wireNodeStats = new List<object?>(effectivePerf.NodeStats.Count);
+        for (var i = 0; i < effectivePerf.NodeStats.Count; i++)
+            wireNodeStats.Add(effectivePerf.NodeStats[i].ToWire());
 
         var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -859,7 +872,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             ["warningCount"] = (long)warningCount,
             ["droppedEvents"] = droppedEvents,
             ["skippedExecutableIds"] = skipped,
-            ["message"] = message
+            ["message"] = message,
+            ["spans"] = wireSpans,
+            ["nodeStats"] = wireNodeStats,
+            ["spansTruncated"] = effectivePerf.SpansTruncated,
+            ["totalSpanCount"] = effectivePerf.TotalSpanCount
         };
         if (scriptProxyPid.HasValue) dict["scriptProxyPid"] = (long)scriptProxyPid.Value;
         if (!string.IsNullOrEmpty(code)) dict["code"] = code;

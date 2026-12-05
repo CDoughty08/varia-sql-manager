@@ -12,6 +12,7 @@ import type { SsisStudioSearchMainMethods } from './search.ts'
 import type { SsisStudioEnvMatrixMainMethods } from './env-matrix.ts'
 import type { SsisStudioBlueprintsMainMethods } from './blueprints.ts'
 import type { SsisStudioDiffMainMethods } from './diff.ts'
+import type { SsisStudioPerfMainMethods } from './perf.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -297,7 +298,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods, SsisStudioPerfMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult

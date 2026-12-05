@@ -7,11 +7,13 @@ import type {
   SsisExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
+import type { SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
+import ExecutionTimelineDock from './ExecutionTimelineDock'
 
-export type ExecutionDockTab = 'output' | 'problems'
+export type ExecutionDockTab = 'output' | 'problems' | 'timeline'
 
 export interface RunBarProps {
   readonly status: SsisExecutionStatus
@@ -30,6 +32,12 @@ export interface RunBarProps {
   readonly validating?: boolean
   readonly validateDisabledReason?: string
   readonly disabledReason?: string
+  readonly hasPerfMetrics?: boolean
+  readonly heatMapEnabled?: boolean
+  readonly perfSourceLabel?: string
+  readonly onToggleHeatMap?: () => void
+  readonly onOpenImportSsisDb?: () => void
+  readonly onToggleTimeline?: () => void
   readonly onRunPackage: () => void
   readonly onRunSelected: () => void
   readonly onValidatePackage?: () => void
@@ -64,6 +72,13 @@ export interface ExecutionOutputDockProps {
   readonly lintConfigLoaded?: boolean
   readonly diagnosticsTruncated?: boolean
   readonly validateDisabledReason?: string
+  readonly perfSnapshot?: SsisPerfSnapshot | null
+  readonly selectedNodeId?: string | null
+  readonly heatMapEnabled?: boolean
+  readonly onToggleHeatMap?: () => void
+  readonly onOpenImportSsisDb?: () => void
+  readonly onClearPerf?: () => void
+  readonly onSelectPerfNode?: (nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => void
   readonly onRefreshLint?: () => void
   readonly onValidatePackage?: () => void
   readonly onClearValidation?: () => void
@@ -121,6 +136,12 @@ export default function RunBar({
   validating = false,
   validateDisabledReason,
   disabledReason,
+  hasPerfMetrics = false,
+  heatMapEnabled = false,
+  perfSourceLabel,
+  onToggleHeatMap,
+  onOpenImportSsisDb,
+  onToggleTimeline,
   onRunPackage,
   onRunSelected,
   onValidatePackage,
@@ -157,6 +178,7 @@ export default function RunBar({
         : `Run ${selectedCount} selected executable${selectedCount === 1 ? '' : 's'} in memory without modifying .dtsx`
 
   const problemsOpen = outputOpen && activeDockTab === 'problems'
+  const timelineOpen = outputOpen && activeDockTab === 'timeline'
   const execOutputOpen = outputOpen && activeDockTab === 'output'
   const totalProblems = problemErrorCount + problemWarningCount + problemInfoCount
 
@@ -239,6 +261,45 @@ export default function RunBar({
 
     <div className="ssis-bar-spacer" />
 
+    {onToggleHeatMap && <button
+      type="button"
+      className={`ui-button ssis-run-btn ssis-heatmap-pill${heatMapEnabled && hasPerfMetrics ? ' is-pressed is-heat-active' : ''}`}
+      data-control-variant="secondary"
+      aria-pressed={heatMapEnabled && hasPerfMetrics}
+      disabled={!hasPerfMetrics}
+      title={hasPerfMetrics
+        ? `Toggle performance Heat Map overlay on canvas (${perfSourceLabel ?? 'Performance Metrics'})`
+        : 'Run this package locally or import an SSISDB execution run to enable the Heat Map overlay'}
+      onClick={onToggleHeatMap}
+    >
+      <Icon name="graph-line" />
+      <span>Heat Map</span>
+      {hasPerfMetrics && perfSourceLabel && <span className="ssis-sub-tab-count">{perfSourceLabel}</span>}
+    </button>}
+
+    {onOpenImportSsisDb && <button
+      type="button"
+      className="ui-button ssis-run-btn"
+      data-control-variant="secondary"
+      title="Import historical execution telemetry and baselines from a connected SSISDB catalog"
+      onClick={onOpenImportSsisDb}
+    >
+      <Icon name="history" />
+      <span>Import SSISDB Run</span>
+    </button>}
+
+    {onToggleTimeline && <button
+      type="button"
+      className={`ui-button ssis-run-btn${timelineOpen ? ' is-pressed' : ''}`}
+      data-control-variant="secondary"
+      aria-pressed={timelineOpen}
+      title="Toggle Execution Timeline (Parallel Container Gantt)"
+      onClick={onToggleTimeline}
+    >
+      <Icon name="graph" />
+      <span>Timeline</span>
+    </button>}
+
     {onToggleProblems && <button
       type="button"
       className={`ui-button ssis-run-btn${problemsOpen ? ' is-pressed' : ''}`}
@@ -301,6 +362,13 @@ export function ExecutionOutputDock({
   lintConfigLoaded = false,
   diagnosticsTruncated = false,
   validateDisabledReason,
+  perfSnapshot = null,
+  selectedNodeId = null,
+  heatMapEnabled = false,
+  onToggleHeatMap,
+  onOpenImportSsisDb,
+  onClearPerf,
+  onSelectPerfNode,
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
@@ -359,7 +427,10 @@ export function ExecutionOutputDock({
 
   if (!open) return null
 
-  return <section className="ssis-exec-output-dock" aria-label={currentTab === 'problems' ? 'Problems' : 'Build & Execution Output'}>
+  return <section
+    className={`ssis-exec-output-dock${currentTab === 'timeline' ? ' is-timeline' : ''}`}
+    aria-label={currentTab === 'problems' ? 'Problems' : currentTab === 'timeline' ? 'Execution Timeline' : 'Build & Execution Output'}
+  >
     <div className="ssis-exec-output-bar">
       <div className="ssis-dock-tabs" role="tablist" aria-label="Bottom dock views">
         <button
@@ -386,6 +457,17 @@ export function ExecutionOutputDock({
           {problemCounts.errors > 0 && <span className="ssis-sub-tab-count is-err">{problemCounts.errors}</span>}
           {problemCounts.warnings > 0 && <span className="ssis-sub-tab-count is-warn">{problemCounts.warnings}</span>}
           {problemCounts.errors === 0 && problemCounts.warnings === 0 && problemCounts.total > 0 && <span className="ssis-sub-tab-count">{problemCounts.total}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={currentTab === 'timeline'}
+          className={`ssis-dock-tab${currentTab === 'timeline' ? ' is-active' : ''}`}
+          onClick={() => selectTab('timeline')}
+        >
+          <Icon name="graph" />
+          <span>Timeline</span>
+          {perfSnapshot && perfSnapshot.spans.length > 0 && <span className="ssis-sub-tab-count">{perfSnapshot.spans.length}</span>}
         </button>
       </div>
 
@@ -470,7 +552,7 @@ export function ExecutionOutputDock({
         </button>
       </>}
 
-      {currentTab === 'problems' && <div className="ssis-bar-spacer" />}
+      {(currentTab === 'problems' || currentTab === 'timeline') && <div className="ssis-bar-spacer" />}
 
       <button
         type="button"
@@ -483,7 +565,15 @@ export function ExecutionOutputDock({
       </button>
     </div>
 
-    {currentTab === 'problems' ? <ProblemsPanel
+    {currentTab === 'timeline' ? <ExecutionTimelineDock
+      snapshot={perfSnapshot}
+      selectedNodeId={selectedNodeId}
+      heatMapEnabled={heatMapEnabled}
+      onToggleHeatMap={onToggleHeatMap}
+      onOpenImportSsisDb={onOpenImportSsisDb}
+      onClear={onClearPerf}
+      onSelectNode={onSelectPerfNode}
+    /> : currentTab === 'problems' ? <ProblemsPanel
       packageName={packageName}
       linterDiagnostics={linterDiagnostics}
       validationDiagnostics={validationDiagnostics}

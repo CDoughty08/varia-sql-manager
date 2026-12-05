@@ -302,6 +302,12 @@ if (args is [SsisEnvMatrixChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS environment matrix checks.");
     return;
 }
+if (args is [SsisPerfHistoryChecks.Argument])
+{
+    await SsisPerfHistoryChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS perf history checks.");
+    return;
+}
 if (args is [SsisBlueprintChecks.Argument])
 {
     await SsisBlueprintChecks.RunAsync(Check, json);
@@ -884,6 +890,7 @@ if (liveGroup is null)
         ("SsisEnvMatrix", () => SsisEnvMatrixChecks.RunAsync(Check, json)),
         ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
         ("SsisSemanticDiff", () => SsisSemanticDiffChecks.RunAsync(Check, json)),
+        ("SsisPerfHistory", () => SsisPerfHistoryChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

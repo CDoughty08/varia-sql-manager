@@ -19,6 +19,7 @@ import {
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
+import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
 import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
@@ -68,6 +69,7 @@ import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
+import SsisPerfImportModal from '../SsisPerfImportModal'
 import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
 import {
   activateSsisCanvasController,
@@ -159,8 +161,15 @@ export default function PackageDesignerTab({
   initialSubTab = 'controlFlow',
   navigationRequest
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio } = useWorkbench()
+  const { platform, ssisStudio, connections } = useWorkbench()
   const studioState = useServiceSnapshot(ssisStudio)
+  const allConnections = useServiceSnapshot(connections)
+  const sqlServerConnections = useMemo(
+    () => allConnections
+      .filter(c => isLiveConnection(c) && !isBigQueryConnection(c))
+      .map(c => ({ id: c.id, label: c.displayName || `${c.server}${c.database ? ` (${c.database})` : ''}` })),
+    [allConnections]
+  )
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -184,6 +193,8 @@ export default function PackageDesignerTab({
   const [outputOpen, setOutputOpen] = useState(false)
   const [dataViewerOpen, setDataViewerOpen] = useState(false)
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
+  const [perfImportOpen, setPerfImportOpen] = useState(false)
+  const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number } | null>(null)
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
@@ -1123,6 +1134,72 @@ export default function PackageDesignerTab({
     }
   }, [outputOpen, activeDockTab])
 
+  const handleToggleTimelineDock = useCallback(() => {
+    if (outputOpen && activeDockTab === 'timeline') {
+      setOutputOpen(false)
+    } else {
+      setActiveDockTab('timeline')
+      setOutputOpen(true)
+    }
+  }, [outputOpen, activeDockTab])
+
+  const perfSnapshot = studioState.perfByPackage[packageId] ?? null
+  const heatMapEnabled = studioState.heatMapEnabledByPackage[packageId] === true
+  const activeHeatMapMetrics = heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined
+  const perfSourceLabel = perfSnapshot
+    ? (perfSnapshot.source === 'ssisdb' && perfSnapshot.executionId !== undefined
+      ? `SSISDB #${perfSnapshot.executionId}`
+      : 'Local')
+    : undefined
+
+  const handleToggleHeatMap = useCallback(() => {
+    if (!perfSnapshot) return
+    ssisStudio.setHeatMapEnabled(packageId, !heatMapEnabled)
+  }, [perfSnapshot, ssisStudio, packageId, heatMapEnabled])
+
+  const handleSelectPerfNode = useCallback((nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => {
+    if (!model) return
+    const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+    const target = norm(nodeId)
+    if (!target) return
+
+    const findMatchingExec = (list: readonly SsisExecutableDto[], key: string): SsisExecutableDto | undefined => {
+      for (const exec of list) {
+        if (norm(exec.id) === key || norm(exec.dtsId) === key || norm(exec.refId) === key || norm(exec.objectName) === key) {
+          return exec
+        }
+        const nested = findMatchingExec(exec.executables, key)
+        if (nested) return nested
+      }
+      return undefined
+    }
+
+    if (surface === 'dataFlow') {
+      if (dataFlowTaskId) {
+        const matchedTask = findMatchingExec(model.executables, norm(dataFlowTaskId))
+        if (matchedTask) setActiveDataFlowId(matchedTask.id)
+      }
+      setSubTab('dataFlow')
+      setDfFocusTarget(prev => ({ componentId: nodeId, seq: (prev?.seq ?? 0) + 1 }))
+      return
+    }
+
+    const matched = findMatchingExec(model.executables, target)
+    if (matched) {
+      setSubTab('controlFlow')
+      setSelectedNodes(new Set([matched.id]))
+      setSelectedConstraints(new Set())
+      requestAnimationFrame(() => {
+        canvasHandleRef.current?.panToNode(matched.id)
+      })
+    }
+  }, [model])
+
+  const currentProjectName = useMemo(() => {
+    if (!projectId) return ''
+    return studioState.workspace.projects.find(p => p.id === projectId)?.name ?? ''
+  }, [projectId, studioState.workspace.projects])
+
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
     if (!model || !graphMeta || startingExecutionRef.current) return
     setExecNotice('')
@@ -1746,6 +1823,12 @@ export default function PackageDesignerTab({
       validating={diagState?.validating ?? false}
       validateDisabledReason={validateDisabledReason}
       disabledReason={runDisabledReason}
+      hasPerfMetrics={!!perfSnapshot}
+      heatMapEnabled={heatMapEnabled}
+      perfSourceLabel={perfSourceLabel}
+      onToggleHeatMap={handleToggleHeatMap}
+      onOpenImportSsisDb={() => setPerfImportOpen(true)}
+      onToggleTimeline={handleToggleTimelineDock}
       onRunPackage={() => { void handleStartExecution('package') }}
       onRunSelected={() => { void handleStartExecution('selected') }}
       onValidatePackage={() => { void handleValidatePackage() }}
@@ -1983,6 +2066,7 @@ export default function PackageDesignerTab({
           selectedNodes={selectedNodes}
           selectedConstraints={selectedConstraints}
           nodeExecutionStatuses={execState?.nodeStatuses}
+          heatMapMetrics={activeHeatMapMetrics}
           interactionMode={interactionMode}
           showMinimap={showMinimap}
           onInteractionModeChange={setInteractionMode}
@@ -2047,7 +2131,10 @@ export default function PackageDesignerTab({
           packageGraph: fullGraphDto,
           dataFlowTasks,
           activeTaskId: activeDataFlowId,
-          onSelectTask: setActiveDataFlowId
+          onSelectTask: setActiveDataFlowId,
+          heatMapMetrics: activeHeatMapMetrics,
+          focusComponentId: dfFocusTarget?.componentId ?? null,
+          focusComponentSeq: dfFocusTarget?.seq ?? 0
         }) : <div className="ssis-eh-empty">
           <div className="ssis-eh-empty-card">
             <div className="ssis-eh-empty-icon" aria-hidden="true">
@@ -2118,6 +2205,13 @@ export default function PackageDesignerTab({
       lintConfigLoaded={diagState?.lintConfigLoaded ?? false}
       diagnosticsTruncated={(diagState?.lintTruncated ?? false) || (diagState?.validationTruncated ?? false)}
       validateDisabledReason={validateDisabledReason}
+      perfSnapshot={perfSnapshot}
+      selectedNodeId={selectedNodes.size === 1 ? [...selectedNodes][0] : null}
+      heatMapEnabled={heatMapEnabled}
+      onToggleHeatMap={handleToggleHeatMap}
+      onOpenImportSsisDb={() => setPerfImportOpen(true)}
+      onClearPerf={() => ssisStudio.setPerfSnapshot(packageId, null)}
+      onSelectPerfNode={handleSelectPerfNode}
       onRefreshLint={handleRefreshLint}
       onValidatePackage={() => { void handleValidatePackage() }}
       onClearValidation={() => ssisStudio.clearValidationDiagnostics(packageId)}
@@ -2125,6 +2219,26 @@ export default function PackageDesignerTab({
       onClear={() => ssisStudio.clearExecutionOutput(packageId)}
       onClose={() => setOutputOpen(false)}
     />
+
+    {perfImportOpen && <SsisPerfImportModal
+      open={perfImportOpen}
+      packageId={packageId}
+      packageName={graphMeta.packageName || packageName}
+      defaultProjectName={currentProjectName}
+      connections={sqlServerConnections}
+      onListCatalog={async connId => {
+        const res = await ssisStudio.listCatalog({ connectionId: connId })
+        return res.folders
+      }}
+      onListRuns={input => ssisStudio.listPerfRuns(input)}
+      onLoadRun={(input, serverLabel) => ssisStudio.loadPerfRun(input, { serverLabel })}
+      onImported={snapshot => {
+        setActiveDockTab('timeline')
+        setOutputOpen(true)
+        setExecNotice(`Imported SSISDB execution #${snapshot.executionId} (${snapshot.matchedNodeCount} matched nodes, critical path ${Math.round(snapshot.criticalPathMs)}ms).`)
+      }}
+      onClose={() => setPerfImportOpen(false)}
+    />}
 
     {editorTarget && <SsisEditorModal
       target={editorTarget}

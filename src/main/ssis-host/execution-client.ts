@@ -12,7 +12,9 @@ import {
   ssisExecutionLimits,
   ssisExecutionLogLevels,
   ssisExecutionScopes,
+  ssisExecutionSpanSchema,
   ssisNodeExecutionStatuses,
+  ssisNodePerfStatSchema,
   type SsisActiveExecutionSnapshot,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerControlInput,
@@ -145,8 +147,17 @@ const hostNodeStatusEventSchema = z.object({
     refId: z.string().max(ssisExecutionLimits.maxIdChars).optional(),
     name: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
     status: z.enum(ssisNodeExecutionStatuses),
-    durationMs: z.number().int().min(0).optional()
+    durationMs: z.number().int().min(0).optional(),
+    startedAtMs: z.number().int().min(0).optional(),
+    endedAtMs: z.number().int().min(0).optional()
   }).strict()).max(512)
+}).strict()
+
+const hostRunPerfOutcomeSchema = z.object({
+  spans: z.array(ssisExecutionSpanSchema).max(ssisExecutionLimits.maxSpans).optional(),
+  nodeStats: z.array(ssisNodePerfStatSchema).max(ssisExecutionLimits.maxNodeStats).optional(),
+  spansTruncated: z.boolean().optional(),
+  totalSpanCount: z.number().int().min(0).optional()
 }).strict()
 
 const hostRowCountsEventSchema = z.object({
@@ -554,6 +565,14 @@ export class SsisHostExecutionClient {
           ? 'succeeded'
           : 'failed'
 
+      const perfParsed = hostRunPerfOutcomeSchema.safeParse({
+        ...(result.spans !== undefined ? { spans: result.spans } : {}),
+        ...(result.nodeStats !== undefined ? { nodeStats: result.nodeStats } : {}),
+        ...(result.spansTruncated !== undefined ? { spansTruncated: result.spansTruncated } : {}),
+        ...(result.totalSpanCount !== undefined ? { totalSpanCount: result.totalSpanCount } : {})
+      })
+      const perf = perfParsed.success ? perfParsed.data : undefined
+
       this.emit({
         type: 'completed',
         runId: entry.snapshot.runId,
@@ -566,7 +585,11 @@ export class SsisHostExecutionClient {
         warningCount: result.warningCount,
         droppedEvents: result.droppedEvents,
         message: result.message,
-        ...(result.code ? { code: result.code } : {})
+        ...(result.code ? { code: result.code } : {}),
+        ...(perf?.spans ? { spans: perf.spans } : {}),
+        ...(perf?.nodeStats ? { nodeStats: perf.nodeStats } : {}),
+        ...(perf?.spansTruncated !== undefined ? { spansTruncated: perf.spansTruncated } : {}),
+        ...(perf?.totalSpanCount !== undefined ? { totalSpanCount: perf.totalSpanCount } : {})
       })
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'

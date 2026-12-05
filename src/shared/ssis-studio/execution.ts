@@ -22,8 +22,46 @@ export const ssisExecutionLimits = {
   maxRunIdChars: 64,
   maxLogEntries: 2000,
   maxMessageChars: 2048,
-  maxSourceChars: 260
+  maxSourceChars: 260,
+  maxSpans: 2000,
+  maxNodeStats: 2000
 } as const
+
+export const ssisTerminalSpanStatuses = ['succeeded', 'failed', 'cancelled'] as const
+export type SsisTerminalSpanStatus = typeof ssisTerminalSpanStatuses[number]
+
+export interface SsisExecutionSpan {
+  readonly spanId: string
+  readonly nodeId: string
+  readonly parentNodeId?: string
+  readonly executableId?: string
+  readonly executableName: string
+  readonly executablePath?: string
+  readonly kind: string
+  readonly status: SsisTerminalSpanStatus
+  readonly startedAtMs: number
+  readonly endedAtMs: number
+  readonly durationMs: number
+  readonly iterationIndex: number
+  readonly rowsProcessed?: number
+  readonly rowsPerSec?: number
+}
+
+export interface SsisNodePerfStat {
+  readonly nodeId: string
+  readonly parentNodeId?: string
+  readonly executableId?: string
+  readonly executableName: string
+  readonly executablePath?: string
+  readonly kind: string
+  readonly status: SsisTerminalSpanStatus
+  readonly minStartMs: number
+  readonly maxEndMs: number
+  readonly totalDurationMs: number
+  readonly executionCount: number
+  readonly rowsProcessed?: number
+  readonly rowsPerSec?: number
+}
 
 export const ssisDataViewerActions = ['pause', 'resume', 'stepBuffer', 'detach'] as const
 export type SsisDataViewerAction = typeof ssisDataViewerActions[number]
@@ -168,6 +206,8 @@ export interface SsisNodeExecutionUpdate {
   readonly name?: string
   readonly status: SsisNodeExecutionStatus
   readonly durationMs?: number
+  readonly startedAtMs?: number
+  readonly endedAtMs?: number
 }
 
 export interface SsisPathRowCountUpdate {
@@ -286,6 +326,10 @@ export type SsisExecutionEvent =
       readonly droppedEvents: number
       readonly message: string
       readonly code?: string
+      readonly spans?: readonly SsisExecutionSpan[]
+      readonly nodeStats?: readonly SsisNodePerfStat[]
+      readonly spansTruncated?: boolean
+      readonly totalSpanCount?: number
     }
 
 export type SsisStartExecutionResult =
@@ -374,6 +418,39 @@ export const ssisDataViewerScrubSchema = z.object({
   runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars).optional(),
   viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars).optional(),
   packageId: z.string().min(1).max(256).optional()
+}).strict()
+
+export const ssisExecutionSpanSchema = z.object({
+  spanId: z.string().min(1).max(ssisExecutionLimits.maxSourceChars + 32),
+  nodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  parentNodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  executableId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  executableName: z.string().min(1).max(ssisExecutionLimits.maxSourceChars),
+  executablePath: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  kind: z.string().min(1).max(64),
+  status: z.enum(ssisTerminalSpanStatuses),
+  startedAtMs: z.number().int().min(0),
+  endedAtMs: z.number().int().min(0),
+  durationMs: z.number().int().min(0),
+  iterationIndex: z.number().int().min(1),
+  rowsProcessed: z.number().int().min(0).optional(),
+  rowsPerSec: z.number().finite().min(0).optional()
+}).strict()
+
+export const ssisNodePerfStatSchema = z.object({
+  nodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  parentNodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  executableId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  executableName: z.string().min(1).max(ssisExecutionLimits.maxSourceChars),
+  executablePath: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  kind: z.string().min(1).max(64),
+  status: z.enum(ssisTerminalSpanStatuses),
+  minStartMs: z.number().int().min(0),
+  maxEndMs: z.number().int().min(0),
+  totalDurationMs: z.number().int().min(0),
+  executionCount: z.number().int().min(1),
+  rowsProcessed: z.number().int().min(0).optional(),
+  rowsPerSec: z.number().finite().min(0).optional()
 }).strict()
 
 export const ssisDataViewerExportSchema = z.object({
