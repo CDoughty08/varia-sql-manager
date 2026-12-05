@@ -1192,7 +1192,8 @@ app.whenReady().then(async () => {
     trust: ssisTrust,
     host: ssisHost,
     sqlConnections: connectionStore,
-    savedPasswords
+    savedPasswords,
+    providerOfConnection: id => backend.providerOf(id)
   })
   registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each

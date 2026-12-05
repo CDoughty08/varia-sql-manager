@@ -223,6 +223,8 @@ export interface BackendSsisTestConnectionResult {
   readonly hostCreationName?: string
   readonly hostSanitizedConnectionString?: string
   readonly hostSecretSlotOwnerId?: string
+  /** True when a non-SQL connection's password exists only encrypted on disk and must be staged in session memory before SsisHost testing. */
+  readonly hostRequiresSessionPassword?: boolean
 }
 
 export interface SsisStudioConnectionMainMethods {
@@ -315,6 +317,9 @@ export interface SsisStudioConnectionMainMethods {
 const sensitiveConnectionKeys = new Set([
   'password',
   'pwd',
+  'user password',
+  'proxypassword',
+  'proxy password',
   'access token',
   'accesstoken',
   'sharedaccesskey',
@@ -323,6 +328,16 @@ const sensitiveConnectionKeys = new Set([
   'client secret',
   'user secret'
 ])
+
+/** Normalizes SQL Server host aliases (`.`, `(local)`, `127.0.0.1`, `tcp:`/`np:`/`lpc:` prefixes) for cross-workspace matching. */
+export function normalizeSsisServerName(raw: string): string {
+  const trimmed = raw.trim().toLowerCase()
+  const noPrefix = trimmed.replace(/^(tcp|np|lpc):/i, '')
+  if (noPrefix === '.' || noPrefix === '(local)' || noPrefix === 'localhost' || noPrefix === '127.0.0.1') {
+    return 'localhost'
+  }
+  return noPrefix
+}
 
 function splitConnectionSegments(input: string): string[] {
   const segments: string[] = []
@@ -533,33 +548,78 @@ export function parseSsisConnectionFields(creationName: string, connectionString
   }
 }
 
-/** Builds a clean, non-secret SSIS connection string from structured editor fields. */
-export function buildSsisConnectionString(kind: SsisConnectionKind, fields: SsisConnectionParsedFields): string {
+function preservedExtraSegments(existingConnectionString: string | undefined, managedKeys: ReadonlySet<string>): { readonly extras: string[]; readonly keys: Set<string> } {
+  const extras: string[] = []
+  const keys = new Set<string>()
+  if (!existingConnectionString) return { extras, keys }
+  for (const seg of splitConnectionSegments(existingConnectionString)) {
+    const trimmed = seg.trim()
+    if (!trimmed) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim().toLowerCase()
+    if (sensitiveConnectionKeys.has(key) || managedKeys.has(key)) continue
+    extras.push(trimmed)
+    keys.add(key)
+  }
+  return { extras, keys }
+}
+
+const sqlManagedKeys = new Set([
+  'data source', 'server', 'addr', 'address', 'network address',
+  'initial catalog', 'database',
+  'integrated security', 'trusted_connection', 'user id', 'uid', 'user',
+  'encrypt', 'trustservercertificate', 'trust server certificate',
+  'connect timeout', 'connection timeout', 'timeout'
+])
+const oledbManagedKeys = new Set([...sqlManagedKeys, 'provider'])
+const httpManagedKeys = new Set(['serverurl', 'serverusername', 'timeout'])
+const smtpManagedKeys = new Set(['smtpserver', 'usewindowsauthentication', 'enablessl'])
+const excelManagedKeys = new Set(['provider', 'data source', 'server'])
+
+/**
+ * Builds a clean, non-secret SSIS connection string from structured editor fields while preserving
+ * any unrecognized non-secret keywords from `existingConnectionString`.
+ */
+export function buildSsisConnectionString(
+  kind: SsisConnectionKind,
+  fields: SsisConnectionParsedFields,
+  existingConnectionString?: string
+): string {
   if (kind === 'flatfile' || kind === 'file') {
     return (fields.filePath ?? '').trim()
   }
   if (kind === 'http') {
+    const { extras } = preservedExtraSegments(existingConnectionString, httpManagedKeys)
     const parts: string[] = []
     if (fields.url?.trim()) parts.push(`ServerURL=${quoteIfNeeded(fields.url.trim())}`)
     if (fields.userId?.trim()) parts.push(`ServerUserName=${quoteIfNeeded(fields.userId.trim())}`)
     if (fields.timeoutSeconds && fields.timeoutSeconds > 0) parts.push(`TimeOut=${Math.floor(fields.timeoutSeconds)}`)
+    parts.push(...extras)
     return parts.length > 0 ? `${parts.join(';')};` : ''
   }
   if (kind === 'smtp') {
+    const { extras } = preservedExtraSegments(existingConnectionString, smtpManagedKeys)
     const parts: string[] = []
     if (fields.smtpServer?.trim()) parts.push(`SmtpServer=${quoteIfNeeded(fields.smtpServer.trim())}`)
     parts.push(`UseWindowsAuthentication=${fields.useWindowsAuth ? 'True' : 'False'}`)
     parts.push(`EnableSsl=${fields.enableSsl ? 'True' : 'False'}`)
+    parts.push(...extras)
     return `${parts.join(';')};`
   }
   if (kind === 'excel') {
+    const { extras, keys } = preservedExtraSegments(existingConnectionString, excelManagedKeys)
     const provider = fields.provider?.trim() || 'Microsoft.ACE.OLEDB.12.0'
     const parts: string[] = [`Provider=${quoteIfNeeded(provider)}`]
     if (fields.filePath?.trim()) parts.push(`Data Source=${quoteIfNeeded(fields.filePath.trim())}`)
-    parts.push('Extended Properties="EXCEL 12.0 XML;HDR=YES"')
+    if (!keys.has('extended properties')) {
+      parts.push('Extended Properties="EXCEL 12.0 XML;HDR=YES"')
+    }
+    parts.push(...extras)
     return `${parts.join(';')};`
   }
 
+  const { extras } = preservedExtraSegments(existingConnectionString, kind === 'oledb' ? oledbManagedKeys : sqlManagedKeys)
   const parts: string[] = []
   if (fields.server?.trim()) parts.push(`Data Source=${quoteIfNeeded(fields.server.trim())}`)
   if (fields.database?.trim()) parts.push(`Initial Catalog=${quoteIfNeeded(fields.database.trim())}`)
@@ -580,6 +640,7 @@ export function buildSsisConnectionString(kind: SsisConnectionKind, fields: Ssis
   if (fields.timeoutSeconds && fields.timeoutSeconds > 0) {
     parts.push(`Connect Timeout=${Math.floor(fields.timeoutSeconds)}`)
   }
+  parts.push(...extras)
   return parts.length > 0 ? `${parts.join(';')};` : ''
 }
 

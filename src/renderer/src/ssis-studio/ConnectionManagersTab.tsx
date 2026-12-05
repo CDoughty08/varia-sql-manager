@@ -28,7 +28,7 @@ export interface ConnectionManagersTabProps {
   readonly onDeleteConnection: (conn: SsisConnectionManagerView) => void
   readonly onMoveScope: (conn: SsisConnectionManagerView, targetScope: 'project' | 'package', targetPackageId?: string) => void
   readonly onTestConnection: (conn: SsisConnectionManagerView) => void
-  readonly onTestAll: () => void
+  readonly onTestAll: (visibleConnections: readonly SsisConnectionManagerView[]) => void
   readonly onOpenExpression: (conn: SsisConnectionManagerView, propertyName: string, currentExpression: string) => void
   readonly onOpenInSqlWorkbench: (conn: SsisConnectionManagerView) => void
 }
@@ -128,7 +128,7 @@ export default function ConnectionManagersTab({
         data-control-variant="secondary"
         disabled={filtered.length === 0 || testingIds.size > 0}
         title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
-        onClick={onTestAll}
+        onClick={() => onTestAll(filtered)}
       >
         <Icon name={trusted ? 'check' : 'lock'} />
         <span>Test All</span>

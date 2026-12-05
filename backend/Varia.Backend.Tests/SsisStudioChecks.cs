@@ -724,6 +724,124 @@ internal static class SsisStudioChecks
             check(deleted.Deleted && !File.Exists(Path.Combine(projectDir, "DW_Prod.conmgr")), "deleteConnection removes .conmgr");
             check(!state.TryGetSecret(sessionId, projectKey, "connectionPassword", promoted.Connection.SecretSlotOwnerId, "Password", out _),
                 "deleteConnection scrubs secret slot from backend memory");
+
+            // 10. Delete .conmgr whose .dtproj entry has empty DtsId still scrubs secret slot via .conmgr DtsId.
+            var noDtprojGuidOwner = "proj:draft-noguid";
+            await dispatcher.DispatchAsync(
+                "ssisStudio.setSecret",
+                JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                    sessionId, projectKey, "connectionPassword", noDtprojGuidOwner, "Password", "ScrubMeViaConmgrDtsId!"), json),
+                json, CancellationToken.None);
+            var savedNoGuid = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.saveConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "project",
+                    Name: "LegacyConn",
+                    CreationName: "OLEDB",
+                    DelayValidation: false,
+                    RetainSameConnection: false,
+                    ConnectionString: "Data Source=sql-legacy.local;Initial Catalog=LegacyDb;Provider=MSOLEDBSQL.1;User ID=etl;",
+                    PropertyExpressions: [],
+                    SecretSlotOwnerId: noDtprojGuidOwner
+                ), json),
+                json, CancellationToken.None));
+            // Strip DtsId attribute from .dtproj entry to simulate legacy .dtproj files.
+            var dtprojRaw = File.ReadAllText(projectPath).Replace(savedNoGuid.Connection.DtsId, string.Empty, StringComparison.OrdinalIgnoreCase);
+            File.WriteAllText(projectPath, dtprojRaw);
+            check(state.HasSecret(sessionId, projectKey, "connectionPassword", savedNoGuid.Connection.SecretSlotOwnerId, "Password"),
+                "legacy .conmgr secret slot exists prior to delete");
+            await dispatcher.DispatchAsync(
+                "ssisStudio.deleteConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioDeleteConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "project",
+                    RelativePath: savedNoGuid.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None);
+            check(!state.HasSecret(sessionId, projectKey, "connectionPassword", savedNoGuid.Connection.SecretSlotOwnerId, "Password"),
+                "deleteConnection reads .conmgr DtsId and scrubs secret slot even when .dtproj omits DtsId");
+
+            // 11. UserKey protection level fails closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL without overwriting disk XML.
+            var userKeyDtproj = File.ReadAllText(projectPath).Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey", StringComparison.Ordinal);
+            File.WriteAllText(projectPath, userKeyDtproj);
+            var userKeyCode = "";
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveConnection",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveConnectionArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: tempDir,
+                        ProjectPath: projectPath,
+                        ProjectKey: projectKey,
+                        Scope: "project",
+                        Name: "BlockedUserKey",
+                        CreationName: "OLEDB",
+                        DelayValidation: false,
+                        RetainSameConnection: false,
+                        ConnectionString: "Data Source=sql-prod.local;Initial Catalog=DW;",
+                        PropertyExpressions: []
+                    ), json),
+                    json, CancellationToken.None);
+            }
+            catch (RequestException ex) { userKeyCode = ex.Code; }
+            check(userKeyCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL", $"UserKey project save fails closed (got '{userKeyCode}')");
+            check(!File.Exists(Path.Combine(projectDir, "BlockedUserKey.conmgr")), "UserKey refusal does not write unencrypted .conmgr");
+
+            // 12. Restore DontSaveSensitive and verify User Password / ProxyPassword & 2-char password scrubbing + non-SQL disk-only HostRequiresSessionPassword.
+            File.WriteAllText(projectPath, File.ReadAllText(projectPath).Replace("EncryptSensitiveWithUserKey", "DontSaveSensitive", StringComparison.Ordinal));
+            var scrubbedShort = SsisConnectionSecretHelper.ScrubDiagnostics(
+                "Auth failed: User Password=SecretUser1; ProxyPassword=ProxySec2; short token 'ab' rejected",
+                "User Password=SecretUser1;ProxyPassword=ProxySec2;",
+                "ab");
+            check(!scrubbedShort.Contains("SecretUser1", StringComparison.Ordinal)
+                && !scrubbedShort.Contains("ProxySec2", StringComparison.Ordinal)
+                && !scrubbedShort.Contains("'ab'", StringComparison.Ordinal),
+                "ScrubDiagnostics redacts User Password, ProxyPassword, and delimited 2-char secrets");
+
+            // Write a non-SQL .conmgr with an embedded password on disk (not staged in session memory) and verify HostRequiresSessionPassword=true.
+            var oracleSaved = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.saveConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "project",
+                    Name: "OracleDiskSecret",
+                    CreationName: "OLEDB",
+                    DelayValidation: false,
+                    RetainSameConnection: false,
+                    ConnectionString: "Provider=OraOLEDB.Oracle;Data Source=ORCL;User ID=ora_etl;",
+                    PropertyExpressions: []
+                ), json),
+                json, CancellationToken.None));
+            var oracleConmgrPath = Path.Combine(projectDir, "OracleDiskSecret.conmgr");
+            File.WriteAllText(oracleConmgrPath, File.ReadAllText(oracleConmgrPath).Replace("User ID=ora_etl;", "User ID=ora_etl;Password=DiskOnlyOracle!;", StringComparison.Ordinal));
+            var oracleHostTest = (SsisStudioTestConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.testConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Trusted: true,
+                    Scope: "project",
+                    DtsId: oracleSaved.Connection.DtsId,
+                    RelativePath: oracleSaved.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None));
+            check(oracleHostTest.Status == "requires_host" && oracleHostTest.HostRequiresSessionPassword == true,
+                "non-SQL disk-only password sets HostRequiresSessionPassword=true");
+            check(!(oracleHostTest.HostSanitizedConnectionString ?? string.Empty).Contains("DiskOnlyOracle!", StringComparison.Ordinal),
+                "non-SQL disk-only password is never returned over backend stdout");
         }
         finally
         {

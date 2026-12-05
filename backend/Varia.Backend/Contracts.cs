@@ -1602,4 +1602,5 @@ internal sealed record SsisStudioTestConnectionResult(
     string? Code = null,
     string? HostCreationName = null,
     string? HostSanitizedConnectionString = null,
-    string? HostSecretSlotOwnerId = null);
+    string? HostSecretSlotOwnerId = null,
+    bool? HostRequiresSessionPassword = null);

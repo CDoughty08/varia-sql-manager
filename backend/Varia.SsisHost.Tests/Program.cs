@@ -695,6 +695,61 @@ internal static class Program
                 },
                 ctx6).GetAwaiter().GetResult(),
             "Reject timeout > 60");
+
+        // 4. NT device path variants (\??\, /??/, \/, /\) refused.
+        foreach (var badDevice in new[] { @"\??\C:\Windows\win.ini", "/??/C:/Windows/win.ini", @"\/server\share", @"/\server/share" })
+        {
+            using var devCtx = new RequestContext(7, "ssisHost.connection.test", 5000);
+            var devRes = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                "ssisHost.connection.test",
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = "FILE",
+                    ["connectionString"] = badDevice
+                },
+                devCtx).GetAwaiter().GetResult();
+            Check(devRes["ok"] is false && (string?)devRes["code"] == "PATH_VIOLATION", $"NT device prefix rejected: {badDevice}");
+        }
+
+        // 5. IPv6 SMTP literal parsing ([::1]:587, [::1], ::1, smtp.local:2525).
+        var p1 = ConnectionTestHandler.ParseSmtpHostPort("[::1]:587", 25);
+        Check(p1.Host == "::1" && p1.Port == 587, "ParseSmtpHostPort parses [::1]:587");
+        var p2 = ConnectionTestHandler.ParseSmtpHostPort("[::1]", 587);
+        Check(p2.Host == "::1" && p2.Port == 587, "ParseSmtpHostPort parses [::1]");
+        var p3 = ConnectionTestHandler.ParseSmtpHostPort("::1", 25);
+        Check(p3.Host == "::1" && p3.Port == 25, "ParseSmtpHostPort parses bare IPv6 ::1");
+        var p4 = ConnectionTestHandler.ParseSmtpHostPort("smtp.contoso.local:2525", 25);
+        Check(p4.Host == "smtp.contoso.local" && p4.Port == 2525, "ParseSmtpHostPort parses host:port");
+
+        // 6. TargetInvocationException unwrapping and bounded timeout cancellation for sync COM/ManagedDTS providers.
+        var tieOutcome = ConnectionTestHandler.RunBoundedSyncProviderTestAsync(
+            () => throw new System.Reflection.TargetInvocationException(new InvalidOperationException("Real provider auth failure")),
+            Stopwatch.StartNew(),
+            CancellationToken.None,
+            "CUSTOM_DTS").GetAwaiter().GetResult();
+        Check(!tieOutcome.Ok && (tieOutcome.Details ?? string.Empty).Contains("Real provider auth failure"),
+            "RunBoundedSyncProviderTestAsync unwraps TargetInvocationException inner message");
+
+        using var shortCts = new CancellationTokenSource(50);
+        CheckThrows<OperationCanceledException>(() =>
+            ConnectionTestHandler.RunBoundedSyncProviderTestAsync(
+                () =>
+                {
+                    Thread.Sleep(5000);
+                    return new HostConnectionTestOutcome(true, "succeeded", 5000, "Late");
+                },
+                Stopwatch.StartNew(),
+                shortCts.Token,
+                "HUNG_DTS").GetAwaiter().GetResult(),
+            "RunBoundedSyncProviderTestAsync cancels hung sync provider on timeout");
+
+        // 7. User Password, ProxyPassword, and short 2-char secret scrubbing.
+        var shortSecrets = ConnectionTestHandler.ExtractSecretValues("User Password=UsrSec1!;ProxyPassword=PrxSec2!;Password=xy;");
+        var scrubbedShort = ConnectionTestHandler.ScrubDiagnostics(
+            "User Password=UsrSec1!; ProxyPassword=PrxSec2!; literal 'xy' failed",
+            shortSecrets);
+        Check(!scrubbedShort.Contains("UsrSec1!") && !scrubbedShort.Contains("PrxSec2!") && !scrubbedShort.Contains("'xy'"),
+            "SsisHost ScrubDiagnostics redacts User Password, ProxyPassword, and delimited 2-char secrets");
     }
 
     private static void WriteFrame(Stream stream, FrameKind kind, uint id, uint arg, byte[] body)

@@ -339,7 +339,7 @@ function SsisCenterSurface() {
             connectionManagerId: conn.id
           })
         }}
-        onTestAll={() => { void ssisStudio.testAllConnections(connectionProjectId || undefined) }}
+        onTestAll={visible => { void ssisStudio.testAllConnections(connectionProjectId || undefined, visible) }}
         onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
         onOpenInSqlWorkbench={conn => {
           void ssisStudio.openInSqlWorkbench({
@@ -642,6 +642,7 @@ export default function SsisStudioShell({
           trusted={isStandalone ? studioState.workspace.trusted : editorProject.trusted}
           onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}
           onTest={(input, pendingPassword) => ssisStudio.testConnection(input, pendingPassword)}
+          onDiscardDraftSecret={(projectId, ownerId) => { void ssisStudio.discardDraftConnectionSecret(projectId, ownerId) }}
           onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
           onClose={() => ssisStudio.closeConnectionEditor()}
         />

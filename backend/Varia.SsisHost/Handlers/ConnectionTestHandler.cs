@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -83,6 +84,9 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
     {
         "Password",
         "Pwd",
+        "User Password",
+        "ProxyPassword",
+        "Proxy Password",
         "Access Token",
         "AccessToken",
         "SharedAccessKey",
@@ -93,7 +97,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
     };
 
     private static readonly Regex InlineSecretPattern = new(
-        @"(?i)\b(password|pwd|access\s*token|sharedaccesskey|accountkey|client\s*secret|user\s*secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^;\r\n]*)",
+        @"(?i)\b(password|pwd|user\s*password|proxy\s*password|access\s*token|sharedaccesskey|accountkey|client\s*secret|user\s*secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^;\r\n]*)",
         RegexOptions.Compiled);
 
     private readonly RuntimeAssemblyLoader? runtimeLoader;
@@ -188,6 +192,14 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             {
                 scrubbed = ReplaceCaseInsensitive(scrubbed, secret, "[REDACTED]");
             }
+            else if (secret.Length > 0)
+            {
+                var escaped = Regex.Escape(secret);
+                scrubbed = Regex.Replace(
+                    scrubbed,
+                    $@"(?i)(?<=^|[\s='""(:;,]){escaped}(?=$|[\s'""\);,:])",
+                    "[REDACTED]");
+            }
         }
         if (scrubbed.Length > MaxDiagnosticChars)
             scrubbed = scrubbed.Substring(0, MaxDiagnosticChars - 3) + "...";
@@ -238,7 +250,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             return await TestOleDbConnectionAsync(request, sw, token).ConfigureAwait(false);
         }
 
-        return TestCustomManagedDtsConnection(request, sw);
+        return await TestCustomManagedDtsConnectionAsync(request, sw, token).ConfigureAwait(false);
     }
 
     private static HostConnectionTestOutcome TestFileConnection(HostConnectionTestRequest request, Stopwatch sw)
@@ -247,7 +259,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         if (rawPath.Length == 0)
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "File path is empty.", Code: "INVALID_CONNECTION");
 
-        if (rawPath.StartsWith(@"\\?\", StringComparison.Ordinal) || rawPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+        if (rawPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || rawPath.StartsWith(@"\\.\", StringComparison.Ordinal)
+            || rawPath.StartsWith(@"\??\", StringComparison.Ordinal)
+            || rawPath.StartsWith("/??/", StringComparison.Ordinal)
+            || rawPath.StartsWith(@"\/", StringComparison.Ordinal)
+            || rawPath.StartsWith(@"/\", StringComparison.Ordinal))
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "Windows NT device paths are not permitted.", Code: "PATH_VIOLATION");
 
         string resolvedPath;
@@ -321,17 +338,53 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         }
         catch (WebException ex) when (ex.Response is HttpWebResponse errResp)
         {
-            var code = (int)errResp.StatusCode;
-            // 405 Method Not Allowed on HEAD still proves the endpoint is reachable.
-            var reachable = code == 405;
-            return new HostConnectionTestOutcome(
-                reachable,
-                reachable ? "succeeded" : "failed",
-                sw.ElapsedMilliseconds,
-                reachable ? $"HTTP endpoint reachable (HEAD returned {code})." : $"HTTP endpoint returned {code} {errResp.StatusDescription}.",
-                $"{uri.Scheme}://{uri.Host}",
-                reachable ? null : "HTTP_ERROR");
+            using (errResp)
+            {
+                var code = (int)errResp.StatusCode;
+                // 405 Method Not Allowed on HEAD still proves the endpoint is reachable.
+                var reachable = code == 405;
+                return new HostConnectionTestOutcome(
+                    reachable,
+                    reachable ? "succeeded" : "failed",
+                    sw.ElapsedMilliseconds,
+                    reachable ? $"HTTP endpoint reachable (HEAD returned {code})." : $"HTTP endpoint returned {code} {errResp.StatusDescription}.",
+                    $"{uri.Scheme}://{uri.Host}",
+                    reachable ? null : "HTTP_ERROR");
+            }
         }
+    }
+
+    internal static (string Host, int Port) ParseSmtpHostPort(string rawHost, int defaultPort)
+    {
+        var trimmed = rawHost.Trim();
+        if (trimmed.StartsWith("[", StringComparison.Ordinal))
+        {
+            var closeBracket = trimmed.IndexOf(']');
+            if (closeBracket > 1)
+            {
+                var ipv6Host = trimmed.Substring(1, closeBracket - 1);
+                var remainder = trimmed.Substring(closeBracket + 1);
+                if (remainder.StartsWith(":", StringComparison.Ordinal)
+                    && int.TryParse(remainder.Substring(1), out var bracketPort)
+                    && bracketPort > 0 && bracketPort <= 65535)
+                {
+                    return (ipv6Host, bracketPort);
+                }
+                return (ipv6Host, defaultPort);
+            }
+        }
+
+        var firstColon = trimmed.IndexOf(':');
+        var lastColon = trimmed.LastIndexOf(':');
+        if (firstColon > 0 && firstColon == lastColon
+            && int.TryParse(trimmed.Substring(lastColon + 1), out var parsedPort)
+            && parsedPort > 0 && parsedPort <= 65535)
+        {
+            return (trimmed.Substring(0, lastColon), parsedPort);
+        }
+
+        // Bare IPv6 address (multiple colons, e.g. ::1 or 2001:db8::1) or bare hostname.
+        return (trimmed, defaultPort);
     }
 
     private static async Task<HostConnectionTestOutcome> TestSmtpConnectionAsync(HostConnectionTestRequest request, Stopwatch sw, CancellationToken token)
@@ -340,14 +393,10 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         if (string.IsNullOrWhiteSpace(rawHost))
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "SMTP server host is required.", Code: "INVALID_CONNECTION");
 
-        var host = rawHost;
-        var port = string.Equals(ExtractKey(request.ConnectionString, "EnableSsl"), "True", StringComparison.OrdinalIgnoreCase) ? 587 : 25;
-        var colon = rawHost.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(rawHost.Substring(colon + 1), out var parsedPort) && parsedPort > 0 && parsedPort <= 65535)
-        {
-            host = rawHost.Substring(0, colon);
-            port = parsedPort;
-        }
+        var defaultPort = string.Equals(ExtractKey(request.ConnectionString, "EnableSsl"), "True", StringComparison.OrdinalIgnoreCase) ? 587 : 25;
+        var parsed = ParseSmtpHostPort(rawHost, defaultPort);
+        var host = parsed.Host;
+        var port = parsed.Port;
 
         using var client = new TcpClient();
         using var reg = token.Register(() => { try { client.Dispose(); } catch { } });
@@ -379,74 +428,115 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             details);
     }
 
-    private HostConnectionTestOutcome TestCustomManagedDtsConnection(HostConnectionTestRequest request, Stopwatch sw)
+    internal static async Task<HostConnectionTestOutcome> RunBoundedSyncProviderTestAsync(
+        Func<HostConnectionTestOutcome> work,
+        Stopwatch sw,
+        CancellationToken token,
+        string creationName)
+    {
+        var workTask = Task.Run(() =>
+        {
+            try
+            {
+                return work();
+            }
+            catch (TargetInvocationException tie)
+            {
+                var inner = tie.InnerException ?? tie;
+                return new HostConnectionTestOutcome(
+                    false,
+                    "failed",
+                    sw.ElapsedMilliseconds,
+                    $"Connection test failed for '{creationName}'.",
+                    inner.Message,
+                    "CONNECTION_FAILED");
+            }
+        });
+
+        var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = token.Register(() => cancelTcs.TrySetResult(true));
+        var completed = await Task.WhenAny(workTask, cancelTcs.Task).ConfigureAwait(false);
+        if (completed != workTask)
+        {
+            // Observe any eventual background fault to prevent UnobservedTaskException.
+            _ = workTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            throw new OperationCanceledException("Connection test timed out or was cancelled.", token);
+        }
+
+        return await workTask.ConfigureAwait(false);
+    }
+
+    private Task<HostConnectionTestOutcome> TestCustomManagedDtsConnectionAsync(HostConnectionTestRequest request, Stopwatch sw, CancellationToken token)
     {
         if (runtimeLoader is null)
         {
-            return new HostConnectionTestOutcome(
+            return Task.FromResult(new HostConnectionTestOutcome(
                 false,
                 "unsupported",
                 sw.ElapsedMilliseconds,
                 $"Custom SSIS provider '{request.CreationName}' requires a local SQL Server Integration Services runtime (15.0/16.0/17.0).",
-                Code: "SSIS_RUNTIME_MISSING");
+                Code: "SSIS_RUNTIME_MISSING"));
         }
 
         var band = request.TargetBand ?? "16.0";
-        try
+        return RunBoundedSyncProviderTestAsync(() =>
         {
-            var asm = runtimeLoader.LoadBand(band);
-            var pkgType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Package", throwOnError: false);
-            if (pkgType is null)
+            try
+            {
+                var asm = runtimeLoader.LoadBand(band);
+                var pkgType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Package", throwOnError: false);
+                if (pkgType is null)
+                {
+                    return new HostConnectionTestOutcome(
+                        false,
+                        "unsupported",
+                        sw.ElapsedMilliseconds,
+                        $"Loaded ManagedDTS band {band}, but Package type was unavailable.",
+                        Code: "SSIS_RUNTIME_MISSING");
+                }
+
+                using var pkg = Activator.CreateInstance(pkgType) as IDisposable;
+                if (pkg is null)
+                    return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "Could not instantiate ManagedDTS Package.", Code: "SSIS_RUNTIME_ERROR");
+
+                var connectionsProp = pkgType.GetProperty("Connections");
+                var connections = connectionsProp?.GetValue(pkg);
+                var addMethod = connections?.GetType().GetMethod("Add", new[] { typeof(string) });
+                var cm = addMethod?.Invoke(connections, new object[] { request.CreationName });
+                if (cm is null)
+                    return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, $"Provider '{request.CreationName}' could not be added to ManagedDTS Package.", Code: "PROVIDER_NOT_FOUND");
+
+                cm.GetType().GetProperty("ConnectionString")?.SetValue(cm, request.ConnectionString);
+                var acquire = cm.GetType().GetMethod("AcquireConnection", new[] { typeof(object) });
+                var acquired = acquire?.Invoke(cm, new object?[] { null });
+                try
+                {
+                    return new HostConnectionTestOutcome(
+                        true,
+                        "succeeded",
+                        sw.ElapsedMilliseconds,
+                        $"ManagedDTS acquired connection for '{request.CreationName}'.",
+                        $"ManagedDTS band {band}");
+                }
+                finally
+                {
+                    if (acquired is not null)
+                    {
+                        var release = cm.GetType().GetMethod("ReleaseConnection", new[] { typeof(object) });
+                        try { release?.Invoke(cm, new[] { acquired }); } catch { }
+                    }
+                }
+            }
+            catch (FileNotFoundException)
             {
                 return new HostConnectionTestOutcome(
                     false,
                     "unsupported",
                     sw.ElapsedMilliseconds,
-                    $"Loaded ManagedDTS band {band}, but Package type was unavailable.",
+                    $"Custom provider '{request.CreationName}' requires local SQL Server Integration Services (ManagedDTS band {band}).",
                     Code: "SSIS_RUNTIME_MISSING");
             }
-
-            using var pkg = Activator.CreateInstance(pkgType) as IDisposable;
-            if (pkg is null)
-                return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "Could not instantiate ManagedDTS Package.", Code: "SSIS_RUNTIME_ERROR");
-
-            var connectionsProp = pkgType.GetProperty("Connections");
-            var connections = connectionsProp?.GetValue(pkg);
-            var addMethod = connections?.GetType().GetMethod("Add", new[] { typeof(string) });
-            var cm = addMethod?.Invoke(connections, new object[] { request.CreationName });
-            if (cm is null)
-                return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, $"Provider '{request.CreationName}' could not be added to ManagedDTS Package.", Code: "PROVIDER_NOT_FOUND");
-
-            cm.GetType().GetProperty("ConnectionString")?.SetValue(cm, request.ConnectionString);
-            var acquire = cm.GetType().GetMethod("AcquireConnection", new[] { typeof(object) });
-            var acquired = acquire?.Invoke(cm, new object?[] { null });
-            try
-            {
-                return new HostConnectionTestOutcome(
-                    true,
-                    "succeeded",
-                    sw.ElapsedMilliseconds,
-                    $"ManagedDTS acquired connection for '{request.CreationName}'.",
-                    $"ManagedDTS band {band}");
-            }
-            finally
-            {
-                if (acquired is not null)
-                {
-                    var release = cm.GetType().GetMethod("ReleaseConnection", new[] { typeof(object) });
-                    try { release?.Invoke(cm, new[] { acquired }); } catch { }
-                }
-            }
-        }
-        catch (FileNotFoundException)
-        {
-            return new HostConnectionTestOutcome(
-                false,
-                "unsupported",
-                sw.ElapsedMilliseconds,
-                $"Custom provider '{request.CreationName}' requires local SQL Server Integration Services (ManagedDTS band {band}).",
-                Code: "SSIS_RUNTIME_MISSING");
-        }
+        }, sw, token, request.CreationName);
     }
 
     private static string? ExtractKey(string connectionString, string targetKey)

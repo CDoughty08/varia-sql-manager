@@ -97,6 +97,7 @@ class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
  */
 export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> implements Disposable {
   private disposed = false
+  private connectionsRefreshSeq = 0
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
   private readonly contextStore: SsisContextStore
@@ -315,17 +316,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         : this.getSnapshot().workspace.projects.filter(p => p.state === 'loaded').map(p => p.id)
     if (targetIds.length === 0) return
 
+    const seq = ++this.connectionsRefreshSeq
     this.patch({ connectionsLoading: true })
     try {
-      const nextMap: Record<string, readonly SsisConnectionManagerView[]> = { ...this.getSnapshot().connectionsByProject }
+      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
       for (const id of targetIds) {
         const res = await ssis.listConnections(id)
-        if (this.disposed) return
-        if (res.ok) nextMap[id] = res.value
+        if (this.disposed || seq !== this.connectionsRefreshSeq) return
+        if (res.ok) fetched[id] = res.value
       }
-      this.patch({ connectionsByProject: nextMap })
+      if (seq !== this.connectionsRefreshSeq) return
+      this.patch({ connectionsByProject: { ...this.getSnapshot().connectionsByProject, ...fetched } })
     } finally {
-      if (!this.disposed) this.patch({ connectionsLoading: false })
+      if (!this.disposed && seq === this.connectionsRefreshSeq) this.patch({ connectionsLoading: false })
     }
   }
 
@@ -336,13 +339,27 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ? [workspace.standalonePackage?.id ?? workspace.solutionId].filter((id): id is string => !!id)
       : workspace.projects.filter(p => p.state === 'loaded').map(p => p.id)
     if (ids.length === 0) return
+    const seq = ++this.connectionsRefreshSeq
     const nextMap: Record<string, readonly SsisConnectionManagerView[]> = {}
     for (const id of ids) {
       const res = await ssis.listConnections(id)
-      if (this.disposed) return
+      if (this.disposed || seq !== this.connectionsRefreshSeq) return
       if (res.ok) nextMap[id] = res.value
     }
+    if (seq !== this.connectionsRefreshSeq) return
     this.patch({ connectionsByProject: nextMap })
+  }
+
+  async discardDraftConnectionSecret(projectId: string, ownerId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.setSecret || this.disposed) return
+    await ssis.setSecret({
+      projectId,
+      slotKind: 'connectionPassword',
+      ownerId,
+      secretName: 'Password',
+      value: ''
+    }).catch(() => {})
   }
 
   async saveConnection(input: SsisSaveConnectionManagerInput, pendingPassword?: string): Promise<SsisConnectionManagerView> {
@@ -420,10 +437,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  async testAllConnections(projectId?: string): Promise<void> {
+  async testAllConnections(projectId?: string, subset?: readonly SsisConnectionManagerView[]): Promise<void> {
     const targetId = projectId ?? this.activeProjectId()
-    if (!targetId) return
-    const list = this.getSnapshot().connectionsByProject[targetId] ?? []
+    const list = subset ?? (targetId ? (this.getSnapshot().connectionsByProject[targetId] ?? []) : [])
     for (const conn of list) {
       if (this.disposed) return
       await this.testConnection({

@@ -36,6 +36,7 @@ import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
 import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
 import SsisStudioShell from './ssis-studio/Shell'
+import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
 import { useCommandEnabled } from './core/useCommand'
 import { lostHint } from './query-context'
@@ -336,11 +337,17 @@ export default function App() {
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
       if (event.type === 'ssis.openInSqlWorkbench') {
         const { plan } = event
-        const norm = (server: string) => server.trim().toLowerCase().replace(/^(tcp|np|lpc):/i, '')
-        const wantServer = norm(plan.server)
+        const wantServer = normalizeSsisServerName(plan.server)
+        const wantAuth = plan.authentication
+        const wantUser = plan.user?.trim().toLowerCase() ?? ''
         const liveMatch = workbench.connections.liveSqlServer().find(conn => {
           if (conn.options.provider === 'bigquery') return false
-          return norm(conn.options.server) === wantServer
+          if (normalizeSsisServerName(conn.options.server) !== wantServer) return false
+          if (conn.options.authentication !== wantAuth) return false
+          if (wantAuth === 'sql') {
+            return (conn.options.username?.trim().toLowerCase() ?? '') === wantUser
+          }
+          return true
         })
         if (liveMatch) {
           selectConnectionRoot(liveMatch.id)

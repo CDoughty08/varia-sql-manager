@@ -721,6 +721,15 @@ export class SsisStudioSessionService {
     await this.emitWorkspaceChanged()
   }
 
+  /** Routes a modular SSIS Studio backend request through this session's `requestId` cancellation tracker. */
+  requestTrackedBackend<M extends SsisStudioBackendMethod>(
+    method: M,
+    params: SsisStudioMainMethods[M]['params'],
+    requestId?: string
+  ): Promise<SsisStudioMainMethods[M]['result']> {
+    return this.requestBackend(method, params, requestId)
+  }
+
   cancel(requestIds: readonly string[]): { readonly cancelled: number } {
     let cancelled = 0
     for (const requestId of requestIds) {

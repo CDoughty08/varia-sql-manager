@@ -34,6 +34,7 @@ export interface ConnectionManagerEditorProps {
   readonly trusted: boolean
   readonly onSave: (input: SsisSaveConnectionManagerInput, pendingPassword?: string) => Promise<void>
   readonly onTest: (input: SsisTestConnectionInput, pendingPassword?: string) => Promise<SsisTestConnectionResult>
+  readonly onDiscardDraftSecret?: (projectId: string, ownerId: string) => void
   readonly onTrustWorkspace?: (projectId?: string) => Promise<void>
   readonly onClose: () => void
 }
@@ -57,6 +58,7 @@ export default function ConnectionManagerEditor({
   trusted,
   onSave,
   onTest,
+  onDiscardDraftSecret,
   onTrustWorkspace,
   onClose
 }: ConnectionManagerEditorProps) {
@@ -76,7 +78,7 @@ export default function ConnectionManagerEditor({
         provider: 'MSOLEDBSQL.1',
         integratedSecurity: true,
         encrypt: true,
-        trustServerCertificate: true
+        trustServerCertificate: false
       }
 
   const [scope, setScope] = useState<SsisConnectionScope>(
@@ -103,7 +105,7 @@ export default function ConnectionManagerEditor({
   )
   const [userId, setUserId] = useState<string>(initialFields.userId ?? '')
   const [encrypt, setEncrypt] = useState<boolean>(initialFields.encrypt ?? true)
-  const [trustServerCertificate, setTrustServerCertificate] = useState<boolean>(initialFields.trustServerCertificate ?? true)
+  const [trustServerCertificate, setTrustServerCertificate] = useState<boolean>(initialFields.trustServerCertificate ?? false)
   const [filePath, setFilePath] = useState<string>(initialFields.filePath ?? '')
   const [url, setUrl] = useState<string>(initialFields.url ?? '')
   const [smtpServer, setSmtpServer] = useState<string>(initialFields.smtpServer ?? '')
@@ -136,19 +138,33 @@ export default function ConnectionManagerEditor({
   const [returnFocus] = useState(focusToReturn)
   const nameRef = useRef<HTMLInputElement>(null)
   const aliveRef = useRef(true)
+  // Always allocate an ephemeral draft slot so Test Connection + Cancel never mutates the live stored password.
   const [draftSlotId] = useState<string>(() =>
-    initialConnection?.secretSlotOwnerId ?? connectionSecretSlotOwnerId(scope, `draft-${crypto.randomUUID()}`)
+    connectionSecretSlotOwnerId(scope, `draft-${crypto.randomUUID()}`)
   )
+  const stagedDraftSecretRef = useRef(false)
+  const discardDraftRef = useRef(onDiscardDraftSecret)
+  discardDraftRef.current = onDiscardDraftSecret
 
   useEffect(() => {
     aliveRef.current = true
     nameRef.current?.focus()
-    return () => { aliveRef.current = false }
-  }, [])
+    return () => {
+      aliveRef.current = false
+      if (stagedDraftSecretRef.current) {
+        stagedDraftSecretRef.current = false
+        discardDraftRef.current?.(project.id, draftSlotId)
+      }
+    }
+  }, [project.id, draftSlotId])
 
   const effectiveCreationName = kind === 'custom'
     ? (customCreationName.trim() || 'OLEDB')
     : (initialConnection && initialConnection.kind === kind ? initialConnection.creationName : defaultCreationNameForKind(kind))
+
+  const preservedBaseConnectionString = initialConnection && initialConnection.kind === kind
+    ? initialConnection.sanitizedConnectionString
+    : undefined
 
   const computedConnectionString = useMemo(() => {
     if (kind === 'custom') return sanitizeSsisConnectionString(rawOverride).sanitized
@@ -168,13 +184,18 @@ export default function ConnectionManagerEditor({
       enableSsl,
       timeoutSeconds: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : undefined
     }
-    return buildSsisConnectionString(kind, fields)
+    return buildSsisConnectionString(kind, fields, preservedBaseConnectionString)
   }, [
     kind, rawOverride, server, database, provider, integratedSecurity, userId,
-    encrypt, trustServerCertificate, filePath, url, smtpServer, useWindowsAuth, enableSsl, timeoutSeconds
+    encrypt, trustServerCertificate, filePath, url, smtpServer, useWindowsAuth, enableSsl, timeoutSeconds,
+    preservedBaseConnectionString
   ])
 
   const close = () => {
+    if (stagedDraftSecretRef.current) {
+      stagedDraftSecretRef.current = false
+      onDiscardDraftSecret?.(project.id, draftSlotId)
+    }
     setPasswordInput('')
     onClose()
     returnFocusTo(returnFocus)
@@ -242,6 +263,8 @@ export default function ConnectionManagerEditor({
     try {
       const parsedTimeout = Number.parseInt(timeoutSeconds, 10)
       const clampedTimeout = Number.isFinite(parsedTimeout) ? Math.min(60, Math.max(1, parsedTimeout)) : 15
+      const hasTypedPassword = !clearPassword && passwordInput.length > 0
+      if (hasTypedPassword) stagedDraftSecretRef.current = true
       const result = await onTest({
         projectId: project.id,
         scope,
@@ -250,11 +273,11 @@ export default function ConnectionManagerEditor({
         draft: {
           creationName: effectiveCreationName,
           connectionString: computedConnectionString,
-          secretSlotOwnerId: draftSlotId,
+          ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
           ...(clearPassword ? { clearPassword: true } : {})
         },
         timeoutSeconds: clampedTimeout
-      }, passwordInput || undefined)
+      }, hasTypedPassword ? passwordInput : undefined)
       if (!aliveRef.current) return
       setTestResult(result)
     } catch (err) {
@@ -286,6 +309,8 @@ export default function ConnectionManagerEditor({
     setSaving(true)
     setError('')
     try {
+      const hasTypedPassword = !clearPassword && passwordInput.length > 0
+      if (hasTypedPassword) stagedDraftSecretRef.current = true
       await onSave({
         projectId: project.id,
         scope,
@@ -298,10 +323,11 @@ export default function ConnectionManagerEditor({
         retainSameConnection,
         connectionString: computedConnectionString,
         ...(clearPassword ? { clearPassword: true } : {}),
-        secretSlotOwnerId: draftSlotId,
+        ...(hasTypedPassword ? { secretSlotOwnerId: draftSlotId } : {}),
         propertyExpressions: expressions
-      }, passwordInput || undefined)
+      }, hasTypedPassword ? passwordInput : undefined)
       if (!aliveRef.current) return
+      stagedDraftSecretRef.current = false
       setPasswordInput('')
       close()
     } catch (err) {
@@ -316,6 +342,10 @@ export default function ConnectionManagerEditor({
     if (event.key === 'Escape' && !saving) {
       event.preventDefault()
       event.stopPropagation()
+      if (addingExpr) {
+        setAddingExpr(false)
+        return
+      }
       close()
     }
   }

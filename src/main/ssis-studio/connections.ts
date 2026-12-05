@@ -7,6 +7,7 @@ import type { SsisHostMethods, SsisHostTargetBand } from '../../shared/ssis-host
 import {
   classifySsisConnectionKind,
   isSqlServerConnectionManager,
+  normalizeSsisServerName,
   parseSsisConnectionFields,
   sanitizeSsisConnectionString,
   type BackendSsisConnectionDetailDto,
@@ -16,6 +17,7 @@ import {
   type SsisOpenInSqlWorkbenchInput,
   type SsisSaveConnectionManagerInput,
   type SsisSqlWorkbenchBridgePlan,
+  type SsisStudioConnectionMainMethods,
   type SsisTestConnectionInput,
   type SsisTestConnectionResult
 } from '../../shared/ssis-studio/connections.ts'
@@ -59,7 +61,9 @@ export interface SsisSavedPasswordLookup {
 }
 
 export interface SsisConnectionsServiceDeps {
-  readonly session: Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'refreshProjectSummary'>
+  readonly session: Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'refreshProjectSummary'> & {
+    readonly requestTrackedBackend?: SsisStudioSessionService['requestTrackedBackend']
+  }
   readonly backend: SsisBackendClient
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly host?: SsisHostConnectionTestClient
@@ -78,15 +82,6 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
   if (version === 'SQLServer2022') return '16.0'
   if (version === 'SQLServer2025') return '17.0'
   return undefined
-}
-
-function normalizeServerName(raw: string): string {
-  const trimmed = raw.trim().toLowerCase()
-  const noPrefix = trimmed.replace(/^(tcp|np|lpc):/i, '')
-  if (noPrefix === '.' || noPrefix === '(local)' || noPrefix === 'localhost' || noPrefix === '127.0.0.1') {
-    return 'localhost'
-  }
-  return noPrefix
 }
 
 function quoteIfNeeded(value: string): string {
@@ -168,16 +163,26 @@ export class SsisConnectionsService {
     return buf && buf.byteLength > 0 ? buf.toString('utf8') : undefined
   }
 
+  private requestBackend<M extends keyof SsisStudioConnectionMainMethods>(
+    method: M,
+    params: SsisStudioConnectionMainMethods[M]['params'],
+    requestId?: string
+  ): Promise<SsisStudioConnectionMainMethods[M]['result']> {
+    if (this.deps.session.requestTrackedBackend) {
+      return this.deps.session.requestTrackedBackend(method, params, requestId)
+    }
+    return this.deps.backend.request(method, params)
+  }
+
   async listConnections(projectId: string, requestId?: string): Promise<readonly SsisConnectionManagerView[]> {
     const ctx = this.deps.session.resolveConnectionProject(projectId)
-    const response = await this.deps.backend.request('ssisStudio.listConnections', {
+    const response = await this.requestBackend('ssisStudio.listConnections', {
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
       projectKey: ctx.projectKey,
       ...(ctx.isStandalone ? { isStandalone: true } : {})
-    })
-    void requestId
+    }, requestId)
 
     const projectCache = new Map<string, CachedConnectionEntry>()
     const views: SsisConnectionManagerView[] = []
@@ -198,7 +203,7 @@ export class SsisConnectionsService {
     const existing = input.originalId ? this.cache.get(input.projectId)?.get(input.originalId) : undefined
 
     const sanitizedConnectionString = sanitizeSsisConnectionString(input.connectionString).sanitized
-    const result = await this.deps.backend.request('ssisStudio.saveConnection', {
+    const result = await this.requestBackend('ssisStudio.saveConnection', {
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -217,7 +222,7 @@ export class SsisConnectionsService {
       ...(input.clearPassword ? { clearPassword: true } : {}),
       ...(input.secretSlotOwnerId ? { secretSlotOwnerId: input.secretSlotOwnerId } : {}),
       propertyExpressions: input.propertyExpressions
-    })
+    }, input.requestId)
 
     const mapped = this.mapDto(ctx, result.connection)
     if (input.clearPassword) {
@@ -247,7 +252,7 @@ export class SsisConnectionsService {
     const entry = await this.resolveCachedEntry(input.projectId, input.connectionManagerId)
     const pkgNode = input.scope === 'package' ? this.requirePackage(ctx, input.packageId) : undefined
 
-    const res = await this.deps.backend.request('ssisStudio.deleteConnection', {
+    const res = await this.requestBackend('ssisStudio.deleteConnection', {
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -257,7 +262,7 @@ export class SsisConnectionsService {
       ...(pkgNode ? { packageRelativePath: pkgNode.relativePath } : {}),
       ...(entry?.view.dtsId ? { dtsId: entry.view.dtsId } : {}),
       ...(entry?.view.relativePath ? { relativePath: entry.view.relativePath } : {})
-    })
+    }, input.requestId)
 
     if (entry) {
       this.scrubSecretKey(`${input.projectId}\0${entry.view.secretSlotOwnerId}`)
@@ -279,7 +284,7 @@ export class SsisConnectionsService {
     const srcPkg = input.sourceScope === 'package' ? this.requirePackage(ctx, input.packageId) : undefined
     const dstPkg = input.targetScope === 'package' ? this.requirePackage(ctx, input.targetPackageId) : undefined
 
-    const res = await this.deps.backend.request('ssisStudio.moveConnectionScope', {
+    const res = await this.requestBackend('ssisStudio.moveConnectionScope', {
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -290,7 +295,7 @@ export class SsisConnectionsService {
       ...(dstPkg ? { targetPackageRelativePath: dstPkg.relativePath } : {}),
       ...(entry.view.dtsId ? { dtsId: entry.view.dtsId } : {}),
       ...(entry.view.relativePath ? { relativePath: entry.view.relativePath } : {})
-    })
+    }, input.requestId)
 
     const mapped = this.mapDto(ctx, res.connection)
     const oldSecret = this.readSessionSecret(input.projectId, entry.view.secretSlotOwnerId)
@@ -345,7 +350,7 @@ export class SsisConnectionsService {
       ? this.requirePackage(ctx, input.packageId)
       : undefined
 
-    const backendResult = await this.deps.backend.request('ssisStudio.testConnection', {
+    const backendResult = await this.requestBackend('ssisStudio.testConnection', {
       solutionSessionId: ctx.solutionSessionId,
       rootPath: ctx.canonicalRoot,
       projectPath: ctx.canonicalPath,
@@ -366,7 +371,7 @@ export class SsisConnectionsService {
       } : {}),
       ...(input.connectionId ? { connectionId: input.connectionId } : {}),
       ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {})
-    })
+    }, input.requestId)
 
     if (backendResult.status !== 'requires_host') {
       return {
@@ -399,6 +404,17 @@ export class SsisConnectionsService {
       ? undefined
       : (backendResult.hostSecretSlotOwnerId ?? input.draft?.secretSlotOwnerId ?? entry?.view.secretSlotOwnerId)
     const sessionSecret = this.readSessionSecret(input.projectId, secretOwner)
+    if (backendResult.hostRequiresSessionPassword && !sessionSecret) {
+      return {
+        ok: false,
+        status: 'failed',
+        engine: 'ssishost',
+        elapsedMs: backendResult.elapsedMs,
+        code: 'SESSION_PASSWORD_REQUIRED',
+        message: 'Password is stored encrypted on disk and cannot be forwarded over backend stdout.',
+        details: 'Open Edit on this connection manager and re-enter the password for this session to test it via Varia.SsisHost.'
+      }
+    }
     const connStrForSensitiveHost = mergePasswordForSensitiveHostFrame(sanitizedForHost, sessionSecret)
     const targetBand = targetBandFor(ctx.targetServerVersion)
 
@@ -453,7 +469,7 @@ export class SsisConnectionsService {
     const integrated = view.parsedFields.integratedSecurity === true || !user
     const authentication: ConnectionOptions['authentication'] = integrated ? 'windows' : 'sql'
     const encrypt = view.parsedFields.encrypt ?? true
-    const trustServerCertificate = view.parsedFields.trustServerCertificate ?? true
+    const trustServerCertificate = view.parsedFields.trustServerCertificate ?? false
 
     // Match saved SQL Workbench profiles solely inside Main (never exposing passwords).
     let matchedProfile: ConnectionProfile | undefined
@@ -567,9 +583,9 @@ export function findMatchingSqlProfile(
   authentication: ConnectionOptions['authentication'],
   user?: string
 ): ConnectionProfile | undefined {
-  const normServer = normalizeServerName(server)
+  const normServer = normalizeSsisServerName(server)
   const normUser = user?.trim().toLowerCase()
-  const serverMatches = profiles.filter(p => normalizeServerName(p.options.server) === normServer)
+  const serverMatches = profiles.filter(p => normalizeSsisServerName(p.options.server) === normServer)
   if (serverMatches.length === 0) return undefined
 
   // Prefer exact auth + user match, then same auth, then favorite/most recent on same server.

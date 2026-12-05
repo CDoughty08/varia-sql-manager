@@ -6,10 +6,12 @@ import {
   buildSsisConnectionString,
   classifySsisConnectionKind,
   isSqlServerConnectionManager,
+  normalizeSsisServerName,
   parseSsisConnectionFields,
   sanitizeSsisConnectionString,
   type SsisConnectionManagerView,
   type SsisSqlWorkbenchBridgePlan,
+  type SsisTestConnectionInput,
   type SsisTestConnectionResult
 } from '../src/shared/ssis-studio/connections'
 import {
@@ -643,5 +645,221 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(emitted).toHaveLength(1)
     expect(emitted[0].matchedProfileId).toBe(bridgePlan.matchedProfileId)
     expect('password' in emitted[0].options).toBe(false)
+  })
+
+  it('preserves unrecognized non-secret keywords and custom Excel Extended Properties across structured edits', () => {
+    const existingSql = 'Data Source=sql-prod.local;Initial Catalog=FinanceDW;Provider=MSOLEDBSQL.1;Application Name=VariaEtl;MultiSubnetFailover=True;ApplicationIntent=ReadOnly;Packet Size=8192;Password=DropMe!;'
+    const rebuiltSql = buildSsisConnectionString('oledb', {
+      server: 'sql-prod-2.local',
+      database: 'FinanceDW',
+      provider: 'MSOLEDBSQL.1',
+      integratedSecurity: true,
+      encrypt: true,
+      trustServerCertificate: false
+    }, existingSql)
+    expect(rebuiltSql).toContain('Data Source=sql-prod-2.local')
+    expect(rebuiltSql).toContain('Application Name=VariaEtl')
+    expect(rebuiltSql).toContain('MultiSubnetFailover=True')
+    expect(rebuiltSql).toContain('ApplicationIntent=ReadOnly')
+    expect(rebuiltSql).toContain('Packet Size=8192')
+    expect(rebuiltSql).not.toContain('DropMe!')
+
+    const existingExcel = 'Provider=Microsoft.ACE.OLEDB.12.0;Data Source=C:\\data\\old.xls;Extended Properties="EXCEL 8.0;HDR=NO;IMEX=1";Mode=Read;'
+    const rebuiltExcel = buildSsisConnectionString('excel', {
+      provider: 'Microsoft.ACE.OLEDB.12.0',
+      filePath: 'C:\\data\\new.xls'
+    }, existingExcel)
+    expect(rebuiltExcel).toContain('Data Source=C:\\data\\new.xls')
+    expect(rebuiltExcel).toContain('Extended Properties="EXCEL 8.0;HDR=NO;IMEX=1"')
+    expect(rebuiltExcel).toContain('Mode=Read')
+    expect(rebuiltExcel).not.toContain('EXCEL 12.0 XML')
+  })
+
+  it('uses ephemeral draft slots for Test Connection so Cancel/Clear never mutates the live saved password, and Escape closes inline fx first', async () => {
+    const onSave = vi.fn(async () => {})
+    const onTest = vi.fn(async (_input: SsisTestConnectionInput, _pendingPassword?: string): Promise<SsisTestConnectionResult> => ({
+      ok: true,
+      status: 'succeeded',
+      engine: 'sqlclient',
+      elapsedMs: 9,
+      message: 'Draft test OK'
+    }))
+    const onDiscardDraft = vi.fn()
+    const onClose = vi.fn()
+
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit',
+      project: sampleProject,
+      initialConnection: sampleConnections[0],
+      trusted: true,
+      onSave,
+      onTest,
+      onDiscardDraftSecret: onDiscardDraft,
+      onClose
+    }))
+
+    // 1. Open inline expression editor fallback (no external hook) and press Escape -> closes ONLY inline row, NOT modal.
+    const addExprBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Expression'))!
+    await act(async () => { addExprBtn.click() })
+    expect(host.querySelector('.ssis-cm-fx-inline')).not.toBeNull()
+    const form = host.querySelector<HTMLFormElement>('form.ssis-cm-editor-modal')!
+    await act(async () => {
+      form.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(host.querySelector('.ssis-cm-fx-inline')).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 2. Type a new password and click Test Connection -> must use an ephemeral draft-* slot, NEVER the live slot ID.
+    const pwdInput = host.querySelector<HTMLInputElement>('#ssis-cm-password')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(pwdInput, 'TemporaryDraftPassword!')
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const testBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
+    await act(async () => { testBtn.click() })
+    expect(onTest).toHaveBeenCalledTimes(1)
+    const testCallArg = onTest.mock.calls[0][0]
+    expect(testCallArg.draft?.secretSlotOwnerId).toBeDefined()
+    expect(testCallArg.draft?.secretSlotOwnerId).not.toBe(sampleConnections[0].secretSlotOwnerId)
+    expect(testCallArg.draft?.secretSlotOwnerId).toContain('draft-')
+
+    // 3. Click Cancel -> scrubs ephemeral draft slot without saving or modifying live slot.
+    const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')!
+    await act(async () => { cancelBtn.click() })
+    expect(onDiscardDraft).toHaveBeenCalledWith(sampleProject.id, testCallArg.draft?.secretSlotOwnerId)
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('forwards requestId for cancellation, flags hostRequiresSessionPassword, defaults TrustServerCertificate=false, and normalizes localhost aliases', async () => {
+    const trackedCalls: { method: string; requestId?: string }[] = []
+    const backend: SsisBackendClient = {
+      request: vi.fn(async () => { throw new Error('should route via requestTrackedBackend') })
+    }
+    const service = new SsisConnectionsService({
+      session: {
+        resolveConnectionProject: () => ({
+          solutionSessionId: 'sess-1',
+          projectId: sampleProject.id,
+          projectName: 'WarehouseEtl',
+          projectKey: 'proj-key-1',
+          canonicalRoot: 'C:\\repo',
+          canonicalPath: 'C:\\repo\\WarehouseEtl.dtproj',
+          isStandalone: false,
+          targetServerVersion: 'SQLServer2022',
+          packages: sampleProject.packages
+        }),
+        refreshProjectSummary: vi.fn(async () => {}),
+        requestTrackedBackend: vi.fn(async (method: string, _params: unknown, requestId?: string) => {
+          trackedCalls.push({ method, requestId })
+          if (method === 'ssisStudio.listConnections') {
+            return {
+              connections: [{
+                scope: 'project',
+                dtsId: '{1111}',
+                name: 'TlsDefaultSql',
+                creationName: 'OLEDB',
+                delayValidation: false,
+                retainSameConnection: false,
+                sanitizedConnectionString: 'Data Source=(local);Initial Catalog=Sales;Provider=MSOLEDBSQL.1;Integrated Security=SSPI;',
+                hasPassword: false,
+                secretSlotOwnerId: 'proj:{1111}',
+                propertyExpressions: [],
+                relativePath: 'TlsDefaultSql.conmgr'
+              }]
+            }
+          }
+          if (method === 'ssisStudio.testConnection') {
+            return {
+              ok: false,
+              status: 'requires_host',
+              engine: 'ssishost',
+              elapsedMs: 4,
+              message: 'Needs host',
+              hostCreationName: 'OLEDB',
+              hostSanitizedConnectionString: 'Provider=OraOLEDB.Oracle;Data Source=ORCL;',
+              hostSecretSlotOwnerId: 'proj:{ora}',
+              hostRequiresSessionPassword: true
+            }
+          }
+          throw new Error(`Unexpected method ${method}`)
+        }) as unknown as SsisConnectionsService['deps']['session']['requestTrackedBackend']
+      },
+      backend,
+      trust: { isTrusted: async () => true },
+      host: {
+        supported: true,
+        testConnection: vi.fn(async () => ({ ok: true, status: 'succeeded' as const, elapsedMs: 1, message: 'OK' }))
+      },
+      providerOfConnection: id => (id === 'bq-conn' ? 'bigquery' : 'sqlserver')
+    })
+
+    // 1. Main-process provider parity check refuses BigQuery connectionId cleanly.
+    const bqRefused = await service.testConnection({
+      projectId: sampleProject.id,
+      scope: 'project',
+      connectionId: 'bq-conn'
+    })
+    expect(bqRefused.ok).toBe(false)
+    expect(bqRefused.code).toBe('UNSUPPORTED_PROVIDER')
+
+    // 2. requestId forwarded through requestTrackedBackend AND hostRequiresSessionPassword reports actionable error.
+    const diskPwdTest = await service.testConnection({
+      projectId: sampleProject.id,
+      scope: 'project',
+      requestId: 'req-cancel-123',
+      draft: { creationName: 'OLEDB', connectionString: 'Provider=OraOLEDB.Oracle;Data Source=ORCL;' }
+    })
+    expect(trackedCalls.some(c => c.method === 'ssisStudio.testConnection' && c.requestId === 'req-cancel-123')).toBe(true)
+    expect(diskPwdTest.ok).toBe(false)
+    expect(diskPwdTest.code).toBe('SESSION_PASSWORD_REQUIRED')
+
+    // 3. Omitted TrustServerCertificate defaults to false (secure TLS default) in bridge plan & localhost aliases normalize identically.
+    const conns = await service.listConnections(sampleProject.id, 'req-list-1')
+    expect(trackedCalls.some(c => c.method === 'ssisStudio.listConnections' && c.requestId === 'req-list-1')).toBe(true)
+    const bridgePlan = await service.openInSqlWorkbench({
+      projectId: sampleProject.id,
+      scope: 'project',
+      connectionManagerId: conns[0].id
+    })
+    expect(bridgePlan.trustServerCertificate).toBe(false)
+    expect(bridgePlan.options.trustServerCertificate).toBe(false)
+    expect(normalizeSsisServerName('.')).toBe('localhost')
+    expect(normalizeSsisServerName('(local)')).toBe('localhost')
+    expect(normalizeSsisServerName('tcp:127.0.0.1')).toBe('localhost')
+  })
+
+  it('ConnectionManagersTab Test All runs strictly on visible filtered connections', () => {
+    const onTestAll = vi.fn()
+    const host = mount(createElement(ConnectionManagersTab, {
+      project: sampleProject,
+      connections: sampleConnections,
+      testResults: {},
+      testingIds: new Set<string>(),
+      trusted: true,
+      loading: false,
+      error: '',
+      onDismissError: () => {},
+      onTrustWorkspace: () => {},
+      onRefresh: () => {},
+      onNewConnection: () => {},
+      onEditConnection: () => {},
+      onDeleteConnection: () => {},
+      onMoveScope: () => {},
+      onTestConnection: () => {},
+      onTestAll,
+      onOpenExpression: () => {},
+      onOpenInSqlWorkbench: () => {}
+    }))
+
+    // Filter to Package scope only (1 connection: PartnerErrCsv).
+    const pkgBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.startsWith('Package ('))!
+    act(() => { pkgBtn.click() })
+    const testAllBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test All'))!
+    act(() => { testAllBtn.click() })
+    expect(onTestAll).toHaveBeenCalledTimes(1)
+    expect(onTestAll.mock.calls[0][0]).toHaveLength(1)
+    expect(onTestAll.mock.calls[0][0][0].name).toBe('PartnerErrCsv')
   })
 })

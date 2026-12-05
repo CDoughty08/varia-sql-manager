@@ -157,6 +157,11 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
 
         public void SetSecret(string projectKey, string slotKind, string ownerId, string secretName, string value)
         {
+            if (string.IsNullOrEmpty(value))
+            {
+                RemoveSecret(projectKey, slotKind, ownerId, secretName);
+                return;
+            }
             if (!projectSecrets.TryGetValue(projectKey, out var slots))
             {
                 slots = new Dictionary<string, char[]>(StringComparer.Ordinal);
