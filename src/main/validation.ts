@@ -10,6 +10,7 @@ import { bigQuerySessionInfoSchema } from '../shared/bigquery/session'
 import { jobHistoryCancelResultSchema, jobHistoryDetailsSchema, jobHistoryGetParamsSchema, jobHistoryJobParamsSchema } from '../shared/bigquery/history'
 import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
 import { environmentSchema } from '../shared/environments'
+import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
 import { providerIds } from '../shared/providers'
 import { connectionPrincipalIdSchema } from './connection-principal'
 import { limits } from '../shared/ipc/wire/protocol'
@@ -273,6 +274,26 @@ export const bigQuerySetDefaultDatasetParams = (connectionId: string, dataset: s
 /** results.setMemoryLimit, which only main sends (Tools › Options' result memory limit): whole GiB, 0 automatic, at most
  *  1024 as the setting allows. The backend clamps it as at launch (ResultStore.GlobalBytesFor) and checks the same bounds. */
 export const resultsMemoryLimitSchema = z.object({ limitGiB: z.number().int().min(0).max(1024) }).strict()
+const proxyAddress = z.string().min(1).max(networkLimits.proxyChars).regex(/^(?:https?|socks[45]):\/\/[^\s/?#@]+$/)
+const networkRouteSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('system') }).strict(),
+  z.object({ mode: z.literal('direct') }).strict(),
+  z.object({ mode: z.literal('manual'), proxy: proxyAddress, bypass: z.array(z.string().min(1).max(networkLimits.bypassEntryChars)).max(networkLimits.bypassEntries) }).strict(),
+  z.object({ mode: z.literal('automatic'), proxy: proxyAddress.optional() }).strict()
+])
+/** network.configure, which only main sends (Tools › Options › Environment › Network): each backend use's route and the
+ *  proxy sign-in, within the bounds the backend checks again (NetworkRoutes.Apply). */
+export const networkConfigureSchema = z.object({
+  routes: z.object({ bigQuery: networkRouteSchema, bigQueryStorage: networkRouteSchema, entra: networkRouteSchema }).strict(),
+  credentials: z.object({ integrated: z.boolean(), user: z.string().min(1).max(proxySignInLimits.userChars).optional(), password: z.string().max(proxySignInLimits.passwordChars).optional(), proxy: proxyAddress.optional() }).strict()
+}).strict()
+/** The renderer's Save on the proxy sign-in: a user name, and a password unless it keeps the one held. */
+export const proxySignInSaveSchema = z.object({
+  user: z.string().trim().min(1).max(proxySignInLimits.userChars).refine(value => !/[\u0000-\u001f\u007f]/.test(value)),
+  password: z.string().max(proxySignInLimits.passwordChars).optional(),
+  /** The Proxy server it is for, as normalizeProxyServer gives it. */
+  proxy: z.string().max(networkLimits.proxyChars).refine(value => normalizeProxyServer(value) === value).optional()
+}).strict()
 /** explorer.index.setMemoryLimit, which only main sends (Tools › Options' index memory limit): whole MiB within
  *  objectSearchLimits.memoryMiB (512 to 16,384). The backend checks the same bounds (SqlService.SetIndexMemoryLimit). */
 export const indexMemoryLimitSchema = z.object({ limitMiB: z.number().int().min(objectSearchLimits.memoryMiB.min).max(objectSearchLimits.memoryMiB.max) }).strict()

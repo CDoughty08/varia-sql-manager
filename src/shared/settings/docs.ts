@@ -13,11 +13,12 @@ function valueText(def: SettingDef, value: boolean | number | string): string {
   if (typeof value === 'boolean') return value ? 'True' : 'False'
   if (def.type === 'enum') return def.values.find(item => item.value === value)?.label ?? String(value)
   if (typeof value === 'number') return value.toLocaleString('en-US') + (def.type === 'integer' && def.unit ? ' ' + def.unit : '')
-  return value
+  return value === '' ? '(empty)' : value
 }
 function typeText(def: SettingDef): string {
   if (def.type === 'boolean') return 'Boolean'
   if (def.type === 'integer') return `Integer ${def.min.toLocaleString('en-US')}–${def.max.toLocaleString('en-US')}${def.unit ? ' ' + def.unit : ''}`
+  if (def.type === 'text') return `Text, at most ${def.maxLength.toLocaleString('en-US')} characters`
   return 'One of ' + def.values.map(item => `${code(item.value)} (${item.label})`).join(', ')
 }
 const applies = { immediately: 'At once', nextExecution: 'Next execution', newConnections: 'New connections' } as const

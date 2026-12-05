@@ -95,7 +95,7 @@ export function settingRow(def: SettingDef, draft: OptionsDraft): SettingRow {
 }
 /** A setting's row in a property grid: booleans as switches, enums as lists, integers number fields. */
 export const settingGridRow = (row: SettingRow): GridRow => ({
-  key: row.key, label: row.def.label, description: row.def.description, control: row.def.type === 'integer' ? 'integer' : row.def.type === 'boolean' ? 'boolean' : 'choice', value: row.value,
+  key: row.key, label: row.def.label, description: row.def.description, control: row.def.type === 'integer' ? 'integer' : row.def.type === 'boolean' ? 'boolean' : row.def.type === 'text' ? 'text' : 'choice', value: row.value,
   ...row.choices ? { choices: row.choices } : {}, ...row.def.type === 'integer' ? { min: row.def.min, max: row.def.max } : {}, changed: row.changed, disabled: row.disabled
 })
 /**
@@ -119,6 +119,8 @@ export function setDraftValue(draft: OptionsDraft, key: SettingKey, text: string
   if (!def) return draft
   if (def.type === 'boolean') return text === 'true' || text === 'false' ? { ...draft, [key]: text === 'true' } : draft
   if (def.type === 'enum') return def.values.some(choice => choice.value === text) ? { ...draft, [key]: text } : draft
+  // Text keeps what was typed; OK checks it against the setting's schema.
+  if (def.type === 'text') return { ...draft, [key]: text }
   // An integer field keeps what was typed; OK checks it.
   const trimmed = text.trim()
   return { ...draft, [key]: /^-?\d+$/.test(trimmed) && Number.isSafeInteger(Number(trimmed)) ? Number(trimmed) : text }
@@ -167,7 +169,9 @@ export function validateDraft(draft: OptionsDraft, defs: readonly SettingDef[] =
   const pageOrder = (def: SettingDef) => settingPages.findIndex(page => page.id === def.page)
   const errors = [...defs].sort((a, b) => pageOrder(a) - pageOrder(b)).flatMap((def): DraftError[] => {
     if (valueSchema(def).safeParse(draft[def.key as SettingKey]).success) return []
-    const message = def.type === 'integer' ? `${def.label} must be a whole number from ${def.min.toLocaleString('en-US')} to ${def.max.toLocaleString('en-US')}.` : `${def.label} has a value that is not supported.`
+    const message = def.type === 'integer' ? `${def.label} must be a whole number from ${def.min.toLocaleString('en-US')} to ${def.max.toLocaleString('en-US')}.`
+      : def.type === 'text' ? `${def.label} ${typeof draft[def.key as SettingKey] === 'string' && (draft[def.key as SettingKey] as string).length > def.maxLength ? `must be at most ${def.maxLength.toLocaleString('en-US')} characters` : def.patternHint ?? 'has a value that is not supported'}.`
+        : `${def.label} has a value that is not supported.`
     return [{ key: def.key as SettingKey, page: def.page, message }]
   })
   return errors.length ? { ok: false, errors } : { ok: true, values: draft as SettingsValues }

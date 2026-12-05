@@ -2867,6 +2867,7 @@ async function workbench(id, method, params, credit) {
       return respond(id, { limitBytes: indexLimitBytes })
     }
     case 'results.setMemoryLimit': return respond(id, { applied: false, globalBytes: 256 * 1024 * 1024, queryBytes: 128 * 1024 * 1024 })
+    case 'network.configure': return respond(id, { applied: true })
     case 'live.subscribe': return liveSubscribe(id, credit, params)
     case 'live.update': return liveUpdate(id, params)
     case 'connections.preview': return respond(id, { connectionString: 'Data Source=' + params.server })

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Shell fault close and recovery resilience:** A renderer UI error no longer tears down the window-close, hot-exit, or AutoRecover handlers; AutoRecover flushes immediately on a fault, the failure screen accurately states when Reload keeps open queries, and pending React-only prompts are cancelled so closing cannot hang.
 - **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
 - **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.

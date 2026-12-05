@@ -130,6 +130,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'results.close': { ...control, ...both },
   // Tools › Options' result memory limit, from main: it changes two figures in memory, at once.
   'results.setMemoryLimit': { ...control, ...both },
+  // Tools › Options › Environment › Network, from main: routes held in memory, applied at once.
+  'network.configure': { ...control, ...both, sensitive: true },
   // Reads the lengths recorded beside stored pages: memory only, at most 16,384 numbers.
   'results.rowBytes': { ...control, ...both },
   // Sorts a result's stored rows in memory off the frame loop (5 million rows take seconds); Stop cancels it.
@@ -241,7 +243,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
 export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs', 'bigquery.setDefaultDataset',
-  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit'] as const satisfies readonly BackendMethod[]
+  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit', 'network.configure'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

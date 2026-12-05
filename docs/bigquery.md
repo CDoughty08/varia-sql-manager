@@ -63,10 +63,9 @@ startup with their pinned account, like SQL Server's.
 
 The backend uses Google's REST client, `Google.Cloud.BigQuery.V2` 3.12.0, which brings `Google.Apis.Auth`,
 `Google.Apis.Bigquery.v2`, `Google.Api.Gax.Rest` and `Newtonsoft.Json`. Every client and credential takes its HTTP
-client from `BigQueryEnvironment.Http`, so requests use the system proxy and certificate store, and the offline checks
-replace it with a fake. On Windows and macOS that is the system's setting; on Linux .NET reads only `HTTPS_PROXY`,
-`ALL_PROXY` and `NO_PROXY`, and Varia started from a desktop does not inherit a shell's environment, so set them where
-the desktop session reads them. Storage Read's channel follows the same proxy ([Storage Read](#storage-read)).
+client from `BigQueryEnvironment.Http`, so requests take the BigQuery route of Tools › Options › Environment › Network
+([Network and proxies](network.md)) and the certificate store, and the offline checks replace it with a fake. Storage
+Read's channel takes its own route ([Storage Read](#storage-read)).
 
 - **Licenses.** `backend/package-licenses.json` lists every package the backend resolves with the license its `.nuspec`
   declares (`node scripts/package-licenses.mjs` regenerates it after a restore). `tests/backend-licenses.test.ts` holds
@@ -473,8 +472,9 @@ type.
   REST for ten minutes before trying again), or Google refused the session or sent columns that are not the result's
   (asked again on the next query). Any other failure while deciding also leaves the result to REST. A stream that fails after reading has begun
   fails the query with the error a REST page would give (for example `CONNECTION_LOST`, `AUTH_EXPIRED`, `REMOTE_EXPIRED`, `PERMISSION_DENIED`, including the VPC Service Controls refusal, or `BACKEND_ERROR`).
-- **Proxy.** The gRPC channel uses the system proxy with HTTP CONNECT, like REST: on Windows and macOS the system's
-  settings, on Linux `HTTPS_PROXY`/`ALL_PROXY` and `NO_PROXY`. The proxy must pass HTTP/2 through.
+- **Proxy.** The gRPC channel takes the BigQuery Storage Read route ([Network and proxies](network.md)) with HTTP CONNECT
+  (or SOCKS). An HTTP proxy must pass HTTP/2 through; where one does not, set BigQuery Storage Read to None or another
+  proxy, or leave it and REST reads the results.
 
 ### Residence
 
