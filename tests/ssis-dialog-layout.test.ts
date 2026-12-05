@@ -171,13 +171,25 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       return found
     }
 
-    // Uniform 22px label baselines across editors and modals
-    for (const sel of ['.ssis-ed-label', '.ssis-ed-label-row', '.ssis-form-field > label']) {
+    // Uniform 22px label baselines across editors and modals (excluding .ssis-checkbox-row labels inside .ssis-form-field)
+    for (const sel of ['.ssis-ed-label', '.ssis-ed-label-row', '.ssis-form-field > label:not(.ssis-checkbox-row)']) {
       const decls = declMap(sel)
       expect(decls.get('height'), sel).toBe('22px')
       expect(decls.get('min-height'), sel).toBe('22px')
       expect(decls.get('align-items'), sel).toBe('center')
     }
+    expect(declMap('.ssis-form-field > label').size).toBe(0)
+
+    // Flex-growing SQL wrapper accommodates 22px label + 4px gap + 186px SQL box without overflow
+    expect(declMap('.ssis-ed-field-grow').get('min-height')).toBe('212px')
+
+    // Numeric input widths use clean specificity without !important and proper cascade order
+    const baseNumIdx = rules.findIndex(r => r.selector === '.ssis-ed-table .ui-field.ssis-ed-num-sm')
+    const dcNumIdx = rules.findIndex(r => r.selector === '.ssis-ed-dc-table .ui-field.ssis-ed-num-sm')
+    expect(baseNumIdx).toBeGreaterThan(-1)
+    expect(dcNumIdx).toBeGreaterThan(baseNumIdx)
+    expect(declMap('.ssis-ed-table .ui-field.ssis-ed-num-sm').get('width')).toBe('64px')
+    expect(declMap('.ssis-ed-dc-table .ui-field.ssis-ed-num-sm').get('width')).toBe('52px')
 
     // Compact 20px fx button fits strictly inside the 22px label row
     const fxBtn = declMap('.ssis-ed-fx-btn')

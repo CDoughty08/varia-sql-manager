@@ -6171,7 +6171,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 @media (max-width: 600px) { .ssis-form-grid { grid-template-columns: 1fr; } }
 .ssis-form-span { grid-column: 1 / -1; }
 .ssis-form-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ssis-form-field > label { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-form-field > label:not(.ssis-checkbox-row) { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-form-field input:not([type="checkbox"]):not([type="radio"]),
 .ssis-form-field select,
 .ssis-password-row > input,
@@ -6788,7 +6788,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 @media (max-width: 720px) { .ssis-ed-grid-2, .ssis-ed-grid-3, .ssis-ed-grid-4 { grid-template-columns: 1fr; } }
 
 .ssis-ed-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ssis-ed-field-grow { flex: 1; min-height: 186px; }
+.ssis-ed-field-grow { flex: 1; min-height: 212px; }
 .ssis-ed-field > .ui-field:not(textarea) { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
 .ssis-ed-field > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
 .ssis-ed-label { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -6867,12 +6867,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-dc-table th { padding: 7px 6px; }
 .ssis-ed-dc-table td { padding: 6px 5px; }
 .ssis-ed-dc-table .ssis-ed-expr-cell { min-width: 176px; }
-.ssis-ed-dc-table .ssis-ed-num-sm { width: 52px !important; min-width: 48px; }
-.ssis-ed-dc-table .ssis-ed-type-nums { min-width: 108px; }
-.ssis-ed-dc-table .ssis-ed-disp-pair { min-width: 144px; }
-.ssis-ed-num-sm { width: 64px !important; min-width: 56px; }
 .ssis-ed-type-nums { display: inline-flex; align-items: center; gap: 4px; min-width: 84px; }
 .ssis-ed-disp-pair { display: flex; flex-direction: column; gap: 4px; min-width: 152px; }
+.ssis-ed-table .ui-field.ssis-ed-num-sm { width: 64px; min-width: 56px; }
+.ssis-ed-dc-table .ui-field.ssis-ed-num-sm { width: 52px; min-width: 48px; }
+.ssis-ed-dc-table .ssis-ed-type-nums { min-width: 108px; }
+.ssis-ed-dc-table .ssis-ed-disp-pair { min-width: 144px; }
 .ssis-ed-disp-pair > select.ui-field { height: 26px; min-height: 26px; font-size: var(--varia-size-xs); }
 .ssis-ed-row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
 
