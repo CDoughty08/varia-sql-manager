@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Search;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -97,6 +98,48 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
         }
     }
 
+    public bool TryGetSearchSnapshot(string sessionId, string cacheKey, out SsisSolutionSearchSnapshot? snapshot)
+    {
+        if (sessions.TryGetValue(sessionId, out var session))
+        {
+            lock (gate)
+            {
+                return session.TryGetSearchSnapshot(cacheKey, out snapshot);
+            }
+        }
+        snapshot = null;
+        return false;
+    }
+
+    public void SetSearchSnapshot(string sessionId, SsisSolutionSearchSnapshot snapshot)
+    {
+        var session = sessions.GetOrAdd(sessionId, static key => new SolutionSession(key));
+        lock (gate)
+        {
+            session.SetSearchSnapshot(snapshot);
+        }
+    }
+
+    public void InvalidateSearchSnapshot(string sessionId)
+    {
+        if (!sessions.TryGetValue(sessionId, out var session)) return;
+        lock (gate)
+        {
+            session.InvalidateSearchSnapshot();
+        }
+    }
+
+    public void InvalidateAllSearchSnapshots()
+    {
+        lock (gate)
+        {
+            foreach (var pair in sessions)
+            {
+                pair.Value.InvalidateSearchSnapshot();
+            }
+        }
+    }
+
     public bool CloseSession(string sessionId)
     {
         if (!sessions.TryRemove(sessionId, out var session)) return false;
@@ -126,6 +169,7 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
         public string Id { get; } = id;
         private readonly Dictionary<string, char[]> projectPasswords = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Dictionary<string, char[]>> projectSecrets = new(StringComparer.OrdinalIgnoreCase);
+        private SsisSolutionSearchSnapshot? searchSnapshot;
 
         private static void ZeroChars(char[] chars)
         {
@@ -142,6 +186,7 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
                 ZeroChars(existing);
             }
             projectPasswords[projectKey] = password.ToCharArray();
+            searchSnapshot = null;
         }
 
         public bool TryGetPassword(string projectKey, out string password)
@@ -206,9 +251,31 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
             return false;
         }
 
+        public bool TryGetSearchSnapshot(string cacheKey, out SsisSolutionSearchSnapshot? snapshot)
+        {
+            if (searchSnapshot is not null && string.Equals(searchSnapshot.CacheKey, cacheKey, StringComparison.Ordinal))
+            {
+                snapshot = searchSnapshot;
+                return true;
+            }
+            snapshot = null;
+            return false;
+        }
+
+        public void SetSearchSnapshot(SsisSolutionSearchSnapshot snapshot)
+        {
+            searchSnapshot = snapshot;
+        }
+
+        public void InvalidateSearchSnapshot()
+        {
+            searchSnapshot = null;
+        }
+
         public bool ScrubProject(string projectKey)
         {
             var removed = false;
+            searchSnapshot = null;
             if (projectPasswords.Remove(projectKey, out var pw))
             {
                 ZeroChars(pw);
@@ -225,6 +292,7 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
 
         public void ScrubAll()
         {
+            searchSnapshot = null;
             foreach (var pw in projectPasswords.Values) ZeroChars(pw);
             projectPasswords.Clear();
             foreach (var slots in projectSecrets.Values)

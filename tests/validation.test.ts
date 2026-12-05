@@ -649,7 +649,9 @@ describe('IPC validation', () => {
       'ssisStudio.applySchemaPropagation',
       'ssisStudio.diagnostics.lintPackage',
       'ssisStudio.diagnostics.buildValidationProjectStream',
-      'ssisStudio.diagnostics.readValidationProjectStreamChunk'
+      'ssisStudio.diagnostics.readValidationProjectStreamChunk',
+      'ssisStudio.search.query',
+      'ssisStudio.search.references'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -681,6 +683,8 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitiveResponse).toBeUndefined()
     expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.search.query'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.search.references'].sensitive).toBeUndefined()
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
     const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')

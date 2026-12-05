@@ -198,6 +198,37 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.openWinFormsEditor?.(target?.nodeId)
       }
+    }),
+    // SSIS Studio Solution-Wide Impact Analysis & Find All References (PR 7C)
+    commands.register('ssis.findInSolution', {
+      run: () => {
+        ssisStudio.openSearchDock({ mode: 'search' })
+      }
+    }),
+    commands.register('ssis.findAllReferences', {
+      run: args => {
+        const snap = ssisStudio.getSnapshot()
+        const canvasTarget = ssisCanvasOf(args)
+        if (canvasTarget?.nodeId) {
+          void ssisStudio.runFindAllReferences(canvasTarget.nodeId, 'auto')
+          return
+        }
+        const selected = snap.selectedNodeKey
+        if (selected?.startsWith('conn:')) {
+          const rest = selected.slice('conn:'.length)
+          const sep = rest.indexOf(':')
+          if (sep > 0) {
+            const projId = rest.slice(0, sep)
+            const connId = rest.slice(sep + 1)
+            const conn = snap.workspace.projects.find(p => p.id === projId)?.connectionManagers.find(c => c.id === connId)
+            if (conn) {
+              void ssisStudio.runFindAllReferences(conn.name, 'connection')
+              return
+            }
+          }
+        }
+        ssisStudio.openSearchDock({ mode: 'references' })
+      }
     })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

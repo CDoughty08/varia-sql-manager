@@ -108,6 +108,15 @@ import type {
   SsisScriptUpdateBindingsView,
   SsisSharedScriptIndexEntry
 } from '../../../shared/ssis-studio/scripts'
+import type {
+  SsisFindReferencesInput,
+  SsisSearchCategory,
+  SsisSearchJumpTarget,
+  SsisSolutionSearchInput,
+  SsisSolutionSearchMatch,
+  SsisSolutionSearchResult,
+  SsisSymbolKind
+} from '../../../shared/ssis-studio/search'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -207,6 +216,24 @@ export interface SsisStudioSnapshot {
   readonly extensionsLoading: boolean
   readonly extensionsError: string
   readonly extensionsTargetKey: string | null
+  readonly searchDockOpen: boolean
+  readonly searchMode: 'search' | 'references'
+  readonly searchQuery: string
+  readonly searchCategories: readonly SsisSearchCategory[]
+  readonly searchProjectId: string | null
+  readonly searchCaseSensitive: boolean
+  readonly searchWholeWord: boolean
+  readonly searchUseRegex: boolean
+  readonly searchSymbolKind: SsisSymbolKind
+  readonly searchLoading: boolean
+  readonly searchError: string
+  readonly searchResult: SsisSolutionSearchResult | null
+  readonly searchFocusToken: number
+  readonly pendingNavigationTarget: {
+    readonly seq: number
+    readonly target: SsisSearchJumpTarget
+    readonly match?: SsisSolutionSearchMatch
+  } | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -248,6 +275,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private disposed = false
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
+  private searchSeq = 0
+  private activeSearchRequestId: string | null = null
+  private navigationSeq = 0
   private openingScriptKey: string | null = null
   private readonly lintGenByPackage = new Map<string, number>()
   private readonly validateGenByPackage = new Map<string, number>()
@@ -315,7 +345,21 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       extensions: null,
       extensionsLoading: false,
       extensionsError: '',
-      extensionsTargetKey: null
+      extensionsTargetKey: null,
+      searchDockOpen: false,
+      searchMode: 'search',
+      searchQuery: '',
+      searchCategories: [],
+      searchProjectId: null,
+      searchCaseSensitive: false,
+      searchWholeWord: false,
+      searchUseRegex: false,
+      searchSymbolKind: 'auto',
+      searchLoading: false,
+      searchError: '',
+      searchResult: null,
+      searchFocusToken: 0,
+      pendingNavigationTarget: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -454,7 +498,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         testResults: {},
         testingConnectionIds: [],
         connectionEditor: null,
-        sharedScripts: []
+        sharedScripts: [],
+        searchDockOpen: false,
+        searchLoading: false,
+        searchError: '',
+        searchResult: null,
+        searchProjectId: null,
+        pendingNavigationTarget: null
       } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
@@ -1613,6 +1663,154 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
       throw error
     }
+  }
+
+  openSearchDock(initial?: {
+    readonly mode?: 'search' | 'references'
+    readonly query?: string
+    readonly symbolKind?: SsisSymbolKind
+    readonly categories?: readonly SsisSearchCategory[]
+    readonly projectId?: string | null
+    readonly autoRun?: boolean
+  }): void {
+    this.workspace?.switchTo('ssis')
+    const cur = this.getSnapshot()
+    const nextMode = initial?.mode ?? cur.searchMode
+    const nextQuery = initial?.query !== undefined ? initial.query : cur.searchQuery
+    this.patch({
+      searchDockOpen: true,
+      searchMode: nextMode,
+      searchQuery: nextQuery,
+      ...(initial?.symbolKind !== undefined ? { searchSymbolKind: initial.symbolKind } : {}),
+      ...(initial?.categories !== undefined ? { searchCategories: initial.categories } : {}),
+      ...(initial?.projectId !== undefined ? { searchProjectId: initial.projectId } : {}),
+      searchFocusToken: cur.searchFocusToken + 1,
+      searchError: ''
+    })
+    if (initial?.autoRun && nextQuery.trim().length > 0) {
+      void this.runSolutionSearch()
+    }
+  }
+
+  closeSearchDock(): void {
+    if (this.activeSearchRequestId) {
+      void this.cancelRequest(this.activeSearchRequestId)
+      this.activeSearchRequestId = null
+    }
+    this.patch({ searchDockOpen: false, searchLoading: false })
+  }
+
+  setSearchOptions(patch: {
+    readonly mode?: 'search' | 'references'
+    readonly query?: string
+    readonly categories?: readonly SsisSearchCategory[]
+    readonly projectId?: string | null
+    readonly caseSensitive?: boolean
+    readonly wholeWord?: boolean
+    readonly useRegex?: boolean
+    readonly symbolKind?: SsisSymbolKind
+  }): void {
+    this.patch({
+      ...(patch.mode !== undefined ? { searchMode: patch.mode } : {}),
+      ...(patch.query !== undefined ? { searchQuery: patch.query } : {}),
+      ...(patch.categories !== undefined ? { searchCategories: patch.categories } : {}),
+      ...(patch.projectId !== undefined ? { searchProjectId: patch.projectId } : {}),
+      ...(patch.caseSensitive !== undefined ? { searchCaseSensitive: patch.caseSensitive } : {}),
+      ...(patch.wholeWord !== undefined ? { searchWholeWord: patch.wholeWord } : {}),
+      ...(patch.useRegex !== undefined ? { searchUseRegex: patch.useRegex } : {}),
+      ...(patch.symbolKind !== undefined ? { searchSymbolKind: patch.symbolKind } : {})
+    })
+  }
+
+  clearSearchResults(): void {
+    this.patch({ searchResult: null, searchError: '' })
+  }
+
+  async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.searchSolution) throw new Error('SSIS Studio solution search IPC is unavailable.')
+    return unwrap(await ssis.searchSolution(input))
+  }
+
+  async findAllReferences(input: SsisFindReferencesInput): Promise<SsisSolutionSearchResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.findAllReferences) throw new Error('SSIS Studio Find All References IPC is unavailable.')
+    return unwrap(await ssis.findAllReferences(input))
+  }
+
+  async runSolutionSearch(options?: { readonly forceRefresh?: boolean; readonly query?: string }): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.searchSolution || !ssis?.findAllReferences || this.disposed) return
+
+    const cur = this.getSnapshot()
+    const queryText = (options?.query !== undefined ? options.query : cur.searchQuery).trim()
+    if (options?.query !== undefined && options.query !== cur.searchQuery) {
+      this.patch({ searchQuery: options.query })
+    }
+    if (!queryText) {
+      this.patch({ searchResult: null, searchError: '', searchLoading: false })
+      return
+    }
+
+    if (this.activeSearchRequestId) {
+      void this.cancelRequest(this.activeSearchRequestId)
+    }
+    const seq = ++this.searchSeq
+    const requestId = `ssis-search-${seq}-${Date.now()}`
+    this.activeSearchRequestId = requestId
+    this.patch({ searchLoading: true, searchError: '' })
+
+    try {
+      const snap = this.getSnapshot()
+      const result = snap.searchMode === 'references'
+        ? await this.findAllReferences({
+          symbolName: queryText,
+          symbolKind: snap.searchSymbolKind,
+          ...(snap.searchProjectId ? { projectId: snap.searchProjectId } : {}),
+          ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+          requestId
+        })
+        : await this.searchSolution({
+          pattern: queryText,
+          ...(snap.searchCategories.length > 0 ? { categories: snap.searchCategories } : {}),
+          ...(snap.searchProjectId ? { projectId: snap.searchProjectId } : {}),
+          caseSensitive: snap.searchCaseSensitive,
+          wholeWord: snap.searchWholeWord,
+          useRegex: snap.searchUseRegex,
+          ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+          requestId
+        })
+      if (this.disposed || seq !== this.searchSeq) return
+      this.patch({ searchResult: result, searchLoading: false, searchError: '' })
+    } catch (error) {
+      if (this.disposed || seq !== this.searchSeq) return
+      const message = error instanceof Error ? error.message : 'SSIS solution search failed.'
+      this.patch({ searchLoading: false, searchError: message })
+    } finally {
+      if (this.activeSearchRequestId === requestId) {
+        this.activeSearchRequestId = null
+      }
+    }
+  }
+
+  async runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto'): Promise<void> {
+    this.openSearchDock({
+      mode: 'references',
+      query: symbolName,
+      symbolKind,
+      autoRun: true
+    })
+  }
+
+  navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      pendingNavigationTarget: {
+        seq: ++this.navigationSeq,
+        target,
+        ...(match ? { match } : {})
+      }
+    })
   }
 
   async cancelRequest(requestId: string): Promise<void> {

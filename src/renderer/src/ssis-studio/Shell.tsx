@@ -20,6 +20,9 @@ import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
 import UnlockModal from './UnlockModal'
 import VariablesDock from './VariablesDock'
+import SsisSearchDock from './SsisSearchDock'
+import { getSsisCanvasController } from './canvas/canvas-registry'
+import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
@@ -159,6 +162,10 @@ function SsisWorkspaceOverview() {
           {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution')}>
             <Icon name="add" />
             <span>Add Project…</span>
+          </button>}
+          {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => ssisStudio.openSearchDock({ mode: 'search' })}>
+            <Icon name="search" />
+            <span>Find in Solution</span>
           </button>}
           {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => shell.openDeployModal()}>
             <Icon name="ssis-deploy" />
@@ -576,11 +583,38 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
   />
 }
 
-function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string }>) {
+function SsisSearchPanel(_props: IDockviewPanelProps) {
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  return <SsisSearchDock
+    mode={state.searchMode}
+    query={state.searchQuery}
+    categories={state.searchCategories}
+    projectId={state.searchProjectId}
+    projects={state.workspace.projects}
+    caseSensitive={state.searchCaseSensitive}
+    wholeWord={state.searchWholeWord}
+    useRegex={state.searchUseRegex}
+    symbolKind={state.searchSymbolKind}
+    loading={state.searchLoading}
+    error={state.searchError}
+    result={state.searchResult}
+    focusToken={state.searchFocusToken}
+    onOptionsChange={patch => ssisStudio.setSearchOptions(patch)}
+    onRunSearch={options => { void ssisStudio.runSolutionSearch(options) }}
+    onNavigate={match => ssisStudio.navigateToSearchTarget(match.target, match)}
+    onFindReferencesForSymbol={(symbol, kind) => { void ssisStudio.runFindAllReferences(symbol, kind) }}
+    onClose={() => ssisStudio.closeSearchDock()}
+  />
+}
+
+function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab; readonly navigationRequest?: SsisPackageNavigationRequest }>) {
   return <PackageDesignerTab
     packageId={params.packageId}
     packageName={params.packageName}
     projectId={params.projectId}
+    initialSubTab={params.initialSubTab}
+    navigationRequest={params.navigationRequest}
   />
 }
 
@@ -654,6 +688,7 @@ const components = {
   ssisStart: SsisStartPanel,
   ssisProjectParams: SsisProjectParamsPanel,
   ssisVariables: SsisVariablesPanel,
+  ssisSearch: SsisSearchPanel,
   ssisPackage: SsisPackagePanel,
   ssisScript: SsisScriptPanel
 }
@@ -880,7 +915,7 @@ export default function SsisStudioShell({
     if (studioState.workspace.kind === 'none') {
       lastHandledNodeKeyRef.current = null
       for (const panel of [...api.panels]) {
-        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-script') {
+        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script') {
           api.removePanel(panel)
         }
       }
@@ -1003,6 +1038,136 @@ export default function SsisStudioShell({
     syncSinglePanelHeaders(api)
   }, [dockReady, studioState.activeScriptSession])
 
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    const existing = api.getPanel('ssis-search-dock')
+    if (!studioState.searchDockOpen) {
+      if (existing) existing.api.close()
+      syncSinglePanelHeaders(api)
+      return
+    }
+    const title = studioState.searchMode === 'references' ? 'Find All References' : 'Find in Solution'
+    if (existing) {
+      existing.api.setTitle(title)
+      existing.api.setActive()
+    } else {
+      const varsPanel = api.getPanel('ssis-variables-dock')
+      const refPanel = api.getPanel('ssis-start')
+      api.addPanel({
+        id: 'ssis-search-dock',
+        title,
+        component: 'ssisSearch',
+        renderer: 'always',
+        minimumHeight: 180,
+        initialHeight: 260,
+        ...(varsPanel
+          ? { position: { referencePanel: varsPanel, direction: 'within' } }
+          : refPanel
+            ? { position: { referencePanel: refPanel, direction: 'below' } }
+            : {})
+      })
+    }
+    syncSinglePanelHeaders(api)
+  }, [dockReady, studioState.searchDockOpen, studioState.searchMode])
+
+  // Jump-to-target navigation triggered from SsisSearchDock or Ctrl+Q workbench.search (PR 7C).
+  const lastNavSeqRef = useRef(0)
+  useEffect(() => {
+    const nav = studioState.pendingNavigationTarget
+    if (!nav || nav.seq === lastNavSeqRef.current) return
+    lastNavSeqRef.current = nav.seq
+    const api = dockApiRef.current
+    const ws = workspaceRef.current
+    const { target, match } = nav
+
+    if (target.surface === 'projectParams') {
+      if (target.projectId) openProjectParams(target.projectId)
+      return
+    }
+
+    if (target.surface === 'connections') {
+      if (target.projectId) {
+        const proj = ws.projects.find(p => p.id === target.projectId)
+        const symbolNorm = (match?.symbolName ?? '').replace(/\.conmgr$/i, '').toLowerCase()
+        const matchedConn = symbolNorm
+          ? proj?.connectionManagers.find(c => c.name.replace(/\.conmgr$/i, '').toLowerCase() === symbolNorm)
+          : undefined
+        ssisStudio.selectNode(matchedConn ? `conn:${target.projectId}:${matchedConn.id}` : `project:${target.projectId}:connections`)
+      }
+      ssisStudio.openConnectionsTab()
+      api?.getPanel('ssis-start')?.api.setActive()
+      return
+    }
+
+    if (target.surface === 'script') {
+      if (target.projectId && target.scriptPath) {
+        void ssisStudio.openScript({
+          projectId: target.projectId,
+          sourcePath: target.scriptPath,
+          scriptName: match?.symbolName || target.scriptPath,
+          ...(match?.packageName ? { packageName: match.packageName } : {})
+        }).then(opened => {
+          if (opened) dockApiRef.current?.getPanel('ssis-script')?.api.setActive()
+        })
+      }
+      return
+    }
+
+    const ownerProject = target.projectId ? ws.projects.find(p => p.id === target.projectId) : undefined
+    const pkg = target.packageId
+      ? (ownerProject?.packages.find(p => p.id === target.packageId)
+        ?? ws.projects.flatMap(p => p.packages).find(p => p.id === target.packageId)
+        ?? (ws.standalonePackage?.id === target.packageId ? ws.standalonePackage : undefined))
+      : undefined
+
+    if (target.surface === 'variables') {
+      if (pkg) openPackageVariables(ownerProject?.id, pkg.id, pkg.name)
+      return
+    }
+
+    if (pkg) {
+      const desiredSubTab: PackageSubTab = target.surface === 'dataFlow'
+        ? 'dataFlow'
+        : target.surface === 'eventHandlers'
+          ? 'eventHandlers'
+          : 'controlFlow'
+      const navigationRequest: SsisPackageNavigationRequest = {
+        seq: nav.seq,
+        subTab: desiredSubTab,
+        ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
+        ...(target.nodeId ? { nodeId: target.nodeId } : {})
+      }
+      ssisStudio.openPackage({ id: pkg.id, name: pkg.name, ...(ownerProject ? { projectId: ownerProject.id } : {}) })
+      if (api) {
+        const panelId = `ssis-pkg-${pkg.id}`
+        const existing = api.getPanel(panelId)
+        if (existing) {
+          existing.api.updateParameters({ packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab, navigationRequest })
+          existing.api.setActive()
+        } else {
+          const ref = api.getPanel('ssis-start')
+          api.addPanel({
+            id: panelId,
+            title: pkg.name,
+            component: 'ssisPackage',
+            tabComponent: 'ssisPackageTab',
+            renderer: 'always',
+            params: { packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab, navigationRequest },
+            ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+          })
+          syncSinglePanelHeaders(api)
+        }
+      }
+      if (target.surface === 'eventHandlers') {
+        const ctrl = getSsisCanvasController(pkg.id)
+        if (ctrl?.packageId === pkg.id) {
+          ctrl.openEventHandlers(target.nodeId)
+        }
+      }
+    }
+  }, [openPackageVariables, openProjectParams, ssisStudio, studioState.pendingNavigationTarget])
+
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
@@ -1026,6 +1191,8 @@ export default function SsisStudioShell({
         ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
       } else if (panel.id === 'ssis-script' && ssisStudio.getSnapshot().activeScriptSession) {
         void ssisStudio.closeScript()
+      } else if (panel.id === 'ssis-search-dock' && ssisStudio.getSnapshot().searchDockOpen) {
+        ssisStudio.closeSearchDock()
       }
     })
     const layout = api.onDidLayoutChange(() => {

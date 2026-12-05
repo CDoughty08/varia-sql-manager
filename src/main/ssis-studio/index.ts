@@ -59,3 +59,9 @@ export {
   type SsisDiagnosticsServiceDeps,
   type SsisStudioDiagnosticsIpcDeps
 } from './diagnostics'
+export {
+  findSsisReferences,
+  registerSsisStudioSearchIpc,
+  searchSsisSolution,
+  type SsisStudioSearchIpcDeps
+} from './search'

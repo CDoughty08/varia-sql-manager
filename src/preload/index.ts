@@ -350,6 +350,8 @@ const api: VariaApi = {
     listExtensions: input => ipcRenderer.invoke('varia:ssis-studio-list-extensions', input),
     lintPackage: input => ipcRenderer.invoke('varia:ssis-studio-lint-package', input),
     validatePackage: input => ipcRenderer.invoke('varia:ssis-studio-validate-package', input),
+    searchSolution: input => ipcRenderer.invoke('varia:ssis-studio-search', input),
+    findAllReferences: input => ipcRenderer.invoke('varia:ssis-studio-find-references', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

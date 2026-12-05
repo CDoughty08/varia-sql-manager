@@ -733,6 +733,62 @@ export class SsisStudioSessionService {
     await this.emitWorkspaceChanged()
   }
 
+  /** Read-only workspace targets snapshot used by SSIS Studio Solution Search & Find All References (PR 7C). */
+  resolveSearchWorkspace(): {
+    readonly solutionSessionId: string
+    readonly projects: readonly {
+      readonly projectId: string
+      readonly projectKey: string
+      readonly projectName: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly locked: boolean
+      readonly unloaded: boolean
+      readonly packages: readonly SsisPackageNode[]
+      readonly externalScripts: readonly SsisScriptNode[]
+    }[]
+    readonly standalonePackage?: {
+      readonly packageId: string
+      readonly packageName: string
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly relativePath: string
+      readonly locked: boolean
+    }
+  } | null {
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId || this.active.kind === 'none') return null
+
+    if (this.active.kind === 'standalone' && this.active.standalonePackage && this.active.canonicalRoot && this.active.canonicalPath) {
+      return {
+        solutionSessionId: sessionId,
+        projects: [],
+        standalonePackage: {
+          packageId: this.active.standalonePackage.id,
+          packageName: this.active.standalonePackage.name,
+          rootPath: this.active.canonicalRoot,
+          packagePath: this.active.canonicalPath,
+          relativePath: this.active.standalonePackage.relativePath,
+          locked: false
+        }
+      }
+    }
+
+    const projects = [...this.active.projects.values()].map(rec => ({
+      projectId: rec.handle.id,
+      projectKey: rec.projectKey,
+      projectName: rec.name,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      locked: rec.summary.state === 'locked',
+      unloaded: rec.summary.state === 'unloaded' || rec.summary.state === 'error',
+      packages: rec.summary.packages,
+      externalScripts: rec.summary.externalScripts
+    }))
+
+    return { solutionSessionId: sessionId, projects }
+  }
+
   /** Routes a modular SSIS Studio backend request through this session's `requestId` cancellation tracker. */
   requestTrackedBackend<M extends SsisStudioBackendMethod>(
     method: M,

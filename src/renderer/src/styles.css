@@ -7297,3 +7297,253 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   gap: var(--varia-space-2);
   flex-wrap: wrap;
 }
+
+/* SSIS Solution Search & Find All References Dock (PR 7C) */
+.ssis-search-dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--varia-editor-background);
+  color: var(--varia-foreground);
+}
+.ssis-search-toolbar {
+  gap: var(--varia-space-2);
+  flex-wrap: wrap;
+}
+.ssis-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 260px;
+  min-width: 180px;
+}
+.ssis-search-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 78px 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+.ssis-search-flags {
+  position: absolute;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.ssis-search-flag {
+  width: 22px;
+  height: 20px;
+  min-width: 22px;
+  padding: 0;
+  border-radius: var(--varia-radius-sm);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-search-flag.is-active {
+  background: var(--varia-statusPill-runningBackground);
+  color: var(--varia-statusPill-runningForeground);
+}
+.ssis-search-submit {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 var(--varia-space-3);
+  font-size: var(--varia-size-xs);
+}
+.ssis-search-categories {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 4px var(--varia-space-3);
+  border-bottom: 1px solid var(--varia-editorGroup-border);
+  background: var(--varia-sideBar-background);
+  flex-wrap: wrap;
+}
+.ssis-search-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 var(--varia-space-2);
+  border: 1px solid var(--varia-editorGroup-border);
+  border-radius: var(--varia-radius-pill);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ssis-search-cat-pill:hover {
+  color: var(--varia-foreground);
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-search-cat-pill.is-active {
+  border-color: var(--varia-focusBorder);
+  background: var(--varia-statusPill-runningBackground);
+  color: var(--varia-statusPill-runningForeground);
+  font-weight: 600;
+}
+.ssis-search-stats {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+}
+.ssis-inline-banner.is-warn {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+}
+.ssis-search-dock .ssis-inline-banner > .codicon {
+  flex: none;
+}
+.ssis-search-results {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--varia-space-1) 0;
+}
+.ssis-search-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-3);
+  padding: var(--varia-space-4);
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-search-empty strong {
+  display: block;
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-sm);
+  margin-bottom: 3px;
+}
+.ssis-search-empty p {
+  margin: 0;
+  line-height: 1.45;
+}
+.ssis-search-group {
+  border-bottom: 1px solid var(--varia-editorGroup-border);
+}
+.ssis-search-group-header {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  width: 100%;
+  padding: 5px var(--varia-space-3);
+  border: 0;
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ssis-search-group-header:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-search-group-project {
+  color: var(--varia-foreground);
+}
+.ssis-search-group-pkg {
+  color: var(--varia-descriptionForeground);
+  font-weight: 500;
+  font-family: var(--varia-font-mono);
+}
+.ssis-search-group-rows {
+  display: flex;
+  flex-direction: column;
+}
+.ssis-search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding-right: var(--varia-space-2);
+  border-left: 2px solid transparent;
+}
+.ssis-search-row:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-search-row.is-selected {
+  background: var(--varia-list-activeSelectionBackground);
+  border-left-color: var(--varia-focusBorder);
+}
+.ssis-search-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-2);
+  padding: 5px var(--varia-space-3) 5px var(--varia-space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ssis-search-row-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--varia-descriptionForeground);
+}
+.ssis-search-row-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-search-row-top {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  flex-wrap: wrap;
+  font-size: var(--varia-size-xs);
+}
+.ssis-search-row-symbol {
+  font-weight: 600;
+  color: var(--varia-foreground);
+}
+.ssis-search-cat-tag {
+  padding: 0 5px;
+  line-height: 16px;
+}
+.ssis-search-row-loc {
+  color: var(--varia-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+.ssis-search-row-pos {
+  margin-left: auto;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+}
+.ssis-search-row-preview {
+  display: block;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssis-search-snippet {
+  white-space: pre;
+}
+.ssis-search-highlight {
+  background: var(--varia-editor-findMatchHighlightBackground, var(--varia-statusPill-warningBackground));
+  color: var(--varia-foreground);
+  border-radius: var(--varia-radius-sm);
+  padding: 0 1px;
+  font-weight: 600;
+}
+.ssis-search-refs-btn {
+  flex: none;
+  opacity: 0.72;
+}
+.ssis-search-row:hover .ssis-search-refs-btn,
+.ssis-search-refs-btn:focus-visible {
+  opacity: 1;
+}
