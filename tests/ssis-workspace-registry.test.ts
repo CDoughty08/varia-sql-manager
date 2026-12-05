@@ -73,7 +73,7 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
 
     const canonicalRoot = await canonicalizeWorkspaceRoot(root)
     const contained = await resolveContainedPath(canonicalRoot, join('ProjectA', 'Load.dtsx'))
-    expect(contained).toBe(realpathSync(join(root, 'ProjectA', 'Load.dtsx')))
+    expect(contained).toBe(realpathSync.native(join(root, 'ProjectA', 'Load.dtsx')))
 
     // Traversal escape
     await expect(resolveContainedPath(canonicalRoot, join('..', 'outside', 'secret.dtsx'))).rejects.toThrow(SsisPathViolationError)
@@ -94,9 +94,9 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
     if (createdRealSymlink) {
       await expect(resolveContainedPath(canonicalRoot, 'escape.dtsx')).rejects.toThrow(SsisPathViolationError)
     } else {
-      const outsideCanonical = realpathSync(join(outside, 'secret.dtsx'))
+      const outsideCanonical = realpathSync.native(join(outside, 'secret.dtsx'))
       await expect(resolveContainedPath(canonicalRoot, 'escape.dtsx', {
-        realpath: async p => p.endsWith('escape.dtsx') ? outsideCanonical : realpathSync(p),
+        realpath: async p => p.endsWith('escape.dtsx') ? outsideCanonical : realpathSync.native(p),
         lstat: async () => ({ isSymbolicLink: () => true, isDirectory: () => false, isFile: () => true })
       })).rejects.toThrow(SsisPathViolationError)
     }
@@ -109,7 +109,7 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
       },
       realpath: async p => {
         if (p.endsWith('dangling.dtsx')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-        return realpathSync(p)
+        return realpathSync.native(p)
       }
     })).rejects.toThrow(SsisPathViolationError)
   })
@@ -135,7 +135,7 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
     const solHandle = await reg.registerFromDialog('solution', slnPath)
     expect(solHandle.id).toMatch(/^[0-9a-f-]{36}$/i)
     expect(solHandle.kind).toBe('solution')
-    expect(reg.get(solHandle.id)?.canonicalPath).toBe(realpathSync(slnPath))
+    expect(reg.get(solHandle.id)?.canonicalPath).toBe(realpathSync.native(slnPath))
 
     // Contained project registers without prompting.
     const promptFn = vi.fn(async () => false)
@@ -172,12 +172,12 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
     )
     expect(approved).not.toBeNull()
     expect(approved!.isExternal).toBe(true)
-    expect(approved!.canonicalRoot).toBe(realpathSync(extDir))
+    expect(approved!.canonicalRoot).toBe(realpathSync.native(extDir))
     expect(approved!.canonicalRoot).not.toBe(solHandle.canonicalRoot)
 
     // Standalone key derivation when no GUID is provided.
-    const standaloneKey = normalizeProjectKey(undefined, realpathSync(insideProj))
-    expect(standaloneKey).toBe(`standalone:${canonicalPathHash(realpathSync(insideProj))}`)
+    const standaloneKey = normalizeProjectKey(undefined, realpathSync.native(insideProj))
+    expect(standaloneKey).toBe(`standalone:${canonicalPathHash(realpathSync.native(insideProj))}`)
   })
 
   it('allows benign ancestor segments above canonicalRoot while refusing them inside canonicalRoot', async () => {
@@ -189,7 +189,7 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
 
     // Ancestor `.git` above canonicalRoot is permitted (matches SsisPathGuard.cs).
     const resolved = await resolveContainedPath(workspaceRoot, 'Valid.dtproj')
-    expect(resolved).toBe(realpathSync(dtproj))
+    expect(resolved).toBe(realpathSync.native(dtproj))
 
     // Segment `.git` or Windows reserved name INSIDE canonicalRoot is still refused.
     await expect(resolveContainedPath(workspaceRoot, '.git/config')).rejects.toThrow(SsisPathViolationError)
@@ -242,5 +242,31 @@ describe('SSIS workspace path guard & opaque handle registry', () => {
       guarded.registerSolutionProject(sol2.id, 'SmbProj', join('..', 'External', 'SmbLink.dtproj'), '', async () => true)
     ).rejects.toThrow(SsisPathViolationError)
     expect(realpathCalls).toEqual([])
+  })
+
+  it('canonicalizes Windows 8.3 short paths and mixed separators consistently with native realpath', async () => {
+    const shortRoot = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\varia-ws'
+    const longRoot = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\varia-ws'
+    const shortCandidate = `${shortRoot}\\ProjectA\\Load.dtsx`
+    const longCandidate = `${longRoot}\\ProjectA\\Load.dtsx`
+    const expandShort = (p: string): string => p.replace(/RUNNER~1/gi, 'runneradmin').replace(/[\\/]+/g, '\\')
+
+    const deps = {
+      platform: 'win32' as const,
+      realpath: async (p: string) => expandShort(p),
+      lstat: async (p: string) => ({ isSymbolicLink: () => false, isDirectory: () => !p.endsWith('.dtsx') }),
+      stat: async (p: string) => ({ isDirectory: () => !p.endsWith('.dtsx'), isFile: () => p.endsWith('.dtsx') })
+    }
+
+    const canonicalRoot = await canonicalizeWorkspaceRoot(shortRoot, deps)
+    expect(canonicalRoot).toBe(longRoot)
+
+    const resolvedFromShort = await resolveContainedPath(shortRoot, shortCandidate, deps)
+    const resolvedFromLong = await resolveContainedPath(longRoot, longCandidate, deps)
+    const resolvedFromForwardSlashes = await resolveContainedPath(shortRoot, 'C:/Users/RUNNER~1/AppData/Local/Temp/varia-ws/ProjectA/Load.dtsx', deps)
+    expect(resolvedFromShort).toBe(longCandidate)
+    expect(resolvedFromLong).toBe(longCandidate)
+    expect(resolvedFromForwardSlashes).toBe(longCandidate)
+    expect(canonicalPathHash(resolvedFromShort, 'win32')).toBe(canonicalPathHash(longCandidate.replace(/\\/g, '/'), 'win32'))
   })
 })

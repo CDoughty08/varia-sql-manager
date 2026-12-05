@@ -153,7 +153,9 @@ describe('SsisHostSupervisor (Node mock sidecar)', () => {
     // Corrupted stageSnapshot commit digest fails with BACKEND_ERROR and aborts the stage.
     const tampered = track(new SsisHostSupervisor(mockSpec('bad-commit-sha'), { platform: 'win32' }))
     await expect(tampered.stageSnapshot(new Uint8Array([1, 2, 3, 4]), { kind: 'package' })).rejects.toMatchObject({ code: 'BACKEND_ERROR' })
-    expect(tampered.stderr.some(line => line.includes('mock-ssishost: aborted'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(tampered.stderr.some(line => line.includes('mock-ssishost: aborted'))).toBe(true)
+    }, { timeout: 5000, interval: 10 })
   })
 
   it('streams bounded sensitive chunks for stageSnapshot, verifies SHA-256, and aborts on mid-upload failure', async () => {
@@ -175,7 +177,9 @@ describe('SsisHostSupervisor (Node mock sidecar)', () => {
     // A mid-transfer chunk failure triggers best-effort ssisHost.stage.abort so partial buffers are zeroed.
     const failing = track(new SsisHostSupervisor(mockSpec('fail-chunk', '1'), { platform: 'win32' }))
     await expect(failing.stageSnapshot(payload, { kind: 'package', chunkBytes: 10_000 })).rejects.toMatchObject({ code: 'BACKEND_ERROR' })
-    expect(failing.stderr.some(line => line.includes('mock-ssishost: aborted'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(failing.stderr.some(line => line.includes('mock-ssishost: aborted'))).toBe(true)
+    }, { timeout: 5000, interval: 10 })
   })
 
   it('enforces generation fencing and isolates crashes with stderr ring capture and crash-loop breaker', async () => {
@@ -196,7 +200,9 @@ describe('SsisHostSupervisor (Node mock sidecar)', () => {
     await expect(crashing.probe()).rejects.toMatchObject({ code: 'HOST_LOST' })
     // After 1st crash (below breaker), supervisor returns to standby (0 MB) and records stderr diagnostics.
     expect(crashing.state).toEqual({ status: 'standby' })
-    expect(crashing.stderr.some(line => line.includes('simulated crash on ssisHost.probe'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(crashing.stderr.some(line => line.includes('simulated crash on ssisHost.probe'))).toBe(true)
+    }, { timeout: 5000, interval: 10 })
 
     // 2nd crash within window trips the crash-loop breaker.
     await expect(crashing.probe()).rejects.toMatchObject({ code: 'HOST_LOST' })

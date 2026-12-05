@@ -1,6 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, readlink, realpath, stat } from 'node:fs/promises'
+import { realpath as fsRealpath } from 'node:fs'
+import { lstat, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+
+/** Native OS canonicalization (expands Windows 8.3 short names like `RUNNER~1` and resolves symlinks). */
+function nativeRealpath(path: string): Promise<string> {
+  return new Promise<string>((resolvePath, rejectPath) => {
+    fsRealpath.native(path, (error, resolved) => (error ? rejectPath(error) : resolvePath(resolved)))
+  })
+}
 import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
 import { profilePathsRefused } from './sandbox-guard'
 
@@ -59,7 +67,8 @@ function isCaseInsensitive(platform: NodeJS.Platform): boolean {
 
 export function normalizeCanonicalComparison(path: string, platform: NodeJS.Platform = process.platform): string {
   const trimmed = trimTrailingSeparator(path, platform)
-  return isCaseInsensitive(platform) ? trimmed.toLowerCase() : trimmed
+  const unified = platform === 'win32' ? trimmed.replace(/\//g, '\\') : trimmed
+  return isCaseInsensitive(platform) ? unified.toLowerCase() : unified
 }
 
 export function canonicalPathHash(canonicalPath: string, platform: NodeJS.Platform = process.platform): string {
@@ -250,7 +259,7 @@ async function verifyNoUnsafeSymlinksBeforeRealpath(
 /** Validates and canonicalizes an existing local directory as a workspace root. */
 export async function canonicalizeWorkspaceRoot(rootPath: string, deps: SsisPathGuardDeps = {}): Promise<string> {
   const platform = deps.platform ?? process.platform
-  const rp = deps.realpath ?? (p => realpath(p))
+  const rp = deps.realpath ?? nativeRealpath
   const st = deps.stat ?? (p => stat(p))
 
   validateRawPathSyntax(rootPath, true, platform)
@@ -291,7 +300,7 @@ export async function resolveContainedPath(
   options: { readonly allowRoot?: boolean } = {}
 ): Promise<string> {
   const platform = deps.platform ?? process.platform
-  const rp = deps.realpath ?? (p => realpath(p))
+  const rp = deps.realpath ?? nativeRealpath
   const ls = deps.lstat ?? (p => lstat(p))
   const rl = deps.readlink ?? (p => readlink(p))
   const allowRoot = options.allowRoot ?? false

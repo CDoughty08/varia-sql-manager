@@ -132,7 +132,12 @@ describe('SsisRecentStore', () => {
     }
     const items = store.list()
     expect(items).toHaveLength(ssisRecentLimits.entries)
-    expect(items[0]).toMatchObject({ path: '/repos/pinned.sln', pinned: true })
+    expect(items[0]).toMatchObject({ name: 'pinned.sln', path: '/repos/pinned.sln', pinned: true })
+
+    // Verify POSIX (darwin) basename does not split on backslashes while win32 does.
+    const macStore = new SsisRecentStore(join(dir, 'ssis-recent-mac.json'), { platform: 'darwin' })
+    await macStore.add({ path: '/Users/dev/etl/Sales.dtsx', kind: 'dtsx' })
+    expect(macStore.list()[0]?.name).toBe('Sales.dtsx')
   })
 
   it('clamps list(count) for zero/negative bounds and serializes unawaited add + setPinned/remove across Windows case changes', async () => {
