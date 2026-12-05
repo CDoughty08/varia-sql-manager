@@ -55,7 +55,21 @@ export interface EnumSettingDef extends SettingBase {
   readonly default: string
   readonly presentation?: 'select' | 'radio'
 }
-export type SettingDef = BooleanSettingDef | IntegerSettingDef | EnumSettingDef
+/** Free text, such as a proxy address: bounded, on one line, and matched whole by `pattern` when it has one. */
+export interface TextSettingDef extends SettingBase {
+  readonly type: 'text'
+  readonly default: string
+  readonly maxLength: number
+  /** A regular expression's source the whole value must match; the default must match it too. */
+  readonly pattern?: string
+  /** What a value `pattern` refuses must be, after the label: 'must be an address such as …'. */
+  readonly patternHint?: string
+  /** Shown in the empty field. */
+  readonly placeholder?: string
+  /** A further check beyond `pattern`: a proxy address main can use (normalizeProxyServer in src/shared/network.ts). */
+  readonly format?: 'proxyServer' | 'proxyBypass'
+}
+export type SettingDef = BooleanSettingDef | IntegerSettingDef | EnumSettingDef | TextSettingDef
 
 /** A heading inside an Options page that groups its rows; the page's `sections` give their order. */
 export interface SettingSection {

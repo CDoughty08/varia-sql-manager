@@ -3,10 +3,16 @@
 import { z } from 'zod'
 import { defaultSettings, settingDefs, settingKeyPattern, settingsLimits, type SettingKey, type SettingsValues, type SettingValue } from './catalog'
 import type { SettingDef } from './types'
+import { bypassWithinLimits, normalizeProxyServer } from '../network'
 
+/** Text settings hold one line: no control characters. */
+const controlCharacters = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 export const valueSchema = (def: SettingDef) => def.type === 'boolean' ? z.boolean()
   : def.type === 'integer' ? z.number().int().min(def.min).max(def.max)
-    : z.enum(def.values.map(item => item.value) as [string, ...string[]])
+    : def.type === 'text' ? z.string().max(def.maxLength).refine(value => !controlCharacters.test(value) && (!def.pattern || new RegExp('^(?:' + def.pattern + ')$', 'u').test(value))
+      && (def.format !== 'proxyServer' || value.trim() === '' || normalizeProxyServer(value) !== undefined)
+      && (def.format !== 'proxyBypass' || bypassWithinLimits(value)))
+      : z.enum(def.values.map(item => item.value) as [string, ...string[]])
 
 /** Every setting, and nothing else. */
 export const settingsValuesSchema = z.object(Object.fromEntries(settingDefs.map(def => [def.key, valueSchema(def)]))).strict() as unknown as z.ZodType<SettingsValues>

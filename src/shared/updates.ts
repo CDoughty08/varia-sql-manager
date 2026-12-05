@@ -131,8 +131,8 @@ const allow = `Ask your IT team to allow ${updateHosts.slice(0, 2).join(' and ')
 export const updateErrors: { readonly [C in UpdateErrorCode]: { readonly message: string; readonly hint: string } } = {
   offline: { message: 'Varia could not check for updates: this computer appears to be offline.', hint: 'Updates are checked again once you are back online.' },
   dns: { message: 'Varia could not reach github.com: its name did not resolve.', hint: `A DNS filter may block it. ${allow}` },
-  proxy: { message: 'Your network\'s proxy refused the connection to GitHub.', hint: `Varia uses the system proxy settings. ${allow}` },
-  proxyAuth: { message: 'Your network\'s proxy asked for a sign-in that Varia cannot supply.', hint: `Varia signs in to proxies with your Windows or Kerberos account only. ${allow}` },
+  proxy: { message: 'Your network\'s proxy refused the connection to GitHub.', hint: `Update checks take the route in Tools › Options › Environment › Network. ${allow}` },
+  proxyAuth: { message: 'Your network\'s proxy asked for a sign-in that Varia cannot supply.', hint: `Update checks sign in to a proxy with your Windows or Kerberos account only; Proxy sign-in in Options does not apply to them. ${allow}` },
   tls: { message: 'The connection to GitHub was not trusted: its certificate is not one this computer trusts.', hint: 'A network that inspects HTTPS needs its certificate in the system\'s certificate store. Ask your IT team, or download the update from the releases page.' },
   blocked: { message: 'Your network blocked the connection to GitHub.', hint: allow },
   timeout: { message: 'GitHub did not answer in time.', hint: `The network may be slow or may silently drop the connection. ${allow}` },

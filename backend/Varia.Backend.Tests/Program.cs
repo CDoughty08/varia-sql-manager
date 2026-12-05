@@ -344,6 +344,12 @@ if (args is ["--result-name-checks"])
     Console.WriteLine("Passed " + passed + " result name checks.");
     return;
 }
+if (args is ["--network-checks"])
+{
+    await NetworkChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " network checks.");
+    return;
+}
 if (args is ["--bigquery-result-name-checks"])
 {
     await BigQueryResultNameChecks.RunAsync(Check);
@@ -687,6 +693,7 @@ if (liveGroup is null)
         ("ResultName", () => ResultNameChecks.RunAsync(Check)),
         ("ClientStatistics", Sync(() => ClientStatisticsChecks.Run(Check))),
         ("Entra", () => EntraChecks.RunAsync(Check)),
+        ("Network", () => NetworkChecks.RunAsync(Check)),
         ("ConnectionPrincipal", () => ConnectionPrincipalChecks.RunAsync(Check)),
         ("Store", Sync(() => StoreChecks.Run(Check))),
         ("View", Sync(() => ViewChecks.Run(Check))),
