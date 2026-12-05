@@ -94,6 +94,16 @@ internal static class CellLengthChecks
                 && planChoice == (CellCodec.Chars, WireKind.Text, "plan", ColumnPlan.DocumentCap),
                 type + " uses ShortChars when bounded and chunked Chars for max or plan columns");
         }
+        // A fixed-width column (Cap == 0) falling back to CellCodec.Value must still use TextCap, never truncate to "".
+        var fixedCap = ColumnPlan.Choose((int)SqlDbType.Int, null, isLong: false, typeof(int), isPlan: false).Cap;
+        var wholeBuilder = new PageBuilder(1, [WireKind.Text, WireKind.Text]);
+        wholeBuilder.BeginRow();
+        var fixedTruncated = ColumnPlan.AppendWhole("12345", fixedCap, wholeBuilder);
+        var cappedTruncated = ColumnPlan.AppendWhole(new string('a', ColumnPlan.TextCap + 5), fixedCap, wholeBuilder);
+        wholeBuilder.CommitRow();
+        var wholeRow = PageReader.Read(wholeBuilder.Seal(), [WireKind.Text, WireKind.Text]).Rows[0];
+        check(fixedCap == 0 && !fixedTruncated && wholeRow[0].Text == "12345" && cappedTruncated && wholeRow[1].Text!.Length == ColumnPlan.TextCap,
+            "Whole falls back to TextCap when a fixed-width column has Cap == 0");
     }
 
     private static void Counting(Action<bool, string> check)

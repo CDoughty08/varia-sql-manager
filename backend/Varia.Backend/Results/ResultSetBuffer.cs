@@ -226,7 +226,7 @@ internal sealed class ResultSetBuffer
             if (builder.HasOpenRow && !openRowSynchronized) return false;
             var delayMs = pages.Count == 0 ? FirstPageDelayMs : IdleSealDelayMs;
             if (nowTick - firstRowAt < delayMs) return false;
-            SealLocked();
+            SealLocked(allowOpenRow: true);
             return true;
         }
     }
@@ -396,6 +396,20 @@ internal sealed class ResultSetBuffer
         {
             roomWanted = 0;
             if (builder is null) return false;
+            if (Budget.Stopped is var stopped and not TruncationReason.None)
+            {
+                Skip(stopped);
+                builder.AbortRow();
+                openRowSynchronized = false;
+                return false;
+            }
+            if (refused != TruncationReason.None)
+            {
+                Skip(refused);
+                builder.AbortRow();
+                openRowSynchronized = false;
+                return false;
+            }
             var growth = Math.Max(0, builder.WorkingBytes - working);
             var rowBytes = builder.OpenRowBytes + 4L * Wires.Count + builder.OpenRowLengthBytes;
             var need = growth + rowBytes;
@@ -457,12 +471,12 @@ internal sealed class ResultSetBuffer
         lock (gate) SealLocked();
     }
 
-    private void SealLocked()
+    private void SealLocked(bool allowOpenRow = false)
     {
         if (builder is null || !builder.HasRows) return;
         var first = builder.FirstRow;
         var rows = builder.RowCount;
-        var page = builder.SealCommitted(out var lengths);
+        var page = allowOpenRow ? builder.SealCommitted(out var lengths) : builder.Seal(out lengths);
         var cost = page.Length + ResultStore.PageOverhead + lengths.MemoryBytes;
         // The rows were reserved as they were committed; the page header and alignment add a little.
         var extra = cost - pending;

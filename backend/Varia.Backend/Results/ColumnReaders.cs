@@ -509,6 +509,11 @@ internal sealed class ColumnPlan
         return false;
     }
 
+    /// <summary>Appends a whole text cell, applying <see cref="TextCap"/> when a fixed-width column (<c>Cap == 0</c>)
+    /// falls back to <see cref="CellCodec.Value"/>.</summary>
+    internal static bool AppendWhole(ReadOnlySpan<char> value, int columnCap, PageBuilder builder) =>
+        Text(value, columnCap > 0 ? columnCap : TextCap, builder);
+
     /// <summary>A value read whole as text: its lengths are the text's, its bytes by the column's rule.</summary>
     private bool Whole(Column column, ReadOnlySpan<char> value, PageBuilder builder, object? gate)
     {
@@ -517,7 +522,7 @@ internal sealed class ColumnPlan
         Counted(column, value.Length);
         using (new OptionalLock(gate))
         {
-            var truncated = Text(value, column.Cap, builder);
+            var truncated = AppendWhole(value, column.Cap, builder);
             Measure(column, builder);
             return truncated;
         }

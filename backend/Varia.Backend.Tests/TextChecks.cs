@@ -429,7 +429,7 @@ internal static class TextChecks
             $"sorted-view Copy honours cancel before unpacking ({preCancelUnpacked} unpacked) and mid-stream ({cancelledPages}/{singlePassPages} pages)");
 
         // 5. Plain (non-view) Copy: Estimate stops early once total > MaxBytes and honours cancellation.
-        // Single column (col 1, ~27 bytes/row -> ~1.1 MB total; CopyFloor = 39,999 bytes < 100 KiB).
+        // Single column (col 1, ~27 bytes/row -> ~2.4 MB total for 90,000 rows; CopyFloor = 89,999 bytes < 100 KiB).
         var plainCol = new ResultsCopyArgs(set.ResultId, [Part(0, End, 1, 1)], false, "lf", 100 * 1024);
         unpackedBefore = store.PackingSnapshot().PagesUnpacked;
         var plainChunks = new List<byte[]>();

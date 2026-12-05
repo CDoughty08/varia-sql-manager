@@ -1135,25 +1135,29 @@ internal static class StoreChecks
         // 2. Deterministic TrySealIfDue thresholds and synchronized-only open-row gating.
         var store = new ResultStore(1L << 30, 1L << 29);
         var set = Open(store, store.BeginQuery("seals"));
+        var beforeFirst = Environment.TickCount64;
         Fill(set, 0, 1);
-        var baseTick = Environment.TickCount64;
-        var tooEarlyFirst = set.TrySealIfDue(baseTick + 19);
-        var dueFirst = set.TrySealIfDue(baseTick + 20);
+        var afterFirst = Environment.TickCount64;
+        var tooEarlyFirst = set.TrySealIfDue(beforeFirst + 19);
+        var dueFirst = set.TrySealIfDue(afterFirst + 20);
         var rowsAfterFirst = set.RowsAvailable;
+        var beforeIdle = Environment.TickCount64;
         Fill(set, 1, 1);
-        baseTick = Environment.TickCount64;
-        var tooEarlyIdle = set.TrySealIfDue(baseTick + 199);
-        // Unsynchronized open row must never be sealed concurrently (protects BigQuery / ForXml writers).
+        var afterIdle = Environment.TickCount64;
+        var tooEarlyIdle = set.TrySealIfDue(beforeIdle + 199);
+        // Unsynchronized open row must never be sealed concurrently (protects BigQuery / ForXml writers); direct Seal() still guards open rows.
         set.CountRow();
         var unsync = set.BeginRow(synchronized: false)!;
-        var blockedUnsync = set.TrySealIfDue(baseTick + 500);
+        var blockedUnsync = set.TrySealIfDue(afterIdle + 500);
+        var directSealThrew = false;
+        try { set.Seal(); } catch (InvalidOperationException) { directSealThrew = true; }
         SyntheticRows.WriteCells("W1", 2, unsync);
         set.TryCommitRow();
         // Synchronized open row CAN seal earlier committed rows mid-row while holding SyncRoot for cell writes.
         set.CountRow();
         var sync = set.BeginRow(synchronized: true)!;
         lock (set.SyncRoot) sync.EndFormatted(CellFormat.WriteInteger(sync.BeginFormatted(), 3));
-        var sealedMidRow = set.TrySealIfDue(baseTick + 500);
+        var sealedMidRow = set.TrySealIfDue(afterIdle + 500);
         var rowsWhileMidRow = set.RowsAvailable;
         lock (set.SyncRoot)
         {
@@ -1167,9 +1171,41 @@ internal static class StoreChecks
         }
         set.TryCommitRow();
         set.Complete();
-        check(!tooEarlyFirst && dueFirst && rowsAfterFirst == 1 && !tooEarlyIdle && !blockedUnsync
+        check(!tooEarlyFirst && dueFirst && rowsAfterFirst == 1 && !tooEarlyIdle && !blockedUnsync && directSealThrew
             && sealedMidRow && rowsWhileMidRow == 3 && set.RowsAvailable == 4 && StoredRows(set) == 4,
-            "TrySealIfDue honours 20 ms first-page and 200 ms idle thresholds, skips unsynchronized open rows, and seals ahead of synchronized open rows");
+            "TrySealIfDue honours 20 ms first-page and 200 ms idle thresholds, skips unsynchronized open rows, preserves Seal() guard, and seals ahead of synchronized open rows");
+
+        // 2b. Mid-row TrySealIfDue hitting low system memory stops TryCommitRow from committing past the stop (query and derived sets).
+        var memLow = false;
+        var memStore = new ResultStore(1L << 30, 1L << 29, () => (memLow ? 100 : 0, 50));
+        var memQuery = memStore.BeginQuery("mem-mid-row");
+        var memSet = Open(memStore, memQuery);
+        Fill(memSet, 0, 1);
+        var afterMemFirst = Environment.TickCount64;
+        memSet.CountRow();
+        var memOpen = memSet.BeginRow(synchronized: true)!;
+        lock (memSet.SyncRoot) SyntheticRows.WriteCells("W1", 1, memOpen);
+        memLow = true;
+        var memSealed = memSet.TrySealIfDue(afterMemFirst + 20);
+        var memCommitted = memSet.TryCommitRow();
+        memSet.Complete();
+        memLow = false;
+        var derivedQuery = memStore.BeginQuery("derived-mid-row");
+        var derivedSet = memStore.Open(derivedQuery, 0, 1, 1, "pivot", W1Columns, W1Wires, derived: true)!;
+        Fill(derivedSet, 0, 1);
+        var afterDerivedFirst = Environment.TickCount64;
+        derivedSet.CountRow();
+        var derivedOpen = derivedSet.BeginRow(synchronized: true)!;
+        lock (derivedSet.SyncRoot) SyntheticRows.WriteCells("W1", 1, derivedOpen);
+        memLow = true;
+        var derivedSealed = derivedSet.TrySealIfDue(afterDerivedFirst + 20);
+        var derivedCommitted = derivedSet.TryCommitRow();
+        derivedSet.Complete();
+        check(memSealed && !memCommitted && memQuery.Stopped == TruncationReason.SystemMemory
+            && memSet.Describe() is { Truncated: "systemMemory", RowsStored: 1, RowsAvailable: 1 } && StoredRows(memSet) == 1
+            && derivedSealed && !derivedCommitted && derivedQuery.Stopped == TruncationReason.None
+            && derivedSet.Describe() is { Truncated: "systemMemory", RowsStored: 1, RowsAvailable: 1 } && StoredRows(derivedSet) == 1,
+            "a mid-row TrySealIfDue that sees low system memory prevents the open row from committing past the stop (query and derived sets)");
 
         // 3. QueryEventSink timer seals an AutoSeal set mid-row and emits progress without any Task.Delay loop.
         using var firstReady = new ManualResetEventSlim();
