@@ -28,6 +28,8 @@ internal static class SsisDataFlowLimits
     public const int MaxInputsPerComponent = 32;
     public const int MaxOutputsPerComponent = 128;
     public const int MaxPropertyValueChars = 262_144;
+    public const int MaxPropagationChanges = 2_048;
+    public const int MaxPropagationChangeIdChars = 1_536;
     public const int MaxFlatFileSampleBytes = 256 * 1024;
     public const int MaxFlatFileSampleLines = 128;
     public const int MaxFlatFileColumns = 512;
@@ -671,8 +673,71 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var task = DataFlowPipelineEditor.FindDataFlowTask(package, args.TaskId)
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found in package '{package.ObjectName}'.");
 
-        var compEdits = new List<DataFlowComponentEdit>(args.Components.Count);
-        foreach (var comp in args.Components)
+        var compEdits = MapComponentEdits(args.Components);
+        var pathEdits = MapPathEdits(args.Paths);
+
+        DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
+
+        var saveMode = args.CleanGitMode switch
+        {
+            true => DtsxSaveMode.CleanGit,
+            false => DtsxSaveMode.MixedTeam,
+            null => package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit,
+        };
+
+        var xml = DtsxSerializer.Write(package, saveMode);
+        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+        {
+            if (string.IsNullOrEmpty(passwordUsed))
+                throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, passwordUsed.AsSpan(), package.ProtectionLevel);
+        }
+
+        PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
+
+        var layoutSaved = false;
+        if (args.TaskLayout is not null)
+        {
+            var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
+            var taskRefId = !string.IsNullOrWhiteSpace(task.RefId) ? task.RefId : $"Package\\{task.ObjectName}";
+            var tempDto = new SsisStudioLayoutSidecarDto(
+                SchemaVersion: VariaLayoutSidecar.CurrentSchemaVersion,
+                PackageName: package.ObjectName,
+                SeededFromDesignTime: sidecar.SeededFromDesignTime,
+                ControlFlow: new SsisStudioCanvasLayoutDto([], [], null),
+                DataFlows: new Dictionary<string, SsisStudioCanvasLayoutDto>(StringComparer.Ordinal)
+                {
+                    [taskRefId] = args.TaskLayout,
+                },
+                EventHandlers: []);
+            var parsed = PackageGraphMapper.FromLayoutDto(tempDto);
+            sidecar.DataFlows[taskRefId] = parsed.DataFlows[taskRefId];
+            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
+            layoutSaved = true;
+        }
+
+        var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
+        var reloaded = DataFlowDtoMapper.BuildLoadResult(
+            package,
+            task,
+            VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false),
+            lineage);
+
+        return Task.FromResult<object>(new SsisStudioSaveDataFlowResult(
+            Saved: true,
+            LayoutSaved: layoutSaved,
+            ComponentCount: task.DataFlow!.Components.Count,
+            DataFlow: reloaded));
+    }
+
+    internal static List<DataFlowComponentEdit> MapComponentEdits(List<SsisStudioDataFlowComponentEditDto> components)
+    {
+        if (components.Count > SsisDataFlowLimits.MaxComponents)
+            throw new RequestException("INVALID_PARAMS", $"Component count must be at most {SsisDataFlowLimits.MaxComponents}.");
+
+        var compEdits = new List<DataFlowComponentEdit>(components.Count);
+        foreach (var comp in components)
         {
             SsisStudioLimits.RequireBounded(comp.Id, "component.id", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(comp.Name, "component.name", SsisDataFlowLimits.MaxNameChars);
@@ -775,68 +840,23 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 outEdits));
         }
 
-        var pathEdits = new List<DataFlowPathEdit>(args.Paths.Count);
-        foreach (var p in args.Paths)
+        return compEdits;
+    }
+
+    internal static List<DataFlowPathEdit> MapPathEdits(List<SsisStudioDataFlowPathEditDto> paths)
+    {
+        if (paths.Count > SsisDataFlowLimits.MaxPaths)
+            throw new RequestException("INVALID_PARAMS", $"Path count must be at most {SsisDataFlowLimits.MaxPaths}.");
+
+        var pathEdits = new List<DataFlowPathEdit>(paths.Count);
+        foreach (var p in paths)
         {
             SsisStudioLimits.RequireBounded(p.Id, "path.id", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(p.StartId, "path.startId", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(p.EndId, "path.endId", SsisDataFlowLimits.MaxRefIdChars);
             pathEdits.Add(new DataFlowPathEdit(p.Id, p.RefId ?? string.Empty, p.Name ?? string.Empty, p.StartId, p.EndId));
         }
-
-        DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
-
-        var saveMode = args.CleanGitMode switch
-        {
-            true => DtsxSaveMode.CleanGit,
-            false => DtsxSaveMode.MixedTeam,
-            null => package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit,
-        };
-
-        var xml = DtsxSerializer.Write(package, saveMode);
-        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
-        {
-            if (string.IsNullOrEmpty(passwordUsed))
-                throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
-            xml = state.PasswordCrypto.EncryptPackageXml(xml, passwordUsed.AsSpan(), package.ProtectionLevel);
-        }
-
-        PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
-
-        var layoutSaved = false;
-        if (args.TaskLayout is not null)
-        {
-            var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
-            var taskRefId = !string.IsNullOrWhiteSpace(task.RefId) ? task.RefId : $"Package\\{task.ObjectName}";
-            var tempDto = new SsisStudioLayoutSidecarDto(
-                SchemaVersion: VariaLayoutSidecar.CurrentSchemaVersion,
-                PackageName: package.ObjectName,
-                SeededFromDesignTime: sidecar.SeededFromDesignTime,
-                ControlFlow: new SsisStudioCanvasLayoutDto([], [], null),
-                DataFlows: new Dictionary<string, SsisStudioCanvasLayoutDto>(StringComparer.Ordinal)
-                {
-                    [taskRefId] = args.TaskLayout,
-                },
-                EventHandlers: []);
-            var parsed = PackageGraphMapper.FromLayoutDto(tempDto);
-            sidecar.DataFlows[taskRefId] = parsed.DataFlows[taskRefId];
-            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
-            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
-            layoutSaved = true;
-        }
-
-        var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
-        var reloaded = DataFlowDtoMapper.BuildLoadResult(
-            package,
-            task,
-            VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false),
-            lineage);
-
-        return Task.FromResult<object>(new SsisStudioSaveDataFlowResult(
-            Saved: true,
-            LayoutSaved: layoutSaved,
-            ComponentCount: task.DataFlow!.Components.Count,
-            DataFlow: reloaded));
+        return pathEdits;
     }
 
     private static List<DataFlowPropertyEdit> MapPropertyEdits(List<SsisStudioDataFlowPropertyDto> list)
@@ -1384,5 +1404,186 @@ internal sealed class RefreshMetadataHandler(SsisMetadataRefreshService service)
     {
         var args = SsisStudioLimits.Deserialize<SsisStudioRefreshMetadataArgs>(parameters, json);
         return await service.RefreshMetadataAsync(args, token).ConfigureAwait(false);
+    }
+}
+
+internal static class SchemaPropagationDtoMapper
+{
+    public static SsisStudioSchemaPropagationPlanDto ToPlanDto(SchemaPropagationPlan plan) => new(
+        RefreshedComponentId: plan.RefreshedComponentId,
+        RefreshedComponentName: plan.RefreshedComponentName,
+        Changes: plan.Changes.Select(c => new SsisStudioSchemaPropagationChangeDto(
+            ChangeId: c.ChangeId,
+            HopOrder: c.HopOrder,
+            ComponentId: c.ComponentId,
+            ComponentName: c.ComponentName,
+            ComponentKind: c.ComponentKind,
+            ComponentRole: c.ComponentRole.ToString(),
+            ChangeKind: c.ChangeKind,
+            Severity: c.Severity.ToString().ToLowerInvariant(),
+            DefaultSelected: c.DefaultSelected,
+            CanApply: c.CanApply,
+            LineageId: c.LineageId,
+            ColumnName: c.ColumnName,
+            TargetCollection: c.TargetCollection,
+            TargetEndpointId: c.TargetEndpointId,
+            TargetEndpointName: c.TargetEndpointName,
+            TargetColumnId: c.TargetColumnId,
+            BeforeName: c.BeforeName,
+            AfterName: c.AfterName,
+            BeforeType: c.BeforeType,
+            AfterType: c.AfterType,
+            Summary: c.Summary,
+            Detail: c.Detail)).ToList(),
+        SafeCount: plan.SafeCount,
+        WarningCount: plan.WarningCount,
+        BreakingCount: plan.BreakingCount,
+        TotalCount: plan.TotalCount,
+        HasCycles: plan.HasCycles,
+        CycleComponentIds: plan.CycleComponentIds.ToList(),
+        Warnings: plan.Warnings.ToList());
+
+    public static List<SchemaColumnSnapshot>? MapPreviousColumns(List<SsisStudioSchemaColumnSnapshotDto>? previous)
+    {
+        if (previous is null) return null;
+        if (previous.Count > SsisDataFlowLimits.MaxColumnsPerComponent)
+            throw new RequestException("INVALID_PARAMS", "Previous output columns exceed maximum allowed count.");
+        var list = new List<SchemaColumnSnapshot>(previous.Count);
+        foreach (var col in previous)
+        {
+            SsisStudioLimits.RequireBounded(col.LineageId, "previousColumn.lineageId", SsisDataFlowLimits.MaxRefIdChars);
+            SsisStudioLimits.RequireBounded(col.Name, "previousColumn.name", SsisDataFlowLimits.MaxNameChars);
+            if (col.DataType is not null)
+                SsisStudioLimits.RequireBounded(col.DataType, "previousColumn.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            list.Add(new SchemaColumnSnapshot(col.LineageId, col.Name, col.DataType, col.Length, col.Precision, col.Scale, col.CodePage));
+        }
+        return list;
+    }
+
+    public static (DtsxPackage Package, DtsxExecutable Task, VariaLayoutSidecar Sidecar) LoadMergedInMemoryPipeline(
+        SsisStudioWorkspaceState state,
+        string rootPath,
+        string packagePath,
+        string taskId,
+        string? solutionSessionId,
+        string? projectKey,
+        List<SsisStudioDataFlowComponentEditDto>? components,
+        List<SsisStudioDataFlowPathEditDto>? paths)
+    {
+        SsisStudioLimits.RequireBounded(rootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(packagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(taskId, "taskId", SsisDataFlowLimits.MaxRefIdChars);
+        if (solutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(solutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (projectKey is not null)
+            SsisStudioLimits.RequireBounded(projectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(rootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, packagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        // Read-only in-memory load (NEVER writes to disk).
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, solutionSessionId, projectKey);
+        var task = DataFlowPipelineEditor.FindDataFlowTask(package, taskId)
+            ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{taskId}' was not found in package '{package.ObjectName}'.");
+        task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
+
+        // Merge any unsaved renderer Data Flow edits strictly in memory so schema propagation preserves them.
+        if (components is not null && paths is not null)
+        {
+            var compEdits = SaveDataFlowHandler.MapComponentEdits(components);
+            var pathEdits = SaveDataFlowHandler.MapPathEdits(paths);
+            DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
+        }
+
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
+        return (package, task, sidecar);
+    }
+}
+
+/// <summary>
+/// Pure in-memory downstream schema propagation planner (PR 7A). Merges unsaved Data Flow edits
+/// over the package DOM without writing to disk.
+/// </summary>
+internal sealed class PlanSchemaPropagationHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.planSchemaPropagation";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioPlanSchemaPropagationArgs>(parameters, json);
+        if (args.RefreshedComponentId is not null)
+            SsisStudioLimits.RequireBounded(args.RefreshedComponentId, "refreshedComponentId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+
+        var prevCols = SchemaPropagationDtoMapper.MapPreviousColumns(args.PreviousOutputColumns);
+        var (package, task, sidecar) = SchemaPropagationDtoMapper.LoadMergedInMemoryPipeline(
+            state,
+            args.RootPath,
+            args.PackagePath,
+            args.TaskId,
+            args.SolutionSessionId,
+            args.ProjectKey,
+            args.Components,
+            args.Paths);
+
+        var plan = DataFlowSchemaPropagator.Plan(task.DataFlow!, args.RefreshedComponentId, prevCols);
+        var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
+        var dataFlowDto = DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
+
+        return Task.FromResult<object>(new SsisStudioPlanSchemaPropagationResult(
+            Plan: SchemaPropagationDtoMapper.ToPlanDto(plan),
+            DataFlow: dataFlowDto));
+    }
+}
+
+/// <summary>
+/// Pure in-memory downstream schema propagation applier (PR 7A). Applies only user-selected,
+/// applicable changes to the merged in-memory pipeline and returns the updated Data Flow DTO
+/// WITHOUT writing to disk so the renderer pushes a single atomic <c>DataFlowHistory</c> snapshot.
+/// </summary>
+internal sealed class ApplySchemaPropagationHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.applySchemaPropagation";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioApplySchemaPropagationArgs>(parameters, json);
+        if (args.RefreshedComponentId is not null)
+            SsisStudioLimits.RequireBounded(args.RefreshedComponentId, "refreshedComponentId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+        if (args.SelectedChangeIds is null || args.SelectedChangeIds.Count > SsisDataFlowLimits.MaxPropagationChanges)
+            throw new RequestException("INVALID_PARAMS", $"selectedChangeIds must contain at most {SsisDataFlowLimits.MaxPropagationChanges} entries.");
+        foreach (var id in args.SelectedChangeIds)
+        {
+            SsisStudioLimits.RequireBounded(id, "selectedChangeId", SsisDataFlowLimits.MaxPropagationChangeIdChars);
+        }
+
+        var prevCols = SchemaPropagationDtoMapper.MapPreviousColumns(args.PreviousOutputColumns);
+        var (package, task, sidecar) = SchemaPropagationDtoMapper.LoadMergedInMemoryPipeline(
+            state,
+            args.RootPath,
+            args.PackagePath,
+            args.TaskId,
+            args.SolutionSessionId,
+            args.ProjectKey,
+            args.Components,
+            args.Paths);
+
+        var plan = DataFlowSchemaPropagator.Plan(task.DataFlow!, args.RefreshedComponentId, prevCols);
+        var applied = DataFlowSchemaPropagator.Apply(task.DataFlow!, plan, args.SelectedChangeIds);
+        var remaining = DataFlowSchemaPropagator.Plan(task.DataFlow!, args.RefreshedComponentId, prevCols);
+        var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
+        var dataFlowDto = DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
+
+        return Task.FromResult<object>(new SsisStudioApplySchemaPropagationResult(
+            AppliedCount: applied.AppliedCount,
+            SkippedCount: applied.SkippedCount,
+            AppliedChangeIds: applied.AppliedChangeIds.ToList(),
+            Warnings: applied.Warnings.ToList(),
+            SavedToDisk: false,
+            RemainingPlan: SchemaPropagationDtoMapper.ToPlanDto(remaining),
+            DataFlow: dataFlowDto));
     }
 }

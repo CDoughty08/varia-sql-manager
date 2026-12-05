@@ -57,7 +57,9 @@ export const ssisDataFlowLimits = {
   maxOutputsPerComponent: 128,
   maxPropertyValueChars: 262_144,
   minTimeoutSeconds: 1,
-  maxTimeoutSeconds: 60
+  maxTimeoutSeconds: 60,
+  maxPropagationChanges: 2_048,
+  maxPropagationChangeIdChars: 1_536
 } as const
 
 export interface SsisDataFlowPropertyDto {
@@ -335,6 +337,110 @@ export interface SsisRefreshMetadataResult {
   readonly warnings: readonly string[]
   readonly dataFlow?: SsisDataFlowGraphDto
   readonly code?: string
+}
+
+// ============================================================================
+// PR 7A: Downstream Schema Propagation Contracts (strictly in-memory)
+// ============================================================================
+
+export type SsisSchemaPropagationSeverity = 'safe' | 'warning' | 'breaking'
+
+export type SsisSchemaPropagationChangeKind =
+  | 'syncInputColumn'
+  | 'syncOutputColumn'
+  | 'typeNarrowing'
+  | 'unionAllMismatch'
+  | 'mergeJoinSortWarning'
+  | 'aggregateTypeUpdate'
+  | 'dataConversionCastWarning'
+  | 'lookupMismatch'
+  | 'scriptRebuildWarning'
+  | 'derivedExpressionReview'
+  | 'destinationMetadataDrift'
+  | 'breakingRemovedColumn'
+
+export interface SsisSchemaColumnSnapshotDto {
+  readonly lineageId: string
+  readonly name: string
+  readonly dataType?: string
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+}
+
+export interface SsisSchemaPropagationChangeDto {
+  readonly changeId: string
+  readonly hopOrder: number
+  readonly componentId: string
+  readonly componentName: string
+  readonly componentKind: string
+  readonly componentRole: SsisDataFlowRole
+  readonly changeKind: SsisSchemaPropagationChangeKind
+  readonly severity: SsisSchemaPropagationSeverity
+  readonly defaultSelected: boolean
+  readonly canApply: boolean
+  readonly lineageId: string
+  readonly columnName: string
+  readonly targetCollection: 'inputColumn' | 'outputColumn' | 'externalMetadataColumn' | 'none'
+  readonly targetEndpointId?: string
+  readonly targetEndpointName?: string
+  readonly targetColumnId?: string
+  readonly beforeName?: string
+  readonly afterName?: string
+  readonly beforeType?: string
+  readonly afterType?: string
+  readonly summary: string
+  readonly detail?: string
+}
+
+export interface SsisSchemaPropagationPlanDto {
+  readonly refreshedComponentId?: string
+  readonly refreshedComponentName?: string
+  readonly changes: readonly SsisSchemaPropagationChangeDto[]
+  readonly safeCount: number
+  readonly warningCount: number
+  readonly breakingCount: number
+  readonly totalCount: number
+  readonly hasCycles: boolean
+  readonly cycleComponentIds: readonly string[]
+  readonly warnings: readonly string[]
+}
+
+export interface SsisPlanSchemaPropagationInput {
+  readonly packageId: string
+  readonly taskId: string
+  readonly refreshedComponentId?: string
+  readonly components?: readonly SsisDataFlowComponentEditDto[]
+  readonly paths?: readonly SsisDataFlowPathEditDto[]
+  readonly previousOutputColumns?: readonly SsisSchemaColumnSnapshotDto[]
+  readonly requestId?: string
+}
+
+export interface SsisPlanSchemaPropagationResult {
+  readonly plan: SsisSchemaPropagationPlanDto
+  readonly dataFlow: SsisDataFlowGraphDto
+}
+
+export interface SsisApplySchemaPropagationInput {
+  readonly packageId: string
+  readonly taskId: string
+  readonly refreshedComponentId?: string
+  readonly selectedChangeIds: readonly string[]
+  readonly components?: readonly SsisDataFlowComponentEditDto[]
+  readonly paths?: readonly SsisDataFlowPathEditDto[]
+  readonly previousOutputColumns?: readonly SsisSchemaColumnSnapshotDto[]
+  readonly requestId?: string
+}
+
+export interface SsisApplySchemaPropagationResult {
+  readonly appliedCount: number
+  readonly skippedCount: number
+  readonly appliedChangeIds: readonly string[]
+  readonly warnings: readonly string[]
+  readonly savedToDisk: boolean
+  readonly remainingPlan: SsisSchemaPropagationPlanDto
+  readonly dataFlow: SsisDataFlowGraphDto
 }
 
 // ============================================================================
@@ -642,6 +748,46 @@ export interface SsisStudioDataFlowMainMethods {
     }
     result: BackendSsisRefreshMetadataResult
   }
+  'ssisStudio.planSchemaPropagation': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly taskId: string
+      readonly refreshedComponentId?: string
+      readonly components?: readonly SsisDataFlowComponentEditDto[]
+      readonly paths?: readonly SsisDataFlowPathEditDto[]
+      readonly previousOutputColumns?: readonly SsisSchemaColumnSnapshotDto[]
+    }
+    result: {
+      readonly plan: SsisSchemaPropagationPlanDto
+      readonly dataFlow: BackendSsisLoadDataFlowResult
+    }
+  }
+  'ssisStudio.applySchemaPropagation': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly taskId: string
+      readonly refreshedComponentId?: string
+      readonly selectedChangeIds: readonly string[]
+      readonly components?: readonly SsisDataFlowComponentEditDto[]
+      readonly paths?: readonly SsisDataFlowPathEditDto[]
+      readonly previousOutputColumns?: readonly SsisSchemaColumnSnapshotDto[]
+    }
+    result: {
+      readonly appliedCount: number
+      readonly skippedCount: number
+      readonly appliedChangeIds: readonly string[]
+      readonly warnings: readonly string[]
+      readonly savedToDisk: boolean
+      readonly remainingPlan: SsisSchemaPropagationPlanDto
+      readonly dataFlow: BackendSsisLoadDataFlowResult
+    }
+  }
 }
 
 // ============================================================================
@@ -770,5 +916,36 @@ export const ssisRefreshMetadataSchema = z.object({
   timeoutSeconds: z.number().int().min(ssisDataFlowLimits.minTimeoutSeconds).max(ssisDataFlowLimits.maxTimeoutSeconds).optional(),
   persistToDisk: z.boolean().optional(),
   preferHost: z.boolean().optional(),
+  requestId: opaqueId.optional()
+}).strict()
+
+export const ssisSchemaColumnSnapshotSchema = z.object({
+  lineageId: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
+  name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  dataType: z.string().max(64).optional(),
+  length: z.number().int().min(0).max(1_000_000).optional(),
+  precision: z.number().int().min(0).max(128).optional(),
+  scale: z.number().int().min(0).max(128).optional(),
+  codePage: z.number().int().min(0).max(1_000_000).optional()
+}).strict()
+
+export const ssisPlanSchemaPropagationSchema = z.object({
+  packageId: opaqueId,
+  taskId: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
+  refreshedComponentId: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  components: z.array(ssisDataFlowComponentEditSchema).max(ssisDataFlowLimits.maxComponents).optional(),
+  paths: z.array(ssisDataFlowPathEditSchema).max(ssisDataFlowLimits.maxPaths).optional(),
+  previousOutputColumns: z.array(ssisSchemaColumnSnapshotSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
+  requestId: opaqueId.optional()
+}).strict()
+
+export const ssisApplySchemaPropagationSchema = z.object({
+  packageId: opaqueId,
+  taskId: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
+  refreshedComponentId: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars).optional(),
+  selectedChangeIds: z.array(z.string().min(1).max(ssisDataFlowLimits.maxPropagationChangeIdChars)).max(ssisDataFlowLimits.maxPropagationChanges),
+  components: z.array(ssisDataFlowComponentEditSchema).max(ssisDataFlowLimits.maxComponents).optional(),
+  paths: z.array(ssisDataFlowPathEditSchema).max(ssisDataFlowLimits.maxPaths).optional(),
+  previousOutputColumns: z.array(ssisSchemaColumnSnapshotSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
   requestId: opaqueId.optional()
 }).strict()
