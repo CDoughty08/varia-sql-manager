@@ -18,6 +18,8 @@ export const settingPages = [
   { id: 'environment.productUpdates', providers: bothProviders, title: 'Product Updates', parent: 'environment', layout: 'form', description: 'How Varia SQL Manager finds, downloads and installs new releases.' },
   { id: 'environment.liveData', title: 'Live Data', parent: 'environment', layout: 'form', description: 'Live views, such as the Activity Monitor: when they pause while hidden, and how much chart history they keep. Not in SSMS.', sections: [{ label: 'Hidden views', description: 'Live views in tabs that are not shown, or in a minimized window.' }, { label: 'Object Explorer' }, { label: 'Charts' }] },
   { id: 'environment.objectExplorer', title: 'Object Explorer', parent: 'environment', layout: 'form' },
+  { id: 'environment.network', providers: bothProviders, title: 'Network', parent: 'environment', layout: 'form', description: 'How Varia SQL Manager reaches BigQuery, Microsoft Entra sign-in and its update checks through a proxy. New requests use a change at once; open connections keep theirs until they close. Not in SSMS.',
+    sections: [{ label: 'Default route', description: 'What every kind of traffic uses unless Per use says otherwise.' }, { label: 'Per use', description: 'Each kind of traffic can take its own route.' }] },
   { id: 'environment.connections', providers: bothProviders, title: 'Connections', parent: 'environment', layout: 'form', description: 'How remembered connection targets reconnect when the workspace opens. Not in SSMS.' },
   { id: 'textEditor', providers: bothProviders, title: 'Text Editor' },
   { id: 'textEditor.general', providers: bothProviders, title: 'General', parent: 'textEditor', layout: 'form', sections: [{ label: 'Settings' }, { label: 'Display' }] },
