@@ -394,7 +394,7 @@ export default function ScriptEditorTab({
   }, [saveFileByKey])
 
   const deliveryMode: SsisProxyDeliveryMode = session.proxyDeliveryMode ?? 'proxyPath'
-  const tierBTargetFramework = session.targetFramework ?? defaultTierBTargetFramework
+  const tierBTargetFramework = session.tier === 'tierB' && session.targetFramework ? session.targetFramework : defaultTierBTargetFramework
   const tierBDisplayName = formatDotNetTfmLabel(tierBTargetFramework)
   const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
 

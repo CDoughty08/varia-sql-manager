@@ -214,8 +214,8 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 
         if (candidates.Count == 0) return (null, null);
 
-        // 1. Prefer the active MSBuild SDK TFM (or explicit requested TFM if present).
-        foreach (var target in new[] { DefaultSdkTargetFramework, preferredTfm })
+        // 1. Prefer the explicit requested TFM when present, then the active MSBuild SDK TFM.
+        foreach (var target in new[] { preferredTfm, DefaultSdkTargetFramework })
         {
             if (string.IsNullOrWhiteSpace(target)) continue;
             var exact = candidates.FirstOrDefault(c => string.Equals(c.Tfm, target, StringComparison.OrdinalIgnoreCase));

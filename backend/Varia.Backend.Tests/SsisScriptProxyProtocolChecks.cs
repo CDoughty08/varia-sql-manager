@@ -466,6 +466,39 @@ static class SsisScriptProxyProtocolChecks
                 check(rejected, $"TierBProjectStager rejects unsupported/injected TFM '{badTfm}' with SSIS_SCRIPT_UNSUPPORTED_TFM");
             }
 
+            // Explicit shared-library preferred TFM higher than workerTfm (e.g. net12.0 shared lib on net11.0 worker) is rejected.
+            var higherLibDir = Path.Combine(solRoot, "shared", "FutureRules");
+            var higherScriptDir = Path.Combine(solRoot, "scripts", "PkgA", "HigherLibScript");
+            Directory.CreateDirectory(higherLibDir);
+            Directory.CreateDirectory(higherScriptDir);
+            File.WriteAllText(Path.Combine(higherLibDir, "FutureRules.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net12.0</TargetFramework></PropertyGroup></Project>");
+            File.WriteAllText(Path.Combine(higherLibDir, "Future.cs"), "namespace FutureRules; public static class Future {}\n");
+            var higherManifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_HigherLib",
+                Tier = "tierB",
+                TargetFramework = defaultTfm,
+            };
+            higherManifest.SharedLibraries.Add(new ScriptSharedLibraryRef("shared/FutureRules/FutureRules.csproj", "net12.0"));
+            File.WriteAllText(Path.Combine(higherScriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(higherManifest));
+            File.WriteAllText(Path.Combine(higherScriptDir, "ScriptMain.cs"), "using Varia.Ssis.ScriptSdk;\npublic sealed class T : VariaScriptTask { public override ScriptTaskResult Execute(SsisTaskContext c) => ScriptTaskResult.Success; }\n");
+            var rejectedHigherShared = false;
+            try
+            {
+                _ = TierBProjectStager.Stage(new TierBStagingRequest(
+                    SolutionRoot: solRoot,
+                    StagingRoot: stageRoot,
+                    SourcePath: "scripts/PkgA/HigherLibScript",
+                    TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                    BundledSdkDir: sdkDir));
+            }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.ScriptUnsupportedTfm)
+            {
+                rejectedHigherShared = true;
+            }
+            check(rejectedHigherShared, "TierBProjectStager rejects explicit shared-library preferred TFM higher than workerTfm (net12.0 > net11.0)");
+
             var nugetConfigText = File.ReadAllText(staged.NuGetConfigPath);
             var stagedVersionedNupkg = Path.Combine(staged.StagingDir, "sdk-feed", $"{TierBProjectStager.SdkPackageId}.{TierBProjectStager.SdkPackageVersion}.nupkg");
             check(File.Exists(stagedVersionedNupkg),
@@ -649,6 +682,42 @@ static class SsisScriptProxyProtocolChecks
                 check(fbOpened.ReferenceNames.Contains("Varia.Ssis.ScriptSdk.dll", StringComparer.OrdinalIgnoreCase)
                     && fbDiag.Items.All(d => d.Severity != "error"),
                     "SdkRefsProvider dynamically picks highest numeric net* TFM (net12.0 over net9.0) from .nupkg");
+            }
+
+            // 2c. Multi-TFM .nupkg containing both DefaultSdkTargetFramework (net11.0) and an explicit requested TFM (net12.0):
+            //     explicit request.TargetFramework wins over DefaultSdkTargetFramework!
+            var multiTfmDir = Path.Combine(tempNupkgDir, "multi-tfm");
+            Directory.CreateDirectory(multiTfmDir);
+            var multiNupkgPath = Path.Combine(multiTfmDir, SdkRefsProvider.SdkNupkgFileName);
+            using (var zip = ZipFile.Open(multiNupkgPath, ZipArchiveMode.Create))
+            {
+                // Place non-PE sentinel in DefaultSdkTargetFramework and real SDK DLL in lib/net12.0 so DefaultSdkTargetFramework would fail to compile!
+                var defaultEntry = zip.CreateEntry(SdkRefsProvider.GetNupkgLibEntry(sdkTfm));
+                using (var s = defaultEntry.Open()) s.Write(Encoding.UTF8.GetBytes("WRONG-TFM-ENTRY"));
+                zip.CreateEntryFromFile(sdkDllPath, "lib/net12.0/Varia.Ssis.ScriptSdk.dll");
+                var xmlPath = Path.Combine(sdkDir, SdkRefsProvider.SdkXmlDocFileName);
+                if (File.Exists(xmlPath))
+                {
+                    zip.CreateEntryFromFile(xmlPath, "lib/net12.0/Varia.Ssis.ScriptSdk.xml");
+                }
+            }
+            using (var multiEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
+                new DefaultScriptReferenceProvider(),
+                new SdkRefsProvider(multiTfmDir))))
+            {
+                var mtOpened = await multiEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                    SessionId: "tierb-multi-tfm",
+                    ProjectName: "TierBMultiTfm",
+                    TargetFramework: "net12.0",
+                    Tier: "tierB",
+                    TargetServerVersion: "SQLServer2022",
+                    Files: [new ScriptLangFileInput("ScriptMain.cs", "using Varia.Ssis.ScriptSdk;\npublic sealed class MtTask : VariaScriptTask { public override ScriptTaskResult Execute(SsisTaskContext c) => ScriptTaskResult.Success; }", false)],
+                    SharedLibraries: null,
+                    AllowlistedReferencePaths: null));
+                var mtDiag = await multiEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest("tierb-multi-tfm"));
+                check(mtOpened.ReferenceNames.Contains("Varia.Ssis.ScriptSdk.dll", StringComparer.OrdinalIgnoreCase)
+                    && mtDiag.Items.All(d => d.Severity != "error"),
+                    "SdkRefsProvider prefers explicit request.TargetFramework (net12.0) over DefaultSdkTargetFramework in multi-TFM .nupkg");
             }
 
             // 3. Oversized zip entry in .nupkg must be refused with InvalidDataException (bounded zip read guard).

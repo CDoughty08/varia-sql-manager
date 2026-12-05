@@ -717,11 +717,18 @@ public static class TierBProjectStager
 
     private static string SelectTierBSharedTfm(IReadOnlyList<string> declared, string? preferred, string workerTfm, string libPath)
     {
+        var hasWorkerMajor = SsisScriptManifestSerializer.TryParseModernDotNetMajor(workerTfm, out var workerMajor);
         if (!string.IsNullOrWhiteSpace(preferred))
         {
             if (!SsisScriptManifestSerializer.IsAllowedTierBSharedTfm(preferred))
             {
                 throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library '{libPath}' target framework '{preferred}' is unsupported for Tier B.");
+            }
+            if (hasWorkerMajor
+                && SsisScriptManifestSerializer.TryParseModernDotNetMajor(preferred, out var prefMajor)
+                && prefMajor > workerMajor)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library '{libPath}' target framework '{preferred}' exceeds Tier B worker target framework '{workerTfm}'.");
             }
             if (declared.Count == 0 || declared.Any(d => d.Equals(preferred, StringComparison.OrdinalIgnoreCase)))
             {
@@ -735,7 +742,7 @@ public static class TierBProjectStager
             return workerTfm.ToLowerInvariant();
         }
 
-        if (SsisScriptManifestSerializer.TryParseModernDotNetMajor(workerTfm, out var workerMajor))
+        if (hasWorkerMajor)
         {
             string? bestModern = null;
             var bestMajor = -1;

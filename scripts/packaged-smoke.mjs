@@ -52,7 +52,8 @@ if (!appImage) {
     throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg.')
   }
   const sdkTfms = parseDirectoryBuildProps()
-  if (sdkTfms && !readFileSync(sdkNupkgPath).toString('latin1').includes(sdkTfms.scriptSdkLibEntry)) {
+  if (!sdkTfms) throw new Error('Could not parse <VariaScriptSdkTargetFramework> from backend/Directory.Build.props.')
+  if (!readFileSync(sdkNupkgPath).toString('latin1').includes(sdkTfms.scriptSdkLibEntry)) {
     throw new Error(`Packaged resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg does not contain ${sdkTfms.scriptSdkLibEntry}.`)
   }
   if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'))) {

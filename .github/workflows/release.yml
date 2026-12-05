@@ -25,6 +25,7 @@ on:
       - backend/Varia.Ssis.ScriptProxyShim/**
       - backend/Varia.Updater/**
       - backend/Varia.SsisHost/**
+      - src/shared/backend-tfm.ts
       - src/main/app-protocol.ts
       - src/main/backend/spawn-spec.ts
       - src/main/ssis-lang-host/spawn-spec.ts
