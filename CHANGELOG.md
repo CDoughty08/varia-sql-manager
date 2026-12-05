@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Queries
+
+- **Safer Coordinated Transaction commit barrier and clearer timeout notice:** Coordinated Transaction now verifies every parked SQL Server session (`SET STATISTICS` off and live `XACT_STATE() = 1` / `@@TRANCOUNT > 0`) in a cancellable preparation step before issuing commits, and decouples the final `COMMIT` step from user Stop so a late cancel cannot split commits across peers. When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+- **Accurate multi-server result alignment and target labels:** Multi-server `Combined` and `Compare` views now align result sets by canonical `(batch, iteration, ordinal)` slots instead of per-target arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in `Combined` (`_server`) and Messages pills.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.

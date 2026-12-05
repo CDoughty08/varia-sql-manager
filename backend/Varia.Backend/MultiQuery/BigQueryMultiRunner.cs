@@ -258,7 +258,14 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         var cap = connection.Options.MaximumBytesBilled ?? target.Target.MaximumBytesBilled;
         var targetArgs = TargetQueryArgs(target, dataset, cap);
         var sets = new List<ResultSetBuffer>();
+        var resultSetOrdinals = new Dictionary<uint, int>();
+        var ordinalInBatch = 0;
+        var batchHadError = false;
         var readChildren = new HashSet<string>(StringComparer.Ordinal);
+        IReadOnlyDictionary<(int BatchNumber, int Iteration), MultiTargetBatchStats> BuildBatchStats() =>
+            ordinalInBatch > 0 || batchHadError
+                ? new Dictionary<(int BatchNumber, int Iteration), MultiTargetBatchStats> { [(1, 1)] = new(ordinalInBatch, batchHadError) }
+                : new Dictionary<(int BatchNumber, int Iteration), MultiTargetBatchStats>();
         var roomWaited = new SqlService.RoomWaited();
         Action<string> warn = text => target.Messages.Add(text, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
         var nameNotes = new ResultNameNotes(text => target.Messages.Add(text, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery));
@@ -336,7 +343,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
 
         async Task ChildAsync(BigQueryChild child, bool incompleteListing)
         {
-            if (child.Error is not null) { nameBinder?.NoteChildError(); return; }
+            if (child.Error is not null) { batchHadError = true; nameBinder?.NoteChildError(); return; }
             succeededChildren++;
             var statement = child.StatementType;
             var isExpression = string.Equals(child.ScriptEvaluationKind, "EXPRESSION", StringComparison.OrdinalIgnoreCase);
@@ -349,6 +356,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             if (isExpression) return;
             if (statement == "SELECT")
             {
+                var ordinal = ordinalInBatch++;
                 var slot = statementSlot++;
                 if (target.DiscardResults)
                 {
@@ -399,6 +407,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 var left = target.MaxRows > 0 ? target.MaxRows - keptRows : long.MaxValue;
                 var childArgs = target.MaxRows <= 0 ? targetArgs : left > 0 ? targetArgs with { MaxRows = (int)left } : targetArgs with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
+                resultSetOrdinals[set.ResultId] = ordinal;
                 sets.Add(set);
                 SqlService.TryAddChildTable(childTables, est => target.Quota.TryReserveChildTableBytes(est, SqlService.MaxChildTableBytes), index + 1, childName, child, location, rows);
                 currentSet = set;
@@ -457,7 +466,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 EmitTargetState(target, "failed", 0, 1, -1, 0, watch.ElapsedMilliseconds, null, err);
                 var outcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "failed",
                     0, 1, -1, watch.ElapsedMilliseconds, [], target.Target.Environment, Error: err);
-                return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded));
+                return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded, BuildBatchStats(), resultSetOrdinals));
             }
             if (isTransaction && bigQuery.Environment.Emulator)
                 return FailEarly(new("UNSUPPORTED_PROVIDER", "BigQuery Transaction mode is not supported in emulator mode because the emulator does not support sessions or multi-statement transactions."));
@@ -713,7 +722,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     var inDoubtOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "commitInDoubt",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
                         BytesProcessed: summary.BytesProcessed, Job: SqlService.WithChildTables(summary, childTables), Error: inDoubtError);
-                    return new(new MultiTargetPhase1Result(inDoubtOutcome, sets, NeedsCommit: false, discarded));
+                    return new(new MultiTargetPhase1Result(inDoubtOutcome, sets, NeedsCommit: false, discarded, BuildBatchStats(), resultSetOrdinals));
                 }
 
                 if (isTransaction && session is not null && jobFailed is null && session.Transaction != BigQueryTransaction.Open)
@@ -732,7 +741,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     var abortedOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "failed",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
                         BytesProcessed: summary.BytesProcessed, Job: SqlService.WithChildTables(summary, childTables), Error: txErr);
-                    return new(new MultiTargetPhase1Result(abortedOutcome, sets, NeedsCommit: false, discarded));
+                    return new(new MultiTargetPhase1Result(abortedOutcome, sets, NeedsCommit: false, discarded, BuildBatchStats(), resultSetOrdinals));
                 }
 
                 if (isTransaction && script && children is not null)
@@ -784,6 +793,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     if (page?.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && target.DiscardResults)
                     {
+                        ordinalInBatch++;
                         nameBinder?.DiscardSingle(script);
                         discarded++;
                         target.Quota.RecordDiscarded();
@@ -796,6 +806,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                         var descriptorBytes = EstimateDescriptorBytes(plan.Columns);
                         if (!target.Quota.TryAllocate(descriptorBytes, out var index, out var oversize))
                         {
+                            ordinalInBatch++;
                             if (nameBinder?.TakeSingle(script, listingFailed: script && children is null, noChildren: script && children is { Count: 0 }) is not null)
                                 nameBinder.RefusedLast("the run kept no more result sets");
                             discarded++;
@@ -806,6 +817,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                         }
                         else
                         {
+                            var ordinal = ordinalInBatch++;
                             var slot = statementSlot++;
                             var resultName = nameBinder?.TakeSingle(script, listingFailed: script && children is null, noChildren: script && children is { Count: 0 });
                             currentSet = service.Results.Open(target.Budget, index, 1, 1, "rows", plan.Columns, plan.Wires,
@@ -820,6 +832,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                             }
                             else
                             {
+                                resultSetOrdinals[currentSet.ResultId] = ordinal;
                                 sets.Add(currentSet);
                                 var readingPage = page;
                                 page = null;
@@ -859,14 +872,14 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     var readyOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "succeeded",
                         1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
                         BytesProcessed: summary.BytesProcessed, Job: finalJob);
-                    return new(new MultiTargetPhase1Result(readyOutcome, sets, NeedsCommit: true, discarded), phase2);
+                    return new(new MultiTargetPhase1Result(readyOutcome, sets, NeedsCommit: true, discarded, BuildBatchStats(), resultSetOrdinals), phase2);
                 }
 
                 EmitTargetState(target, "succeeded", 1, 1, recordsAffected, sets.Count, watch.ElapsedMilliseconds, summary.BytesProcessed, null);
                 var doneOutcome = new MultiTargetOutcome(target.Target.TargetKey, Providers.BigQuery, target.Target.Label, "succeeded",
                     1, 1, recordsAffected, watch.ElapsedMilliseconds, [.. sets.Select(s => s.ResultId)], target.Target.Environment,
                     BytesProcessed: summary.BytesProcessed, Job: finalJob);
-                return new(new MultiTargetPhase1Result(doneOutcome, sets, NeedsCommit: false, discarded));
+                return new(new MultiTargetPhase1Result(doneOutcome, sets, NeedsCommit: false, discarded, BuildBatchStats(), resultSetOrdinals));
             }
             finally
             {
@@ -875,6 +888,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         }
         catch (Exception error)
         {
+            batchHadError = true;
             var cancelledAtCatch = token.IsCancellationRequested;
             var timedOutAtCatch = target.IsTimedOut?.Invoke() == true;
             var userCancelledAtCatch = target.IsUserCancelled?.Invoke() == true;
@@ -908,6 +922,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             var committedOrUnverified = false;
             var jobSettledDone = wasComplete;
             var unverifiedReason = false;
+            var phase1AbortUnconfirmed = false;
             if (isTransaction && session is not null && !target.IsAbandoned())
             {
                 // If BEGIN TRANSACTION setup was interrupted before completion, cancel it and capture any created session ID before aborting.
@@ -970,8 +985,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                         unverifiedReason = true;
                     }
                 }
-                if (session.Id is { } sid)
-                    await bigQuery.AbortEphemeralSessionAsync(connection, sid, session.Location);
+                if (session.Id is { } sid && !await bigQuery.AbortEphemeralSessionAsync(connection, sid, session.Location))
+                    phase1AbortUnconfirmed = true;
             }
 
             if (wasSent && wasCreated && jobSettledDone && !emittedDone)
@@ -1001,7 +1016,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (timedOutAtCatch)
                 {
                     status = "timedOut";
-                    targetError = new("TIMEOUT", "The query exceeded its execution timeout.");
+                    targetError = new("TIMEOUT", MultiQueryCoordinator.TimeoutMessage(target.UsedDefaultTransactionTimeout));
                     target.Messages.Add(targetError.Message, MessageKind.Error, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
                 }
                 else if (isTransaction && !userCancelledAtCatch)
@@ -1027,6 +1042,9 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 targetError = new(mapped.Code, MultiQueryCoordinator.ClampText(text, 16385), Line: line);
             }
 
+            if (phase1AbortUnconfirmed && status == "rolledBack")
+                target.Messages.Add(MultiQueryCoordinator.UnconfirmedBigQueryRollbackWarning, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
+
             if (isTransaction && status != "commitInDoubt" && sets.Count > 0)
                 MarkRolledBackPreview(sets, target.Events);
 
@@ -1040,7 +1058,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 BytesProcessed: summary?.BytesProcessed,
                 Job: SqlService.WithChildTables(summary ?? (wasCreated ? new BigQueryJobSummary(project, jobId, curLocation) : null), childTables),
                 Error: targetError);
-            return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded));
+            return new(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: false, discarded, BuildBatchStats(), resultSetOrdinals));
         }
         finally
         {
@@ -1142,6 +1160,17 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         private IDisposable? heldLease = lease;
         private int settled;
 
+        public Task<MultiPrepareResult> PrepareCommitAsync(CancellationToken token)
+        {
+            if (Volatile.Read(ref settled) != 0)
+                return Task.FromResult(new MultiPrepareResult(false, new MultiTargetError("INVALID_REQUEST", "The BigQuery target transaction was already settled.")));
+            if (isAbandoned())
+                return Task.FromResult(new MultiPrepareResult(false, new MultiTargetError("CANCELLED", "The query was abandoned during shutdown before commit was sent.")));
+            if (token.IsCancellationRequested)
+                return Task.FromResult(new MultiPrepareResult(false));
+            return Task.FromResult(new MultiPrepareResult(Ready: true));
+        }
+
         public async Task<MultiCommitResult> CommitAsync(CancellationToken token)
         {
             if (Interlocked.Exchange(ref settled, 1) != 0)
@@ -1158,10 +1187,19 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             return result;
         }
 
-        public async Task RollbackAsync(CancellationToken token)
+        public async Task<bool> RollbackAsync(CancellationToken token)
         {
-            if (Interlocked.Exchange(ref settled, 1) != 0) return;
-            if (!isAbandoned())
+            if (Interlocked.Exchange(ref settled, 1) != 0)
+            {
+                MarkRolledBackPreview(resultSets, events);
+                return true;
+            }
+            var confirmed = true;
+            if (isAbandoned())
+            {
+                confirmed = session.Id is null;
+            }
+            else
             {
                 if (session.Tail is { } tail)
                 {
@@ -1178,9 +1216,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     catch (Exception) { }
                 }
                 if (session.Id is { } sid)
-                    await bigQuery.AbortEphemeralSessionAsync(connection, sid, session.Location, token);
+                    confirmed = await bigQuery.AbortEphemeralSessionAsync(connection, sid, session.Location, token);
             }
             MarkRolledBackPreview(resultSets, events);
+            return confirmed;
         }
 
         public async ValueTask DisposeAsync()

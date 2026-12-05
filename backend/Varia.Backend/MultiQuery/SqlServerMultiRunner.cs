@@ -346,9 +346,12 @@ internal sealed class SqlServerMultiRunner(
         Action<string> warn = text => target.Messages.Add(text, MessageKind.Info, targetKey: targetKey, dialect: dialect);
 
         var sets = new List<ResultSetBuffer>();
+        var batchStats = new Dictionary<(int BatchNumber, int Iteration), MultiTargetBatchStats>();
+        var resultSetOrdinals = new Dictionary<uint, int>();
         var roomWaited = new SqlService.RoomWaited();
         ResultSetBuffer? currentSet = null;
         var statementSlot = 0;
+        var ordinalInBatch = 0;
         var discardedLocal = 0;
         long storedRows = 0;
         long rowsAffected = -1;
@@ -366,6 +369,16 @@ internal sealed class SqlServerMultiRunner(
         var raised = 0;
         (int Batch, int Iteration)? firstError = null;
         var delivered = new Queue<(int Number, byte State, int Line, string Message)>();
+
+        void RecordBatchStats(int batchNum, int iterNum, int count, bool hadError)
+        {
+            if (batchNum <= 0 || iterNum <= 0) return;
+            var key = (batchNum, iterNum);
+            if (batchStats.TryGetValue(key, out var existing))
+                batchStats[key] = new MultiTargetBatchStats(Math.Max(existing.ResultSetCount, count), existing.HadError || hadError);
+            else
+                batchStats[key] = new MultiTargetBatchStats(count, hadError);
+        }
 
         int? SourceLine(SqlError item) => batchNumber > 0 && batchNumber <= batches.Count && batches[batchNumber - 1].SourceLinesSafe
             ? QueryMessages.ScriptLine(startLine, batches[batchNumber - 1].StartLine, item.LineNumber, item.Procedure)
@@ -560,6 +573,7 @@ internal sealed class SqlServerMultiRunner(
                     for (iteration = 1; iteration <= batch.RepeatCount && failure is null; iteration++)
                     {
                         token.ThrowIfCancellationRequested();
+                        ordinalInBatch = 0;
                         Volatile.Write(ref sawTriggerTranEnd, 0);
                         raisedBefore = Raised();
                         var names = namePlans[b] is { Slots.Count: > 0 } placed ? new ResultNameBinder(placed) : null;
@@ -612,6 +626,7 @@ internal sealed class SqlServerMultiRunner(
                                                 target.Quota.RecordDiscarded(1);
                                                 discardedLocal++;
                                                 statementSlot++;
+                                                ordinalInBatch++;
                                                 unkept = true;
                                                 await DrainReaderAsync(reader, ColumnPlan.HasLongColumns(reader), token).ConfigureAwait(false);
                                             }
@@ -626,6 +641,7 @@ internal sealed class SqlServerMultiRunner(
                                                     target.Quota.RecordDiscarded(1);
                                                     discardedLocal++;
                                                     statementSlot++;
+                                                    ordinalInBatch++;
                                                     prefetched = false;
                                                     unkept = true;
                                                     await DrainReaderAsync(reader, built.HasLong, token).ConfigureAwait(false);
@@ -634,6 +650,7 @@ internal sealed class SqlServerMultiRunner(
                                                 {
                                                     var name = names?.Take(reader, built.IsPlan, Raised() != raisedBefore);
                                                     var descriptorCharge = built.DescriptorBytes + (name is null ? 0 : Encoding.UTF8.GetByteCount(name) + 8);
+                                                    int? ordinal = built.IsPlan ? null : ordinalInBatch++;
                                                     int? slot = built.IsPlan ? null : (statementSlot++ is var s && s is >= 0 and < 1000 ? s : null);
 
                                                     if (!target.Quota.TryAllocate(descriptorCharge, out var globalIndex, out var oversize))
@@ -671,6 +688,7 @@ internal sealed class SqlServerMultiRunner(
                                                         {
                                                             plan = built;
                                                             currentSet = opened;
+                                                            if (ordinal is { } ord) resultSetOrdinals[opened.ResultId] = ord;
                                                             sets.Add(opened);
                                                             target.Events.Opened(opened);
                                                         }
@@ -804,6 +822,7 @@ internal sealed class SqlServerMultiRunner(
                         }
 
                         var batchFailed = Raised() != raisedBefore;
+                        RecordBatchStats(batchNumber, iteration, ordinalInBatch, batchFailed);
                         var peerAbortOnly = isTransaction && target.IsUserCancelled?.Invoke() == false && target.IsTimedOut?.Invoke() != true;
                         if (cutShort && (!batchFailed || !peerAbortOnly)) throw new OperationCanceledException(token);
 
@@ -977,6 +996,7 @@ internal sealed class SqlServerMultiRunner(
         }
         catch (RequestException error)
         {
+            RecordBatchStats(batchNumber, iteration, ordinalInBatch, hadError: true);
             if (currentSet is not null) currentSet.Incomplete = true;
             status = "failed";
             target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
@@ -984,6 +1004,7 @@ internal sealed class SqlServerMultiRunner(
         }
         catch (SqlException error)
         {
+            RecordBatchStats(batchNumber, iteration, ordinalInBatch, hadError: true);
             if (currentSet is not null) currentSet.Incomplete = true;
             if (error.Errors.Cast<SqlError>().Any(item => item.Number == 3609))
                 Volatile.Write(ref sawTriggerTranEnd, 1);
@@ -1058,7 +1079,7 @@ internal sealed class SqlServerMultiRunner(
                     if (status == "failed") target.Messages.Add(error.Message, MessageKind.Error, targetKey: targetKey, dialect: dialect);
                 }
                 var code = status == "failed" ? "SQL_ERROR" : "TIMEOUT";
-                var text = status == "failed" ? ErrorText(details) : "The query exceeded its execution timeout.";
+                var text = status == "failed" ? ErrorText(details) : MultiQueryCoordinator.TimeoutMessage(target.UsedDefaultTransactionTimeout);
                 if (status == "timedOut")
                     target.Messages.Add(text, MessageKind.Error, targetKey: targetKey, dialect: dialect);
                 failure = new MultiTargetError(code, text, batchNumber > 0 ? batchNumber : null, iteration > 0 ? iteration : null);
@@ -1085,6 +1106,7 @@ internal sealed class SqlServerMultiRunner(
         }
         catch (OperationCanceledException)
         {
+            RecordBatchStats(batchNumber, iteration, ordinalInBatch, hadError: true);
             if (currentSet is not null) currentSet.Incomplete = true;
             var cancelledBatch = batchNumber > 0 && batchNumber <= batches.Count ? batches[batchNumber - 1] : null;
             var batchErrored = Raised() != raisedBefore;
@@ -1115,6 +1137,7 @@ internal sealed class SqlServerMultiRunner(
         }
         catch (Exception error)
         {
+            RecordBatchStats(batchNumber, iteration, ordinalInBatch, hadError: true);
             if (currentSet is not null) currentSet.Incomplete = true;
             var failedBatch = batchNumber > 0 && batchNumber <= batches.Count ? batches[batchNumber - 1] : null;
             if (isTransaction && batchNumber > 0
@@ -1175,12 +1198,12 @@ internal sealed class SqlServerMultiRunner(
         {
             if (!string.IsNullOrEmpty(connection.Database)) endedDatabase = connection.Database;
             watch.Stop();
-            var handle = new SqlServerPhase2Handle(service, connection, onInfo, sets, target, startedDatabase, endedDatabase, ReleaseEphemeralConnectionSlot);
+            var handle = new SqlServerPhase2Handle(service, connection, onInfo, sets, target, startedDatabase, endedDatabase, supportsTxId, startTxId, ReleaseEphemeralConnectionSlot);
             transferredToPhase2 = true;
             target.Events.TargetState(new MultiQueryTargetStateEvent(
                 targetKey, "atBarrier", completed, totalBatches, rowsAffected, sets.Count, watch.ElapsedMilliseconds));
             var outcome = BuildOutcome(target, "succeeded", completed, totalBatches, rowsAffected, watch.ElapsedMilliseconds, sets, spid, login, null);
-            return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: true, discardedLocal), handle);
+            return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(outcome, sets, NeedsCommit: true, discardedLocal, batchStats, resultSetOrdinals), handle);
         }
 
         // If Phase 1 finished right as cancellation/peer-abort arrived before Phase 2 handoff, do NOT report "succeeded" for a rolled-back target.
@@ -1236,7 +1259,7 @@ internal sealed class SqlServerMultiRunner(
         watch.Stop();
         EmitTerminalState(target, status, completed, totalBatches, rowsAffected, sets.Count, watch.ElapsedMilliseconds, failure);
         var finalOutcome = BuildOutcome(target, status, completed, totalBatches, rowsAffected, watch.ElapsedMilliseconds, sets, spid, login, failure);
-        return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(finalOutcome, sets, NeedsCommit: false, discardedLocal), Phase2: null);
+        return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(finalOutcome, sets, NeedsCommit: false, discardedLocal, batchStats, resultSetOrdinals), Phase2: null);
     }
 
     private static (string Status, MultiTargetError? Error) ClassifyCancellation(MultiTargetContext target, bool isTransaction, int batchNumber, int iteration)
@@ -1244,7 +1267,7 @@ internal sealed class SqlServerMultiRunner(
         var b = batchNumber > 0 ? batchNumber : (int?)null;
         var it = iteration > 0 ? iteration : (int?)null;
         if (target.IsTimedOut?.Invoke() == true)
-            return ("timedOut", new MultiTargetError("TIMEOUT", "The query exceeded its execution timeout.", b, it));
+            return ("timedOut", new MultiTargetError("TIMEOUT", MultiQueryCoordinator.TimeoutMessage(target.UsedDefaultTransactionTimeout), b, it));
         if (isTransaction && target.IsUserCancelled?.Invoke() == false)
             return ("rolledBack", null);
         return ("cancelled", new MultiTargetError("CANCELLED", "The query was cancelled.", b, it));
@@ -1569,9 +1592,77 @@ internal sealed class SqlServerMultiRunner(
         MultiTargetContext target,
         string? startedDatabase,
         string? endedDatabase,
+        bool supportsTxId,
+        long? startTxId,
         Action releaseEphemeralSlot) : IMultiTargetPhase2Handle
     {
         private int disposed;
+
+        public async Task<MultiPrepareResult> PrepareCommitAsync(CancellationToken token)
+        {
+            if (Volatile.Read(ref disposed) != 0)
+                return new MultiPrepareResult(false, new MultiTargetError("SESSION_LOST", "The SQL session was already closed before commit preparation completed."));
+            if (token.IsCancellationRequested)
+                return new MultiPrepareResult(false);
+            if (connection.State != ConnectionState.Open)
+                return new MultiPrepareResult(false, new MultiTargetError("SESSION_LOST", "The SQL Server connection closed before commit preparation completed."));
+
+            try
+            {
+                connection.FireInfoMessageEventOnUserErrors = false;
+                connection.InfoMessage -= onInfo;
+
+                // Disable SET STATISTICS XML/PROFILE before probing/committing so SQL Server does not emit a
+                // Showplan/Profile result set ahead of the liveness probe or SELECT @@TRANCOUNT.
+                if (service.SessionFault?.Invoke(StatisticsOffSql) is { } statsFault) throw statsFault;
+                await using (var statsCmd = connection.CreateCommand())
+                {
+                    statsCmd.CommandText = StatisticsOffSql;
+                    statsCmd.CommandTimeout = 0;
+                    using var statsStop = token.Register(SqlService.Attention, statsCmd);
+                    await statsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                // Verify the parked barrier session is alive with its original open transaction (XACT_STATE() = 1 AND @@TRANCOUNT > 0).
+                var probeSql = supportsTxId ? ProbeTransactionWithIdSql : ProbeTransactionLegacySql;
+                if (service.SessionFault?.Invoke(probeSql) is { } probeFault) throw probeFault;
+                TransactionProbeResult probe;
+                await using (var probeCmd = connection.CreateCommand())
+                {
+                    probeCmd.CommandText = probeSql;
+                    probeCmd.CommandTimeout = 0;
+                    using var probeStop = token.Register(SqlService.Attention, probeCmd);
+                    await using var probeReader = await probeCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, token).ConfigureAwait(false);
+                }
+
+                if (!probe.Valid)
+                    return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR", probe.FailureReason ?? "The coordinated transaction state could not be verified before commit."));
+                if (probe.XactState != 1 || probe.TranCount <= 0 || (supportsTxId && probe.TransactionId != startTxId))
+                    return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR",
+                        "The coordinated transaction is no longer open and committable before commit (XACT_STATE = "
+                        + probe.XactState.ToString(CultureInfo.InvariantCulture) + ", @@TRANCOUNT = "
+                        + probe.TranCount.ToString(CultureInfo.InvariantCulture) + ")."));
+
+                return new MultiPrepareResult(Ready: true);
+            }
+            catch (OperationCanceledException)
+            {
+                return new MultiPrepareResult(false);
+            }
+            catch (SqlException error)
+            {
+                if (token.IsCancellationRequested)
+                    return new MultiPrepareResult(false);
+                return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR", "Commit preparation failed on SQL Server: " + error.Message));
+            }
+            catch (Exception error)
+            {
+                if (token.IsCancellationRequested)
+                    return new MultiPrepareResult(false);
+                return new MultiPrepareResult(false, new MultiTargetError("BACKEND_ERROR", "Commit preparation failed on SQL Server: " + error.Message));
+            }
+        }
 
         public async Task<MultiCommitResult> CommitAsync(CancellationToken token)
         {
@@ -1582,12 +1673,9 @@ internal sealed class SqlServerMultiRunner(
             {
                 MarkRolledBackPreview(sets, target.Events);
                 await DisposeAsync().ConfigureAwait(false);
-                var timedOut = target.IsUserCancelled?.Invoke() == false;
                 return new MultiCommitResult(
                     MultiCommitOutcome.CancelledBeforeSend,
-                    new MultiTargetError(timedOut ? "TIMEOUT" : "CANCELLED",
-                        timedOut ? "The query exceeded its execution timeout before commit was sent to SQL Server."
-                            : "The transaction commit was cancelled before it was sent to SQL Server."));
+                    new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
             }
 
             var commitSent = false;
@@ -1595,27 +1683,6 @@ internal sealed class SqlServerMultiRunner(
             {
                 connection.FireInfoMessageEventOnUserErrors = false;
                 connection.InfoMessage -= onInfo;
-
-                // Disable SET STATISTICS XML/PROFILE before COMMIT so SQL Server does not emit a Showplan/Profile result set
-                // ahead of SELECT @@TRANCOUNT and trigger a false commitInDoubt.
-                await using (var statsCmd = connection.CreateCommand())
-                {
-                    statsCmd.CommandText = StatisticsOffSql;
-                    statsCmd.CommandTimeout = 0;
-                    using var statsStop = token.Register(SqlService.Attention, statsCmd);
-                    await statsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-
-                if (token.IsCancellationRequested)
-                {
-                    MarkRolledBackPreview(sets, target.Events);
-                    var timedOut = target.IsUserCancelled?.Invoke() == false;
-                    return new MultiCommitResult(
-                        MultiCommitOutcome.CancelledBeforeSend,
-                        new MultiTargetError(timedOut ? "TIMEOUT" : "CANCELLED",
-                            timedOut ? "The query exceeded its execution timeout before commit was sent to SQL Server."
-                                : "The transaction commit was cancelled before it was sent to SQL Server."));
-                }
 
                 var commitSql = service.CommitSql;
                 commitSent = true;
@@ -1639,20 +1706,13 @@ internal sealed class SqlServerMultiRunner(
                 if (!commitSent)
                 {
                     MarkRolledBackPreview(sets, target.Events);
-                    var timedOutPre = target.IsUserCancelled?.Invoke() == false;
                     return new MultiCommitResult(
                         MultiCommitOutcome.CancelledBeforeSend,
-                        new MultiTargetError(timedOutPre ? "TIMEOUT" : "CANCELLED",
-                            timedOutPre ? "The query exceeded its execution timeout before commit was sent to SQL Server."
-                                : "The transaction commit was cancelled before it was sent to SQL Server."));
+                        new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
                 }
-                var timedOut = target.IsUserCancelled?.Invoke() == false;
                 return new MultiCommitResult(
                     MultiCommitOutcome.InDoubt,
-                    new MultiTargetError(timedOut ? "TIMEOUT" : "CANCELLED",
-                        timedOut
-                            ? "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."
-                            : "Commit was interrupted before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
+                    new MultiTargetError("TIMEOUT", "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
             }
             catch (SqlException error)
             {
@@ -1661,12 +1721,9 @@ internal sealed class SqlServerMultiRunner(
                     MarkRolledBackPreview(sets, target.Events);
                     if (token.IsCancellationRequested)
                     {
-                        var timedOutPre = target.IsUserCancelled?.Invoke() == false;
                         return new MultiCommitResult(
                             MultiCommitOutcome.CancelledBeforeSend,
-                            new MultiTargetError(timedOutPre ? "TIMEOUT" : "CANCELLED",
-                                timedOutPre ? "The query exceeded its execution timeout before commit was sent to SQL Server."
-                                    : "The transaction commit was cancelled before it was sent to SQL Server."));
+                            new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
                     }
                     return new MultiCommitResult(
                         MultiCommitOutcome.Refused,
@@ -1674,13 +1731,9 @@ internal sealed class SqlServerMultiRunner(
                 }
                 if (token.IsCancellationRequested)
                 {
-                    var timedOut = target.IsUserCancelled?.Invoke() == false;
                     return new MultiCommitResult(
                         MultiCommitOutcome.InDoubt,
-                        new MultiTargetError(timedOut ? "TIMEOUT" : "CANCELLED",
-                            timedOut
-                                ? "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."
-                                : "Commit was interrupted before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
+                        new MultiTargetError("TIMEOUT", "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
                 }
                 var details = string.Join(Environment.NewLine, error.Errors.Cast<SqlError>()
                     .Where(item => item.Class > 10)
@@ -1708,16 +1761,17 @@ internal sealed class SqlServerMultiRunner(
             }
         }
 
-        public async Task RollbackAsync(CancellationToken token)
+        public async Task<bool> RollbackAsync(CancellationToken token)
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0)
             {
                 MarkRolledBackPreview(sets, target.Events);
-                return;
+                return true;
             }
             try
             {
                 await RollbackAndDisposeAsync(connection, onInfo, sets, target.Events, token).ConfigureAwait(false);
+                return true;
             }
             finally
             {

@@ -326,6 +326,20 @@ export function MultiExecuteDialogModal({
   const liveWarnIncomplete = workbench?.settings
     ? isIncompleteWarningEnabled(workbench.settings)
     : (request.warnIncomplete !== false)
+  const effectiveTimeoutSeconds = useMemo(() => {
+    if (!settingsSnap) return request.executionTimeoutSeconds
+    const defaultTimeout = settingsSnap.values['queryExecution.executionTimeout']
+    let merged: number | undefined
+    for (const target of request.targets) {
+      const connection = workbench?.connections?.get(target.connectionId)
+      const own = connection && connection.options.provider !== 'bigquery'
+        ? connection.options.advanced?.commandTimeout
+        : undefined
+      const timeout = own ?? defaultTimeout
+      merged = merged === 0 || timeout === 0 ? 0 : Math.max(merged ?? 0, timeout)
+    }
+    return merged ?? defaultTimeout
+  }, [settingsSnap, connectionsSnap, workbench?.connections, request.targets, request.executionTimeoutSeconds])
   const liveTargets = useMemo(() => {
     if (!isBigQuery || !settingsSnap) return request.targets
     const defaultCap = gibibytes(settingsSnap.values['queryExecution.bigQuery.maximumBytesBilled'])
@@ -531,6 +545,11 @@ export function MultiExecuteDialogModal({
                 </div>
                 <p className="multi-exec-mode-desc">{txDescription}</p>
                 <p className="multi-exec-mode-caveat field-note">{txCaveat}</p>
+                {!txDisabled && effectiveTimeoutSeconds === 0 && (
+                  <p className="multi-exec-mode-caveat field-note">
+                    Default 5-minute (300 s) timeout applies when Execution time-out is 0 (unlimited). Set an explicit Execution time-out to allow longer runs.
+                  </p>
+                )}
               </div>
             </label>
 

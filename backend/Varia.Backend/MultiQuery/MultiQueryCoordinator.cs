@@ -23,6 +23,15 @@ internal sealed class MultiQueryCoordinator(
     internal const int CommitTimeoutSeconds = 30;
     internal const int RollbackTimeoutSeconds = 10;
 
+    internal const string ExecutionTimeoutMessage = "The query exceeded its execution timeout.";
+    internal const string DefaultTransactionTimeoutMessage =
+        "Coordinated Transaction runs default to a 5-minute (300 s) timeout when no execution timeout is set. Set an explicit Execution time-out to allow longer runs.";
+    internal const string UnconfirmedBigQueryRollbackWarning =
+        "Transaction rolled back, but ending the BigQuery session was not confirmed; Varia will retry automatically or BigQuery will expire the session.";
+
+    internal static string TimeoutMessage(bool usedDefaultTransactionTimeout) =>
+        usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : ExecutionTimeoutMessage;
+
     private readonly IReadOnlySqlValidator readOnlyValidator = sqlValidator ?? new ReadOnlySqlValidator();
     private readonly Func<string, string?> resolveProvider = providerOf ?? service.LiveProvider;
     private int activeRuns;
@@ -73,9 +82,10 @@ internal sealed class MultiQueryCoordinator(
                 throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
 
             var requestedTimeout = args.TimeoutSeconds ?? 0;
+            var usedDefaultTransactionTimeout = args.Mode == "transaction" && requestedTimeout == 0;
             var effectiveTimeoutSeconds = requestedTimeout > 0
                 ? requestedTimeout
-                : args.Mode == "transaction" ? DefaultTransactionTimeoutSeconds : 0;
+                : usedDefaultTransactionTimeout ? DefaultTransactionTimeoutSeconds : 0;
 
             userCancelCts = new CancellationTokenSource();
             timeoutCts = effectiveTimeoutSeconds > 0
@@ -121,14 +131,14 @@ internal sealed class MultiQueryCoordinator(
             var messages = new QueryMessages(events.Message);
             var token = cancellation.Token;
 
-            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, quota, running, cancellation, budget, messages, events);
+            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, usedDefaultTransactionTimeout, quota, running, cancellation, budget, messages, events);
 
             // Handle early cancellation (e.g., query.cancel arrived before registration).
             if (token.IsCancellationRequested)
             {
                 var cancelStatus = running.UserCancelled ? "cancelled" : "timedOut";
                 var cancelCode = running.UserCancelled ? "CANCELLED" : "TIMEOUT";
-                var cancelMessage = running.UserCancelled ? "The query was cancelled." : "The query exceeded its execution timeout.";
+                var cancelMessage = running.UserCancelled ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout);
                 var earlyOutcomes = new List<MultiTargetOutcome>(contexts.Length);
                 foreach (var ctx in contexts)
                 {
@@ -144,7 +154,7 @@ internal sealed class MultiQueryCoordinator(
             foreach (var ctx in contexts)
                 events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, "preflight", 0, 0, 0, 0, watch.ElapsedMilliseconds));
 
-            var preflightFailure = await RunPreflightAsync(args, contexts, running, messages, events, watch, token).ConfigureAwait(false);
+            var preflightFailure = await RunPreflightAsync(args, contexts, running, usedDefaultTransactionTimeout, messages, events, watch, token).ConfigureAwait(false);
             if (preflightFailure is not null)
             {
                 return FinalizeResult(args.Mode, preflightFailure.Status, preflightFailure.Outcomes, [], quota, budget, messages, watch, combineWarnings: null);
@@ -171,7 +181,7 @@ internal sealed class MultiQueryCoordinator(
                         MultiTargetError? skipErr = skipStatus == "skipped"
                             ? null
                             : new MultiTargetError(skipStatus == "cancelled" ? "CANCELLED" : "TIMEOUT",
-                                skipStatus == "cancelled" ? "The query was cancelled." : "The query exceeded its execution timeout.");
+                                skipStatus == "cancelled" ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout));
                         if (skipErr is not null)
                             messages.Add(skipErr.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
                         events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, skipStatus, 0, 0, 0, 0, watch.ElapsedMilliseconds, ErrorCode: skipErr?.Code, ErrorMessage: skipErr?.Message));
@@ -224,7 +234,7 @@ internal sealed class MultiQueryCoordinator(
                                 MultiTargetError? unstartedError = unstartedStatus switch
                                 {
                                     "cancelled" => new MultiTargetError("CANCELLED", "The query was cancelled."),
-                                    "timedOut" => new MultiTargetError("TIMEOUT", "The query exceeded its execution timeout."),
+                                    "timedOut" => new MultiTargetError("TIMEOUT", TimeoutMessage(usedDefaultTransactionTimeout)),
                                     _ => null
                                 };
                                 if (unstartedError is not null)
@@ -271,27 +281,107 @@ internal sealed class MultiQueryCoordinator(
             var enteredPhase2Commit = false;
             if (isTransaction)
             {
-                var allPassed = !token.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
+                var allTargetsSucceeded = true;
+                for (var i = 0; i < contexts.Length; i++)
+                {
+                    var entry = phase1Outcomes[i];
+                    if (entry is null || !entry.Result.NeedsCommit || entry.Phase2 is null || entry.Result.Outcome.Status != "succeeded")
+                    {
+                        allTargetsSucceeded = false;
+                        break;
+                    }
+                }
+
+                var timedOutAtBarrier = allTargetsSucceeded && token.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
+                var allPassed = allTargetsSucceeded && !token.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
+
+                var prepareFailures = new MultiTargetError?[contexts.Length];
+                var prepareCancelledByUser = false;
+                var prepareTimedOut = false;
+
+                // Stage 3a: Prepare commit across all parked targets in parallel under userCancelCts + bounded prepare timeout.
+                // If any target fails liveness/prepare or Stop/timeout arrives during prepare, zero COMMITs are sent and all peers roll back.
                 if (allPassed)
                 {
+                    using var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token);
+                    prepareCts.CancelAfter(TimeSpan.FromSeconds(CommitTimeoutSeconds));
+                    var prepareToken = prepareCts.Token;
+                    var prepareResults = new MultiPrepareResult[contexts.Length];
+                    var prepareTasks = new Task[contexts.Length];
                     for (var i = 0; i < contexts.Length; i++)
                     {
-                        var entry = phase1Outcomes[i];
-                        if (entry is null || !entry.Result.NeedsCommit || entry.Phase2 is null || entry.Result.Outcome.Status != "succeeded")
+                        var index = i;
+                        var handle = phase1Outcomes[i]!.Phase2!;
+                        prepareTasks[i] = Task.Run(async () =>
                         {
-                            allPassed = false;
-                            break;
-                        }
+                            try
+                            {
+                                var prep = await handle.PrepareCommitAsync(prepareToken).ConfigureAwait(false);
+                                prepareResults[index] = prep;
+                                if (!prep.Ready) TryCancel(prepareCts);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                prepareResults[index] = new MultiPrepareResult(Ready: false);
+                            }
+                            catch (Exception error)
+                            {
+                                prepareResults[index] = new MultiPrepareResult(
+                                    Ready: false,
+                                    Error: new MultiTargetError("BACKEND_ERROR", "Commit preparation failed unexpectedly: " + error.Message));
+                                TryCancel(prepareCts);
+                            }
+                        });
                     }
+
+                    await Task.WhenAll(prepareTasks).ConfigureAwait(false);
+
+                    var allPrepared = !userCancelCts.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
+                    if (!allPrepared)
+                    {
+                        prepareCancelledByUser = true;
+                    }
+                    else
+                    {
+                        var anyConcreteError = false;
+                        for (var i = 0; i < contexts.Length; i++)
+                        {
+                            var prep = prepareResults[i];
+                            if (prep is null || !prep.Ready)
+                            {
+                                allPrepared = false;
+                                if (prep?.Error is { } err)
+                                {
+                                    prepareFailures[i] = err;
+                                    anyConcreteError = true;
+                                }
+                            }
+                        }
+                        if (!allPrepared && !anyConcreteError)
+                            prepareTimedOut = true;
+                    }
+
+                    if (!allPrepared)
+                    {
+                        allPassed = false;
+                        if (prepareCancelledByUser)
+                            messages.Add("The transaction commit was cancelled during preparation; all targets were rolled back.", MessageKind.Error);
+                        else if (prepareTimedOut)
+                            messages.Add("Commit preparation timed out before commit was sent; all targets were rolled back.", MessageKind.Error);
+                    }
+                }
+                else if (timedOutAtBarrier)
+                {
+                    messages.Add(TimeoutMessage(usedDefaultTransactionTimeout), MessageKind.Error);
                 }
 
                 if (allPassed)
                 {
+                    // Stage 3b: Irrevocable Commit — every target passed PrepareCommitAsync, so run COMMIT under a fresh
+                    // bounded CommitTimeoutSeconds NOT linked to userCancelCts. A post-decision Stop cannot abort slower peers
+                    // after faster peers already committed.
                     enteredPhase2Commit = true;
-                    // Phase 2 Commit uses userCancelCts + a fresh bounded CommitTimeoutSeconds so an expiring Phase 1 timer
-                    // cannot mid-flight abort COMMIT after every target already cleared the barrier.
-                    using var commitCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token);
-                    commitCts.CancelAfter(TimeSpan.FromSeconds(CommitTimeoutSeconds));
+                    using var commitCts = new CancellationTokenSource(TimeSpan.FromSeconds(CommitTimeoutSeconds));
                     var commitToken = commitCts.Token;
                     var commitTasks = new Task[contexts.Length];
                     for (var i = 0; i < contexts.Length; i++)
@@ -367,32 +457,55 @@ internal sealed class MultiQueryCoordinator(
                         var ctx = contexts[i];
                         var entry = phase1Outcomes[i];
                         var current = finalOutcomes[i];
+                        var prepFailure = prepareFailures[i];
                         if (entry?.Phase2 is { } handle)
                         {
                             rollbackTasks.Add(Task.Run(async () =>
                             {
+                                var confirmed = false;
                                 try
                                 {
                                     events.TargetState(new MultiQueryTargetStateEvent(
                                         ctx.Target.TargetKey, "rollingBack", current.BatchesCompleted, current.BatchesTotal,
                                         current.RowsAffected, current.ResultSetIds.Count, watch.ElapsedMilliseconds, current.BytesProcessed));
-                                    await handle.RollbackAsync(rollbackToken).ConfigureAwait(false);
+                                    confirmed = await handle.RollbackAsync(rollbackToken).ConfigureAwait(false);
                                 }
                                 catch (Exception)
                                 {
-                                    // Disposing the handle in finally closes the ephemeral connection/session.
+                                    // Closing SQL Server's unpooled connection in finally guarantees server-side rollback;
+                                    // for BigQuery an exception leaves ephemeral session cleanup unconfirmed.
+                                    confirmed = ctx.Provider == Providers.SqlServer;
                                 }
                                 finally
                                 {
                                     await DisposeQuietlyAsync(handle).ConfigureAwait(false);
                                 }
 
+                                if (!confirmed)
+                                {
+                                    var warnText = ctx.Provider == Providers.BigQuery
+                                        ? UnconfirmedBigQueryRollbackWarning
+                                        : "Transaction rollback confirmation did not complete cleanly; verify session state before retrying.";
+                                    messages.Add(warnText, MessageKind.Info, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
+                                }
+
                                 SqlServerMultiRunner.MarkRolledBackPreview(targetResultSets[index], events);
-                                var updated = current with { Status = "rolledBack", Error = null };
+                                MultiTargetOutcome updated;
+                                if (prepFailure is not null)
+                                {
+                                    var clamped = ClampError(prepFailure);
+                                    messages.Add(clamped.Message, MessageKind.Error, clamped.Line, ctx.Target.TargetKey, ctx.Provider);
+                                    updated = current with { Status = "failed", Error = clamped };
+                                }
+                                else
+                                {
+                                    updated = current with { Status = "rolledBack", Error = null };
+                                }
                                 finalOutcomes[index] = updated;
                                 events.TargetState(new MultiQueryTargetStateEvent(
-                                    ctx.Target.TargetKey, "rolledBack", updated.BatchesCompleted, updated.BatchesTotal,
-                                    updated.RowsAffected, updated.ResultSetIds.Count, watch.ElapsedMilliseconds, updated.BytesProcessed));
+                                    ctx.Target.TargetKey, updated.Status, updated.BatchesCompleted, updated.BatchesTotal,
+                                    updated.RowsAffected, updated.ResultSetIds.Count, watch.ElapsedMilliseconds,
+                                    updated.BytesProcessed, updated.Error?.Code, ClampEventMessage(updated.Error?.Message)));
                             }));
                         }
                         else
@@ -432,6 +545,10 @@ internal sealed class MultiQueryCoordinator(
                 }
             }
 
+            // Canonicalize StatementSlot across all targets by (BatchNumber, Iteration, ordinalInBatch) BEFORE
+            // RunAutoCombineAsync and FinalizeResult so a failed batch on one target never shifts later batches' slots.
+            var blockedAutoCombineBatches = CanonicalizeStatementSlots(contexts, phase1Outcomes, targetResultSets);
+
             // Stage 4: Optional post-Phase-2 autoCombine (only after Phase 2 has settled).
             // Once Phase 2 Commit was entered, decouple autoCombine from the Phase 1 timeout timer so an expiring
             // Phase 1 timer during commit cannot silently suppress autoCombine on a completed run.
@@ -442,7 +559,7 @@ internal sealed class MultiQueryCoordinator(
                 var commitInDoubtKeys = new HashSet<string>(
                     finalOutcomes.Where(o => o.Status == "commitInDoubt").Select(o => o.TargetKey),
                     StringComparer.Ordinal);
-                combineWarnings = await RunAutoCombineAsync(allSets, commitInDoubtKeys, budget, quota, events, combineToken).ConfigureAwait(false);
+                combineWarnings = await RunAutoCombineAsync(allSets, commitInDoubtKeys, blockedAutoCombineBatches, budget, quota, events, combineToken).ConfigureAwait(false);
             }
 
             // Main owns the stored result sets only once the response frame is sent; release all of them if framing fails.
@@ -476,6 +593,7 @@ internal sealed class MultiQueryCoordinator(
         QueryMultiArgs args,
         string[] providers,
         int effectiveTimeoutSeconds,
+        bool usedDefaultTransactionTimeout,
         IMultiQueryQuota quota,
         SqlService.RunningQuery running,
         CancellationTokenSource outerCancellation,
@@ -546,7 +664,8 @@ internal sealed class MultiQueryCoordinator(
                 messages,
                 events,
                 isUserCancelled,
-                isTimedOut);
+                isTimedOut,
+                UsedDefaultTransactionTimeout: usedDefaultTransactionTimeout);
         }
 
         return contexts;
@@ -558,6 +677,7 @@ internal sealed class MultiQueryCoordinator(
         QueryMultiArgs args,
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
+        bool usedDefaultTransactionTimeout,
         QueryMessages messages,
         QueryEventSink events,
         Stopwatch watch,
@@ -575,7 +695,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             if (violations.Count > 0)
@@ -611,7 +731,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             foreach (var item in crossOutcomes)
@@ -635,7 +755,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
             }
             catch (RequestException error)
             {
@@ -690,6 +810,7 @@ internal sealed class MultiQueryCoordinator(
     private static PreflightFailure BuildCancelledPreflight(
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
+        bool usedDefaultTransactionTimeout,
         QueryMessages messages,
         QueryEventSink events,
         Stopwatch watch)
@@ -697,7 +818,7 @@ internal sealed class MultiQueryCoordinator(
         var status = running.UserCancelled ? "cancelled" : "timedOut";
         var err = running.UserCancelled
             ? new MultiTargetError("CANCELLED", "The query was cancelled during pre-flight.")
-            : new MultiTargetError("TIMEOUT", "The query exceeded its execution timeout during pre-flight.");
+            : new MultiTargetError("TIMEOUT", usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : "The query exceeded its execution timeout during pre-flight.");
         messages.Add(err.Message, MessageKind.Error);
         var outcomes = new List<MultiTargetOutcome>(contexts.Length);
         foreach (var ctx in contexts)
@@ -724,7 +845,7 @@ internal sealed class MultiQueryCoordinator(
             if (ctx.IsTimedOut?.Invoke() == true)
             {
                 status = "timedOut";
-                err = new MultiTargetError("TIMEOUT", "The query exceeded its execution timeout.");
+                err = new MultiTargetError("TIMEOUT", TimeoutMessage(ctx.UsedDefaultTransactionTimeout));
                 ctx.Messages.Add(err.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
             }
             else if (ctx.Mode == "transaction" && ctx.IsUserCancelled?.Invoke() == false)
@@ -759,9 +880,125 @@ internal sealed class MultiQueryCoordinator(
         }
     }
 
+    /// <summary>Canonicalizes StatementSlot across all targets by (BatchNumber, Iteration, ordinalInBatch) and returns
+    /// any (BatchNumber, Iteration) groups where auto-combine must be skipped because participating targets raised an
+    /// error in that batch or returned differing per-batch result-set counts.</summary>
+    private static Dictionary<(int BatchNumber, int Iteration), string> CanonicalizeStatementSlots(
+        MultiTargetContext[] contexts,
+        MultiTargetPhase1Outcome?[] phase1Outcomes,
+        IReadOnlyList<ResultSetBuffer>[] targetResultSets)
+    {
+        var entries = new List<(ResultSetBuffer Set, int TargetIndex, (int Batch, int Iter) BatchKey, (int Batch, int Iter, int Ordinal) SlotKey)>();
+        var keptCountByTargetBatch = new Dictionary<(int TargetIndex, int Batch, int Iter), int>();
+        var participantsByBatch = new Dictionary<(int Batch, int Iter), List<int>>();
+        var participantSeen = new HashSet<(int Batch, int Iter, int TargetIndex)>();
+        var distinctSlots = new SortedSet<(int Batch, int Iter, int Ordinal)>();
+
+        for (var i = 0; i < contexts.Length; i++)
+        {
+            var ordinals = phase1Outcomes[i]?.Result.ResultSetOrdinals;
+            var fallbackOrdinal = new Dictionary<(int Batch, int Iter), int>();
+            foreach (var set in targetResultSets[i])
+            {
+                if (set.Kind != "rows" || !set.IsComplete || set.IsReleased) continue;
+                var batchKey = (set.BatchNumber, set.Iteration);
+                int ordinal;
+                if (ordinals is not null && ordinals.TryGetValue(set.ResultId, out var recorded))
+                {
+                    ordinal = recorded;
+                }
+                else
+                {
+                    fallbackOrdinal.TryGetValue(batchKey, out ordinal);
+                    fallbackOrdinal[batchKey] = ordinal + 1;
+                }
+
+                var slotKey = (set.BatchNumber, set.Iteration, ordinal);
+                entries.Add((set, i, batchKey, slotKey));
+                distinctSlots.Add(slotKey);
+
+                var countKey = (i, set.BatchNumber, set.Iteration);
+                keptCountByTargetBatch.TryGetValue(countKey, out var keptCount);
+                keptCountByTargetBatch[countKey] = keptCount + 1;
+
+                if (participantSeen.Add((set.BatchNumber, set.Iteration, i)))
+                {
+                    if (!participantsByBatch.TryGetValue(batchKey, out var list))
+                    {
+                        list = [];
+                        participantsByBatch[batchKey] = list;
+                    }
+                    list.Add(i);
+                }
+            }
+        }
+
+        var canonicalBySlotKey = new Dictionary<(int Batch, int Iter, int Ordinal), int?>();
+        var nextSlot = 0;
+        foreach (var slotKey in distinctSlots)
+        {
+            canonicalBySlotKey[slotKey] = nextSlot < 1000 ? nextSlot : null;
+            nextSlot++;
+        }
+        foreach (var (set, _, _, slotKey) in entries)
+        {
+            set.StatementSlot = canonicalBySlotKey[slotKey];
+        }
+
+        var blocked = new Dictionary<(int BatchNumber, int Iteration), string>();
+        var hasMultiIter = participantsByBatch.Keys.Any(k => k.Iter > 1);
+        foreach (var (batchKey, participants) in participantsByBatch)
+        {
+            if (participants.Count < 2) continue;
+
+            var batchDesc = hasMultiIter || batchKey.Iter > 1
+                ? $"batch {batchKey.Batch.ToString(CultureInfo.InvariantCulture)} (iteration {batchKey.Iter.ToString(CultureInfo.InvariantCulture)})"
+                : $"batch {batchKey.Batch.ToString(CultureInfo.InvariantCulture)}";
+
+            var erroredLabels = new List<string>();
+            var counts = new List<(string Label, int Count)>(participants.Count);
+            var distinctCounts = new HashSet<int>();
+
+            foreach (var targetIdx in participants)
+            {
+                var label = contexts[targetIdx].Target.Label;
+                var stats = phase1Outcomes[targetIdx]?.Result.BatchStats;
+                var hadError = false;
+                int count;
+                if (stats is not null && stats.TryGetValue(batchKey, out var batchStat))
+                {
+                    hadError = batchStat.HadError;
+                    count = batchStat.ResultSetCount;
+                }
+                else
+                {
+                    count = keptCountByTargetBatch[(targetIdx, batchKey.Batch, batchKey.Iter)];
+                }
+
+                if (hadError) erroredLabels.Add(label);
+                counts.Add((label, count));
+                distinctCounts.Add(count);
+            }
+
+            if (erroredLabels.Count > 0)
+            {
+                var names = string.Join(", ", erroredLabels);
+                blocked[batchKey] = $"Combined view for {batchDesc} was skipped because {names} raised an error in that batch, so result sets may not align across servers.";
+            }
+            else if (distinctCounts.Count > 1)
+            {
+                var summary = string.Join(", ", counts.Select(c => $"{c.Label}: {c.Count.ToString(CultureInfo.InvariantCulture)}"));
+                blocked[batchKey] = $"Combined view for {batchDesc} was skipped because targets returned differing numbers of result sets ({summary}).";
+            }
+        }
+
+        return blocked;
+    }
+
     private async Task<List<string>?> RunAutoCombineAsync(
         List<ResultSetBuffer> allSets,
         HashSet<string> commitInDoubtKeys,
+        Dictionary<(int BatchNumber, int Iteration), string> blockedBatches,
         QueryBudget budget,
         IMultiQueryQuota quota,
         QueryEventSink events,
@@ -783,8 +1020,16 @@ internal sealed class MultiQueryCoordinator(
         }
 
         List<string>? warnings = null;
+        var warnedBlockedBatches = new HashSet<(int BatchNumber, int Iteration)>();
         foreach (var (slot, sources) in bySlot)
         {
+            var batchKey = (sources[0].BatchNumber, sources[0].Iteration);
+            if (blockedBatches.TryGetValue(batchKey, out var blockedReason))
+            {
+                if (warnedBlockedBatches.Add(batchKey))
+                    (warnings ??= []).Add(blockedReason);
+                continue;
+            }
             if (sources.Count < 2) continue;
             if (token.IsCancellationRequested) break;
 
