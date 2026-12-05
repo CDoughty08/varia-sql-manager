@@ -119,6 +119,20 @@ export default function MonacoDiffField({
     diffEditor.setModel({ original: origModel, modified: modModel })
     diffEditorRef.current = diffEditor
 
+    const unsubscribeOptions = editorOptionsService?.subscribe
+      ? editorOptionsService.subscribe(() => {
+          diffEditor.updateOptions({
+            ...editorOptionsService.monacoOptions(),
+            fontFamily: editorFontFamily,
+            readOnly: true,
+            originalEditable: false,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            contextmenu: false
+          })
+        })
+      : undefined
+
     const ownerWin = container.ownerDocument.defaultView
     const ResizeObs = ownerWin?.ResizeObserver ?? globalThis.ResizeObserver
     let resizeObserver: ResizeObserver | undefined
@@ -128,6 +142,7 @@ export default function MonacoDiffField({
     }
 
     return () => {
+      unsubscribeOptions?.()
       resizeObserver?.disconnect()
       try {
         diffEditor.setModel(null)
@@ -178,7 +193,9 @@ export default function MonacoDiffField({
         <Icon name="code" />
         <strong className="ssis-diff-monaco-title" title={title || 'Property Diff'}>{title || 'Property Diff'}</strong>
         {(beforeLabel || afterLabel) && <span className="ssis-diff-monaco-sides" title={`${beforeLabel || 'Before'} -> ${afterLabel || 'After'}`}>
-          {beforeLabel || 'Before'} → {afterLabel || 'After'}
+          <span className="ssis-diff-monaco-side">{beforeLabel || 'Before'}</span>
+          <Icon name="arrow-right" />
+          <span className="ssis-diff-monaco-side">{afterLabel || 'After'}</span>
         </span>}
       </div>
       <div className="ssis-diff-monaco-controls">

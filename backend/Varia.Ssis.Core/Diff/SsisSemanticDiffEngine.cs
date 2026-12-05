@@ -156,18 +156,27 @@ public static class SsisSemanticDiffEngine
     {
         "Password",
         "Pwd",
+        "UserPassword",
+        "User Password",
         "AccountKey",
         "Account Key",
+        "AccessKey",
+        "Access Key",
         "AccessToken",
         "Access Token",
+        "AuthToken",
+        "Auth Token",
         "SharedAccessSignature",
         "Shared Access Signature",
         "SharedAccessKey",
         "Shared Access Key",
         "ClientSecret",
         "Client Secret",
+        "Client_Secret",
         "UserSecret",
         "User Secret",
+        "SecretKey",
+        "Secret Key",
         "ApiKey",
         "Api Key",
         "API_KEY",
@@ -175,6 +184,8 @@ public static class SsisSemanticDiffEngine
         "Secret",
         "PrivateKey",
         "Private Key",
+        "PrivateKeyPassword",
+        "Private Key Password",
         "Passphrase",
         "ServiceAccountKey",
         "ServiceAccountJson",
@@ -183,6 +194,22 @@ public static class SsisSemanticDiffEngine
         "Salt",
         "IV",
     };
+
+    private static readonly string[] BuiltInSensitiveKeySuffixes =
+    [
+        "password",
+        "pwd",
+        "passphrase",
+        "secret",
+        "secretkey",
+        "token",
+        "apikey",
+        "accesskey",
+        "accountkey",
+        "privatekey",
+        "sharedaccesssignature",
+        "sharedaccesskey",
+    ];
 
     private static readonly HashSet<string> SqlLikePropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1445,7 +1472,7 @@ public static class SsisSemanticDiffEngine
             };
 
             if (GetDtsAttr(v, "EvaluateAsExpression") is { } evalExpr) props["EvaluateAsExpression"] = PlainValue(evalExpr, "EvaluateAsExpression");
-            if (GetDtsAttr(v, "Expression") is { } expr) props["Expression"] = PlainValue(expr, "Expression");
+            if (GetDtsAttr(v, "Expression") is { } expr) props["Expression"] = MaybeRedactConnectionStringValue("Expression", expr);
             if (GetDtsAttr(v, "ReadOnly") is { } ro) props["ReadOnly"] = PlainValue(ro, "ReadOnly");
             if (isSensitive) props["Sensitive"] = PlainValue("True", "Sensitive");
 
@@ -1456,7 +1483,7 @@ public static class SsisSemanticDiffEngine
                 var valSensitive = isSensitive || IsSensitiveElement(valEl) || valEl.Descendants().Any(IsEncryptedDataElement);
                 props["Value"] = valSensitive
                     ? SensitiveValue(valEl.ToString(SaveOptions.DisableFormatting), "Value")
-                    : PlainValue(valEl.Value, "Value");
+                    : MaybeRedactConnectionStringValue(name, valEl.Value);
             }
 
             map[fullName] = props;
@@ -1523,7 +1550,7 @@ public static class SsisSemanticDiffEngine
                 var valSensitive = isSensitive || IsSensitiveElement(propEl) || propEl.Descendants().Any(IsEncryptedDataElement);
                 props["Value"] = valSensitive
                     ? SensitiveValue(propEl.ToString(SaveOptions.DisableFormatting), "Value")
-                    : PlainValue(propEl.Value, "Value");
+                    : MaybeRedactConnectionStringValue(name, propEl.Value);
             }
             map[name] = props;
         }
@@ -1799,7 +1826,7 @@ public static class SsisSemanticDiffEngine
                 var sensitiveVal = isSensitive || encryptedChild || IsSensitiveElement(valuePropEl);
                 props["Value"] = sensitiveVal
                     ? SensitiveValue(valuePropEl.ToString(SaveOptions.DisableFormatting), "Value")
-                    : PlainValue(valuePropEl.Value, "Value");
+                    : MaybeRedactConnectionStringValue(name, valuePropEl.Value);
             }
 
             map[name] = props;
@@ -1944,10 +1971,12 @@ public static class SsisSemanticDiffEngine
         {
             if (!exprEl.Name.LocalName.Equals("PropertyExpression", StringComparison.OrdinalIgnoreCase)) continue;
             var propName = GetDtsAttr(exprEl, "Name") ?? "Expression";
-            var isSensitive = IsSensitiveElement(exprEl) || exprEl.Descendants().Any(IsEncryptedDataElement) || BuiltInSensitiveKeys.Contains(propName);
+            var isSensitive = IsSensitiveElement(exprEl)
+                || exprEl.Descendants().Any(IsEncryptedDataElement)
+                || IsSensitiveConnectionStringKey(propName);
             map[$"{prefix}{propName}"] = isSensitive
                 ? SensitiveValue(exprEl.ToString(SaveOptions.DisableFormatting), propName)
-                : PlainValue(exprEl.Value, propName);
+                : MaybeRedactConnectionStringValue(propName, exprEl.Value);
         }
     }
 
@@ -2303,19 +2332,19 @@ public static class SsisSemanticDiffEngine
             return PlainValue(rawValue, propertyName);
         }
 
-        var parts = rawValue.Split(';');
-        var redactedParts = new List<string>(parts.Length);
+        var parts = SplitConnectionStringSegments(rawValue);
+        var redactedParts = new List<string>(parts.Count);
         var hadSecret = false;
         foreach (var part in parts)
         {
-            var eq = part.IndexOf('=');
+            var eq = FindUnquotedEquals(part);
             if (eq <= 0)
             {
                 redactedParts.Add(part);
                 continue;
             }
             var key = part[..eq].Trim();
-            if (BuiltInSensitiveKeys.Contains(key))
+            if (IsSensitiveConnectionStringKey(key))
             {
                 hadSecret = true;
                 redactedParts.Add($"{key}={RedactedValueMarker}");
@@ -2337,17 +2366,120 @@ public static class SsisSemanticDiffEngine
 
     private static bool LooksLikeConnectionString(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || !value.Contains('=', StringComparison.Ordinal) || !value.Contains(';', StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(value) || !value.Contains('=', StringComparison.Ordinal))
         {
             return false;
         }
-        return value.Contains("Password=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("Pwd=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("AccountKey=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("AccessToken=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("ClientSecret=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("ApiKey=", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("SharedAccessSignature=", StringComparison.OrdinalIgnoreCase);
+
+        var parts = SplitConnectionStringSegments(value);
+        var keyValueCount = 0;
+        var hasSecretKey = false;
+        foreach (var part in parts)
+        {
+            var eq = FindUnquotedEquals(part);
+            if (eq <= 0) continue;
+            var key = part[..eq].Trim();
+            if (key.Length == 0) continue;
+            keyValueCount++;
+            if (IsSensitiveConnectionStringKey(key))
+            {
+                hasSecretKey = true;
+            }
+        }
+
+        return hasSecretKey && (keyValueCount >= 2 || value.Contains(';', StringComparison.Ordinal));
+    }
+
+    /// <summary>Splits a connection string on unquoted semicolons so quoted passwords containing ';' never leak, while still splitting outer-quoted SSIS expressions.</summary>
+    private static List<string> SplitConnectionStringSegments(string raw)
+    {
+        var segments = new List<string>();
+        var start = 0;
+        var seenEquals = false;
+        char quote = '\0';
+
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var ch = raw[i];
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    // Doubled quote escape inside quoted value (e.g. "" or '')
+                    if (i + 1 < raw.Length && raw[i + 1] == quote)
+                    {
+                        i++;
+                        continue;
+                    }
+                    quote = '\0';
+                }
+                continue;
+            }
+
+            if (ch == '=' && !seenEquals)
+            {
+                seenEquals = true;
+            }
+            else if (seenEquals && (ch == '"' || ch == '\''))
+            {
+                quote = ch;
+            }
+            else if (ch == ';')
+            {
+                segments.Add(raw[start..i]);
+                start = i + 1;
+                seenEquals = false;
+            }
+        }
+
+        segments.Add(raw[start..]);
+        return segments;
+    }
+
+    private static int FindUnquotedEquals(string segment)
+    {
+        char quote = '\0';
+        for (var i = 0; i < segment.Length; i++)
+        {
+            var ch = segment[i];
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    if (i + 1 < segment.Length && segment[i + 1] == quote) { i++; continue; }
+                    quote = '\0';
+                }
+                continue;
+            }
+            if (ch == '"' || ch == '\'') quote = ch;
+            else if (ch == '=') return i;
+        }
+        return -1;
+    }
+
+    private static bool IsSensitiveConnectionStringKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var trimmed = key.Trim();
+        if (BuiltInSensitiveKeys.Contains(trimmed)) return true;
+
+        var sb = new StringBuilder(trimmed.Length);
+        foreach (var ch in trimmed)
+        {
+            if (char.IsLetterOrDigit(ch)) sb.Append(char.ToLowerInvariant(ch));
+        }
+        var norm = sb.ToString();
+        if (norm.Length == 0) return false;
+        if (BuiltInSensitiveKeys.Contains(norm)) return true;
+
+        foreach (var suffix in BuiltInSensitiveKeySuffixes)
+        {
+            if (norm.Equals(suffix, StringComparison.Ordinal) || norm.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string ExtractLeafPropertyName(string path)

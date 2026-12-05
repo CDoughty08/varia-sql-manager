@@ -754,7 +754,6 @@ export default function SolutionExplorer({
                     data-ssis-node-kind="package"
                     data-ssis-project-id={project.id}
                     data-ssis-package-id={pkg.id}
-                    data-ssis-relative-path={pkg.relativePath}
                     title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
                     onClick={() => onSelectNode(key)}
                     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}

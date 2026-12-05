@@ -18,6 +18,7 @@ internal static class SsisSemanticDiffChecks
         {
             TestLayer1AndCanvasOverlays(check);
             TestLayer2RedactionAndLayer3LanguageDetection(check);
+            TestQuotedConnectionStringAndVariableExpressionRedaction(check);
             TestLayer4ComponentHintsAndSecurityBounds(check, tempRoot);
             TestOtherFileKindsDtprojParamsConmgrScript(check);
             await TestEncryptedPackageLockedVsUnlockedAsync(check, json, tempRoot);
@@ -206,6 +207,103 @@ internal static class SsisSemanticDiffChecks
 
         var psLang = SsisSemanticDiffEngine.DetectLanguage("Custom.ShellTask", "ScriptText", "Write-Host 'Starting ETL'\n$ErrorActionPreference = 'Stop'");
         check(psLang == SemanticDiffLanguages.PowerShell, "Layer 3 sniffs PowerShell script");
+    }
+
+    private static void TestQuotedConnectionStringAndVariableExpressionRedaction(Action<bool, string> check)
+    {
+        var beforeDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="RedactionPkg">
+              <DTS:ConnectionManagers>
+                <DTS:ConnectionManager DTS:DTSID="{C1}" DTS:ObjectName="QuotedConn" DTS:CreationName="OLEDB">
+                  <DTS:PropertyExpression DTS:Name="ConnectionString">"Server=sql-a;Password=ExprSecretV1;User Id=sa"</DTS:PropertyExpression>
+                  <DTS:ObjectData>
+                    <DTS:ConnectionManager DTS:ConnectionString="Server=sql-a;Password=&quot;s3cr;etV1!&quot;;User Password = UserPwdV1;AuthToken = AuthTokV1;Client_Secret = ClientSecV1;PrivateKeyPassword = PrivKeyPwdV1;User Id=sa" />
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+              </DTS:ConnectionManagers>
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="ConnVar">
+                  <DTS:VariableValue DTS:DataType="8">Server=sql-a;Password="var;secret1";AccessKey = AccKeyV1;User Id=etl</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:ObjectName="ConnParam" DTS:DataType="8" DTS:Sensitive="0">
+                  <DTS:Property DTS:Name="ParameterValue">Server=sql-a;SecretKey = PkgParamSecV1;User Id=etl</DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+            </DTS:Executable>
+            """;
+
+        var afterDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="RedactionPkg">
+              <DTS:ConnectionManagers>
+                <DTS:ConnectionManager DTS:DTSID="{C1}" DTS:ObjectName="QuotedConn" DTS:CreationName="OLEDB">
+                  <DTS:PropertyExpression DTS:Name="ConnectionString">"Server=sql-b;Password=ExprSecretV2;User Id=sa"</DTS:PropertyExpression>
+                  <DTS:ObjectData>
+                    <DTS:ConnectionManager DTS:ConnectionString="Server=sql-b;Password=&quot;s3cr;etV2!&quot;;User Password = UserPwdV2;AuthToken = AuthTokV2;Client_Secret = ClientSecV2;PrivateKeyPassword = PrivKeyPwdV2;User Id=sa" />
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+              </DTS:ConnectionManagers>
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="ConnVar">
+                  <DTS:VariableValue DTS:DataType="8">Server=sql-b;Password="var;secret2";AccessKey = AccKeyV2;User Id=etl</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:ObjectName="ConnParam" DTS:DataType="8" DTS:Sensitive="0">
+                  <DTS:Property DTS:Name="ParameterValue">Server=sql-b;SecretKey = PkgParamSecV2;User Id=etl</DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+            </DTS:Executable>
+            """;
+
+        var dtsxDiff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, beforeDtsx, afterDtsx, "RedactionPkg.dtsx");
+        var dtsxSerialized = JsonSerializer.Serialize(dtsxDiff);
+
+        var forbiddenDtsxSecrets = new[]
+        {
+            "s3cr", "etV1", "etV2", "UserPwdV1", "UserPwdV2", "AuthTokV1", "AuthTokV2",
+            "ClientSecV1", "ClientSecV2", "PrivKeyPwdV1", "PrivKeyPwdV2",
+            "ExprSecretV1", "ExprSecretV2", "var;secret", "secret1", "secret2",
+            "AccKeyV1", "AccKeyV2", "PkgParamSecV1", "PkgParamSecV2"
+        };
+        check(forbiddenDtsxSecrets.All(s => !dtsxSerialized.Contains(s, StringComparison.Ordinal)),
+            "Quote-aware connection-string redaction covers quoted semicolons, alternate secret keys, Variables, PackageParameters, and PropertyExpressions");
+        check(dtsxSerialized.Contains("Server=sql-b", StringComparison.Ordinal)
+            && dtsxSerialized.Contains(SsisSemanticDiffEngine.RedactedValueMarker, StringComparison.Ordinal),
+            "Non-secret connection-string fields remain visible alongside [Redacted] markers");
+
+        var beforeParams = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="DbConn">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">Server=sql-a;Password="proj;paramV1";User Id=sa</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+            </SSIS:Parameters>
+            """;
+        var afterParams = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="DbConn">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">Server=sql-b;Password="proj;paramV2";User Id=sa</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+            </SSIS:Parameters>
+            """;
+        var paramsDiff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Params, beforeParams, afterParams, "Project.params");
+        var paramsSerialized = JsonSerializer.Serialize(paramsDiff);
+        check(!paramsSerialized.Contains("proj;param", StringComparison.Ordinal)
+            && !paramsSerialized.Contains("paramV1", StringComparison.Ordinal)
+            && !paramsSerialized.Contains("paramV2", StringComparison.Ordinal)
+            && paramsSerialized.Contains(SsisSemanticDiffEngine.RedactedValueMarker, StringComparison.Ordinal),
+            "Non-Sensitive Project.params connection-string values are quote-aware redacted");
     }
 
     private static void TestLayer4ComponentHintsAndSecurityBounds(Action<bool, string> check, string tempRoot)

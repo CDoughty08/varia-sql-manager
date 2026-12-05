@@ -353,6 +353,28 @@ describe('PR 7E — Symmetric Branch-to-Branch & GitHub/GHE PR Link parsing & SS
 
     // Uncommitted working-tree edit on main must remain completely untouched!
     expect(await readFile(join(root, 'Orders', 'OrdersEtl.dtsx'), 'utf8')).toContain('v="local-dirty"')
+
+    // Rejects leading-hyphen remote names in parseGitRemotesOutput
+    const badRemotes = parseGitRemotesOutput([
+      '-evil\thttps://github.com/org/repo.git (fetch)',
+      'origin\thttps://github.com/org/repo.git (fetch)'
+    ].join('\n'))
+    expect(badRemotes.map(r => r.name)).toEqual(['origin'])
+
+    // Out-of-root .git/worktrees pointer requires regular HEAD AND matching gitdir back-pointer
+    const fakeMain = await makeTempDir('varia-wt-main-')
+    const fakeWorktreeGitDir = join(fakeMain, '.git', 'worktrees', 'wt1')
+    await mkdir(fakeWorktreeGitDir, { recursive: true })
+    const wtRoot = await makeTempDir('varia-wt-checkout-')
+    await writeFile(join(wtRoot, '.git'), `gitdir: ${fakeWorktreeGitDir}\n`, 'utf8')
+    await expect(validateWorkspaceGitEntry(wtRoot)).rejects.toThrow(SsisGitSecurityError)
+    await writeFile(join(fakeWorktreeGitDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+    await expect(validateWorkspaceGitEntry(wtRoot)).rejects.toThrow(SsisGitSecurityError)
+    await writeFile(join(fakeWorktreeGitDir, 'gitdir'), `${join(fakeMain, '.git')}\n`, 'utf8')
+    await expect(validateWorkspaceGitEntry(wtRoot)).rejects.toThrow(SsisGitSecurityError)
+    await writeFile(join(fakeWorktreeGitDir, 'gitdir'), `${join(wtRoot, '.git')}\n`, 'utf8')
+    const validWt = await validateWorkspaceGitEntry(wtRoot)
+    expect(validWt.isGitRepo).toBe(true)
   })
 })
 
@@ -473,6 +495,162 @@ describe('PR 7E — SsisDiffService symmetric staging & offline Local File diff'
     const localSemantic = backendCalls.find(c => c.method === 'ssisStudio.diff.semantic')
     expect((localSemantic!.params.before as { kind: string }).kind).toBe('inline')
     expect((localSemantic!.params.after as { kind: string }).kind).toBe('inline')
+  })
+
+  it('resolves non-startup subfolder projects by longest directory prefix and prefers packageId over project-relative relativePath', async () => {
+    const root = await makeTempDir('varia-multiproj-diff-')
+    const ordersDir = join(root, 'Orders')
+    const billingDir = join(root, 'Billing')
+    await mkdir(ordersDir, { recursive: true })
+    await mkdir(billingDir, { recursive: true })
+    await writeFile(join(ordersDir, 'Orders.dtproj'), '<Project />', 'utf8')
+    await writeFile(join(billingDir, 'Billing.dtproj'), '<Project />', 'utf8')
+    await writeFile(join(billingDir, 'BillingEtl.dtsx'), '<DTS:Executable v="after" />', 'utf8')
+
+    const backendCalls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const gitReadPaths: string[] = []
+
+    const billingPkg = {
+      id: 'pkg-billing',
+      name: 'BillingEtl.dtsx',
+      relativePath: 'BillingEtl.dtsx',
+      entryPoint: true,
+      protectionLevel: 'EncryptAllWithPassword' as const,
+      executableCount: 1,
+      hasLayoutSidecar: false
+    }
+
+    const service = new SsisDiffService({
+      session: {
+        getWorkspace: async () => ({
+          ...emptySsisWorkspace(),
+          kind: 'solution',
+          name: 'MultiProj',
+          trusted: true,
+          projects: [
+            {
+              id: 'proj-orders',
+              name: 'Orders',
+              projectKey: 'orders-key',
+              relativePath: 'Orders/Orders.dtproj',
+              isExternal: false,
+              state: 'loaded',
+              vaultUnlocked: false,
+              startup: true,
+              trusted: true,
+              deploymentModel: 'Project',
+              protectionLevel: 'DontSaveSensitive',
+              targetServerVersion: 'SQLServer2022',
+              requiresPassword: false,
+              hasProjectParams: false,
+              projectParamCount: 0,
+              sensitiveParamCount: 0,
+              packages: [],
+              connectionManagers: [],
+              externalScripts: [],
+              variaLayouts: []
+            },
+            {
+              id: 'proj-billing',
+              name: 'Billing',
+              projectKey: 'billing-key',
+              relativePath: 'Billing/Billing.dtproj',
+              isExternal: false,
+              state: 'loaded',
+              vaultUnlocked: true,
+              startup: false,
+              trusted: true,
+              deploymentModel: 'Project',
+              protectionLevel: 'EncryptAllWithPassword',
+              targetServerVersion: 'SQLServer2022',
+              requiresPassword: true,
+              hasProjectParams: false,
+              projectParamCount: 0,
+              sensitiveParamCount: 0,
+              packages: [billingPkg],
+              connectionManagers: [],
+              externalScripts: [],
+              variaLayouts: []
+            }
+          ]
+        }),
+        resolveConnectionProject: projectId => {
+          if (projectId === 'proj-billing') {
+            return {
+              solutionSessionId: 'sess-mp',
+              canonicalRoot: root,
+              canonicalPath: join(billingDir, 'Billing.dtproj'),
+              projectId: 'proj-billing',
+              projectName: 'Billing',
+              projectKey: 'billing-key',
+              isStandalone: false,
+              packages: [billingPkg]
+            }
+          }
+          return {
+            solutionSessionId: 'sess-mp',
+            canonicalRoot: root,
+            canonicalPath: join(ordersDir, 'Orders.dtproj'),
+            projectId: 'proj-orders',
+            projectName: 'Orders',
+            projectKey: 'orders-key',
+            isStandalone: false,
+            packages: []
+          }
+        },
+        invokeBackend: async (method, params) => {
+          backendCalls.push({ method, params: params as unknown as Record<string, unknown> })
+          return {
+            fileKind: 'dtsx',
+            fileStatus: 'modified',
+            hintsLoaded: false,
+            wasEncrypted: false,
+            locked: false,
+            lockedCode: null,
+            lockedMessage: null,
+            addedCount: 0,
+            modifiedCount: 1,
+            removedCount: 0,
+            items: [],
+            controlFlowCanvas: null,
+            dataFlowCanvases: [],
+            codeDocument: null
+          } as never
+        }
+      },
+      gitRunner: {
+        readBlobAtRev: async (_root: string, _rev: string, relPath: string) => {
+          gitReadPaths.push(relPath)
+          return Buffer.from('<DTS:Executable v="before" />')
+        }
+      } as unknown as GitDiffRunner,
+      getWindow: () => null
+    })
+
+    // 1. branchToBranch on non-startup subfolder file without explicit projectId infers Billing's projectKey & projectDirectory
+    await service.compare({
+      mode: 'branchToBranch',
+      relativePath: 'Billing/BillingEtl.dtsx',
+      baseRef: 'main',
+      headRef: 'feature/billing'
+    })
+    const branchCall = backendCalls.at(-1)
+    expect(branchCall?.params.projectKey).toBe('billing-key')
+    expect(branchCall?.params.projectDirectory).toBe(billingDir)
+
+    // 2. workingTree with both packageId AND project-relative relativePath resolves packageId cleanly to Billing/BillingEtl.dtsx
+    gitReadPaths.length = 0
+    await service.compare({
+      mode: 'workingTree',
+      projectId: 'proj-billing',
+      packageId: 'pkg-billing',
+      relativePath: 'BillingEtl.dtsx',
+      baseRef: 'HEAD'
+    })
+    expect(gitReadPaths).toEqual(['Billing/BillingEtl.dtsx'])
+    const wtCall = backendCalls.at(-1)
+    expect(wtCall?.params.projectKey).toBe('billing-key')
+    expect(wtCall?.params.projectDirectory).toBe(billingDir)
   })
 })
 

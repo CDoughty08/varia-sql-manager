@@ -51,6 +51,8 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
   return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
+const MAX_PICKED_FILES = 64
+
 async function readBoundedLocalFile(filePath: string, maxBytes: number): Promise<Buffer> {
   const handle = await fsOpen(filePath, 'r')
   try {
@@ -61,14 +63,22 @@ async function readBoundedLocalFile(filePath: string, maxBytes: number): Promise
     if (info.size > maxBytes) {
       throw new Error(`Selected file exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MiB diff limit.`)
     }
-    const buf = Buffer.allocUnsafe(info.size)
-    let offset = 0
-    while (offset < info.size) {
-      const { bytesRead } = await handle.read(buf, offset, info.size - offset, offset)
-      if (bytesRead === 0) break
-      offset += bytesRead
+    const buf = Buffer.alloc(info.size)
+    try {
+      let offset = 0
+      while (offset < info.size) {
+        const { bytesRead } = await handle.read(buf, offset, info.size - offset, offset)
+        if (bytesRead === 0) break
+        offset += bytesRead
+      }
+      if (offset === info.size) return buf
+      const trimmed = Buffer.from(buf.subarray(0, offset))
+      buf.fill(0)
+      return trimmed
+    } catch (err) {
+      buf.fill(0)
+      throw err
     }
-    return offset === info.size ? buf : buf.subarray(0, offset)
   } finally {
     await handle.close()
   }
@@ -136,6 +146,57 @@ export class SsisDiffService {
     }
   }
 
+  /** Infers the owning SSIS project for a workspace-relative path using the longest matching project-directory prefix. */
+  private async inferOwningProjectForRelPath(
+    canonicalRoot: string,
+    cleanRel: string,
+    fallback?: ResolvedWorkspaceTarget
+  ): Promise<{ readonly projectId?: string; readonly projectKey?: string; readonly projectDirectory?: string }> {
+    const ws = await this.deps.session.getWorkspace()
+    if (ws.kind !== 'solution' && ws.kind !== 'project') {
+      return {
+        projectId: fallback?.projectId,
+        projectKey: fallback?.projectKey,
+        projectDirectory: fallback?.projectDirectory
+      }
+    }
+
+    const normRel = cleanRel.replace(/\\/g, '/').toLowerCase()
+    let bestLen = -1
+    let bestMatch: { readonly projectId: string; readonly projectKey: string; readonly projectDirectory: string } | null = null
+
+    for (const proj of ws.projects) {
+      if (proj.state === 'unloaded') continue
+      try {
+        const ctx = this.deps.session.resolveConnectionProject(proj.id)
+        const projDir = dirname(ctx.canonicalPath)
+        const rawPrefix = relative(canonicalRoot, projDir).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()
+        if (rawPrefix.length === 0) {
+          if (bestLen < 0) {
+            bestLen = 0
+            bestMatch = { projectId: ctx.projectId, projectKey: ctx.projectKey, projectDirectory: projDir }
+          }
+          continue
+        }
+        if (normRel === rawPrefix || normRel.startsWith(`${rawPrefix}/`)) {
+          if (rawPrefix.length > bestLen) {
+            bestLen = rawPrefix.length
+            bestMatch = { projectId: ctx.projectId, projectKey: ctx.projectKey, projectDirectory: projDir }
+          }
+        }
+      } catch {
+        // Ignore unresolvable projects.
+      }
+    }
+
+    if (bestMatch) return bestMatch
+    return {
+      projectId: fallback?.projectId,
+      projectKey: fallback?.projectKey,
+      projectDirectory: fallback?.projectDirectory
+    }
+  }
+
   private async enrichChangedFiles(
     canonicalRoot: string,
     files: readonly SsisGitChangedFile[]
@@ -144,11 +205,14 @@ export class SsisDiffService {
     if (ws.kind === 'none') return [...files]
 
     const pathToMeta = new Map<string, { projectId: string; packageId?: string }>()
+    const dirPrefixes: Array<{ prefix: string; projectId: string }> = []
     for (const proj of ws.projects) {
-      if (proj.state !== 'loaded') continue
+      if (proj.state === 'unloaded') continue
       try {
         const ctx = this.deps.session.resolveConnectionProject(proj.id)
         const projDir = dirname(ctx.canonicalPath)
+        const rawPrefix = relative(canonicalRoot, projDir).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()
+        dirPrefixes.push({ prefix: rawPrefix, projectId: proj.id })
         const projRel = relative(canonicalRoot, ctx.canonicalPath).replace(/\\/g, '/').toLowerCase()
         pathToMeta.set(projRel, { projectId: proj.id })
         for (const pkg of proj.packages) {
@@ -163,12 +227,16 @@ export class SsisDiffService {
         // Ignore unloaded/unresolvable projects.
       }
     }
+    dirPrefixes.sort((a, b) => b.prefix.length - a.prefix.length)
 
     return files.map(f => {
-      const hit = pathToMeta.get(f.relativePath.toLowerCase())
-      return hit
-        ? { ...f, projectId: hit.projectId, ...(hit.packageId ? { packageId: hit.packageId } : {}) }
-        : f
+      const lowerRel = f.relativePath.toLowerCase()
+      const hit = pathToMeta.get(lowerRel)
+      if (hit) {
+        return { ...f, projectId: hit.projectId, ...(hit.packageId ? { packageId: hit.packageId } : {}) }
+      }
+      const dirHit = dirPrefixes.find(p => p.prefix === '' || lowerRel === p.prefix || lowerRel.startsWith(`${p.prefix}/`))
+      return dirHit ? { ...f, projectId: dirHit.projectId } : f
     })
   }
 
@@ -249,6 +317,10 @@ export class SsisDiffService {
     const fileId = randomUUID()
     const fileName = basename(real)
     const fileKind = resolveFileKind(undefined, fileName, fileName)
+    if (this.pickedFiles.size >= MAX_PICKED_FILES) {
+      const oldestKey = this.pickedFiles.keys().next().value
+      if (oldestKey !== undefined) this.pickedFiles.delete(oldestKey)
+    }
     this.pickedFiles.set(fileId, { path: real, fileName, fileKind })
     return { fileId, fileName, fileKind, sizeBytes: info.size }
   }
@@ -290,18 +362,6 @@ export class SsisDiffService {
     target: ResolvedWorkspaceTarget,
     input: SsisDiffCompareInput
   ): Promise<{ readonly relPath: string; readonly absPath: string; readonly projectKey?: string; readonly projectId?: string; readonly projectDir?: string }> {
-    if (input.relativePath) {
-      const cleanRel = normalizeGitRelativePath(input.relativePath)
-      const absPath = await resolveContainedPath(target.canonicalRoot, cleanRel)
-      return {
-        relPath: cleanRel,
-        absPath,
-        projectKey: target.projectKey,
-        projectId: target.projectId,
-        projectDir: target.projectDirectory
-      }
-    }
-
     if (input.packageId && target.projectId) {
       const ctx = this.deps.session.resolveConnectionProject(target.projectId)
       if (ctx.isStandalone) {
@@ -325,6 +385,21 @@ export class SsisDiffService {
         projectKey: ctx.projectKey,
         projectId: ctx.projectId,
         projectDir: projDir
+      }
+    }
+
+    if (input.relativePath) {
+      const cleanRel = normalizeGitRelativePath(input.relativePath)
+      const absPath = await resolveContainedPath(target.canonicalRoot, cleanRel)
+      const owner = input.projectId
+        ? { projectId: target.projectId, projectKey: target.projectKey, projectDirectory: target.projectDirectory }
+        : await this.inferOwningProjectForRelPath(target.canonicalRoot, cleanRel, target)
+      return {
+        relPath: cleanRel,
+        absPath,
+        projectKey: owner.projectKey,
+        projectId: owner.projectId,
+        projectDir: owner.projectDirectory
       }
     }
 
@@ -369,9 +444,28 @@ export class SsisDiffService {
         if (!input.baseRef || !input.headRef) {
           throw new Error('Both base and head revisions are required.')
         }
-        const cleanRel = input.relativePath
-          ? normalizeGitRelativePath(input.relativePath)
-          : (await this.resolveWorkspaceRelativePath(target, input)).relPath
+        let cleanRel: string
+        if (input.packageId && target.projectId) {
+          const resolved = await this.resolveWorkspaceRelativePath(target, input)
+          cleanRel = resolved.relPath
+          effectiveProjectKey = resolved.projectKey
+          effectiveProjectId = resolved.projectId
+          effectiveProjectDir = resolved.projectDir
+        } else if (input.relativePath) {
+          cleanRel = normalizeGitRelativePath(input.relativePath)
+          if (!input.projectId) {
+            const owner = await this.inferOwningProjectForRelPath(target.canonicalRoot, cleanRel, target)
+            effectiveProjectKey = owner.projectKey
+            effectiveProjectId = owner.projectId
+            effectiveProjectDir = owner.projectDirectory
+          }
+        } else {
+          const resolved = await this.resolveWorkspaceRelativePath(target, input)
+          cleanRel = resolved.relPath
+          effectiveProjectKey = resolved.projectKey
+          effectiveProjectId = resolved.projectId
+          effectiveProjectDir = resolved.projectDir
+        }
         relPath = cleanRel
         const beforeRel = input.oldRelativePath ? normalizeGitRelativePath(input.oldRelativePath) : cleanRel
 

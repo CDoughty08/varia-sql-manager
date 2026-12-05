@@ -297,12 +297,67 @@ export async function validateWorkspaceGitEntry(
     if (!insideRoot) {
       // Only allow legitimate local worktree/submodule gitdirs (`.git/worktrees/<name>` or `.git/modules/<name>`)
       const posixNorm = realGitDir.replace(/\\/g, '/').toLowerCase()
-      const isStandardWorktreeOrSubmodule = allowExternalWorktree && (
-        posixNorm.includes('/.git/worktrees/')
-        || posixNorm.includes('/.git/modules/')
-      )
-      if (!isStandardWorktreeOrSubmodule) {
+      const isWorktree = posixNorm.includes('/.git/worktrees/')
+      const isSubmodule = posixNorm.includes('/.git/modules/')
+      if (!allowExternalWorktree || (!isWorktree && !isSubmodule)) {
         throw new SsisGitSecurityError('Refused .git gitdir escaping outside the workspace root.')
+      }
+
+      // Verify HEAD inside external gitdir is a regular file (not a symlink or missing)
+      let headStat
+      try {
+        headStat = await fsLstat(join(realGitDir, 'HEAD'))
+      } catch {
+        throw new SsisGitSecurityError('Refused external .git gitdir missing a regular HEAD file.')
+      }
+      if (!headStat.isFile()) {
+        throw new SsisGitSecurityError('Refused external .git gitdir whose HEAD is not a regular file.')
+      }
+
+      // For worktrees, verify the gitdir back-pointer resolves cleanly back to `<rootReal>/.git`
+      if (isWorktree) {
+        const backPointerPath = join(realGitDir, 'gitdir')
+        let backStat
+        try {
+          backStat = await fsLstat(backPointerPath)
+        } catch {
+          throw new SsisGitSecurityError('Refused external worktree gitdir missing a gitdir back-pointer.')
+        }
+        if (!backStat.isFile() || backStat.size > GIT_DIR_POINTER_MAX_BYTES) {
+          throw new SsisGitSecurityError('Refused external worktree gitdir with an invalid back-pointer file.')
+        }
+        const bpHandle = await fsOpen(backPointerPath, 'r')
+        let backRaw = ''
+        try {
+          const bpBuf = Buffer.alloc(Math.min(backStat.size, GIT_DIR_POINTER_MAX_BYTES))
+          const { bytesRead } = await bpHandle.read(bpBuf, 0, bpBuf.length, 0)
+          backRaw = bpBuf.subarray(0, bytesRead).toString('utf8').trim()
+        } finally {
+          await bpHandle.close()
+        }
+        if (!backRaw || /[\x00-\x1f\x7f]/.test(backRaw) || isUncOrNtDevicePath(backRaw)) {
+          throw new SsisGitSecurityError('Refused external worktree gitdir with an unsafe back-pointer.')
+        }
+        const resolvedBack = isAbsolute(backRaw) ? resolve(backRaw) : resolve(realGitDir, backRaw)
+        if (isUncOrNtDevicePath(resolvedBack)) {
+          throw new SsisGitSecurityError('Refused external worktree back-pointer resolving to a UNC/device path.')
+        }
+        let realBack: string
+        try {
+          realBack = await fsRealpath(resolvedBack)
+        } catch {
+          throw new SsisGitSecurityError('Refused external worktree back-pointer that does not resolve.')
+        }
+        if (isUncOrNtDevicePath(realBack)) {
+          throw new SsisGitSecurityError('Refused external worktree back-pointer canonicalizing to a UNC/device path.')
+        }
+        const expectedDotGit = await fsRealpath(dotGitPath)
+        const same = platform === 'win32'
+          ? realBack.toLowerCase() === expectedDotGit.toLowerCase()
+          : realBack === expectedDotGit
+        if (!same) {
+          throw new SsisGitSecurityError('Refused external worktree gitdir whose back-pointer does not match this workspace .git file.')
+        }
       }
     }
 
@@ -450,7 +505,7 @@ export function parseGitRemoteUrl(rawUrl: string): Omit<SsisGitRemoteInfo, 'name
 export function parseGitRemotesOutput(stdout: string): SsisGitRemoteInfo[] {
   const byName = new Map<string, SsisGitRemoteInfo>()
   for (const line of stdout.split(/\r?\n/)) {
-    const match = /^([A-Za-z0-9._-]+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
+    const match = /^([A-Za-z0-9._][A-Za-z0-9._-]*)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
     if (!match) continue
     const [, name, url] = match
     if (!name || !url || byName.has(name)) continue

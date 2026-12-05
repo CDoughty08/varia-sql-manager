@@ -306,21 +306,30 @@ internal sealed class SsisSemanticDiffHandler(SsisStudioWorkspaceState state) : 
         using var fs = new FileStream(resolvedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var ms = new MemoryStream();
         var buffer = new byte[64 * 1024];
-        long total = 0;
-        while (true)
+        try
         {
-            var read = fs.Read(buffer, 0, buffer.Length);
-            if (read == 0) break;
-            total += read;
-            if (total > maxBytes)
+            long total = 0;
+            while (true)
             {
-                CryptographicOperations.ZeroMemory(buffer);
-                throw new RequestException("TOO_LARGE", $"Workspace diff file exceeded the {maxBytes / (1024 * 1024)} MiB limit during read.");
+                var read = fs.Read(buffer, 0, buffer.Length);
+                if (read == 0) break;
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new RequestException("TOO_LARGE", $"Workspace diff file exceeded the {maxBytes / (1024 * 1024)} MiB limit during read.");
+                }
+                ms.Write(buffer, 0, read);
             }
-            ms.Write(buffer, 0, read);
+            return ms.ToArray();
         }
-        CryptographicOperations.ZeroMemory(buffer);
-        return ms.ToArray();
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+            {
+                CryptographicOperations.ZeroMemory(seg.Array);
+            }
+        }
     }
 
     private static string DecodeUtf8WithBomStrip(byte[] bytes)

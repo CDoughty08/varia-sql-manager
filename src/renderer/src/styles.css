@@ -8146,9 +8146,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   color: var(--varia-foreground);
   overflow: hidden;
 }
-.ssis-diff-header {
+.ssis-sdiff-header {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--varia-panel-border);
@@ -8821,12 +8822,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   max-width: 50%;
 }
 .ssis-diff-monaco-sides {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--varia-descriptionForeground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
+}
+.ssis-diff-monaco-side {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .ssis-diff-monaco-controls {
   display: inline-flex;

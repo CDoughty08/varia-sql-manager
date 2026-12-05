@@ -751,7 +751,7 @@ export default function SemanticDiffView({
   const propOverrideKey = selectedItem && selectedProp ? `${selectedItem.id}:${selectedProp.path}` : ''
 
   return <div className="ssis-diff-view" data-testid="ssis-semantic-diff-view" aria-label="Semantic SSIS Git Diff">
-    <div className="ssis-diff-header">
+    <div className="ssis-sdiff-header">
       <div className="ssis-diff-header-top">
         <div className="ssis-diff-title">
           <Icon name="git-compare" />
