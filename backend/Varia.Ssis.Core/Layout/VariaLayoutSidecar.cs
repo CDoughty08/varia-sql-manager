@@ -23,6 +23,19 @@ public sealed record VariaCanvasAnnotation(
 
 public sealed record VariaViewport(double X, double Y, double Zoom);
 
+/// <summary>
+/// Phase-6-ready externalized script binding stored in <c>.varia/&lt;Package&gt;.dtsx.varia.json</c>.
+/// Stores a solution-relative <see cref="SourcePath"/> pointer (defaulting to <c>scripts/&lt;Package&gt;/&lt;Task&gt;/</c>
+/// and forward-compatible with Phase 6 <c>shared-scripts/&lt;Name&gt;/</c> without schema migration).
+/// </summary>
+public sealed record VariaScriptBinding(
+    string Kind,
+    string TargetId,
+    string ProjectName,
+    string SourcePath,
+    string Tier = "tierA",
+    bool SyncBinaryToSourceDtsx = false);
+
 public sealed class VariaCanvasLayout
 {
     public SortedDictionary<string, VariaNodeGeometry> Nodes { get; init; } = new(StringComparer.Ordinal);
@@ -40,6 +53,7 @@ public sealed class VariaLayoutSidecar
     public VariaCanvasLayout ControlFlow { get; init; } = new();
     public SortedDictionary<string, VariaCanvasLayout> DataFlows { get; init; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, VariaCanvasLayout> EventHandlers { get; init; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, VariaScriptBinding> Scripts { get; init; } = new(StringComparer.Ordinal);
 }
 
 public static class VariaLayoutSerializer
@@ -93,6 +107,7 @@ public static class VariaLayoutSerializer
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Unsupported layout sidecar schemaVersion '{sidecar.SchemaVersion}'.");
             }
+            ValidateScriptBindings(sidecar);
             return sidecar;
         }
         catch (JsonException error)
@@ -104,8 +119,54 @@ public static class VariaLayoutSerializer
     public static string WriteJson(VariaLayoutSidecar sidecar)
     {
         ArgumentNullException.ThrowIfNull(sidecar);
+        ValidateScriptBindings(sidecar);
         var normalized = JsonSerializer.Serialize(sidecar, JsonOptions).Replace("\r\n", "\n");
         return normalized.EndsWith('\n') ? normalized : normalized + "\n";
+    }
+
+    public static void SaveFile(string rootPath, string packagePath, VariaLayoutSidecar sidecar)
+    {
+        ArgumentNullException.ThrowIfNull(sidecar);
+        ValidateScriptBindings(sidecar);
+
+        var sidecarPath = GetSidecarContainedPath(rootPath, packagePath);
+        if (Directory.Exists(sidecarPath))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Layout sidecar target is a directory.");
+        }
+
+        var dir = Path.GetDirectoryName(sidecarPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            var safeDir = SsisPathGuard.ResolveContainedPath(rootPath, dir);
+            Directory.CreateDirectory(safeDir);
+        }
+
+        var tempPath = sidecarPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tempPath, WriteJson(sidecar), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tempPath, sidecarPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch (IOException) { }
+            }
+        }
+    }
+
+    private static void ValidateScriptBindings(VariaLayoutSidecar sidecar)
+    {
+        foreach (var (key, binding) in sidecar.Scripts)
+        {
+            if (string.IsNullOrWhiteSpace(key) || binding is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Script binding entry in layout sidecar is invalid.");
+            }
+            _ = SsisPathGuard.NormalizeRelativeSsisPath(binding.SourcePath);
+        }
     }
 
     /// <summary>

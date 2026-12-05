@@ -12,7 +12,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
+import { ScriptBuildRunner, SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -131,6 +131,7 @@ let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
 let ssisStudioSession: SsisStudioSessionService | undefined
+let ssisScriptBuildRunner: ScriptBuildRunner | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -209,6 +210,7 @@ let closeIntent: CloseIntent | undefined
 let quitting = false
 let backendStopped = false
 let ssisHostStopped = false
+let scriptBuildsStopped = false
 let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
 let windowActive = true
@@ -489,6 +491,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  void ssisScriptBuildRunner?.killAll(!relaunch)
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
@@ -1164,6 +1167,7 @@ app.whenReady().then(async () => {
   const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
   const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
+  ssisScriptBuildRunner = new ScriptBuildRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
   const ssisVault = new SsisProjectVault(join(app.getPath('userData'), 'ssis-project-passwords.json'), secretCipher)
   ssisStudioSession = new SsisStudioSessionService({
     backend: {
@@ -1998,14 +2002,15 @@ app.on('before-quit', event => {
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
   ssisStudioSession?.dispose()
-  // Stop Varia.SsisHost unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  // Stop Varia.SsisHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
     stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    stopScriptBuilds: !scriptBuildsStopped && ssisScriptBuildRunner ? () => ssisScriptBuildRunner!.killAll(true) : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),
-    markStopped: () => { backendStopped = true; ssisHostStopped = true },
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptBuildsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)
   })
