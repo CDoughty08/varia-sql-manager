@@ -64,15 +64,22 @@ namespace Varia.Ssis.ScriptProxyShim
         private readonly SecuredProxyPipeServer _pipe;
         private readonly WindowsJobObject _job;
         private readonly Process _process;
-        private readonly StringBuilder _stderr = new StringBuilder();
-        private readonly object _stderrGate = new object();
+        private readonly StringBuilder _stderr;
+        private readonly object _stderrGate;
         private bool _disposed;
 
-        private ProxyProcessHost(SecuredProxyPipeServer pipe, WindowsJobObject job, Process process)
+        private ProxyProcessHost(
+            SecuredProxyPipeServer pipe,
+            WindowsJobObject job,
+            Process process,
+            StringBuilder stderrBuffer,
+            object stderrGate)
         {
             _pipe = pipe;
             _job = job;
             _process = process;
+            _stderr = stderrBuffer;
+            _stderrGate = stderrGate;
         }
 
         public int ChildPid => _process.Id;
@@ -218,6 +225,7 @@ namespace Varia.Ssis.ScriptProxyShim
                     }
                     else if (winner == exitTcs.Task)
                     {
+                        _ = connectTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                         connectCts.Cancel();
                         var exitCode = exitTcs.Task.GetAwaiter().GetResult();
                         // Give async stderr reader a brief moment to flush final lines if child just exited.
@@ -233,6 +241,7 @@ namespace Varia.Ssis.ScriptProxyShim
                     }
                     else
                     {
+                        _ = connectTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                         connectCts.Cancel();
                         string errText;
                         lock (stderrGate) { errText = stderrBuffer.ToString(); }
@@ -245,15 +254,7 @@ namespace Varia.Ssis.ScriptProxyShim
                     }
                 }
 
-                var host = new ProxyProcessHost(pipe, job, process);
-                lock (stderrGate)
-                {
-                    lock (host._stderrGate)
-                    {
-                        host._stderr.Append(stderrBuffer.ToString());
-                    }
-                }
-                return host;
+                return new ProxyProcessHost(pipe, job, process, stderrBuffer, stderrGate);
             }
             catch
             {

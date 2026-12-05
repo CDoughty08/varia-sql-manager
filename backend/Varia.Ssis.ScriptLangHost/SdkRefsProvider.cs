@@ -139,30 +139,51 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
         return MetadataReference.CreateFromFile(dllPath, documentation: docProvider);
     }
 
+    private const int MaxSdkDllBytes = 16 * 1024 * 1024;
+    private const int MaxSdkXmlBytes = 4 * 1024 * 1024;
+
     private static MetadataReference LoadFromNupkg(string nupkgPath)
     {
         using var zip = ZipFile.OpenRead(nupkgPath);
         var dllEntry = zip.GetEntry(SdkNupkgLibEntry)
             ?? throw new InvalidDataException($"Bundled SDK package '{nupkgPath}' does not contain '{SdkNupkgLibEntry}'.");
 
-        byte[] dllBytes;
-        using (var entryStream = dllEntry.Open())
-        using (var ms = new MemoryStream())
-        {
-            entryStream.CopyTo(ms);
-            dllBytes = ms.ToArray();
-        }
+        var dllBytes = ReadEntryBounded(dllEntry, MaxSdkDllBytes, SdkNupkgLibEntry);
 
         DocumentationProvider? docProvider = null;
         var xmlEntry = zip.GetEntry(SdkNupkgXmlEntry);
         if (xmlEntry is not null)
         {
-            using var xmlStream = xmlEntry.Open();
-            using var reader = new StreamReader(xmlStream, Encoding.UTF8);
-            docProvider = new InMemoryXmlDocumentationProvider(reader.ReadToEnd());
+            var xmlBytes = ReadEntryBounded(xmlEntry, MaxSdkXmlBytes, SdkNupkgXmlEntry);
+            docProvider = new InMemoryXmlDocumentationProvider(Encoding.UTF8.GetString(xmlBytes));
         }
 
         return MetadataReference.CreateFromImage(dllBytes, documentation: docProvider, filePath: SdkAssemblyFileName);
+    }
+
+    private static byte[] ReadEntryBounded(ZipArchiveEntry entry, int maxBytes, string entryLabel)
+    {
+        if (entry.Length > maxBytes)
+        {
+            throw new InvalidDataException($"Bundled SDK entry '{entryLabel}' exceeds maximum allowed size of {maxBytes} bytes.");
+        }
+
+        using var stream = entry.Open();
+        using var ms = new MemoryStream(entry.Length > 0 && entry.Length <= maxBytes ? (int)entry.Length : 4096);
+        var buffer = new byte[65_536];
+        long total = 0;
+        while (true)
+        {
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException($"Bundled SDK entry '{entryLabel}' exceeded maximum allowed decompressed size of {maxBytes} bytes.");
+            }
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
     }
 
     private sealed class InMemoryXmlDocumentationProvider : DocumentationProvider

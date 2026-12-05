@@ -126,7 +126,8 @@ export function buildHardenedMsBuildFlags(allowCustomTargets = false): string[] 
   if (!allowCustomTargets) {
     flags.push(
       '/p:ImportDirectoryBuildProps=false',
-      '/p:ImportDirectoryBuildTargets=false'
+      '/p:ImportDirectoryBuildTargets=false',
+      '/p:ImportDirectoryPackagesProps=false'
     )
   }
   return flags

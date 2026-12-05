@@ -237,6 +237,7 @@ describe('ScriptBuildRunner', () => {
     expect(restoreArgs).toContain(nuGetConfigPath)
     expect(restoreArgs).toContain('/p:ImportDirectoryBuildProps=false')
     expect(restoreArgs).toContain('/p:ImportDirectoryBuildTargets=false')
+    expect(restoreArgs).toContain('/p:ImportDirectoryPackagesProps=false')
     expect(restoreArgs).toContain('/p:RunAnalyzers=false')
     expect(restoreArgs).toContain('/p:UseSharedCompilation=false')
     expect(restoreArgs).toContain('-nodeReuse:false')
@@ -246,6 +247,7 @@ describe('ScriptBuildRunner', () => {
     expect(buildArgs).toContain('--no-restore')
     expect(buildArgs).toContain('/p:ImportDirectoryBuildProps=false')
     expect(buildArgs).toContain('/p:ImportDirectoryBuildTargets=false')
+    expect(buildArgs).toContain('/p:ImportDirectoryPackagesProps=false')
     expect(buildArgs).toContain('/p:RunAnalyzers=false')
     expect(buildArgs).toContain('/p:RunAnalyzersDuringBuild=false')
 
@@ -266,6 +268,7 @@ describe('ScriptBuildRunner', () => {
     // Opting into allowCustomTargets omits only Directory.Build props/targets suppression while keeping analyzer/nodeReuse hardening.
     const customFlags = buildHardenedMsBuildFlags(true)
     expect(customFlags).not.toContain('/p:ImportDirectoryBuildProps=false')
+    expect(customFlags).not.toContain('/p:ImportDirectoryPackagesProps=false')
     expect(customFlags).toContain('/p:RunAnalyzers=false')
     expect(customFlags).toContain('-nodeReuse:false')
   })
@@ -545,6 +548,7 @@ describe('ScriptBuildRunner', () => {
     for (const entry of recorded) {
       expect(entry.args).toContain('/p:ImportDirectoryBuildProps=false')
       expect(entry.args).toContain('/p:ImportDirectoryBuildTargets=false')
+      expect(entry.args).toContain('/p:ImportDirectoryPackagesProps=false')
       expect(entry.args).toContain('/p:RunAnalyzers=false')
     }
   })

@@ -230,6 +230,16 @@ namespace Varia.Ssis.ScriptProxyShim
 
         public static byte[] EncodeBatch(IReadOnlyList<ShimColumnSchema> schema, IReadOnlyList<ShimRow> rows, bool endOfRowset = false)
         {
+            if (schema == null) throw new ArgumentNullException(nameof(schema));
+            if (rows == null) throw new ArgumentNullException(nameof(rows));
+            if (schema.Count > MaxColumns)
+            {
+                throw new ArgumentOutOfRangeException(nameof(schema), $"Column count {schema.Count} exceeds limit {MaxColumns}.");
+            }
+            if (rows.Count > MaxRowsPerBatch)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), $"Row count {rows.Count} exceeds limit {MaxRowsPerBatch}.");
+            }
             using (var ms = new MemoryStream(Math.Max(256, rows.Count * Math.Max(16, schema.Count * 8))))
             using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
             {
@@ -313,7 +323,20 @@ namespace Varia.Ssis.ScriptProxyShim
                     var ro = reader.ReadByte() != 0;
                     var nameLen = reader.ReadInt32();
                     if (nameLen < 0 || nameLen > 65_536) throw new InvalidDataException($"Invalid column name length {nameLen}.");
-                    var name = nameLen == 0 ? string.Empty : Encoding.UTF8.GetString(reader.ReadBytes(nameLen));
+                    string name;
+                    if (nameLen == 0)
+                    {
+                        name = string.Empty;
+                    }
+                    else
+                    {
+                        var nameBytes = reader.ReadBytes(nameLen);
+                        if (nameBytes.Length < nameLen)
+                        {
+                            throw new EndOfStreamException("Truncated column name in batch header.");
+                        }
+                        name = Encoding.UTF8.GetString(nameBytes);
+                    }
                     schema[c] = new ShimColumnSchema(idx, name, lin, dt, len, prec, scale, cp, ro);
                 }
 
@@ -418,8 +441,12 @@ namespace Varia.Ssis.ScriptProxyShim
             {
                 throw new InvalidOperationException("Tier B script proxy error: " + Encoding.UTF8.GetString(replyPayload));
             }
-            if (replyKind == ShimMessageKind.BatchOutput && output != null)
+            if (output != null)
             {
+                if (replyKind != ShimMessageKind.BatchOutput)
+                {
+                    throw new InvalidDataException($"Expected BatchOutput reply from Tier B script proxy, received {replyKind}.");
+                }
                 DecodeBatch(replyPayload, out var outSchema, out var outRows, out _);
                 for (var r = 0; r < outRows.Count; r++)
                 {
@@ -439,6 +466,10 @@ namespace Varia.Ssis.ScriptProxyShim
                         output.DirectRow(outRow.DirectedOutputId);
                     }
                 }
+            }
+            else if (replyKind != ShimMessageKind.Ack && replyKind != ShimMessageKind.BatchOutput)
+            {
+                throw new InvalidDataException($"Expected Ack or BatchOutput reply from Tier B script proxy, received {replyKind}.");
             }
         }
 

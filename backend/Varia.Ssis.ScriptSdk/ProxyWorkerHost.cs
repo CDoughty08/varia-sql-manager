@@ -274,9 +274,17 @@ public static class ProxyWorkerHost
                         BuildConnections(req.Connections),
                         req.BatchSize > 0 ? req.BatchSize : SsisBatchCodec.DefaultBatchSize,
                         cancellationToken);
-                    component.PreExecute(context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.Events, modifiedVariables = vars.ModifiedValues }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        component.PreExecute(context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.DrainEvents(), modifiedVariables = vars.ModifiedValues }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        context = null;
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.BatchInput:
@@ -287,37 +295,51 @@ public static class ProxyWorkerHost
                         break;
                     }
 
-                    var (schema, rows, endOfRowset) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
-                    VariaOutputBuffer<TRow>? asyncBuffer = isAsyncOutput
-                        ? new VariaOutputBuffer<TRow>(context.OutputColumns, maxRowsPerBatch: context.BatchSize)
-                        : null;
-
-                    component.ProcessBatch(rows, asyncBuffer, context);
-
-                    if (asyncBuffer is not null)
+                    try
                     {
-                        var outBytes = SsisBatchCodec.EncodeBatch(context.OutputColumns, asyncBuffer.Rows.Cast<SsisRow>().ToArray(), endOfRowset);
-                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        var (schema, rows, endOfRowset) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
+                        VariaOutputBuffer<TRow>? asyncBuffer = isAsyncOutput
+                            ? new VariaOutputBuffer<TRow>(context.OutputColumns, maxRowsPerBatch: context.BatchSize)
+                            : null;
+
+                        component.ProcessBatch(rows, asyncBuffer, context);
+
+                        if (asyncBuffer is not null)
+                        {
+                            var outBytes = SsisBatchCodec.EncodeBatch(context.OutputColumns, asyncBuffer.Rows.Cast<SsisRow>().ToArray(), endOfRowset);
+                            await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var outBytes = SsisBatchCodec.EncodeBatch(schema, rows.Cast<SsisRow>().ToArray(), endOfRowset);
+                            await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        var outBytes = SsisBatchCodec.EncodeBatch(schema, rows.Cast<SsisRow>().ToArray(), endOfRowset);
-                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
                     }
                     break;
                 }
                 case ProxyMessageKind.ComponentPostExecute:
                 {
-                    if (context is not null)
+                    try
                     {
-                        component.PostExecute(context);
+                        if (context is not null)
+                        {
+                            component.PostExecute(context);
+                        }
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            events = events?.DrainEvents() ?? [],
+                            modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
+                        }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
                     }
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                    catch (Exception ex)
                     {
-                        events = events?.Events ?? [],
-                        modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
-                    }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.Shutdown:
@@ -329,6 +351,20 @@ public static class ProxyWorkerHost
         }
 
         return 0;
+    }
+
+    /// <summary>Runs a Tier B <see cref="VariaSourceComponent{TRow}"/> over the secured Named Pipe.</summary>
+    public static async Task<int> RunSourceAsync<TRow>(
+        VariaSourceComponent<TRow> component,
+        string[] args,
+        CancellationToken cancellationToken = default)
+        where TRow : SsisRow, new()
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        var pipeName = ResolvePipeName();
+        using var parentWatchdogCts = CreateParentWatchdog(cancellationToken);
+        await using var pipe = await ConnectClientAsync(pipeName, cancellationToken: parentWatchdogCts.Token).ConfigureAwait(false);
+        return await RunSourceOverStreamAsync(component, pipe, args, parentWatchdogCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Runs a Tier B <see cref="VariaSourceComponent{TRow}"/> over any bidirectional <see cref="Stream"/>.</summary>
@@ -377,9 +413,17 @@ public static class ProxyWorkerHost
                         BuildConnections(req.Connections),
                         req.BatchSize > 0 ? req.BatchSize : SsisBatchCodec.DefaultBatchSize,
                         cancellationToken);
-                    component.PreExecute(context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.Events, modifiedVariables = vars.ModifiedValues }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        component.PreExecute(context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.DrainEvents(), modifiedVariables = vars.ModifiedValues }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        context = null;
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.SourcePull:
@@ -390,35 +434,49 @@ public static class ProxyWorkerHost
                         break;
                     }
 
-                    var outputBuffer = new VariaOutputBuffer<TRow>(
-                        context.OutputColumns,
-                        maxRowsPerBatch: context.BatchSize,
-                        flushBatch: batch =>
-                        {
-                            var encoded = SsisBatchCodec.EncodeBatch(context.OutputColumns, batch.Cast<SsisRow>().ToArray(), endOfRowset: false);
-                            SsisBatchCodec.WriteFrame(stream, ProxyMessageKind.BatchOutput, encoded);
-                        });
-
-                    component.CreateNewOutputRows(outputBuffer, context);
-                    if (!outputBuffer.EndOfRowset)
+                    try
                     {
-                        outputBuffer.SetEndOfRowset();
-                    }
+                        var outputBuffer = new VariaOutputBuffer<TRow>(
+                            context.OutputColumns,
+                            maxRowsPerBatch: context.BatchSize,
+                            flushBatch: batch =>
+                            {
+                                var encoded = SsisBatchCodec.EncodeBatch(context.OutputColumns, batch.Cast<SsisRow>().ToArray(), endOfRowset: false);
+                                SsisBatchCodec.WriteFrame(stream, ProxyMessageKind.BatchOutput, encoded);
+                            });
 
-                    // Send terminal empty batch with endOfRowset=true to signal source completion cleanly.
-                    var terminal = SsisBatchCodec.EncodeBatch(context.OutputColumns, [], endOfRowset: true);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, terminal, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        component.CreateNewOutputRows(outputBuffer, context);
+                        if (!outputBuffer.EndOfRowset)
+                        {
+                            outputBuffer.SetEndOfRowset();
+                        }
+
+                        // Send terminal empty batch with endOfRowset=true to signal source completion cleanly.
+                        var terminal = SsisBatchCodec.EncodeBatch(context.OutputColumns, [], endOfRowset: true);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, terminal, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.ComponentPostExecute:
                 {
-                    if (context is not null) component.PostExecute(context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                    try
                     {
-                        events = events?.Events ?? [],
-                        modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
-                    }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        if (context is not null) component.PostExecute(context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            events = events?.DrainEvents() ?? [],
+                            modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
+                        }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.Shutdown:
@@ -430,6 +488,20 @@ public static class ProxyWorkerHost
         }
 
         return 0;
+    }
+
+    /// <summary>Runs a Tier B <see cref="VariaDestinationComponent{TRow}"/> over the secured Named Pipe.</summary>
+    public static async Task<int> RunDestinationAsync<TRow>(
+        VariaDestinationComponent<TRow> component,
+        string[] args,
+        CancellationToken cancellationToken = default)
+        where TRow : SsisRow, new()
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        var pipeName = ResolvePipeName();
+        using var parentWatchdogCts = CreateParentWatchdog(cancellationToken);
+        await using var pipe = await ConnectClientAsync(pipeName, cancellationToken: parentWatchdogCts.Token).ConfigureAwait(false);
+        return await RunDestinationOverStreamAsync(component, pipe, args, parentWatchdogCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Runs a Tier B <see cref="VariaDestinationComponent{TRow}"/> over any bidirectional <see cref="Stream"/>.</summary>
@@ -478,9 +550,17 @@ public static class ProxyWorkerHost
                         BuildConnections(req.Connections),
                         req.BatchSize > 0 ? req.BatchSize : SsisBatchCodec.DefaultBatchSize,
                         cancellationToken);
-                    component.PreExecute(context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.Events, modifiedVariables = vars.ModifiedValues }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        component.PreExecute(context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new { events = events.DrainEvents(), modifiedVariables = vars.ModifiedValues }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        context = null;
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.BatchInput:
@@ -491,21 +571,35 @@ public static class ProxyWorkerHost
                         break;
                     }
 
-                    var (_, rows, _) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
-                    component.ProcessBatch(rows, context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new { processedRows = rows.Count }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        var (_, rows, _) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
+                        component.ProcessBatch(rows, context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new { processedRows = rows.Count }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.ComponentPostExecute:
                 {
-                    if (context is not null) component.PostExecute(context);
-                    var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                    try
                     {
-                        events = events?.Events ?? [],
-                        modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
-                    }, JsonOptions);
-                    await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        if (context is not null) component.PostExecute(context);
+                        var ack = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            events = events?.DrainEvents() ?? [],
+                            modifiedVariables = vars?.ModifiedValues ?? new Dictionary<string, object?>(),
+                        }, JsonOptions);
+                        await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.Ack, ack, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteErrorFrameAsync(stream, "COMPONENT_EXCEPTION", ex.Message, cancellationToken).ConfigureAwait(false);
+                    }
                     break;
                 }
                 case ProxyMessageKind.Shutdown:

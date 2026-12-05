@@ -146,6 +146,23 @@ internal static class SsisScriptProxyWindowsChecks
         swTimeout.Stop();
         check(timeoutError != null && timeoutError.Code == "PROXY_CONNECT_TIMEOUT", "Hung child fails cleanly with PROXY_CONNECT_TIMEOUT");
         check(swTimeout.ElapsedMilliseconds < 5000, $"Connect timeout fired promptly in {swTimeout.ElapsedMilliseconds} ms");
+
+        // 3. Post-connect runtime stderr remains live in ProxyProcessHost.CapturedStderr.
+        using (var connectedHost = ProxyProcessHost.StartAndConnect(new ProxyStartOptions
+        {
+            HostExecutable = "powershell.exe",
+            CustomArguments = "-NoProfile -NonInteractive -Command \"$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', $env:VARIA_SSIS_PROXY_PIPE, 'InOut'); $p.Connect(5000); [Console]::Error.WriteLine('post-connect-runtime-stderr'); [Console]::Error.Flush(); Start-Sleep -Milliseconds 600; $p.Dispose()\"",
+            ConnectTimeoutMs = 10_000,
+        }))
+        {
+            var deadline = Stopwatch.StartNew();
+            while (deadline.ElapsedMilliseconds < 4000 && !connectedHost.CapturedStderr.Contains("post-connect-runtime-stderr"))
+            {
+                Thread.Sleep(25);
+            }
+            check(connectedHost.CapturedStderr.Contains("post-connect-runtime-stderr"),
+                $"ProxyProcessHost.CapturedStderr streams post-connect runtime stderr live (got '{connectedHost.CapturedStderr}')");
+        }
     }
 
     private static void CheckDeliveryModesDaclAndSha256(Action<bool, string> check, Action<Action, string> checkThrowsAny)
@@ -212,6 +229,45 @@ internal static class SsisScriptProxyWindowsChecks
             check(!healed.FromCache && ProxyDeliveryResolver.ComputeFileSha256Hex(healed.WorkerAssemblyPath) == expectedSha,
                 "Tampered cached worker is rejected by SHA-256 re-check and atomically repaired");
 
+            // Tampering with a companion file (while entry DLL remains untouched) is detected and repaired!
+            var companionPath = Path.Combine(extracted.WorkerDirectory, "MyTask.Worker.runtimeconfig.json");
+            var expectedCompanionSha = ProxyDeliveryResolver.ComputeSha256Hex(payloadFiles["MyTask.Worker.runtimeconfig.json"]);
+            File.WriteAllBytes(companionPath, Encoding.UTF8.GetBytes("TAMPERED-COMPANION"));
+            var healedCompanion = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot);
+            check(!healedCompanion.FromCache
+                && ProxyDeliveryResolver.ComputeFileSha256Hex(companionPath) == expectedCompanionSha,
+                "Tampered companion file fails cache-hit SHA-256 verification and is atomically repaired");
+
+            // Tampered companion file that is locked by another process must fail with InvalidDataException (never accepted silently).
+            File.WriteAllBytes(companionPath, Encoding.UTF8.GetBytes("LOCKED-TAMPERED-COMPANION"));
+            using (var lockStream = new FileStream(companionPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                checkThrowsAny(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot),
+                    "Locked tampered companion file throws InvalidDataException instead of being accepted");
+            }
+            // Repair afterward so cache stays valid.
+            _ = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot);
+
+            // NTFS directory junction reparse point passed as cache root must be refused!
+            var junctionTarget = Path.Combine(tempRoot, "junction-target");
+            var junctionPath = Path.Combine(tempRoot, "junction-cache");
+            Directory.CreateDirectory(junctionTarget);
+            using (var mklink = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{junctionPath}\" \"{junctionTarget}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            }))
+            {
+                mklink?.WaitForExit(5000);
+            }
+            if (Directory.Exists(junctionPath) && (File.GetAttributes(junctionPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                checkThrowsAny(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, junctionPath),
+                    "NTFS junction reparse point cache root is refused with UnauthorizedAccessException");
+            }
+
             // Wrong embedded payload digest is refused BEFORE touching cache.
             checkThrowsAny(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, new string('f', 64), cacheRoot),
                 "Wrong embedded payload SHA-256 is refused before extraction");
@@ -269,6 +325,66 @@ internal static class SsisScriptProxyWindowsChecks
         check(output.Rows.Count == 22_500 && output.EndOfRowset, "Output buffer received all 22,500 transformed rows + EndOfRowset");
         check(Convert.ToDecimal(output.Rows[0].Values[2]) == 1.00m && Convert.ToDecimal(output.Rows[22_499].Values[2]) == 22_500.00m,
             "Round-tripped values over net472 secured Named Pipe match expected mutations");
+
+        // ProxyBatchCodec parity checks: MaxColumns / MaxRowsPerBatch limits, truncated column name, unexpected reply kind.
+        var tooManyCols = new ShimColumnSchema[ProxyBatchCodec.MaxColumns + 1];
+        for (var i = 0; i < tooManyCols.Length; i++) tooManyCols[i] = new ShimColumnSchema(i, "c" + i, i + 1, ShimDataType.DT_I4);
+        var threwCols = false;
+        try { _ = ProxyBatchCodec.EncodeBatch(tooManyCols, Array.Empty<ShimRow>()); } catch (ArgumentOutOfRangeException) { threwCols = true; }
+        check(threwCols, "ProxyBatchCodec.EncodeBatch enforces MaxColumns limit");
+
+        var tooManyRows = new ShimRow[ProxyBatchCodec.MaxRowsPerBatch + 1];
+        for (var i = 0; i < tooManyRows.Length; i++) tooManyRows[i] = new ShimRow(0);
+        var threwRows = false;
+        try { _ = ProxyBatchCodec.EncodeBatch(Array.Empty<ShimColumnSchema>(), tooManyRows); } catch (ArgumentOutOfRangeException) { threwRows = true; }
+        check(threwRows, "ProxyBatchCodec.EncodeBatch enforces MaxRowsPerBatch limit");
+
+        // Truncated column name in DecodeBatch must throw EndOfStreamException.
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+        {
+            bw.Write(ProxyBatchCodec.ProtocolVersion);
+            bw.Write((byte)1);
+            bw.Write(1); // 1 col
+            bw.Write(0); // 0 rows
+            bw.Write(0); // index
+            bw.Write(1); // lineageId
+            bw.Write((ushort)ShimDataType.DT_I4);
+            bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+            bw.Write((byte)0);
+            bw.Write(32); // claims 32 bytes
+            bw.Write(Encoding.UTF8.GetBytes("short")); // only 5 bytes
+            bw.Flush();
+            var threwTruncName = false;
+            try { ProxyBatchCodec.DecodeBatch(ms.ToArray(), out _, out _, out _); } catch (EndOfStreamException) { threwTruncName = true; }
+            check(threwTruncName, "ProxyBatchCodec.DecodeBatch throws EndOfStreamException on truncated column name");
+        }
+
+        // Unexpected Ack reply when output adapter expects BatchOutput must throw InvalidDataException.
+        using (var badServer = SecuredProxyPipeServer.Create())
+        {
+            var badTask = Task.Run(() =>
+            {
+                badServer.Stream.WaitForConnection();
+                if (ProxyBatchCodec.TryReadFrame(badServer.Stream, out _, out _, out _))
+                {
+                    ProxyBatchCodec.WriteFrame(badServer.Stream, ShimMessageKind.Ack, Array.Empty<byte>());
+                }
+            });
+            using var badClient = new NamedPipeClientStream(".", badServer.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            badClient.Connect(5000);
+            var threwUnexpected = false;
+            try
+            {
+                _ = ProxyBatchCodec.PumpBatches(badClient, new MemoryBufferAdapter(schema, 1), new MemoryBufferAdapter(schema, 0), 10);
+            }
+            catch (InvalidDataException)
+            {
+                threwUnexpected = true;
+            }
+            badTask.GetAwaiter().GetResult();
+            check(threwUnexpected, "ProxyBatchCodec.PumpBatches throws InvalidDataException when reply is not BatchOutput");
+        }
     }
 
     private sealed class MemoryBufferAdapter : ISsisPipelineBufferAdapter

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Text;
@@ -18,8 +19,10 @@ static class SsisScriptProxyProtocolChecks
         CheckAll32SsisDataTypesRoundTrip(check);
         Check10kRowBatchDeterminismAndDirectRow(check);
         await CheckWorkerHostAllFourSdkBaseTypesAsync(check);
+        await CheckWorkerExceptionsAndEventDrainingAsync(check);
         await CheckDebuggerWaitHostAndPipeNameResolutionAsync(check);
         CheckTierBProjectStagerAndSharedLibHardening(check);
+        CheckOfflineTierBWorkerRestoreAndBuild(check);
         await CheckRoslynSdkRefsProviderFromDllAndNupkgAsync(check);
     }
 
@@ -425,9 +428,24 @@ static class SsisScriptProxyProtocolChecks
                 && workerProj.Contains("<RunAnalyzers>false</RunAnalyzers>"),
                 "Staged Tier B worker .csproj targets net8.0, references Varia.Ssis.ScriptSdk, and enforces MSBuild hardening");
 
+            var nugetConfigText = File.ReadAllText(staged.NuGetConfigPath);
+            var stagedVersionedNupkg = Path.Combine(staged.StagingDir, "sdk-feed", $"{TierBProjectStager.SdkPackageId}.{TierBProjectStager.SdkPackageVersion}.nupkg");
+            check(File.Exists(stagedVersionedNupkg),
+                "TierBProjectStager materializes versioned sdk-feed/Varia.Ssis.ScriptSdk.1.0.0.nupkg for offline NuGet restore");
+            check(nugetConfigText.Contains("sdk-feed", StringComparison.OrdinalIgnoreCase),
+                "Staged NuGet.config points first to staged sdk-feed/");
+
             var shimGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "ComponentProxy.g.cs"));
-            check(shimGlue.Contains("ProxyProcessHost.StartAndConnect") && shimGlue.Contains("ProxyBatchCodec.PumpBatches") && shimGlue.Contains("BatchSize = 10000"),
-                "Generated ComponentProxy.g.cs bridges PipelineBuffer to ScriptProxyShim at 10,000 rows/batch");
+            check(shimGlue.Contains("ProxyProcessHost.StartAndConnect")
+                && shimGlue.Contains("ShimMessageKind.ComponentPreExecute")
+                && shimGlue.Contains("ProxyBatchCodec.PumpBatches")
+                && shimGlue.Contains("ShimMessageKind.ComponentPostExecute")
+                && shimGlue.Contains("BatchSize = 10000"),
+                "Generated ComponentProxy.g.cs performs ComponentPreExecute, pumps 10k-row batches, and calls ComponentPostExecute before Shutdown");
+
+            var entryPointCode = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.WorkerProjectFilePath)!, "src", "ProxyEntryPoint.g.cs"));
+            check(entryPointCode.Contains("ProxyWorkerHost.RunSourceAsync") && entryPointCode.Contains("ProxyWorkerHost.RunDestinationAsync"),
+                "Generated ProxyEntryPoint.g.cs routes Source and Destination components through watchdog-guarded ProxyWorkerHost helpers");
 
             var stagedSharedProj = File.ReadAllText(staged.SharedLibraries[0].StagedProjectPath);
             check(!stagedSharedProj.Contains("EvilBeforeBuild") && !stagedSharedProj.Contains("evil.targets"),
@@ -558,11 +576,369 @@ static class SsisScriptProxyProtocolChecks
                 "Roslyn hover resolves VariaScriptTask from .nupkg");
             check(!string.IsNullOrWhiteSpace(hover.Documentation),
                 "Roslyn hover extracts XML docs in-memory from bundled .nupkg");
+
+            // 3. Oversized zip entry in .nupkg must be refused with InvalidDataException (bounded zip read guard).
+            var bombDir = Path.Combine(tempNupkgDir, "bomb");
+            Directory.CreateDirectory(bombDir);
+            var bombNupkgPath = Path.Combine(bombDir, SdkRefsProvider.SdkNupkgFileName);
+            using (var zip = ZipFile.Open(bombNupkgPath, ZipArchiveMode.Create))
+            {
+                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.SdkNupkgLibEntry);
+                var xmlEntry = zip.CreateEntry(SdkRefsProvider.SdkNupkgXmlEntry, CompressionLevel.SmallestSize);
+                using var s = xmlEntry.Open();
+                var chunk = new byte[64 * 1024];
+                Array.Fill(chunk, (byte)' ');
+                for (var i = 0; i < 66; i++) // > 4 MiB uncompressed
+                {
+                    s.Write(chunk, 0, chunk.Length);
+                }
+            }
+
+            var bombProvider = new SdkRefsProvider(bombDir);
+            var threwOversized = false;
+            try
+            {
+                _ = bombProvider.ResolveReferences(new ScriptReferenceRequest(
+                    TargetFramework: "net8.0",
+                    Tier: "tierB",
+                    TargetServerVersion: "SQLServer2022",
+                    AllowlistedReferencePaths: []));
+            }
+            catch (InvalidDataException)
+            {
+                threwOversized = true;
+            }
+            check(threwOversized, "SdkRefsProvider enforces bounded zip extraction limits on .nupkg XML docs");
         }
         finally
         {
             if (Directory.Exists(tempNupkgDir)) Directory.Delete(tempNupkgDir, recursive: true);
         }
+    }
+
+    private static async Task CheckWorkerExceptionsAndEventDrainingAsync(Action<bool, string> check)
+    {
+        var schema = new List<SsisColumnSchema>
+        {
+            new(0, "Id", 1, SsisDataType.DT_I4),
+        };
+
+        // 1. Transform throwing in PreExecute, ProcessBatch, and PostExecute returns Error frames without crashing worker.
+        using (var duplex = new DuplexMemoryStream())
+        {
+            var component = new FaultingTransformComponent();
+            var workerTask = ProxyWorkerHost.RunTransformOverStreamAsync(component, duplex.ServerEnd, []);
+
+            // PreExecute throws -> Error frame, worker remains alive.
+            component.ThrowInPre = true;
+            var preReq = JsonSerializer.SerializeToUtf8Bytes(new { componentName = "FaultTransform", inputColumns = schema, outputColumns = schema });
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPreExecute, preReq);
+            var preErr = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            check(preErr.Kind == ProxyMessageKind.Error && Encoding.UTF8.GetString(preErr.Payload).Contains("pre-boom"),
+                "Transform PreExecute exception returns Error frame without crashing worker");
+
+            // PreExecute succeeds and emits 1 event -> drained after Ack.
+            component.ThrowInPre = false;
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPreExecute, preReq);
+            var preAck = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            using (var preDoc = JsonDocument.Parse(preAck.Payload))
+            {
+                var preEvents = preDoc.RootElement.GetProperty("events");
+                check(preAck.Kind == ProxyMessageKind.Ack && preEvents.GetArrayLength() == 1
+                    && preEvents[0].GetProperty("description").GetString() == "pre-event",
+                    "Transform PreExecute Ack emits its event cleanly");
+            }
+
+            // ProcessBatch throws -> Error frame, worker remains alive.
+            component.ThrowInBatch = true;
+            var row = new SsisRow(schema);
+            row[0] = 1;
+            var batchPayload = SsisBatchCodec.EncodeBatch(schema, [row], endOfRowset: true);
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.BatchInput, batchPayload);
+            var batchErr = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            check(batchErr.Kind == ProxyMessageKind.Error && Encoding.UTF8.GetString(batchErr.Payload).Contains("batch-boom"),
+                "Transform ProcessBatch exception returns Error frame without crashing worker");
+
+            // PostExecute emits 1 event -> ONLY PostExecute event returned (PreExecute event was drained!).
+            component.ThrowInPost = false;
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPostExecute, Array.Empty<byte>());
+            var postAck = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            using (var postDoc = JsonDocument.Parse(postAck.Payload))
+            {
+                var postEvents = postDoc.RootElement.GetProperty("events");
+                check(postAck.Kind == ProxyMessageKind.Ack && postEvents.GetArrayLength() == 1
+                    && postEvents[0].GetProperty("description").GetString() == "post-event",
+                    "Transform PostExecute Ack does not duplicate drained PreExecute events");
+            }
+
+            // PostExecute throwing -> Error frame, worker shuts down cleanly.
+            component.ThrowInPost = true;
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPostExecute, Array.Empty<byte>());
+            var postErr = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            check(postErr.Kind == ProxyMessageKind.Error && Encoding.UTF8.GetString(postErr.Payload).Contains("post-boom"),
+                "Transform PostExecute exception returns Error frame without crashing worker");
+
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.Shutdown, Array.Empty<byte>());
+            check(await workerTask == 0, "Transform worker exits cleanly after caught user exceptions");
+        }
+
+        // 2. Source throwing in CreateNewOutputRows returns Error frame without crashing worker.
+        using (var duplex = new DuplexMemoryStream())
+        {
+            var source = new FaultingSourceComponent();
+            var workerTask = ProxyWorkerHost.RunSourceOverStreamAsync(source, duplex.ServerEnd, []);
+
+            var preReq = JsonSerializer.SerializeToUtf8Bytes(new { componentName = "FaultSource", outputColumns = schema });
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPreExecute, preReq);
+            _ = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.SourcePull, Array.Empty<byte>());
+            var pullErr = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            check(pullErr.Kind == ProxyMessageKind.Error && Encoding.UTF8.GetString(pullErr.Payload).Contains("source-boom"),
+                "Source CreateNewOutputRows exception returns Error frame without crashing worker");
+
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.Shutdown, Array.Empty<byte>());
+            check(await workerTask == 0, "Source worker exits cleanly after caught user exception");
+        }
+
+        // 3. Destination throwing in ProcessBatch returns Error frame without crashing worker.
+        using (var duplex = new DuplexMemoryStream())
+        {
+            var dest = new FaultingDestinationComponent();
+            var workerTask = ProxyWorkerHost.RunDestinationOverStreamAsync(dest, duplex.ServerEnd, []);
+
+            var preReq = JsonSerializer.SerializeToUtf8Bytes(new { componentName = "FaultDest", inputColumns = schema });
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.ComponentPreExecute, preReq);
+            _ = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+
+            var row = new SsisRow(schema);
+            row[0] = 7;
+            var batchPayload = SsisBatchCodec.EncodeBatch(schema, [row], endOfRowset: true);
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.BatchInput, batchPayload);
+            var batchErr = (await SsisBatchCodec.ReadFrameAsync(duplex.ClientEnd))!.Value;
+            check(batchErr.Kind == ProxyMessageKind.Error && Encoding.UTF8.GetString(batchErr.Payload).Contains("dest-boom"),
+                "Destination ProcessBatch exception returns Error frame without crashing worker");
+
+            await SsisBatchCodec.WriteFrameAsync(duplex.ClientEnd, ProxyMessageKind.Shutdown, Array.Empty<byte>());
+            check(await workerTask == 0, "Destination worker exits cleanly after caught user exception");
+        }
+    }
+
+    private static void CheckOfflineTierBWorkerRestoreAndBuild(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-tierb-offline-build-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var solRoot = Path.Combine(tempRoot, "sol");
+            var sdkDir = Path.Combine(tempRoot, "sdk");
+            var stageRoot = Path.Combine(tempRoot, "stage");
+            var nugetPackagesDir = Path.Combine(tempRoot, "nuget-cache");
+            var scriptDir = Path.Combine(solRoot, "scripts", "PkgOffline", "OfflineWorkerTask");
+            Directory.CreateDirectory(scriptDir);
+            Directory.CreateDirectory(sdkDir);
+            Directory.CreateDirectory(nugetPackagesDir);
+
+            // Build a genuine zero-dependency Varia.Ssis.ScriptSdk.nupkg (matching packaged resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg).
+            var sdkDllPath = typeof(VariaScriptTask).Assembly.Location;
+            var bundledNupkgPath = Path.Combine(sdkDir, TierBProjectStager.SdkPackageFileName);
+            using (var zip = ZipFile.Open(bundledNupkgPath, ZipArchiveMode.Create))
+            {
+                zip.CreateEntryFromFile(sdkDllPath, "lib/net8.0/Varia.Ssis.ScriptSdk.dll");
+                var nuspecEntry = zip.CreateEntry("Varia.Ssis.ScriptSdk.nuspec");
+                using (var sw = new StreamWriter(nuspecEntry.Open(), new UTF8Encoding(false)))
+                {
+                    sw.Write("""
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+                          <metadata>
+                            <id>Varia.Ssis.ScriptSdk</id>
+                            <version>1.0.0</version>
+                            <authors>Varia</authors>
+                            <description>Offline test SDK package</description>
+                            <dependencies>
+                              <group targetFramework="net8.0" />
+                            </dependencies>
+                          </metadata>
+                        </package>
+                        """);
+                }
+                var ctEntry = zip.CreateEntry("[Content_Types].xml");
+                using (var sw = new StreamWriter(ctEntry.Open(), new UTF8Encoding(false)))
+                {
+                    sw.Write("""
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />
+                          <Default Extension="nuspec" ContentType="application/octet" />
+                          <Default Extension="dll" ContentType="application/octet" />
+                        </Types>
+                        """);
+                }
+                var relsEntry = zip.CreateEntry("_rels/.rels");
+                using (var sw = new StreamWriter(relsEntry.Open(), new UTF8Encoding(false)))
+                {
+                    sw.Write("""
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                          <Relationship Type="http://schemas.microsoft.com/packaging/2010/07/manifest" Target="/Varia.Ssis.ScriptSdk.nuspec" Id="R1" />
+                        </Relationships>
+                        """);
+                }
+            }
+            File.WriteAllBytes(Path.Combine(sdkDir, TierBProjectStager.ProxyShimFileName), Encoding.UTF8.GetBytes("MZ-shim"));
+
+            // Use the locally installed host .NET SDK TFM (net8.0 / net10.0 / net11.0) so Microsoft.NETCore.App.Ref
+            // is satisfied from the local SDK packs directory with an empty NUGET_PACKAGES cache, proving that our
+            // zero-dependency net8.0 Varia.Ssis.ScriptSdk.nupkg restores and compiles 100% offline across .NET 8/10/11!
+            var hostWorkerTfm = Environment.Version.Major switch
+            {
+                8 => "net8.0",
+                10 => "net10.0",
+                _ => "net11.0",
+            };
+            var manifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_OfflineWorkerTask",
+                Tier = "tierB",
+                TargetFramework = hostWorkerTfm,
+                ProxyDeliveryMode = "proxyPath",
+            };
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(manifest));
+            File.WriteAllText(Path.Combine(scriptDir, "ScriptMain.cs"), """
+                using Varia.Ssis.ScriptSdk;
+
+                public sealed class OfflineDemoTask : VariaScriptTask
+                {
+                    public override ScriptTaskResult Execute(SsisTaskContext context)
+                    {
+                        context.Events.FireInformation(0, "OfflineDemoTask", "Compiled completely offline");
+                        return ScriptTaskResult.Success;
+                    }
+                }
+                """);
+
+            var staged = TierBProjectStager.Stage(new TierBStagingRequest(
+                SolutionRoot: solRoot,
+                StagingRoot: stageRoot,
+                SourcePath: "scripts/PkgOffline/OfflineWorkerTask",
+                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                BundledSdkDir: sdkDir));
+
+            var (restoreCode, restoreOut) = RunDotnet(
+                staged.StagingDir,
+                nugetPackagesDir,
+                "restore",
+                staged.WorkerProjectFilePath,
+                "--configfile",
+                staged.NuGetConfigPath,
+                "--nologo",
+                "-nodeReuse:false",
+                "/p:ImportDirectoryBuildProps=false",
+                "/p:ImportDirectoryBuildTargets=false",
+                "/p:ImportDirectoryPackagesProps=false");
+            check(restoreCode == 0, $"Offline Tier B dotnet restore succeeded from bundled Varia.Ssis.ScriptSdk.nupkg (exit={restoreCode}): {restoreOut}");
+
+            var (buildCode, buildOut) = RunDotnet(
+                staged.StagingDir,
+                nugetPackagesDir,
+                "build",
+                staged.WorkerProjectFilePath,
+                "-c",
+                "Release",
+                "--no-restore",
+                "--nologo",
+                "-nodeReuse:false",
+                "/p:RunAnalyzers=false",
+                "/p:RunAnalyzersDuringBuild=false",
+                "/p:UseSharedCompilation=false",
+                "/p:ImportDirectoryBuildProps=false",
+                "/p:ImportDirectoryBuildTargets=false",
+                "/p:ImportDirectoryPackagesProps=false");
+            check(buildCode == 0, $"Offline Tier B dotnet build succeeded cleanly (exit={buildCode}): {buildOut}");
+
+            var inspection = TierBProjectStager.InspectBuildOutput(staged.WorkerOutputDir, staged.VstaProjectName);
+            check(!string.IsNullOrWhiteSpace(inspection.WorkerSha256Hex)
+                && inspection.WorkerSha256Hex.Length == 64
+                && inspection.WorkerAssemblyBytes.Length > 0
+                && inspection.CompanionFileCount >= 1,
+                $"TierBProjectStager.InspectBuildOutput verified compiled Tier B worker assembly ({inspection.WorkerSha256Hex[..12]}, {inspection.CompanionFileCount} companions)");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static (int ExitCode, string Output) RunDotnet(string workingDirectory, string nugetPackagesDir, params string[] args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+        psi.Environment["NUGET_PACKAGES"] = nugetPackagesDir;
+        psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        psi.Environment["DOTNET_NOLOGO"] = "1";
+        psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start dotnet process.");
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        if (!proc.WaitForExit(120_000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return (-1, "dotnet command timed out after 120s");
+        }
+        var combined = (stdoutTask.GetAwaiter().GetResult() + "\n" + stderrTask.GetAwaiter().GetResult()).Trim();
+        return (proc.ExitCode, combined.Length > 600 ? combined[..600] : combined);
+    }
+
+    private sealed class FaultingTransformComponent : VariaTransformComponent<SsisRow>
+    {
+        public bool ThrowInPre { get; set; }
+        public bool ThrowInBatch { get; set; }
+        public bool ThrowInPost { get; set; }
+
+        public override void PreExecute(SsisComponentContext context)
+        {
+            if (ThrowInPre) throw new InvalidOperationException("pre-boom");
+            context.Events.FireInformation(1, "FaultTransform", "pre-event");
+        }
+
+        public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)
+        {
+            if (ThrowInBatch) throw new InvalidOperationException("batch-boom");
+        }
+
+        public override void PostExecute(SsisComponentContext context)
+        {
+            if (ThrowInPost) throw new InvalidOperationException("post-boom");
+            context.Events.FireInformation(2, "FaultTransform", "post-event");
+        }
+    }
+
+    private sealed class FaultingSourceComponent : VariaSourceComponent<SsisRow>
+    {
+        public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context)
+            => throw new InvalidOperationException("source-boom");
+    }
+
+    private sealed class FaultingDestinationComponent : VariaDestinationComponent<SsisRow>
+    {
+        public override void ProcessInputRow(SsisRow row, SsisComponentContext context)
+            => throw new InvalidOperationException("dest-boom");
     }
 
     private sealed class SampleScriptTask : VariaScriptTask

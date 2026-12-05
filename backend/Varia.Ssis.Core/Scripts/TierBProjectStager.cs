@@ -116,8 +116,15 @@ public static class TierBProjectStager
         var stagingDir = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, stageId);
         Directory.CreateDirectory(stagingDir);
 
-        // Build explicit NuGet.config pointing first to the bundled offline resources/ssis-sdk feed.
-        var nugetSources = new List<string> { canonicalSdkDir };
+        // Materialize versioned <id>.<version>.nupkg into a local NuGet feed so offline `dotnet restore`
+        // resolves Varia.Ssis.ScriptSdk without requiring versioned filenames in resources/ssis-sdk/.
+        var sdkFeedDir = SsisPathGuard.ResolveContainedPath(stagingDir, "sdk-feed");
+        Directory.CreateDirectory(sdkFeedDir);
+        var versionedNupkgPath = SsisPathGuard.ResolveContainedPath(sdkFeedDir, $"{SdkPackageId}.{SdkPackageVersion}.nupkg");
+        File.Copy(sdkNupkgPath, versionedNupkgPath, overwrite: true);
+
+        // Build explicit NuGet.config pointing first to the staged versioned offline SDK feed.
+        var nugetSources = new List<string> { sdkFeedDir, canonicalSdkDir };
         if (request.NuGetPackageSources is { Count: > 0 })
         {
             foreach (var extra in request.NuGetPackageSources)
@@ -399,8 +406,10 @@ public static class TierBProjectStager
                     public const bool PreferProxyPathDelivery = {{(useProxyPath ? "true" : "false")}};
 
                     private ProxyProcessHost _host;
+                    private bool _preExecuted;
+                    private bool _postExecuted;
 
-                    public void Start(string proxyDirectory)
+                    public void Start(string proxyDirectory, string contextJson = "{}")
                     {
                         var delivery = ProxyDeliveryResolver.ResolveFromProxyPath(proxyDirectory, WorkerAssemblyFileName);
                         var waitForDebugger = string.Equals(
@@ -421,12 +430,48 @@ public static class TierBProjectStager
                         {
                             throw new InvalidOperationException("Tier B component proxy handshake failed.");
                         }
+
+                        var prePayload = Encoding.UTF8.GetBytes(string.IsNullOrWhiteSpace(contextJson) ? "{}" : contextJson);
+                        ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.ComponentPreExecute, prePayload);
+                        if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var preKind, out _, out var preReply))
+                        {
+                            throw new InvalidOperationException("Tier B component proxy closed during ComponentPreExecute.");
+                        }
+                        if (preKind == ShimMessageKind.Error)
+                        {
+                            throw new InvalidOperationException(Encoding.UTF8.GetString(preReply));
+                        }
+                        if (preKind != ShimMessageKind.Ack)
+                        {
+                            throw new InvalidOperationException("Tier B component proxy returned unexpected reply to ComponentPreExecute: " + preKind);
+                        }
+                        _preExecuted = true;
+                        _postExecuted = false;
                     }
 
                     public long ProcessPipelineBuffer(ISsisPipelineBufferAdapter input, ISsisPipelineBufferAdapter output)
                     {
-                        if (_host == null) throw new InvalidOperationException("ComponentProxyBridge.Start() must be called before processing buffers.");
+                        if (_host == null || !_preExecuted) throw new InvalidOperationException("ComponentProxyBridge.Start() must be called before processing buffers.");
                         return ProxyBatchCodec.PumpBatches(_host.PipeStream, input, output, BatchSize);
+                    }
+
+                    public void PostExecute()
+                    {
+                        if (_host == null || !_preExecuted || _postExecuted) return;
+                        ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.ComponentPostExecute, Array.Empty<byte>());
+                        if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var postKind, out _, out var postReply))
+                        {
+                            throw new InvalidOperationException("Tier B component proxy closed during ComponentPostExecute.");
+                        }
+                        if (postKind == ShimMessageKind.Error)
+                        {
+                            throw new InvalidOperationException(Encoding.UTF8.GetString(postReply));
+                        }
+                        if (postKind != ShimMessageKind.Ack)
+                        {
+                            throw new InvalidOperationException("Tier B component proxy returned unexpected reply to ComponentPostExecute: " + postKind);
+                        }
+                        _postExecuted = true;
                     }
 
                     public void Dispose()
@@ -434,6 +479,10 @@ public static class TierBProjectStager
                         if (_host == null) return;
                         try
                         {
+                            if (_preExecuted && !_postExecuted)
+                            {
+                                PostExecute();
+                            }
                             ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.Shutdown, Array.Empty<byte>());
                         }
                         catch
@@ -441,6 +490,8 @@ public static class TierBProjectStager
                         }
                         _host.Dispose();
                         _host = null;
+                        _preExecuted = false;
+                        _postExecuted = false;
                     }
                 }
             }
@@ -464,16 +515,12 @@ public static class TierBProjectStager
                         var source = FindSingleImplementation<VariaSourceComponent<SsisRow>>();
                         if (source is not null)
                         {
-                            var pipeName = ProxyWorkerHost.ResolvePipeName();
-                            await using var pipe = await ProxyWorkerHost.ConnectClientAsync(pipeName);
-                            return await ProxyWorkerHost.RunSourceOverStreamAsync(source, pipe, args);
+                            return await ProxyWorkerHost.RunSourceAsync(source, args);
                         }
                         var destination = FindSingleImplementation<VariaDestinationComponent<SsisRow>>();
                         if (destination is not null)
                         {
-                            var pipeName = ProxyWorkerHost.ResolvePipeName();
-                            await using var pipe = await ProxyWorkerHost.ConnectClientAsync(pipeName);
-                            return await ProxyWorkerHost.RunDestinationOverStreamAsync(destination, pipe, args);
+                            return await ProxyWorkerHost.RunDestinationAsync(destination, args);
                         }
                         throw new InvalidOperationException("No VariaTransformComponent<SsisRow>, VariaSourceComponent<SsisRow>, or VariaDestinationComponent<SsisRow> implementation was found.");
             """

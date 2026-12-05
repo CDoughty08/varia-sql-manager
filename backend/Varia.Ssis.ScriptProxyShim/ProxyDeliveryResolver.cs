@@ -155,19 +155,22 @@ namespace Varia.Ssis.ScriptProxyShim
             }
 
             var cacheRoot = ResolveCacheRoot(cacheRootOverride);
+            EnsureNotReparsePoint(cacheRoot);
             EnsureCurrentUserOnlyDirectory(cacheRoot);
 
             var versionDir = Path.GetFullPath(Path.Combine(cacheRoot, normalizedExpected));
             EnsurePathInsideDirectory(cacheRoot, versionDir);
+            EnsureNotReparsePoint(versionDir);
             EnsureCurrentUserOnlyDirectory(versionDir);
 
             var entryTargetPath = Path.GetFullPath(Path.Combine(versionDir, entryAssemblyFileName));
             EnsurePathInsideDirectory(versionDir, entryTargetPath);
+            EnsureNotReparsePoint(entryTargetPath);
 
-            // Fast-path cache hit: re-verify entry assembly SHA-256 AND confirm companion files exist!
+            // Fast-path cache hit: re-verify entry assembly SHA-256 AND SHA-256 of EVERY companion file!
             if (File.Exists(entryTargetPath)
                 && string.Equals(ComputeFileSha256Hex(entryTargetPath), normalizedExpected, StringComparison.Ordinal)
-                && AllCompanionFilesPresent(versionDir, files))
+                && AllCompanionFilesVerified(versionDir, files))
             {
                 return new ProxyDeliveryResult(
                     ProxyDeliveryMode.VerifiedCache,
@@ -177,8 +180,8 @@ namespace Varia.Ssis.ScriptProxyShim
                     fromCache: true);
             }
 
-            // Write companion files first atomically, then atomically publish the entry assembly last so readers
-            // checking entryTargetPath never observe missing companions or partial writes.
+            // Write companion files first atomically with SHA-256 post-write verification, then atomically publish
+            // the entry assembly last so readers checking entryTargetPath never observe partial/tampered companions.
             foreach (var pair in files)
             {
                 if (string.Equals(pair.Key, entryAssemblyFileName, StringComparison.OrdinalIgnoreCase))
@@ -186,14 +189,18 @@ namespace Varia.Ssis.ScriptProxyShim
                     continue;
                 }
                 ValidateSafeFileName(pair.Key);
+                var companionBytes = pair.Value ?? Array.Empty<byte>();
+                var companionExpectedHash = ComputeSha256Hex(companionBytes);
                 var target = Path.GetFullPath(Path.Combine(versionDir, pair.Key));
                 EnsurePathInsideDirectory(versionDir, target);
-                WriteFileAtomically(target, pair.Value);
+                EnsureNotReparsePoint(target);
+                WriteFileAtomically(target, companionBytes, companionExpectedHash);
             }
 
-            WriteFileAtomically(entryTargetPath, entryBytes);
+            WriteFileAtomically(entryTargetPath, entryBytes, normalizedExpected);
 
-            // Re-verify on disk after atomic publish.
+            // Re-verify entry assembly on disk after atomic publish.
+            EnsureNotReparsePoint(entryTargetPath);
             var verifiedDiskHash = ComputeFileSha256Hex(entryTargetPath);
             if (!string.Equals(verifiedDiskHash, normalizedExpected, StringComparison.Ordinal))
             {
@@ -235,6 +242,7 @@ namespace Varia.Ssis.ScriptProxyShim
         public static void EnsureCurrentUserOnlyDirectory(string directoryPath)
         {
             var fullPath = Path.GetFullPath(directoryPath);
+            EnsureNotReparsePoint(fullPath);
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
             {
                 var security = CreateCurrentUserOnlyDirectorySecurity();
@@ -244,6 +252,7 @@ namespace Varia.Ssis.ScriptProxyShim
                 }
                 else
                 {
+                    EnsureNotReparsePoint(fullPath);
                     Directory.SetAccessControl(fullPath, security);
                 }
             }
@@ -272,19 +281,39 @@ namespace Varia.Ssis.ScriptProxyShim
             return Path.GetFullPath(Path.Combine(localAppData, "Varia", "SsisProxyCache"));
         }
 
-        private static bool AllCompanionFilesPresent(string versionDir, IReadOnlyDictionary<string, byte[]> files)
+        private static void EnsureNotReparsePoint(string path)
         {
-            foreach (var key in files.Keys)
+            if (Directory.Exists(path) || File.Exists(path))
             {
-                ValidateSafeFileName(key);
-                var full = Path.GetFullPath(Path.Combine(versionDir, key));
+                var attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new UnauthorizedAccessException($"Refusing to use symlink or junction reparse point at '{path}'.");
+                }
+            }
+        }
+
+        private static bool AllCompanionFilesVerified(string versionDir, IReadOnlyDictionary<string, byte[]> files)
+        {
+            foreach (var pair in files)
+            {
+                ValidateSafeFileName(pair.Key);
+                var full = Path.GetFullPath(Path.Combine(versionDir, pair.Key));
+                EnsurePathInsideDirectory(versionDir, full);
+                EnsureNotReparsePoint(full);
                 if (!File.Exists(full)) return false;
+                var expectedHash = ComputeSha256Hex(pair.Value ?? Array.Empty<byte>());
+                if (!string.Equals(ComputeFileSha256Hex(full), expectedHash, StringComparison.Ordinal))
+                {
+                    return false;
+                }
             }
             return true;
         }
 
-        private static void WriteFileAtomically(string targetPath, byte[] bytes)
+        private static void WriteFileAtomically(string targetPath, byte[] bytes, string expectedSha256Hex)
         {
+            EnsureNotReparsePoint(targetPath);
             var dir = Path.GetDirectoryName(targetPath)
                 ?? throw new InvalidOperationException("Target file path has no parent directory.");
             var tempPath = Path.Combine(dir, "." + Path.GetFileName(targetPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
@@ -305,10 +334,16 @@ namespace Varia.Ssis.ScriptProxyShim
                     }
                     catch (IOException)
                     {
-                        // If target is already locked by another reader/process for the exact same SHA-256 hash, verify it matches.
                         if (!File.Exists(targetPath))
                         {
                             throw;
+                        }
+                        EnsureNotReparsePoint(targetPath);
+                        var lockedHash = ComputeFileSha256Hex(targetPath);
+                        if (!string.Equals(lockedHash, expectedSha256Hex, StringComparison.Ordinal))
+                        {
+                            throw new InvalidDataException(
+                                $"Existing locked cache file '{Path.GetFileName(targetPath)}' failed SHA-256 verification (expected {expectedSha256Hex}, actual {lockedHash}).");
                         }
                     }
                 }
@@ -324,7 +359,23 @@ namespace Varia.Ssis.ScriptProxyShim
                         {
                             throw;
                         }
+                        EnsureNotReparsePoint(targetPath);
+                        var lockedHash = ComputeFileSha256Hex(targetPath);
+                        if (!string.Equals(lockedHash, expectedSha256Hex, StringComparison.Ordinal))
+                        {
+                            throw new InvalidDataException(
+                                $"Existing locked cache file '{Path.GetFileName(targetPath)}' failed SHA-256 verification (expected {expectedSha256Hex}, actual {lockedHash}).");
+                        }
                     }
+                }
+
+                // Post-write verification for every published file (entry and companion).
+                EnsureNotReparsePoint(targetPath);
+                var actualHash = ComputeFileSha256Hex(targetPath);
+                if (!string.Equals(actualHash, expectedSha256Hex, StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        $"Cached proxy file '{Path.GetFileName(targetPath)}' failed post-write SHA-256 verification (expected {expectedSha256Hex}, actual {actualHash}).");
                 }
             }
             finally

@@ -156,6 +156,21 @@ public sealed class BufferedSsisEventSink : ISsisEventSink
     /// <summary>Captured event records.</summary>
     public IReadOnlyList<SsisEventRecord> Events => _events;
 
+    /// <summary>Returns all currently buffered events and clears the internal buffer so events are not re-emitted.</summary>
+    public IReadOnlyList<SsisEventRecord> DrainEvents()
+    {
+        if (_events.Count == 0)
+        {
+            return Array.Empty<SsisEventRecord>();
+        }
+        var snapshot = _events.ToArray();
+        _events.Clear();
+        return snapshot;
+    }
+
+    /// <summary>Clears all buffered events.</summary>
+    public void Clear() => _events.Clear();
+
     /// <inheritdoc />
     public void FireInformation(int informationCode, string subComponent, string description) =>
         _events.Add(new SsisEventRecord("information", informationCode, subComponent, description));
