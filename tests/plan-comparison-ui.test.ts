@@ -1,21 +1,37 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useImperativeHandle, type Ref } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
-import type { PlanNavigation } from '../src/renderer/src/plans/PlanViewer'
+import type { PlanNavigation, PlanViewerHandle } from '../src/renderer/src/plans/PlanViewer'
+import type { Camera } from '../src/renderer/src/plans/geometry'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
 import { comparePlans } from '../src/renderer/src/plans/comparison'
 import type { PlanDocument, PlanStatement } from '../src/shared/plans'
 const deferred = <T,>() => { let resolve!: (value: T) => void; return { promise: new Promise<T>(done => { resolve = done }), resolve: (value: T) => resolve(value) } }
 
-const viewers = vi.hoisted(() => ({ navigation: [] as (PlanNavigation | undefined)[], scopes: [] as (string | undefined)[] }))
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { navigation?: PlanNavigation; identity: string; scope?: string }) => {
-  viewers.navigation[props.identity.endsWith(':Left') ? 0 : 1] = props.navigation
-  viewers.scopes[props.identity.endsWith(':Left') ? 0 : 1] = props.scope
+const viewers = vi.hoisted(() => ({
+  navigation: [] as (PlanNavigation | undefined)[],
+  scopes: [] as (string | undefined)[],
+  cameras: [undefined, undefined] as [Camera | undefined, Camera | undefined],
+  restored: [vi.fn<(camera: Camera) => void>(), vi.fn<(camera: Camera) => void>()] as [ReturnType<typeof vi.fn<(camera: Camera) => void>>, ReturnType<typeof vi.fn<(camera: Camera) => void>>],
+  renders: [0, 0] as [number, number]
+}))
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
+  const index = props.identity.endsWith(':Left') ? 0 : 1
+  viewers.navigation[index] = props.navigation
+  viewers.scopes[index] = props.scope
+  viewers.renders[index]++
+  useImperativeHandle(props.controllerRef, () => ({
+    getCamera: () => viewers.cameras[index],
+    setCamera: camera => { viewers.cameras[index] = camera },
+    restoreCamera: camera => { viewers.cameras[index] = camera; viewers.restored[index](camera) },
+    getSelectedOperator: () => '',
+    selectOperator: () => {}
+  }), [index])
   return createElement('div', { 'aria-label': props.identity })
 } }))
 
@@ -50,6 +66,8 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   cache = new PlanPreparationCache(); history = new RetainedPlansService(); close = vi.fn()
   MatchingWorker.instances = []; viewers.navigation = []; viewers.scopes = []
+  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]
+  viewers.restored[0].mockClear(); viewers.restored[1].mockClear()
   parse = vi.fn(async () => ({ ok: true, value: model }))
   Object.assign(window, { varia: { parsePlan: parse } })
   vi.stubGlobal('Worker', MatchingWorker)
@@ -64,15 +82,22 @@ it('links only conservative counterparts and camera events, supports independent
   await act(async () => viewers.navigation[0]!.select!('a:n'))
   expect(viewers.navigation.map(n => n?.selected)).toEqual(['a:n', 'b:n'])
   const camera = { x: 20, y: -40, scale: 0.5 }
+  const rendersBeforePan = [...viewers.renders]
   await act(async () => viewers.navigation[0]!.cameraChanged!(camera))
-  expect(viewers.navigation.map(n => n?.camera)).toEqual([camera, camera])
+  // Linked camera forwarding calls restoreCamera imperatively on the opposite viewer with zero React re-renders.
+  expect(viewers.restored[0]).not.toHaveBeenCalled()
+  expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith(camera)
+  expect(viewers.renders).toEqual(rendersBeforePan)
   const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   await act(async () => checkbox.click())
   const independent = { x: 70, y: 80, scale: 1 }
+  const rendersUnlinked = [...viewers.renders]
   await act(async () => viewers.navigation[1]!.cameraChanged!(independent))
-  expect(viewers.navigation.map(n => n?.camera)).toEqual([camera, independent])
+  expect(viewers.restored[0]).not.toHaveBeenCalled()
+  expect(viewers.restored[1]).toHaveBeenCalledTimes(1)
+  expect(viewers.renders).toEqual(rendersUnlinked)
   await act(async () => checkbox.click())
-  expect(viewers.navigation.map(n => n?.camera)).toEqual([independent, independent])
+  expect(viewers.restored[0]).toHaveBeenCalledExactlyOnceWith(independent)
   await click('Close comparison'); expect(close).toHaveBeenCalledOnce()
   await render(false)
   expect(worker.terminated).toBe(true)

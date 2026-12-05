@@ -13,12 +13,12 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
 import type { PlanDocument } from '../src/shared/plans'
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), restore: vi.fn(),
+const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), restore: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
-  select() {} preferences() {} update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
+  select() {} preferences() {} setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
@@ -138,11 +138,14 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(controller.current?.getSelectedOperator()).toBe('document:n')
   expect(selectedEvents.filter(id => id === 'document:n')).toHaveLength(1)
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(button => button.textContent === text)!
+  const canvasesBeforeCollapse = mocks.canvas.mock.calls.length
   await act(async () => button('Collapse inputs').click())
-  expect(mocks.canvas.mock.lastCall?.[0].layout.nodes).toHaveLength(1)
+  expect(mocks.canvas).toHaveBeenCalledTimes(canvasesBeforeCollapse)
+  expect(mocks.setLayout.mock.lastCall?.[0].nodes).toHaveLength(1)
   expect(host.querySelector('[role="treeitem"]')?.getAttribute('aria-expanded')).toBe('false')
   await act(async () => Array.from(host.querySelectorAll<HTMLElement>('[role="treeitem"]')).find(row => row.textContent?.includes('Hidden input'))!.click())
-  expect(mocks.canvas.mock.lastCall?.[0].layout.nodes).toHaveLength(2)
+  expect(mocks.canvas).toHaveBeenCalledTimes(canvasesBeforeCollapse)
+  expect(mocks.setLayout.mock.lastCall?.[0].nodes).toHaveLength(2)
   await act(async () => controller.current?.selectOperator('document:n'))
   expect(controller.current?.getSelectedOperator()).toBe('document:n')
   await act(async () => controller.current?.selectOperator('unavailable'))
@@ -198,6 +201,12 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   expect(controller.current?.getSelectedOperator()).toBe('')
   expect(mocks.restore).toHaveBeenLastCalledWith(localCamera)
   expect(paired.cameraChanged).toHaveBeenCalledTimes(1)
+  // Imperative restoreCamera updates the canvas camera without firing cameraChanged.
+  const syncedCamera = { x: 42, y: -15, scale: 1.25 }
+  await act(async () => controller.current?.restoreCamera(syncedCamera))
+  expect(mocks.restore).toHaveBeenLastCalledWith(syncedCamera)
+  expect(controller.current?.getCamera()).toEqual(syncedCamera)
+  expect(paired.cameraChanged).toHaveBeenCalledTimes(1)
   await render(null)
   cache.clear()
   vi.stubGlobal('Worker', class { constructor() { throw new Error('Worker creation refused') } })
@@ -205,4 +214,57 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   await act(async () => mocks.observe?.(true))
   expect(host.textContent).toContain('operator outline and XML source are available')
   expect(host.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
+})
+
+it('preserves the WebGL canvas and avoids placeholder flash when live plans add new statement topologies', async () => {
+  const localCache = new PlanPreparationCache()
+  const localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  const pendingWorkers: { statements: LayoutStatement[]; complete(): void }[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(statements: LayoutStatement[]) {
+      pendingWorkers.push({ statements, complete: () => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } }) })
+    }
+    terminate() {}
+  })
+  mocks.canvas.mockClear(); mocks.setLayout.mockClear(); mocks.update.mockClear(); mocks.dispose.mockClear()
+  const stmt1 = { ...model.statements[0], id: 'live:s1', sourceKey: 'live', nodes: [{ ...model.statements[0].nodes[0], id: 'live:s1:n0' }] }
+  const stmt2 = { ...model.statements[0], id: 'live:s2', sourceKey: 'live', nodes: [{ ...model.statements[0].nodes[0], id: 'live:s2:n0', physicalOp: 'Index Seek' }] }
+  const live1: QueryPlanState = { queryId: 'q-live', running: true, note: '', model: { revision: 1, batch: 1, iteration: 1, counterIds: new Map(), statements: [stmt1] } }
+  const live2: QueryPlanState = { queryId: 'q-live', running: true, note: '', model: { revision: 2, batch: 1, iteration: 1, counterIds: new Map(), statements: [stmt1, stmt2] } }
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'live-doc', scope: 'live-doc', visible: true, live: live1 }) })))
+    await act(async () => mocks.observe?.(true))
+    // Before initial layout finishes, a live-only plan shows preparing state, never the empty query placeholder.
+    expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('Preparing execution plans…')
+    expect(pendingWorkers).toHaveLength(1)
+    await act(async () => pendingWorkers[0].complete())
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+    expect(mocks.dispose).not.toHaveBeenCalled()
+    expect(localHost.querySelector('.plan-canvas-state')).toBeNull()
+
+    // A second statement changes topology: while worker #2 runs, keep the existing canvas mounted without placeholder flash or mismatched update().
+    mocks.update.mockClear()
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'live-doc', scope: 'live-doc', visible: true, live: live2 }) })))
+    expect(pendingWorkers).toHaveLength(2)
+    expect(mocks.dispose).not.toHaveBeenCalled()
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+    expect(localHost.querySelector('.plan-canvas-state')).toBeNull()
+    expect(mocks.update).not.toHaveBeenCalled()
+
+    // Completing worker #2 swaps layout in place via setLayout without recreating PlanCanvas.
+    await act(async () => pendingWorkers[1].complete())
+    expect(mocks.dispose).not.toHaveBeenCalled()
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+    expect(mocks.setLayout).toHaveBeenCalledTimes(1)
+    expect(mocks.setLayout.mock.calls[0][0].nodes).toHaveLength(2)
+    expect(mocks.setLayout.mock.calls[0][1]).toHaveLength(2)
+  } finally {
+    await act(async () => localRoot.unmount())
+    localCache.dispose()
+    localHost.remove()
+  }
 })

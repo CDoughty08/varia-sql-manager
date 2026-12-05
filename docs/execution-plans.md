@@ -441,7 +441,7 @@ Parser model:
 
 Viewer API for linked views:
 
-- `PlanViewer` takes an optional `controllerRef` (`getCamera`, `setCamera`, `getSelectedOperator`, `selectOperator`)
+- `PlanViewer` takes an optional `controllerRef` (`getCamera`, `setCamera`, `restoreCamera`, `getSelectedOperator`, `selectOperator`)
   and `onCameraChanged`/`onSelectionChanged` callbacks. Unchanged cameras and selections emit nothing, so two viewers
   can forward to each other without looping; `selectOperator('')` clears and unknown IDs are ignored. Host-controlled
   `navigation` values and remote cameras apply without emitting. The viewer does not match operators: hosts pass exact

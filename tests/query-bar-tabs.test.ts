@@ -310,3 +310,51 @@ describe('refined 2-line DocumentTab', () => {
     expect(editorAreaSource).toContain('<QueryBar tabId={api.id}')
   })
 })
+
+describe('QueryElapsed isolation and adaptive cadence', () => {
+  it('updates at 100 ms under 60 s, switches to 1 s at 60 s, and does not re-render QueryBar on ticks', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(10_000)
+      const { connections, documents, queries, mount } = fixture()
+      connections.add(connectionInfo('prod'), connectionOptions)
+      const doc = documents.create('q.sql', 'SELECT 1', 'master', 'prod')
+      documents.activate(doc.id)
+      const runningSnapshot = { [doc.id]: { running: { queryId: 'run-1', connectionId: 'prod', startedAt: 10_000 } } }
+      const queriesSnapSpy = vi.spyOn(queries, 'getSnapshot').mockReturnValue(runningSnapshot)
+      vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+
+      const { host } = await mount(createElement(QueryBar, { tabId: doc.id }))
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.0s')
+      const bar = host.querySelector('.query-bar')!
+      const settleQuerySpy = vi.spyOn(bar, 'querySelectorAll')
+      queriesSnapSpy.mockClear()
+
+      // Under 60 s: updates every 100 ms without re-rendering QueryBar or re-running its layout effect.
+      await act(async () => { vi.advanceTimersByTime(100) })
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.1s')
+      await act(async () => { vi.advanceTimersByTime(400) })
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.5s')
+      expect(queriesSnapSpy).not.toHaveBeenCalled()
+      expect(settleQuerySpy).not.toHaveBeenCalled()
+
+      // At 60 s: formats as minutes and seconds and slows cadence to 1000 ms.
+      await act(async () => { vi.advanceTimersByTime(59_500) })
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('1m 00s')
+      expect(queriesSnapSpy).not.toHaveBeenCalled()
+      expect(settleQuerySpy).not.toHaveBeenCalled()
+
+      const nowSpy = vi.spyOn(Date, 'now')
+      await act(async () => { vi.advanceTimersByTime(900) })
+      expect(nowSpy).not.toHaveBeenCalled()
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('1m 00s')
+      await act(async () => { vi.advanceTimersByTime(100) })
+      expect(nowSpy).toHaveBeenCalledTimes(1)
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('1m 01s')
+      expect(queriesSnapSpy).not.toHaveBeenCalled()
+      expect(settleQuerySpy).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

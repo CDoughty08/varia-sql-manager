@@ -2684,3 +2684,99 @@ describe('residence switch announcements', () => {
     service.dispose()
   })
 })
+
+describe('drawn-view openValue pinning and O(1) setKeys lookup', () => {
+  it('openValue reads from the drawn view, pins it across a concurrent viewShown swap, and releases it after', async () => {
+    const { service, client, documents, flush } = fixture()
+    service.begin('t1', 'q1')
+    const cols = [{ name: 'Id', dataType: 'int', wire: 'text' as const, nullable: false }, { name: 'Payload', dataType: 'xml', wire: 'text' as const, nullable: true, role: 'xml' as const }]
+    const desc = descriptor(1, { index: 0, columns: cols, rowsStored: 3, rowsAvailable: 3, rowsRead: 3 })
+    client.emit('q1', { type: 'resultSet.closed', descriptor: desc })
+    void service.finish('t1', 'q1', { summary: summaryOf([desc]) })
+    flush()
+    const handle = client.handle(1)!
+    const key = keyAt(service, 't1', 0)
+
+    // Mount the grid drawing the base result (no sort yet).
+    service.viewShown('t1', key, undefined)
+    const view1 = fakeView(handle, 1, [{ column: 0, descending: false, mode: 'value' }])
+    handle.sort.mockResolvedValueOnce(view1)
+    service.sortBy('t1', key, 0, 'ascending')
+    await settle()
+    expect(service.sortOf('t1', key)?.view).toBe(view1)
+    expect(service.drawnViewOf('t1', key)).toBeUndefined()
+
+    // Before viewShown(view1), openValue reads from the base result, not view1.
+    handle.getCell.mockResolvedValueOnce({ text: '<base/>', isNull: false, truncated: false, error: false, formatted: true })
+    const fromBase = await service.openValue('t1', key, 0, 1)
+    expect(fromBase).toEqual({ opened: true })
+    expect(handle.getCell).toHaveBeenCalledWith(0, 1, { format: 'xml' })
+    expect(view1.getCell).not.toHaveBeenCalled()
+
+    // Grid swaps to view1; now a second sort view2 finishes before the grid swaps again.
+    service.viewShown('t1', key, view1)
+    expect(service.drawnViewOf('t1', key)).toBe(view1)
+    const view2 = fakeView(handle, 2, [{ column: 0, descending: true, mode: 'value' }])
+    handle.sort.mockResolvedValueOnce(view2)
+    service.sortBy('t1', key, 0, 'descending')
+    await settle()
+    expect(service.sortOf('t1', key)?.view).toBe(view2)
+    expect(service.drawnViewOf('t1', key)).toBe(view1)
+
+    // openValue reads from view1 and pins it so a concurrent viewShown(view2) waits to close view1.
+    const pendingCell = deferred<{ text: string; isNull: boolean; truncated: boolean; error: boolean; formatted: boolean }>()
+    view1.getCell.mockReturnValueOnce(pendingCell.promise)
+    const opening = service.openValue('t1', key, 1, 1)
+    expect(view1.getCell).toHaveBeenCalledWith(1, 1, { format: 'xml' })
+    expect(view2.getCell).not.toHaveBeenCalled()
+    service.viewShown('t1', key, view2)
+    expect(view1.close).not.toHaveBeenCalled()
+
+    pendingCell.resolve({ text: '<view1/>', isNull: false, truncated: false, error: false, formatted: true })
+    expect(await opening).toEqual({ opened: true })
+    expect(view1.close).toHaveBeenCalledTimes(1)
+    expect(documents.openText).toHaveBeenLastCalledWith(expect.objectContaining({ text: '<view1/>', kind: 'xml' }))
+    service.dispose()
+  })
+
+  it('keeps setKeys in sync across resultSet.closed refresh, updateResultMeta, pivot replace, and removeEntry', () => {
+    const { service, client, flush, tab } = fixture()
+    service.begin('t1', 'q1')
+    const openDesc = descriptor(1, { index: 0, state: 'open', rowsRead: 1, rowsStored: 1, rowsAvailable: 1 })
+    client.emit('q1', { type: 'resultSet.opened', descriptor: openDesc })
+    flush()
+    expect(tab().sets[0].descriptor.state).toBe('open')
+
+    // updateResultMeta updates rolledBackPreview via O(1) lookup, and repeating the same flag is a no-op.
+    client.emit('q1', { type: 'resultSet.meta', generation: 1, resultId: 1, rolledBackPreview: true })
+    flush()
+    expect(tab().sets[0].descriptor.rolledBackPreview).toBe(true)
+    const before = tab().sets
+    client.emit('q1', { type: 'resultSet.meta', generation: 1, resultId: 1, rolledBackPreview: true })
+    flush()
+    expect(tab().sets).toBe(before)
+
+    // resultSet.closed refreshes descriptor metadata without duplicating the entry.
+    const closedDesc = descriptor(1, { index: 0, state: 'complete', rowsRead: 2, rowsStored: 2, rowsAvailable: 2, rolledBackPreview: true })
+    client.emit('q1', { type: 'resultSet.closed', descriptor: closedDesc })
+    void service.finish('t1', 'q1', { summary: summaryOf([closedDesc]) })
+    flush()
+    expect(tab().sets).toHaveLength(1)
+    expect(tab().sets[0].descriptor.state).toBe('complete')
+
+    // Adding a pivot, replacing it in place, and removing the entry keep setKeys accurate.
+    const pivot1 = descriptor(2, { index: 0, kind: 'pivot', rowsRead: 1, rowsStored: 1, rowsAvailable: 1 })
+    const pivotKey = service.addSet('t1', pivot1, 'Pivot 1', ['1:1'])
+    expect(pivotKey).toBeDefined()
+    const pivot2 = descriptor(3, { index: 0, kind: 'pivot', rowsRead: 1, rowsStored: 1, rowsAvailable: 1 })
+    expect(service.addSet('t1', pivot2, 'Pivot 2', ['1:1'])).toBe(pivotKey)
+    flush()
+    expect(tab().sets.find(entry => entry.key === pivotKey)?.descriptor.resultId).toBe(3)
+    // Old pivot setKey was removed so a duplicate check for resultId 2 is no longer blocked, while 3 is present.
+    expect(service.addSet('t1', pivot2, 'Duplicate', ['1:1'])).toBeUndefined()
+    expect(service.removeEntry('t1', pivotKey!)).toBe(true)
+    // After dropping resultId 3, re-adding a pivot with resultId 3 succeeds cleanly.
+    expect(service.addSet('t1', pivot2, 'Pivot 3', ['1:1'])).toBeDefined()
+    service.dispose()
+  })
+})
