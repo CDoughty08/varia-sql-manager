@@ -48,6 +48,11 @@ import type {
   SsisListExtensionsInput
 } from '../../../shared/ssis-studio/extensions'
 import type {
+  SsisDiagnosticItem,
+  SsisLintPackageResult,
+  SsisValidatePackageResult
+} from '../../../shared/ssis-studio/diagnostics'
+import type {
   SsisDataFlowGraphDto,
   SsisLoadDataFlowInput,
   SsisRefreshMetadataInput,
@@ -135,6 +140,24 @@ export interface SsisPackageExecutionState {
   readonly summary?: string
 }
 
+export interface SsisPackageDiagnosticsState {
+  readonly packageId: string
+  readonly linterDiagnostics: readonly SsisDiagnosticItem[]
+  readonly validationDiagnostics: readonly SsisDiagnosticItem[]
+  readonly linting: boolean
+  readonly validating: boolean
+  readonly lintError?: string
+  readonly lintConfigLoaded: boolean
+  readonly lintTruncated: boolean
+  readonly validationTruncated: boolean
+  readonly validationStatus: 'idle' | 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
+  readonly validationMode?: 'package' | 'project'
+  readonly validationElapsedMs?: number
+  readonly validationSummary?: string
+  readonly lintRanAt?: string
+  readonly validateRanAt?: string
+}
+
 export interface SsisStudioSnapshot {
   readonly workspace: SsisWorkspaceSnapshot
   readonly recent: readonly SsisRecentView[]
@@ -162,6 +185,7 @@ export interface SsisStudioSnapshot {
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
+  readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
   readonly deployModalOpen: boolean
   readonly deployModalProjectId: string | null
   readonly importModalOpen: boolean
@@ -211,6 +235,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
   private openingScriptKey: string | null = null
+  private readonly lintGenByPackage = new Map<string, number>()
+  private readonly validateGenByPackage = new Map<string, number>()
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
   private readonly contextStore: SsisContextStore
@@ -267,6 +293,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptBuildOutcome: null,
       winFormsSession: null,
       executionsByPackage: {},
+      diagnosticsByPackage: {},
       deployModalOpen: false,
       deployModalProjectId: null,
       importModalOpen: false,
@@ -371,6 +398,31 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
       if (executionsChanged) nextExecutions = pruned
     }
+    let nextDiagnostics = current.diagnosticsByPackage
+    let diagnosticsChanged = false
+    if (workspaceCleared) {
+      this.lintGenByPackage.clear()
+      this.validateGenByPackage.clear()
+      if (Object.keys(current.diagnosticsByPackage).length > 0) {
+        nextDiagnostics = {}
+        diagnosticsChanged = true
+      }
+    } else {
+      for (const pkgId of [...this.lintGenByPackage.keys()]) {
+        if (!validPackageIds.has(pkgId)) this.lintGenByPackage.delete(pkgId)
+      }
+      for (const pkgId of [...this.validateGenByPackage.keys()]) {
+        if (!validPackageIds.has(pkgId)) this.validateGenByPackage.delete(pkgId)
+      }
+      if (Object.keys(current.diagnosticsByPackage).length > 0) {
+        const prunedDiag: Record<string, SsisPackageDiagnosticsState> = {}
+        for (const [pkgId, diag] of Object.entries(current.diagnosticsByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedDiag[pkgId] = diag
+          else diagnosticsChanged = true
+        }
+        if (diagnosticsChanged) nextDiagnostics = prunedDiag
+      }
+    }
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
@@ -380,6 +432,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: nextScriptDiagnostics,
       activeScriptBuildOutcome: nextScriptBuildOutcome,
       ...(executionsChanged ? { executionsByPackage: nextExecutions } : {}),
+      ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
       ...(workspaceCleared ? {
         activeTab: 'overview',
         connectionsByProject: {},
@@ -1535,6 +1588,128 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await ssis.cancel([requestId]).catch(() => {})
+  }
+
+  private emptyDiagnosticsState(packageId: string): SsisPackageDiagnosticsState {
+    return {
+      packageId,
+      linterDiagnostics: [],
+      validationDiagnostics: [],
+      linting: false,
+      validating: false,
+      lintConfigLoaded: false,
+      lintTruncated: false,
+      validationTruncated: false,
+      validationStatus: 'idle'
+    }
+  }
+
+  private patchPackageDiagnostics(packageId: string, update: Partial<SsisPackageDiagnosticsState>): void {
+    if (this.disposed) return
+    const cur = this.getSnapshot().diagnosticsByPackage
+    const existing = cur[packageId] ?? this.emptyDiagnosticsState(packageId)
+    this.patch({
+      diagnosticsByPackage: {
+        ...cur,
+        [packageId]: { ...existing, ...update }
+      }
+    })
+  }
+
+  async lintPackage(packageId: string): Promise<SsisLintPackageResult | undefined> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.lintPackage || this.disposed) return undefined
+    const gen = (this.lintGenByPackage.get(packageId) ?? 0) + 1
+    this.lintGenByPackage.set(packageId, gen)
+    this.patchPackageDiagnostics(packageId, { linting: true, lintError: undefined })
+    try {
+      const result = unwrap(await ssis.lintPackage({ packageId }))
+      if (!this.disposed && this.lintGenByPackage.get(packageId) === gen) {
+        this.patchPackageDiagnostics(packageId, {
+          linting: false,
+          lintError: undefined,
+          linterDiagnostics: result.diagnostics,
+          lintConfigLoaded: result.configLoaded,
+          lintTruncated: result.truncated,
+          lintRanAt: result.ranAt
+        })
+      }
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not run offline SSIS linter.'
+      if (!this.disposed && this.lintGenByPackage.get(packageId) === gen) {
+        this.patchPackageDiagnostics(packageId, { linting: false, lintError: message })
+      }
+      return undefined
+    }
+  }
+
+  async validatePackage(packageId: string): Promise<SsisValidatePackageResult> {
+    const ssis = this.api.ssisStudio
+    const gen = (this.validateGenByPackage.get(packageId) ?? 0) + 1
+    this.validateGenByPackage.set(packageId, gen)
+    if (!ssis?.validatePackage) {
+      const unsupported: SsisValidatePackageResult = {
+        supported: false,
+        reason: 'host-unavailable',
+        packageId,
+        message: 'Live SSIS package validation bridge is unavailable in this session.'
+      }
+      this.patchPackageDiagnostics(packageId, {
+        validating: false,
+        validationStatus: 'unsupported',
+        validationSummary: unsupported.message
+      })
+      return unsupported
+    }
+    this.patchPackageDiagnostics(packageId, { validating: true, validationSummary: undefined })
+    try {
+      const result = unwrap(await ssis.validatePackage({ packageId }))
+      if (!this.disposed && this.validateGenByPackage.get(packageId) === gen) {
+        if (!result.supported) {
+          this.patchPackageDiagnostics(packageId, {
+            validating: false,
+            validationStatus: 'unsupported',
+            validationSummary: result.message
+          })
+        } else {
+          this.patchPackageDiagnostics(packageId, {
+            validating: false,
+            validationDiagnostics: result.diagnostics,
+            validationTruncated: result.truncated,
+            validationStatus: result.status,
+            validationMode: result.mode,
+            validationElapsedMs: result.elapsedMs,
+            validationSummary: result.message,
+            validateRanAt: result.ranAt
+          })
+        }
+      }
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not validate SSIS package.'
+      if (!this.disposed && this.validateGenByPackage.get(packageId) === gen) {
+        this.patchPackageDiagnostics(packageId, {
+          validating: false,
+          validationStatus: 'failed',
+          validationSummary: message
+        })
+      }
+      throw error
+    }
+  }
+
+  clearValidationDiagnostics(packageId: string): void {
+    this.validateGenByPackage.set(packageId, (this.validateGenByPackage.get(packageId) ?? 0) + 1)
+    this.patchPackageDiagnostics(packageId, {
+      validationDiagnostics: [],
+      validationTruncated: false,
+      validationStatus: 'idle',
+      validationMode: undefined,
+      validationElapsedMs: undefined,
+      validationSummary: undefined,
+      validateRanAt: undefined
+    })
   }
 
   private async refreshSideLists(): Promise<void> {

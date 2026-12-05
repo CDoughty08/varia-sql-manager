@@ -2388,3 +2388,61 @@ internal sealed record SsisStudioImportProjectResult(
     long TotalUncompressedBytes,
     long ElapsedMs,
     List<string> Warnings);
+internal sealed record SsisStudioLintPackageArgs(
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioDiagnosticItemDto(
+    string Code,
+    string Severity,
+    string Source,
+    string Message,
+    string? NodeId = null,
+    string? RefId = null,
+    string? ObjectName = null,
+    string? Surface = null,
+    string? ParentTaskId = null,
+    string? RuleTitle = null);
+internal sealed record SsisStudioLintPackageResult(
+    string PackageName,
+    string ProtectionLevel,
+    List<SsisStudioDiagnosticItemDto> Diagnostics,
+    int ErrorCount,
+    int WarningCount,
+    int InfoCount,
+    bool Truncated,
+    bool ConfigLoaded,
+    int RulesEvaluated);
+internal sealed record SsisStudioBuildValidationProjectStreamArgs(
+    string RootPath,
+    string ProjectPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    int? InlineMaxBytes = null);
+internal sealed record SsisStudioBuildValidationProjectStreamResult(
+    string ProjectName,
+    string PackageEntryName,
+    string TargetServerVersion,
+    int TotalBytes,
+    string Sha256,
+    bool Chunked,
+    string? IspacBase64,
+    string? StreamId,
+    int? ChunkCount,
+    int? ChunkBytes,
+    List<string> Warnings);
+internal sealed record SsisStudioReadValidationStreamChunkArgs(
+    string StreamId,
+    int ChunkIndex,
+    bool Abort = false);
+internal sealed record SsisStudioReadValidationStreamChunkResult(
+    string StreamId,
+    int ChunkIndex,
+    int TotalChunks,
+    int TotalBytes,
+    string DataBase64,
+    bool IsLast,
+    bool Aborted);

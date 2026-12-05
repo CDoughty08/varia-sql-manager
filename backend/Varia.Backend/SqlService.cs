@@ -56,7 +56,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
         "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml",
         "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata",
-        "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject"
+        "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
+        "ssisStudio.diagnostics.lintPackage", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -605,7 +606,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
     /// sensitiveResponse entries (tests/validation.test.ts compares the two lists), zeroed here after writing as main
     /// zeroes its copy after decoding.</summary>
-    internal static readonly string[] SensitiveResponseMethods = ["ssisStudio.readPackageXml"];
+    internal static readonly string[] SensitiveResponseMethods = ["ssisStudio.readPackageXml", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk"];
     public bool SensitiveResponse(string method) => Array.IndexOf(SensitiveResponseMethods, method) >= 0;
 
     /// <summary>The result memory budget: global, and the most one query may use.</summary>

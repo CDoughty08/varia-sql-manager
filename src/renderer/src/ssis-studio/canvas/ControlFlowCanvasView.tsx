@@ -25,6 +25,7 @@ export interface ControlFlowCanvasHandle {
   zoomToFit(): void
   resetZoom(): void
   getViewportCenterWorld(): Point
+  panToNode(nodeId: string): boolean
 }
 
 export interface ControlFlowCanvasViewProps {
@@ -340,6 +341,21 @@ export default function ControlFlowCanvasView({
           x: Math.round((vp.width / 2 - cam.x) / cam.scale - 114),
           y: Math.round((vp.height / 2 - cam.y) / cam.scale - 32)
         }
+      },
+      panToNode: (nodeId: string): boolean => {
+        const eng = engineRef.current
+        const node = latestRef.current.scene.nodeById.get(nodeId)
+        if (!eng || !node) return false
+        const cam = eng.getCamera()
+        const vp = eng.getViewportSize()
+        const cx = node.x + node.width / 2
+        const cy = node.y + node.height / 2
+        eng.setCamera({
+          x: Math.round(vp.width / 2 - cx * cam.scale),
+          y: Math.round(vp.height / 2 - cy * cam.scale),
+          scale: cam.scale
+        }, true)
+        return true
       }
     }
     return () => { canvasHandleRef.current = null }
