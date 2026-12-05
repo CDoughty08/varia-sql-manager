@@ -182,6 +182,14 @@ import type {
   SsisListCatalogInput,
   SsisPickedIspacFile
 } from './ssis-studio/deploy.ts'
+import type {
+  SsisEnvApplySyncInput,
+  SsisEnvApplySyncView,
+  SsisEnvGenerateSyncScriptInput,
+  SsisEnvGenerateSyncScriptView,
+  SsisEnvMatrixLoadInput,
+  SsisEnvMatrixLoadView
+} from './ssis-studio/env-matrix.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1665,6 +1673,9 @@ export interface SsisStudioApi {
   validatePackage?(input: SsisValidatePackageInput): Promise<ApiResult<SsisValidatePackageResult>>
   searchSolution?(input: SsisSolutionSearchInput): Promise<ApiResult<SsisSolutionSearchResult>>
   findAllReferences?(input: SsisFindReferencesInput): Promise<ApiResult<SsisSolutionSearchResult>>
+  loadEnvMatrix?(input: SsisEnvMatrixLoadInput): Promise<ApiResult<SsisEnvMatrixLoadView>>
+  generateEnvSyncScript?(input: SsisEnvGenerateSyncScriptInput): Promise<ApiResult<SsisEnvGenerateSyncScriptView>>
+  applyEnvSync?(input: SsisEnvApplySyncInput): Promise<ApiResult<SsisEnvApplySyncView>>
   listBlueprints?(): Promise<ApiResult<SsisBlueprintListResult>>
   getBlueprint?(name: string): Promise<ApiResult<SsisBlueprintGetResult>>
   saveBlueprint?(input: SsisBlueprintSaveInput): Promise<ApiResult<SsisBlueprintSaveResult>>

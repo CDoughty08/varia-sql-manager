@@ -289,6 +289,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.diagnostics.readValidationProjectStreamChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
   'ssisStudio.search.query': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.search.references': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.load': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.envMatrix.generateSyncScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.applySync': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
   'ssisStudio.blueprints.list': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
   'ssisStudio.blueprints.get': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
   'ssisStudio.blueprints.save': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
@@ -320,6 +323,7 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.diagnostics.lintPackage', 'ssisStudio.diagnostics.buildValidationProjectStream',
   'ssisStudio.diagnostics.readValidationProjectStreamChunk',
   'ssisStudio.search.query', 'ssisStudio.search.references',
+  'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync',
   'ssisStudio.blueprints.list', 'ssisStudio.blueprints.get', 'ssisStudio.blueprints.save',
   'ssisStudio.blueprints.instantiate', 'ssisStudio.blueprints.delete', 'ssisStudio.blueprints.insertSharedScript'] as const satisfies readonly BackendMethod[]
 

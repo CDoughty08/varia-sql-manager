@@ -61,6 +61,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
         "ssisStudio.diagnostics.lintPackage", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk",
         "ssisStudio.search.query", "ssisStudio.search.references",
+        "ssisStudio.envMatrix.load", "ssisStudio.envMatrix.generateSyncScript", "ssisStudio.envMatrix.applySync",
         "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
         "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript"
     ];
@@ -381,7 +382,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             deployService: new SsisDeployService(
                 ssisStudioState,
                 ssisHost: this,
-                ssisService: ssis));
+                ssisService: ssis),
+            ssisHost: this,
+            ssisService: ssis);
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
@@ -590,7 +593,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"
             or "ssisStudio.planSchemaPropagation" or "ssisStudio.applySchemaPropagation"
             or "ssisStudio.buildIspac" or "ssisStudio.diffDeploy" or "ssisStudio.deployProject" or "ssisStudio.importProject"
+            or "ssisStudio.diagnostics.lintPackage" or "ssisStudio.diagnostics.buildValidationProjectStream" or "ssisStudio.diagnostics.readValidationProjectStreamChunk"
             or "ssisStudio.search.query" or "ssisStudio.search.references"
+            or "ssisStudio.envMatrix.load" or "ssisStudio.envMatrix.generateSyncScript" or "ssisStudio.envMatrix.applySync"
             or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
             or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
@@ -610,7 +615,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'

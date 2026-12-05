@@ -296,6 +296,12 @@ if (args is [SsisSolutionSearchChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS solution search checks.");
     return;
 }
+if (args is [SsisEnvMatrixChecks.Argument])
+{
+    await SsisEnvMatrixChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS environment matrix checks.");
+    return;
+}
 if (args is [SsisBlueprintChecks.Argument])
 {
     await SsisBlueprintChecks.RunAsync(Check, json);
@@ -875,6 +881,7 @@ if (liveGroup is null)
         ("SsisLinter", () => SsisLinterChecks.RunAsync(Check, json)),
         ("SsisLinkedScript", () => SsisLinkedScriptChecks.RunAsync(Check, json)),
         ("SsisSolutionSearch", () => SsisSolutionSearchChecks.RunAsync(Check, json)),
+        ("SsisEnvMatrix", () => SsisEnvMatrixChecks.RunAsync(Check, json)),
         ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
@@ -1447,6 +1454,7 @@ try
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
     await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
     Check(LiveGroups.Covers(reached), "the live suites are LiveGroups.Suites, in order: " + string.Join(", ", reached));
     Console.WriteLine(liveGroup is null

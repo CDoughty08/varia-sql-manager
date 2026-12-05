@@ -652,6 +652,9 @@ describe('IPC validation', () => {
       'ssisStudio.diagnostics.readValidationProjectStreamChunk',
       'ssisStudio.search.query',
       'ssisStudio.search.references',
+      'ssisStudio.envMatrix.load',
+      'ssisStudio.envMatrix.generateSyncScript',
+      'ssisStudio.envMatrix.applySync',
       'ssisStudio.blueprints.list',
       'ssisStudio.blueprints.get',
       'ssisStudio.blueprints.save',
@@ -691,6 +694,15 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.search.query'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.search.references'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.load'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.generateSyncScript'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.applySync'].sensitive).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.load', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.load', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.load', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.applySync', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'sqlserver')).toBe(true)
     expect(methodPolicies['ssisStudio.blueprints.list'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.get'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.save'].sensitive).toBeUndefined()

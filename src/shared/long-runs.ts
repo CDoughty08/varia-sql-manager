@@ -21,6 +21,7 @@ export const longRunKinds = [
   'stopAgent',
   'restartAgent',
   'ssis.deploy',
+  'ssis.envSync',
   'ssis.localRun'
 ] as const
 export type LongRunKind = typeof longRunKinds[number]
@@ -32,7 +33,7 @@ export const longRunScopeOf = (kind: LongRunKind): LongRunScope => kind === 'ssi
 export const longRunSubjects: { readonly [K in LongRunKind]: string } = {
   createCatalog: 'Create Catalog', newDatabase: 'New Database', attach: 'An attach', restore: 'A restore', verify: 'A backup verification', newLogin: 'New Login', loginProperties: 'Login Properties',
   backup: 'A backup', shrink: 'A shrink', startAgent: 'A start of SQL Server Agent', stopAgent: 'A stop of SQL Server Agent', restartAgent: 'A restart of SQL Server Agent',
-  'ssis.deploy': 'An SSIS deployment', 'ssis.localRun': 'A local SSIS execution'
+  'ssis.deploy': 'An SSIS deployment', 'ssis.envSync': 'An SSIS environment sync', 'ssis.localRun': 'A local SSIS execution'
 }
 /** The renderer tells main about at most this many runs (more are counted, not named), with server names this long. */
 export const longRunLimits = { runs: 16, server: 256 } as const

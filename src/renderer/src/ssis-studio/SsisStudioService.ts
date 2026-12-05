@@ -118,6 +118,15 @@ import type {
   SsisSymbolKind
 } from '../../../shared/ssis-studio/search'
 import type {
+  SsisEnvApplySyncInput,
+  SsisEnvApplySyncView,
+  SsisEnvGenerateSyncScriptInput,
+  SsisEnvGenerateSyncScriptView,
+  SsisEnvMatrixLoadInput,
+  SsisEnvMatrixLoadView
+} from '../../../shared/ssis-studio/env-matrix'
+import type { SsisProjectEnvPreview } from './env-matrix-merge'
+import type {
   SsisBlueprintDeleteInput,
   SsisBlueprintDeleteResult,
   SsisBlueprintGetResult,
@@ -247,6 +256,9 @@ export interface SsisStudioSnapshot {
     readonly target: SsisSearchJumpTarget
     readonly match?: SsisSolutionSearchMatch
   } | null
+  readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
+  readonly envPreviewColumnByProject: Readonly<Record<string, string>>
+  readonly envPreviewByProject: Readonly<Record<string, SsisProjectEnvPreview>>
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -373,7 +385,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       searchError: '',
       searchResult: null,
       searchFocusToken: 0,
-      pendingNavigationTarget: null
+      pendingNavigationTarget: null,
+      envMatrixByProject: {},
+      envPreviewColumnByProject: {},
+      envPreviewByProject: {}
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -519,7 +534,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         searchError: '',
         searchResult: null,
         searchProjectId: null,
-        pendingNavigationTarget: null
+        pendingNavigationTarget: null,
+        envMatrixByProject: {},
+        envPreviewColumnByProject: {},
+        envPreviewByProject: {}
       } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
@@ -2035,6 +2053,55 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       validationSummary: undefined,
       validateRanAt: undefined
     })
+  }
+
+  async loadEnvMatrix(input: SsisEnvMatrixLoadInput): Promise<SsisEnvMatrixLoadView> {
+    const fn = this.api.ssisStudio?.loadEnvMatrix
+    if (!fn) throw new Error('SSISDB Environment Matrix bridge is unavailable.')
+    const view = unwrap(await fn(input))
+    if (!this.disposed) {
+      const current = this.getSnapshot()
+      const existingPreview = current.envPreviewColumnByProject[input.projectId]
+      const hasMultiServerPreview = Boolean(existingPreview?.includes('::') || current.envPreviewByProject[input.projectId])
+      const validPreview = hasMultiServerPreview
+        ? existingPreview
+        : (existingPreview && view.columns.some(c => c.columnId === existingPreview)
+          ? existingPreview
+          : (view.columns.find(c => c.isReferenced)?.columnId ?? view.columns[0]?.columnId))
+      this.patch({
+        envMatrixByProject: { ...current.envMatrixByProject, [input.projectId]: view },
+        ...(validPreview ? { envPreviewColumnByProject: { ...current.envPreviewColumnByProject, [input.projectId]: validPreview } } : {})
+      })
+    }
+    return view
+  }
+
+  setEnvPreviewColumn(projectId: string, columnId: string): void {
+    const current = this.getSnapshot()
+    if (current.envPreviewColumnByProject[projectId] === columnId) return
+    this.patch({
+      envPreviewColumnByProject: { ...current.envPreviewColumnByProject, [projectId]: columnId }
+    })
+  }
+
+  setProjectEnvPreview(projectId: string, preview: SsisProjectEnvPreview): void {
+    const current = this.getSnapshot()
+    this.patch({
+      envPreviewColumnByProject: { ...current.envPreviewColumnByProject, [projectId]: preview.columnKey },
+      envPreviewByProject: { ...current.envPreviewByProject, [projectId]: preview }
+    })
+  }
+
+  async generateEnvSyncScript(input: SsisEnvGenerateSyncScriptInput): Promise<SsisEnvGenerateSyncScriptView> {
+    const fn = this.api.ssisStudio?.generateEnvSyncScript
+    if (!fn) throw new Error('SSISDB Environment Sync script bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async applyEnvSync(input: SsisEnvApplySyncInput): Promise<SsisEnvApplySyncView> {
+    const fn = this.api.ssisStudio?.applyEnvSync
+    if (!fn) throw new Error('SSISDB Environment Sync apply bridge is unavailable.')
+    return unwrap(await fn(input))
   }
 
   private async refreshSideLists(): Promise<void> {

@@ -7923,3 +7923,64 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   flex: 1;
   border-left: 0;
 }
+
+/* ============================================================================
+   SSIS Studio PR 7D: Live SSISDB Environment Matrix (Calm Pro Dark & Light)
+   ============================================================================ */
+.ssis-env-matrix-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
+.ssis-inline-banner.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+
+.ssis-env-chip-bar, .ssis-env-filter-bar, .ssis-env-picker-bar { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: 5px var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); flex-wrap: wrap; }
+.ssis-env-picker-bar { background: var(--varia-tile-background); }
+.ssis-env-chip-label { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; }
+.ssis-env-chip-list { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ssis-env-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-pill); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-tile-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); cursor: pointer; }
+.ssis-env-chip:hover { border-color: var(--varia-focusBorder); color: var(--varia-foreground); }
+.ssis-env-chip.is-selected { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
+.ssis-env-chip-count { opacity: 0.72; font-variant-numeric: tabular-nums; }
+
+.ssis-filter-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); cursor: pointer; font-variant-numeric: tabular-nums; }
+.ssis-filter-pill:hover { border-color: var(--varia-focusBorder); color: var(--varia-foreground); }
+.ssis-filter-pill.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
+
+.ssis-env-matrix-grid .ssis-env-sticky-param { position: sticky; left: 0; z-index: 1; background: var(--varia-editor-background); border-right: 1px solid var(--varia-editorGroup-border); min-width: 210px; }
+.ssis-env-matrix-grid thead th.ssis-env-sticky-param { z-index: 3; background: var(--varia-resultsGrid-headerBackground); }
+.ssis-env-matrix-grid tbody tr:hover td.ssis-env-sticky-param { background: var(--varia-list-hoverBackground); }
+.ssis-env-matrix-grid tbody tr.is-orphan-row { background: var(--varia-sideBar-background); }
+
+.ssis-env-col-header { min-width: 195px; height: auto !important; padding: 5px var(--varia-space-2) !important; vertical-align: top; }
+.ssis-env-col-header-stack { display: flex; flex-direction: column; gap: 3px; }
+.ssis-env-col-header-inner { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); }
+.ssis-env-col-title-row { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.ssis-env-col-server { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-env-col-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ssis-env-col-subtitle { display: inline-flex; align-items: center; gap: 5px; font-weight: 400; color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); min-width: 0; }
+.ssis-env-col-env-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-env-pin-btn { width: 20px; height: 20px; min-width: 20px; padding: 0; }
+.ssis-env-pin-btn.is-pinned { color: var(--varia-focusBorder); }
+.ssis-env-target-group { display: flex; flex-direction: column; gap: 6px; padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-env-target-header { display: flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
+
+.ssis-env-param-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.ssis-env-param-name { font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-env-value-text { display: inline-block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+
+.ssis-env-cell { border-left: 1px solid var(--varia-sideBarSectionHeader-border); vertical-align: top; padding: 5px var(--varia-space-2) !important; }
+.ssis-env-cell.tone-ok { border-left: 2px solid var(--varia-statusPill-successForeground); }
+.ssis-env-cell.tone-accent { border-left: 2px solid var(--varia-statusPill-runningForeground); }
+.ssis-env-cell.tone-error { border-left: 2px solid var(--varia-statusPill-criticalForeground); background: var(--varia-banner-errorBackground); }
+.ssis-env-cell.tone-warn { border-left: 2px solid var(--varia-statusPill-warningForeground); }
+.ssis-env-cell.tone-info { border-left: 2px solid var(--varia-statusPill-infoForeground); }
+.ssis-env-cell-inner { display: flex; flex-direction: column; gap: 4px; }
+.ssis-env-cell-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ssis-env-cell-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-foreground); }
+.ssis-env-sync-check { display: inline-flex; align-items: center; cursor: pointer; }
+.ssis-env-draft-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; box-sizing: border-box; }
+
+.ssis-env-apply-modal { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+.ssis-env-apply-intro { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
+.ssis-env-op-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; }
+.ssis-env-op-item { display: flex; align-items: center; gap: var(--varia-space-2); padding: 6px 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-tile-background); font-size: var(--varia-size-xs); }
+.ssis-env-sensitive-inputs { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-env-sensitive-inputs > strong { font-size: var(--varia-size-xs); color: var(--varia-settings-headerForeground); }
+.ssis-env-sensitive-row { display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
