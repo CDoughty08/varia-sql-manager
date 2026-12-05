@@ -334,6 +334,22 @@ export default function App() {
         })
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
+      if (event.type === 'ssis.openInSqlWorkbench') {
+        const { plan } = event
+        const norm = (server: string) => server.trim().toLowerCase().replace(/^(tcp|np|lpc):/i, '')
+        const wantServer = norm(plan.server)
+        const liveMatch = workbench.connections.liveSqlServer().find(conn => {
+          if (conn.options.provider === 'bigquery') return false
+          return norm(conn.options.server) === wantServer
+        })
+        if (liveMatch) {
+          selectConnectionRoot(liveMatch.id)
+          workspaceRef.current?.reveal('explorer')
+          documents.newQuery('', undefined, liveMatch.id, plan.database || liveMatch.database)
+        } else {
+          triggerConnect({ kind: 'open', engine: 'sqlserver', options: plan.options })
+        }
+      }
       if (event.type === 'help.aboutRequested') setShowAbout(count => count + 1)
     })
     return () => subscription.dispose()

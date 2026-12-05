@@ -311,6 +311,12 @@ const api: VariaApi = {
     removeRecent: id => ipcRenderer.invoke('varia:ssis-studio-remove-recent', { id }),
     probeHost: () => ipcRenderer.invoke('varia:ssis-studio-probe-host'),
     setSecret: input => ipcRenderer.invoke('varia:ssis-studio-set-secret', input),
+    listConnections: projectId => ipcRenderer.invoke('varia:ssis-studio-list-connections', { projectId }),
+    saveConnection: input => ipcRenderer.invoke('varia:ssis-studio-save-connection', input),
+    deleteConnection: input => ipcRenderer.invoke('varia:ssis-studio-delete-connection', input),
+    moveConnectionScope: input => ipcRenderer.invoke('varia:ssis-studio-move-connection-scope', input),
+    testConnection: input => ipcRenderer.invoke('varia:ssis-studio-test-connection', input),
+    openInSqlWorkbench: input => ipcRenderer.invoke('varia:ssis-studio-open-in-sql-workbench', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

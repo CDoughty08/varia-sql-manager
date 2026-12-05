@@ -5,6 +5,9 @@ import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
+import ConnectionManagerEditor from './ConnectionManagerEditor'
+import ConnectionManagersTab from './ConnectionManagersTab'
+import ConnectionManagersTray from './ConnectionManagersTray'
 import NewProjectModal from './NewProjectModal'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -244,9 +247,153 @@ function SsisWorkspaceOverview() {
   </main>
 }
 
+function SsisCenterSurface() {
+  const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  const { workspace } = state
+  const activeProjId = ssisStudio.activeProjectId()
+  const activeProject = workspace.projects.find(p => p.id === activeProjId)
+    ?? workspace.projects.find(p => p.state === 'loaded')
+    ?? workspace.projects[0]
+  const isStandalone = workspace.kind === 'standalone'
+  const connectionProjectId = isStandalone
+    ? (workspace.standalonePackage?.id ?? workspace.solutionId ?? '')
+    : (activeProject?.id ?? '')
+  const connections = connectionProjectId ? (state.connectionsByProject[connectionProjectId] ?? []) : []
+  const testingSet = useMemo(() => new Set(state.testingConnectionIds), [state.testingConnectionIds])
+  const projectTrusted = isStandalone ? workspace.trusted : (activeProject?.trusted ?? workspace.trusted)
+
+  return <div className="ssis-center-stack">
+    <div className="ssis-doc-tabstrip" role="tablist" aria-label="SSIS Studio documents">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={state.activeTab === 'overview'}
+        className={`ssis-doc-tab${state.activeTab === 'overview' ? ' is-active' : ''}`}
+        onClick={() => ssisStudio.setActiveTab('overview')}
+      >
+        <Icon name={workspace.kind === 'standalone' ? 'file-code' : 'ssis-solution'} />
+        <span className="ssis-doc-tab-title">{workspace.name}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={state.activeTab === 'connections'}
+        className={`ssis-doc-tab${state.activeTab === 'connections' ? ' is-active' : ''}`}
+        onClick={() => ssisStudio.openConnectionsTab()}
+      >
+        <Icon name="plug" />
+        <span className="ssis-doc-tab-title">Connection Managers</span>
+        <span className="ssis-pill neutral">{connections.length}</span>
+      </button>
+    </div>
+
+    <div className="ssis-center-main">
+      {state.activeTab === 'connections' ? <ConnectionManagersTab
+        project={activeProject}
+        isStandalone={isStandalone}
+        standalonePackage={workspace.standalonePackage}
+        connections={connections}
+        testResults={state.testResults}
+        testingIds={testingSet}
+        trusted={projectTrusted}
+        loading={state.connectionsLoading}
+        error={state.error}
+        onDismissError={() => ssisStudio.clearError()}
+        onTrustWorkspace={projectId => shell.trustWorkspace(projectId)}
+        onRefresh={() => { void ssisStudio.refreshConnections(connectionProjectId || undefined) }}
+        onNewConnection={() => {
+          if (connectionProjectId) {
+            ssisStudio.openConnectionEditor({
+              mode: 'create',
+              projectId: connectionProjectId,
+              initialScope: isStandalone ? 'package' : 'project'
+            })
+          }
+        }}
+        onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
+        onDeleteConnection={conn => {
+          void ssisStudio.deleteConnection({
+            projectId: conn.projectId,
+            scope: conn.scope,
+            ...(conn.packageId ? { packageId: conn.packageId } : {}),
+            connectionManagerId: conn.id
+          })
+        }}
+        onMoveScope={(conn, targetScope, targetPackageId) => {
+          void ssisStudio.moveConnectionScope({
+            projectId: conn.projectId,
+            sourceScope: conn.scope,
+            ...(conn.packageId ? { packageId: conn.packageId } : {}),
+            targetScope,
+            ...(targetPackageId ? { targetPackageId } : {}),
+            connectionManagerId: conn.id
+          })
+        }}
+        onTestConnection={conn => {
+          void ssisStudio.testConnection({
+            projectId: conn.projectId,
+            scope: conn.scope,
+            ...(conn.packageId ? { packageId: conn.packageId } : {}),
+            connectionManagerId: conn.id
+          })
+        }}
+        onTestAll={() => { void ssisStudio.testAllConnections(connectionProjectId || undefined) }}
+        onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
+        onOpenInSqlWorkbench={conn => {
+          void ssisStudio.openInSqlWorkbench({
+            projectId: conn.projectId,
+            scope: conn.scope,
+            ...(conn.packageId ? { packageId: conn.packageId } : {}),
+            connectionManagerId: conn.id
+          })
+        }}
+      /> : <SsisWorkspaceOverview />}
+    </div>
+
+    <ConnectionManagersTray
+      connections={connections}
+      testResults={state.testResults}
+      testingIds={testingSet}
+      trusted={projectTrusted}
+      loading={state.connectionsLoading}
+      onOpenStudioTab={() => ssisStudio.openConnectionsTab()}
+      onNewConnection={() => {
+        if (connectionProjectId) {
+          ssisStudio.openConnectionEditor({
+            mode: 'create',
+            projectId: connectionProjectId,
+            initialScope: isStandalone ? 'package' : 'project'
+          })
+        }
+      }}
+      onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
+      onTestConnection={conn => {
+        void ssisStudio.testConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }}
+      onTestAll={() => { void ssisStudio.testAllConnections(connectionProjectId || undefined) }}
+      onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
+      onOpenInSqlWorkbench={conn => {
+        void ssisStudio.openInSqlWorkbench({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }}
+    />
+  </div>
+}
+
 function SsisStartPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
-  if (shell.workspace.kind !== 'none') return <SsisWorkspaceOverview />
+  if (shell.workspace.kind !== 'none') return <SsisCenterSurface />
   return <StartPage
     platform={shell.platform}
     recentEntries={shell.recentStartEntries}
@@ -460,6 +607,45 @@ export default function SsisStudioShell({
         onCreate={async input => { await ssisStudio.createProject(input) }}
         onClose={() => ssisStudio.closeNewProjectModal()}
       />}
+      {studioState.connectionEditor && (() => {
+        const editor = studioState.connectionEditor
+        const isStandalone = studioState.workspace.kind === 'standalone'
+        const editorProject = studioState.workspace.projects.find(p => p.id === editor.projectId) ?? {
+          id: editor.projectId,
+          name: studioState.workspace.name,
+          projectKey: editor.projectId,
+          relativePath: studioState.workspace.standalonePackage?.relativePath ?? '',
+          isExternal: false,
+          trusted: studioState.workspace.trusted,
+          state: 'loaded' as const,
+          vaultUnlocked: false,
+          startup: true,
+          deploymentModel: 'Package' as const,
+          targetServerVersion: 'SQLServer2022' as const,
+          protectionLevel: studioState.workspace.standalonePackage?.protectionLevel ?? 'DontSaveSensitive',
+          requiresPassword: false,
+          hasProjectParams: false,
+          projectParamCount: 0,
+          sensitiveParamCount: 0,
+          packages: studioState.workspace.standalonePackage ? [studioState.workspace.standalonePackage] : [],
+          connectionManagers: [],
+          externalScripts: [],
+          variaLayouts: []
+        }
+        return <ConnectionManagerEditor
+          mode={editor.mode}
+          project={editorProject}
+          isStandalone={isStandalone}
+          standalonePackage={studioState.workspace.standalonePackage}
+          initialScope={editor.initialScope}
+          initialConnection={editor.connection}
+          trusted={isStandalone ? studioState.workspace.trusted : editorProject.trusted}
+          onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}
+          onTest={(input, pendingPassword) => ssisStudio.testConnection(input, pendingPassword)}
+          onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
+          onClose={() => ssisStudio.closeConnectionEditor()}
+        />
+      })()}
     </div>
   </SsisShellContext.Provider>
 }

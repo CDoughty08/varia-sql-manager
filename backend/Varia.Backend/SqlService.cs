@@ -46,7 +46,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
-        "ssisStudio.setSecret"
+        "ssisStudio.setSecret", "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
+        "ssisStudio.moveConnectionScope", "ssisStudio.testConnection"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -353,7 +354,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions = new ActionService(this, catalog: actionsCatalog);
         ssis = new SsisService(this);
         ssisActions = new SsisActionService(this, ssis);
-        ssisStudio = new SsisStudioDispatcher();
+        var ssisStudioState = new SsisStudioWorkspaceState();
+        ssisStudio = new SsisStudioDispatcher(
+            ssisStudioState,
+            connectionTestService: new SsisConnectionTestService(
+                ssisStudioState,
+                existingConnectionProbe: ProbeSqlServerConnectionAsync));
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
@@ -548,7 +554,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
         "ssisStudio.openSolution" or "ssisStudio.openProject" or "ssisStudio.createProject" or "ssisStudio.closeSolution"
             or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
-            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret" => RequestLane.SsisStudio,
+            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
+            or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
+            or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
@@ -1312,6 +1320,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     internal ServerProfile Profile(string connectionId) =>
         connections.ContainsKey(connectionId) && profiles.TryGetValue(connectionId, out var profile) ? profile : throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
+
+    private async Task<SqlConnectionProbeResult> ProbeSqlServerConnectionAsync(string connectionId, CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        return new SqlConnectionProbeResult(conn.ServerVersion, conn.DataSource, conn.Database);
+    }
 
     /// <summary>Object Explorer's own pool: the connection's settings under a distinct program name (as SSMS does), so its
     /// READ UNCOMMITTED and LOCK_TIMEOUT never reach query tabs, SMO or databases.list. It keeps the login's initial

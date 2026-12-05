@@ -90,6 +90,15 @@ const dpapiUnprotectResultSchema = z.object({
   dataBase64: z.string().min(1).max(maxBase64Chars(ssisHostDpapiLimits.maxPlaintextBytes))
 }).strict()
 
+const connectionTestResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  elapsedMs: z.number().int().min(0),
+  message: z.string().max(2048),
+  details: z.string().max(2048).optional(),
+  code: z.string().max(64).optional()
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -252,6 +261,14 @@ export class SsisHostSupervisor {
       ...(entropy && entropy.byteLength > 0 ? { entropyBase64: Buffer.from(entropy.buffer, entropy.byteOffset, entropy.byteLength).toString('base64') } : {})
     })
     return new Uint8Array(Buffer.from(result.dataBase64, 'base64'))
+  }
+
+  /** Tests a non-SQL SSIS connection manager on Windows via Varia.SsisHost (sensitive request frame zeroed on both sides). */
+  async testConnection(
+    params: SsisHostMethods['ssisHost.connection.test']['params']
+  ): Promise<SsisHostMethods['ssisHost.connection.test']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.connection.test', params, { targetBand: params.targetBand })
   }
 
   async request<M extends SsisHostMethod>(
@@ -440,7 +457,8 @@ export class SsisHostSupervisor {
           : method === 'ssisHost.stage.commit' ? stageCommitResultSchema
             : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
               : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
-                : dpapiUnprotectResultSchema
+                : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
+                  : connectionTestResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data

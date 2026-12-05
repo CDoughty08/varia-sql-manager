@@ -1512,3 +1512,94 @@ internal sealed record SsisStudioCloseSolutionResult(bool Closed);
 internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
 internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
 internal sealed record SsisStudioSetSecretResult(bool Stored);
+
+// PR 2C: SSIS Studio Connection Managers Studio & Test Connection contracts (main-only ssisStudio lane)
+internal sealed record SsisStudioPropertyExpressionDto(string Name, string Expression);
+internal sealed record SsisStudioListConnectionsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey, bool? IsStandalone = null);
+internal sealed record SsisStudioSaveConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string Scope,
+    string Name,
+    string CreationName,
+    bool DelayValidation,
+    bool RetainSameConnection,
+    string ConnectionString,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? OriginalDtsId = null,
+    string? OriginalRelativePath = null,
+    string? Description = null,
+    bool? ClearPassword = null,
+    string? SecretSlotOwnerId = null);
+internal sealed record SsisStudioDeleteConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string Scope,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioMoveConnectionScopeArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string SourceScope,
+    string TargetScope,
+    string? SourcePackageRelativePath = null,
+    string? TargetPackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioTestConnectionDraftDto(
+    string CreationName,
+    string ConnectionString,
+    string? SecretSlotOwnerId = null,
+    bool? ClearPassword = null);
+internal sealed record SsisStudioTestConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    bool Trusted,
+    string Scope,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null,
+    SsisStudioTestConnectionDraftDto? Draft = null,
+    string? ConnectionId = null,
+    int? TimeoutSeconds = null);
+internal sealed record SsisStudioConnectionDetailDto(
+    string Scope,
+    string? PackageRelativePath,
+    string DtsId,
+    string Name,
+    string CreationName,
+    string? Description,
+    bool DelayValidation,
+    bool RetainSameConnection,
+    string SanitizedConnectionString,
+    bool HasPassword,
+    string SecretSlotOwnerId,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    string? RelativePath = null);
+internal sealed record SsisStudioListConnectionsResult(List<SsisStudioConnectionDetailDto> Connections);
+internal sealed record SsisStudioSaveConnectionResult(SsisStudioConnectionDetailDto Connection);
+internal sealed record SsisStudioDeleteConnectionResult(bool Deleted);
+internal sealed record SsisStudioTestConnectionResult(
+    bool Ok,
+    string Status,
+    string Engine,
+    long ElapsedMs,
+    string Message,
+    string? Details = null,
+    string? Code = null,
+    string? HostCreationName = null,
+    string? HostSanitizedConnectionString = null,
+    string? HostSecretSlotOwnerId = null);

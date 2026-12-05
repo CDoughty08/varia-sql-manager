@@ -1,3 +1,5 @@
 export * from './contracts.ts'
 export * from './schemas.ts'
 export * from './expression-hook.ts'
+export * from './connections.ts'
+export * from './connection-schemas.ts'

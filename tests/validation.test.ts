@@ -614,7 +614,12 @@ describe('IPC validation', () => {
       'ssisStudio.unloadProject',
       'ssisStudio.unlockProject',
       'ssisStudio.openStandalonePackage',
-      'ssisStudio.setSecret'
+      'ssisStudio.setSecret',
+      'ssisStudio.listConnections',
+      'ssisStudio.saveConnection',
+      'ssisStudio.deleteConnection',
+      'ssisStudio.moveConnectionScope',
+      'ssisStudio.testConnection'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -622,12 +627,19 @@ describe('IPC validation', () => {
       expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
       expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
       expect(methodPolicies[method].lane, `${method}.lane`).toBe('ssisStudio')
+      expect(methodProviders(method), `${method}.providers`).toEqual(['sqlserver'])
     }
+    // Providers.cs SQL-Server-only parity for ssisStudio.testConnection when connectionId is supplied.
+    const lookup = (id: string) => id === 'bq-1' ? 'bigquery' as const : 'sqlserver' as const
+    expect(requestProvider('ssisStudio.testConnection', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.testConnection', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.testConnection', 'sqlserver')).toBe(true)
     expect(methodPolicies['ssisStudio.createProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.openProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
   })
 })

@@ -60,6 +60,16 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
+import type {
+  SsisConnectionManagerView,
+  SsisDeleteConnectionManagerInput,
+  SsisMoveConnectionScopeInput,
+  SsisOpenInSqlWorkbenchInput,
+  SsisSaveConnectionManagerInput,
+  SsisSqlWorkbenchBridgePlan,
+  SsisTestConnectionInput,
+  SsisTestConnectionResult
+} from './ssis-studio/connections.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1503,6 +1513,12 @@ export interface SsisStudioApi {
   removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
   probeHost(): Promise<ApiResult<SsisHostStatusView>>
   setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
+  listConnections?(projectId: string): Promise<ApiResult<readonly SsisConnectionManagerView[]>>
+  saveConnection?(input: SsisSaveConnectionManagerInput): Promise<ApiResult<SsisConnectionManagerView>>
+  deleteConnection?(input: SsisDeleteConnectionManagerInput): Promise<ApiResult<{ deleted: boolean }>>
+  moveConnectionScope?(input: SsisMoveConnectionScopeInput): Promise<ApiResult<SsisConnectionManagerView>>
+  testConnection?(input: SsisTestConnectionInput): Promise<ApiResult<SsisTestConnectionResult>>
+  openInSqlWorkbench?(input: SsisOpenInSqlWorkbenchInput): Promise<ApiResult<SsisSqlWorkbenchBridgePlan>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

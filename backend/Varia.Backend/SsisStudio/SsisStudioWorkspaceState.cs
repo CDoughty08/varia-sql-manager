@@ -79,6 +79,24 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
         return false;
     }
 
+    public bool HasSecret(string sessionId, string projectKey, string slotKind, string ownerId, string secretName)
+    {
+        if (!sessions.TryGetValue(sessionId, out var session)) return false;
+        lock (gate)
+        {
+            return session.HasSecret(projectKey, slotKind, ownerId, secretName);
+        }
+    }
+
+    public bool RemoveSecret(string sessionId, string projectKey, string slotKind, string ownerId, string secretName)
+    {
+        if (!sessions.TryGetValue(sessionId, out var session)) return false;
+        lock (gate)
+        {
+            return session.RemoveSecret(projectKey, slotKind, ownerId, secretName);
+        }
+    }
+
     public bool CloseSession(string sessionId)
     {
         if (!sessions.TryRemove(sessionId, out var session)) return false;
@@ -152,6 +170,14 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
             slots[composite] = value.ToCharArray();
         }
 
+        public bool HasSecret(string projectKey, string slotKind, string ownerId, string secretName)
+        {
+            var composite = $"{slotKind}\0{ownerId}\0{secretName}";
+            return projectSecrets.TryGetValue(projectKey, out var slots)
+                && slots.TryGetValue(composite, out var chars)
+                && chars.Length > 0;
+        }
+
         public bool TryGetSecret(string projectKey, string slotKind, string ownerId, string secretName, out string value)
         {
             var composite = $"{slotKind}\0{ownerId}\0{secretName}";
@@ -161,6 +187,17 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
                 return true;
             }
             value = string.Empty;
+            return false;
+        }
+
+        public bool RemoveSecret(string projectKey, string slotKind, string ownerId, string secretName)
+        {
+            var composite = $"{slotKind}\0{ownerId}\0{secretName}";
+            if (projectSecrets.TryGetValue(projectKey, out var slots) && slots.Remove(composite, out var chars))
+            {
+                ZeroChars(chars);
+                return true;
+            }
             return false;
         }
 

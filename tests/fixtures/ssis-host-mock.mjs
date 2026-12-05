@@ -136,6 +136,15 @@ function handleRequest(id, envelope) {
       respondOk(id, { dataBase64: decoded.slice(prefix.length) })
       return
     }
+    case 'ssisHost.connection.test': {
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        elapsedMs: 9,
+        message: `Mock host verified ${params.creationName} connection.`
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

@@ -42,6 +42,7 @@ internal static class SsisStudioChecks
         await CheckUnlockAndSecretsScrubbingAsync(check, json);
         await CheckRealGoldenEncryptedProjectsAsync(check, json);
         await CheckPathGuardDefenseInDepthAsync(check, json);
+        await CheckConnectionsAndTestServiceAsync(check, json);
     }
 
     private static void CheckLanesAndSensitivity(Action<bool, string> check)
@@ -56,13 +57,19 @@ internal static class SsisStudioChecks
             "ssisStudio.unloadProject",
             "ssisStudio.unlockProject",
             "ssisStudio.openStandalonePackage",
-            "ssisStudio.setSecret"
+            "ssisStudio.setSecret",
+            "ssisStudio.listConnections",
+            "ssisStudio.saveConnection",
+            "ssisStudio.deleteConnection",
+            "ssisStudio.moveConnectionScope",
+            "ssisStudio.testConnection"
         ];
         using var service = new SqlService();
         foreach (var method in methods)
         {
             check(SqlService.MethodNames.Contains(method), $"MethodNames contains {method}");
             check(service.LaneOf(method) == RequestLane.SsisStudio, $"{method} routes to SsisStudio lane");
+            check(Providers.Of(method).SequenceEqual([Providers.SqlServer]), $"{method} is SQL-Server-only in Providers.cs");
         }
         check(SqlService.SensitiveMethods.Contains("ssisStudio.createProject"), "createProject is Sensitive");
         check(SqlService.SensitiveMethods.Contains("ssisStudio.unlockProject"), "unlockProject is Sensitive");
@@ -438,6 +445,285 @@ internal static class SsisStudioChecks
                 }
                 check(code == SsisErrorCodes.PathViolation, $"backend SsisPathGuard refuses {bad} (got '{code}')");
             }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckConnectionsAndTestServiceAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // 1. Providers.cs parity: SqlService.DispatchAsync refuses a BigQuery connectionId on ssisStudio.testConnection.
+        using (var sqlService = new SqlService())
+        {
+            sqlService.ConnectionProvider = id => id == "bq-conn-1" ? Providers.BigQuery : Providers.SqlServer;
+            var bqTestArgs = JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                SolutionSessionId: "s1",
+                RootPath: Path.GetTempPath(),
+                ProjectPath: Path.Combine(Path.GetTempPath(), "p.dtproj"),
+                ProjectKey: "k1",
+                Trusted: true,
+                Scope: "project",
+                ConnectionId: "bq-conn-1"
+            ), json);
+            var providerCode = "";
+            try
+            {
+                await sqlService.DispatchAsync("ssisStudio.testConnection", bqTestArgs, json);
+            }
+            catch (RequestException ex) { providerCode = ex.Code; }
+            check(providerCode == "UNSUPPORTED_PROVIDER", $"SqlService refuses BigQuery connectionId on ssisStudio.testConnection (got '{providerCode}')");
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-pr2c-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var probeCalls = 0;
+            string? capturedConnStr = null;
+            var shouldFailProbe = false;
+            var state = new SsisStudioWorkspaceState();
+            var testService = new SsisConnectionTestService(
+                state,
+                sqlProbe: (connStr, _, _) =>
+                {
+                    probeCalls++;
+                    capturedConnStr = connStr;
+                    if (shouldFailProbe)
+                        throw new InvalidOperationException($"Login failed for {connStr}; Password=SuperSecretSql!99; Pwd=HiddenAlso");
+                    return Task.FromResult(new SqlConnectionProbeResult("16.00.4175", "sql-prod.local", "FinanceDW"));
+                });
+            using var dispatcher = new SsisStudioDispatcher(state, connectionTestService: testService);
+
+            // Create a project for connection manager CRUD & test checks.
+            var created = (SsisStudioCreateProjectResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: tempDir,
+                    SolutionPath: null,
+                    SolutionName: "ConnSuite",
+                    ProjectName: "WarehouseEtl",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "DontSaveSensitive",
+                    CleanGitMode: true
+                ), json),
+                json,
+                CancellationToken.None));
+
+            var sessionId = created.SolutionSessionId;
+            var projectKey = created.ProjectGuid;
+            var projectPath = created.ProjectPath;
+            var projectDir = Path.GetDirectoryName(projectPath)!;
+
+            // 2. Stage write-only password via ssisStudio.setSecret and save Project OLE DB connection manager.
+            var draftOwner = "proj:draft-dw";
+            await dispatcher.DispatchAsync(
+                "ssisStudio.setSecret",
+                JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                    sessionId, projectKey, "connectionPassword", draftOwner, "Password", "SuperSecretSql!99"), json),
+                json, CancellationToken.None);
+
+            var savedProj = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.saveConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "project",
+                    Name: "DW_Prod",
+                    CreationName: "OLEDB",
+                    DelayValidation: true,
+                    RetainSameConnection: true,
+                    ConnectionString: "Data Source=sql-prod.local;Initial Catalog=FinanceDW;Provider=MSOLEDBSQL.1;User ID=svc_etl;Password=LeakedFromRenderer;",
+                    PropertyExpressions: [new SsisStudioPropertyExpressionDto("ConnectionString", "@[$Project::DwConn]")],
+                    Description: "Enterprise data warehouse",
+                    SecretSlotOwnerId: draftOwner
+                ), json),
+                json, CancellationToken.None));
+
+            check(savedProj.Connection.Scope == "project", "saveConnection creates project-scoped .conmgr");
+            check(savedProj.Connection.HasPassword, "saveConnection reports HasPassword=true");
+            check(!savedProj.Connection.SanitizedConnectionString.Contains("SuperSecretSql!99", StringComparison.Ordinal), "saveConnection response never leaks secret slot password");
+            check(!savedProj.Connection.SanitizedConnectionString.Contains("LeakedFromRenderer", StringComparison.Ordinal), "saveConnection strips any accidental password in input string");
+            check(savedProj.Connection.PropertyExpressions.Count == 1, "saveConnection persists property expressions");
+
+            var conmgrOnDisk = File.ReadAllText(Path.Combine(projectDir, "DW_Prod.conmgr"));
+            check(!conmgrOnDisk.Contains("SuperSecretSql!99", StringComparison.Ordinal), "DontSaveSensitive .conmgr never writes plaintext password to disk");
+
+            // 3. listConnections returns scrubbed string & HasPassword=true without raw password.
+            var listed = (SsisStudioListConnectionsResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.listConnections",
+                JsonSerializer.SerializeToElement(new SsisStudioListConnectionsArgs(sessionId, tempDir, projectPath, projectKey), json),
+                json, CancellationToken.None));
+            check(listed.Connections.Count == 1 && listed.Connections[0].HasPassword, "listConnections reports saved project connection with HasPassword");
+            check(!listed.Connections[0].SanitizedConnectionString.Contains("SuperSecretSql!99", StringComparison.Ordinal), "listConnections never returns raw password");
+
+            // 4. Workspace Trust enforcement in backend: Trusted=false MUST throw WORKSPACE_UNTRUSTED before touching sqlProbe.
+            var untrustedCode = "";
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.testConnection",
+                    JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: tempDir,
+                        ProjectPath: projectPath,
+                        ProjectKey: projectKey,
+                        Trusted: false,
+                        Scope: "project",
+                        DtsId: savedProj.Connection.DtsId,
+                        RelativePath: savedProj.Connection.RelativePath
+                    ), json),
+                    json, CancellationToken.None);
+            }
+            catch (RequestException ex) { untrustedCode = ex.Code; }
+            check(untrustedCode == "SSIS_UNTRUSTED_WORKSPACE", $"backend testConnection refuses untrusted workspace (got '{untrustedCode}')");
+            check(probeCalls == 0, "untrusted testConnection never invokes SqlClient probe");
+
+            // 5. Trusted SQL Server testConnection injects backend secret slot & strips OLE DB Provider for SqlClient.
+            var okTest = (SsisStudioTestConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.testConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Trusted: true,
+                    Scope: "project",
+                    DtsId: savedProj.Connection.DtsId,
+                    RelativePath: savedProj.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None));
+            check(okTest.Ok && okTest.Status == "succeeded" && okTest.Engine == "sqlclient", "trusted SQL Server testConnection succeeds via sqlclient");
+            check(probeCalls == 1 && capturedConnStr is not null && capturedConnStr.Contains("SuperSecretSql!99", StringComparison.Ordinal) && !capturedConnStr.Contains("Provider=", StringComparison.OrdinalIgnoreCase),
+                "SqlClient probe receives backend-held password and strips OLE DB Provider keyword");
+
+            // 6. Credential scrubbing on SQL failure diagnostics.
+            shouldFailProbe = true;
+            var failTest = (SsisStudioTestConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.testConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Trusted: true,
+                    Scope: "project",
+                    DtsId: savedProj.Connection.DtsId,
+                    RelativePath: savedProj.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None));
+            check(!failTest.Ok && failTest.Status == "failed", "failed SQL test returns structured failure");
+            check(!(failTest.Details ?? string.Empty).Contains("SuperSecretSql!99", StringComparison.Ordinal)
+                && !(failTest.Details ?? string.Empty).Contains("HiddenAlso", StringComparison.Ordinal)
+                && (failTest.Details ?? string.Empty).Contains("[REDACTED]", StringComparison.Ordinal),
+                "SQL test error details scrub all passwords and tokens");
+            shouldFailProbe = false;
+
+            // 7. Non-SQL provider (Flat File / Excel / non-SQL OLE DB) signals requires_host with ZERO plaintext secrets.
+            var hostTest = (SsisStudioTestConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.testConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioTestConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Trusted: true,
+                    Scope: "project",
+                    Draft: new SsisStudioTestConnectionDraftDto("OLEDB", "Provider=OraOLEDB.Oracle;Data Source=ORCL;Password=NeverReturnMe;")
+                ), json),
+                json, CancellationToken.None));
+            check(!hostTest.Ok && hostTest.Status == "requires_host" && hostTest.Engine == "ssishost", "non-SQL OLE DB provider delegates via requires_host");
+            check(!(hostTest.HostSanitizedConnectionString ?? string.Empty).Contains("NeverReturnMe", StringComparison.Ordinal), "requires_host payload never carries plaintext password");
+
+            // 8. Demote Project -> Package (.dtsx) and Promote back Package -> Project (.conmgr) preserving secret slot.
+            var demoted = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.moveConnectionScope",
+                JsonSerializer.SerializeToElement(new SsisStudioMoveConnectionScopeArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    SourceScope: "project",
+                    TargetScope: "package",
+                    TargetPackageRelativePath: "Package.dtsx",
+                    DtsId: savedProj.Connection.DtsId,
+                    RelativePath: savedProj.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None));
+            check(demoted.Connection.Scope == "package" && demoted.Connection.HasPassword, "demote Project->Package preserves HasPassword");
+            check(!File.Exists(Path.Combine(projectDir, "DW_Prod.conmgr")), "demote removes old .conmgr file");
+            var demotedPkgXml = File.ReadAllText(Path.Combine(projectDir, "Package.dtsx"));
+            check(!demotedPkgXml.Contains("SuperSecretSql!99", StringComparison.Ordinal), "demote into DontSaveSensitive .dtsx never writes plaintext password to disk");
+
+            var promoted = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.moveConnectionScope",
+                JsonSerializer.SerializeToElement(new SsisStudioMoveConnectionScopeArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    SourceScope: "package",
+                    TargetScope: "project",
+                    SourcePackageRelativePath: "Package.dtsx",
+                    DtsId: demoted.Connection.DtsId
+                ), json),
+                json, CancellationToken.None));
+            check(promoted.Connection.Scope == "project" && promoted.Connection.HasPassword, "promote Package->Project preserves HasPassword");
+            check(File.Exists(Path.Combine(projectDir, "DW_Prod.conmgr")), "promote writes .conmgr file");
+            var promotedConmgrXml = File.ReadAllText(Path.Combine(projectDir, "DW_Prod.conmgr"));
+            check(!promotedConmgrXml.Contains("SuperSecretSql!99", StringComparison.Ordinal), "promote into DontSaveSensitive .conmgr never writes plaintext password to disk");
+
+            // 8b. Direct package-scoped save with staged password never writes plaintext password to DontSaveSensitive .dtsx.
+            var pkgDraftOwner = "pkg:draft-stage";
+            await dispatcher.DispatchAsync(
+                "ssisStudio.setSecret",
+                JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                    sessionId, projectKey, "connectionPassword", pkgDraftOwner, "Password", "PkgOnlySecret!77"), json),
+                json, CancellationToken.None);
+            var savedPkgConn = (SsisStudioSaveConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.saveConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "package",
+                    PackageRelativePath: "Package.dtsx",
+                    Name: "PkgSqlConn",
+                    CreationName: "OLEDB",
+                    DelayValidation: false,
+                    RetainSameConnection: false,
+                    ConnectionString: "Data Source=sql-stage.local;Initial Catalog=StageDb;Provider=MSOLEDBSQL.1;User ID=etl;",
+                    PropertyExpressions: [],
+                    SecretSlotOwnerId: pkgDraftOwner
+                ), json),
+                json, CancellationToken.None));
+            check(savedPkgConn.Connection.HasPassword, "package saveConnection reports HasPassword=true");
+            var pkgSavedXml = File.ReadAllText(Path.Combine(projectDir, "Package.dtsx"));
+            check(!pkgSavedXml.Contains("PkgOnlySecret!77", StringComparison.Ordinal), "package saveConnection never writes plaintext password into DontSaveSensitive .dtsx");
+            check(state.HasSecret(sessionId, projectKey, "connectionPassword", savedPkgConn.Connection.SecretSlotOwnerId, "Password"),
+                "HasSecret confirms staged package password without allocating plaintext string");
+
+            // 9. Delete connection removes .conmgr and scrubs secret slot.
+            var deleted = (SsisStudioDeleteConnectionResult)(await dispatcher.DispatchAsync(
+                "ssisStudio.deleteConnection",
+                JsonSerializer.SerializeToElement(new SsisStudioDeleteConnectionArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: tempDir,
+                    ProjectPath: projectPath,
+                    ProjectKey: projectKey,
+                    Scope: "project",
+                    DtsId: promoted.Connection.DtsId,
+                    RelativePath: promoted.Connection.RelativePath
+                ), json),
+                json, CancellationToken.None));
+            check(deleted.Deleted && !File.Exists(Path.Combine(projectDir, "DW_Prod.conmgr")), "deleteConnection removes .conmgr");
+            check(!state.TryGetSecret(sessionId, projectKey, "connectionPassword", promoted.Connection.SecretSlotOwnerId, "Password", out _),
+                "deleteConnection scrubs secret slot from backend memory");
         }
         finally
         {

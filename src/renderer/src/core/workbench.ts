@@ -400,7 +400,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionTargets = new ConnectionTargetService()
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace)
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they

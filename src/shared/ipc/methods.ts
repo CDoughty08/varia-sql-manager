@@ -247,6 +247,11 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.unlockProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
   'ssisStudio.openStandalonePackage': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.setSecret': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000, sensitive: true },
+  'ssisStudio.listConnections': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.saveConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.deleteConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.moveConnectionScope': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.testConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -255,7 +260,8 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit',
   'ssisStudio.openSolution', 'ssisStudio.openProject', 'ssisStudio.createProject', 'ssisStudio.closeSolution',
   'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.openStandalonePackage',
-  'ssisStudio.setSecret'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.setSecret', 'ssisStudio.listConnections', 'ssisStudio.saveConnection', 'ssisStudio.deleteConnection',
+  'ssisStudio.moveConnectionScope', 'ssisStudio.testConnection'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

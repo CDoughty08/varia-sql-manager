@@ -15,12 +15,14 @@ import {
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
+import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
+  readonly connections?: SsisConnectionsService
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
 }
@@ -194,4 +196,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     const { requestIds } = ssisCancelSchema.parse(arg)
     return session.cancel(requestIds)
   }, 'Could not cancel SSIS Studio request.')
+
+  if (deps.connections) {
+    registerSsisConnectionsIpc({ register, connections: deps.connections })
+  }
 }

@@ -1,0 +1,647 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  buildSsisConnectionString,
+  classifySsisConnectionKind,
+  isSqlServerConnectionManager,
+  parseSsisConnectionFields,
+  sanitizeSsisConnectionString,
+  type SsisConnectionManagerView,
+  type SsisSqlWorkbenchBridgePlan,
+  type SsisTestConnectionResult
+} from '../src/shared/ssis-studio/connections'
+import {
+  ssisDeleteConnectionSchema,
+  ssisListConnectionsSchema,
+  ssisMoveConnectionScopeSchema,
+  ssisOpenInSqlWorkbenchSchema,
+  ssisSaveConnectionSchema,
+  ssisTestConnectionSchema
+} from '../src/shared/ssis-studio/connection-schemas'
+import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
+import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
+import type { SsisBackendClient } from '../src/main/ssis-studio/session'
+import type { ConnectionLibrary } from '../src/shared/connections'
+import type { SsisProjectSummary } from '../src/shared/ssis-studio/contracts'
+import { WorkspaceService } from '../src/renderer/src/services/workspace'
+import { EventBus } from '../src/renderer/src/core/events'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import ConnectionManagersTab from '../src/renderer/src/ssis-studio/ConnectionManagersTab'
+import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
+import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
+
+const cleanups: (() => void)[] = []
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+function mount(element: ReturnType<typeof createElement>) {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  act(() => { root.render(element) })
+  cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+  return host
+}
+
+const sampleProject: SsisProjectSummary = {
+  id: '11111111-1111-4111-8111-111111111111',
+  name: 'FinanceLedger',
+  projectKey: '11111111-1111-4111-8111-111111111111',
+  relativePath: 'FinanceLedger/FinanceLedger.dtproj',
+  isExternal: false,
+  trusted: true,
+  state: 'loaded',
+  vaultUnlocked: false,
+  startup: true,
+  deploymentModel: 'Project',
+  targetServerVersion: 'SQLServer2022',
+  protectionLevel: 'DontSaveSensitive',
+  requiresPassword: false,
+  hasProjectParams: true,
+  projectParamCount: 2,
+  sensitiveParamCount: 1,
+  packages: [
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'GlMonthlyClose.dtsx',
+      relativePath: 'GlMonthlyClose.dtsx',
+      entryPoint: true,
+      protectionLevel: 'DontSaveSensitive',
+      executableCount: 4,
+      hasLayoutSidecar: true
+    }
+  ],
+  connectionManagers: [],
+  externalScripts: [],
+  variaLayouts: []
+}
+
+const sampleConnections: readonly SsisConnectionManagerView[] = [
+  {
+    id: 'proj:{AAAA}',
+    projectId: sampleProject.id,
+    projectName: sampleProject.name,
+    scope: 'project',
+    dtsId: '{AAAA}',
+    name: 'DW_Prod',
+    creationName: 'OLEDB',
+    kind: 'oledb',
+    description: 'Production Finance DW',
+    delayValidation: true,
+    retainSameConnection: true,
+    sanitizedConnectionString: 'Data Source=sql-prod.corp.local;Initial Catalog=FinanceDW;Provider=MSOLEDBSQL.1;User ID=svc_etl;Encrypt=True;',
+    hasPassword: true,
+    secretSlotOwnerId: 'proj:{aaaa}',
+    parsedFields: {
+      server: 'sql-prod.corp.local',
+      database: 'FinanceDW',
+      provider: 'MSOLEDBSQL.1',
+      userId: 'svc_etl',
+      integratedSecurity: false,
+      encrypt: true
+    },
+    propertyExpressions: [{ name: 'ConnectionString', expression: '@[$Project::DwConnStr]' }],
+    isSqlServerTarget: true,
+    relativePath: 'DW_Prod.conmgr'
+  },
+  {
+    id: 'pkg:22222222-2222-4222-8222-222222222222:{BBBB}',
+    projectId: sampleProject.id,
+    projectName: sampleProject.name,
+    scope: 'package',
+    packageId: sampleProject.packages[0].id,
+    packageName: 'GlMonthlyClose.dtsx',
+    dtsId: '{BBBB}',
+    name: 'PartnerErrCsv',
+    creationName: 'FLATFILE',
+    kind: 'flatfile',
+    delayValidation: false,
+    retainSameConnection: false,
+    sanitizedConnectionString: 'data/inbound/partner_errors.csv',
+    hasPassword: false,
+    secretSlotOwnerId: 'pkg:glmonthlyclose.dtsx:{bbbb}',
+    parsedFields: { filePath: 'data/inbound/partner_errors.csv' },
+    propertyExpressions: [],
+    isSqlServerTarget: false
+  }
+]
+
+describe('SSIS connection-string sanitization, classification & zod schemas', () => {
+  it('strips sensitive keys while preserving quoting and non-sensitive attributes', () => {
+    const raw = 'Data Source=sql01;Initial Catalog=DW;User ID=etl;Password="semi;colon""pass";Pwd=secret2;Access Token=tok_123;Encrypt=True;'
+    const { sanitized, hadSensitive } = sanitizeSsisConnectionString(raw)
+    expect(hadSensitive).toBe(true)
+    expect(sanitized).toBe('Data Source=sql01;Initial Catalog=DW;User ID=etl;Encrypt=True;')
+    expect(sanitized).not.toContain('semi')
+    expect(sanitized).not.toContain('secret2')
+    expect(sanitized).not.toContain('tok_123')
+  })
+
+  it('classifies SQL Server vs non-SQL OLE DB / Flat File / Excel / HTTP / SMTP providers accurately', () => {
+    expect(classifySsisConnectionKind('OLEDB')).toBe('oledb')
+    expect(isSqlServerConnectionManager('OLEDB', 'Data Source=srv;Provider=MSOLEDBSQL.1;')).toBe(true)
+    expect(isSqlServerConnectionManager('OLEDB', 'Data Source=ORCL;Provider=OraOLEDB.Oracle;')).toBe(false)
+    expect(isSqlServerConnectionManager('OLEDB', 'Data Source=book.xlsx;Provider=Microsoft.ACE.OLEDB.12.0;')).toBe(false)
+    expect(isSqlServerConnectionManager('ADO.NET:System.Data.SqlClient.SqlConnection')).toBe(true)
+    expect(isSqlServerConnectionManager('FLATFILE', 'orders.csv')).toBe(false)
+    expect(classifySsisConnectionKind('HTTP')).toBe('http')
+    expect(classifySsisConnectionKind('SMTP')).toBe('smtp')
+    expect(classifySsisConnectionKind('EXCEL')).toBe('excel')
+  })
+
+  it('parses and rebuilds structured connection fields cleanly without passwords', () => {
+    const built = buildSsisConnectionString('oledb', {
+      server: 'sql-prod.local,1433',
+      database: 'FinanceDW',
+      provider: 'MSOLEDBSQL.1',
+      integratedSecurity: false,
+      userId: 'svc_etl',
+      encrypt: true,
+      trustServerCertificate: false,
+      timeoutSeconds: 20
+    })
+    const parsed = parseSsisConnectionFields('OLEDB', built)
+    expect(parsed).toMatchObject({
+      server: 'sql-prod.local,1433',
+      database: 'FinanceDW',
+      provider: 'MSOLEDBSQL.1',
+      userId: 'svc_etl',
+      encrypt: true,
+      trustServerCertificate: false,
+      timeoutSeconds: 20
+    })
+  })
+
+  it('enforces strict zod schemas for all PR 2C IPC inputs', () => {
+    const projectId = crypto.randomUUID()
+    const packageId = crypto.randomUUID()
+    expect(ssisListConnectionsSchema.safeParse({ projectId }).success).toBe(true)
+    expect(ssisListConnectionsSchema.safeParse({ projectId, extra: 1 }).success).toBe(false)
+
+    expect(ssisSaveConnectionSchema.safeParse({
+      projectId,
+      scope: 'project',
+      name: 'DW_Prod',
+      creationName: 'OLEDB',
+      delayValidation: false,
+      retainSameConnection: false,
+      connectionString: 'Data Source=localhost;',
+      propertyExpressions: [{ name: 'ConnectionString', expression: '@[$Project::Dw]' }]
+    }).success).toBe(true)
+    // Package scope requires packageId; Windows reserved names and traversal rejected.
+    expect(ssisSaveConnectionSchema.safeParse({
+      projectId,
+      scope: 'package',
+      name: 'DW_Prod',
+      creationName: 'OLEDB',
+      delayValidation: false,
+      retainSameConnection: false,
+      connectionString: '',
+      propertyExpressions: []
+    }).success).toBe(false)
+    expect(ssisSaveConnectionSchema.safeParse({
+      projectId,
+      scope: 'project',
+      name: 'CON',
+      creationName: 'OLEDB',
+      delayValidation: false,
+      retainSameConnection: false,
+      connectionString: '',
+      propertyExpressions: []
+    }).success).toBe(false)
+
+    expect(ssisDeleteConnectionSchema.safeParse({ projectId, scope: 'package', packageId, connectionManagerId: 'pkg:1' }).success).toBe(true)
+    expect(ssisMoveConnectionScopeSchema.safeParse({ projectId, sourceScope: 'project', targetScope: 'project', connectionManagerId: 'p1' }).success).toBe(false)
+    expect(ssisTestConnectionSchema.safeParse({ projectId, scope: 'project', timeoutSeconds: 61, connectionManagerId: 'p1' }).success).toBe(false)
+    expect(ssisTestConnectionSchema.safeParse({ projectId, scope: 'project', connectionManagerId: 'p1', timeoutSeconds: 15 }).success).toBe(true)
+    expect(ssisOpenInSqlWorkbenchSchema.safeParse({ projectId, scope: 'project', connectionManagerId: 'p1' }).success).toBe(true)
+  })
+})
+
+describe('Main-process SsisConnectionsService (Trust gate, Providers parity, SsisHost delegation, SQL Workbench bridge)', () => {
+  function createHarness(options: {
+    trusted: boolean
+    hostSupported: boolean
+    providerOfConnection?: (id: string) => 'sqlserver' | 'bigquery' | undefined
+    sqlProfiles?: ConnectionLibrary
+    savedPasswordIds?: readonly string[]
+  }) {
+    const projectId = sampleProject.id
+    const backendRequest = vi.fn<SsisBackendClient['request']>(async (method, params) => {
+      if (method === 'ssisStudio.listConnections') {
+        return {
+          connections: [
+            {
+              scope: 'project',
+              dtsId: '{AAAA}',
+              name: 'DW_Prod',
+              creationName: 'OLEDB',
+              description: 'Production DW',
+              delayValidation: false,
+              retainSameConnection: true,
+              sanitizedConnectionString: 'Data Source=sql-prod.corp.local;Initial Catalog=FinanceDW;Provider=MSOLEDBSQL.1;User ID=svc_etl;Encrypt=True;',
+              hasPassword: true,
+              secretSlotOwnerId: 'proj:{aaaa}',
+              propertyExpressions: [{ name: 'ConnectionString', expression: '@[$Project::DwConn]' }],
+              relativePath: 'DW_Prod.conmgr'
+            },
+            {
+              scope: 'package',
+              packageRelativePath: 'GlMonthlyClose.dtsx',
+              dtsId: '{BBBB}',
+              name: 'PartnerErrCsv',
+              creationName: 'FLATFILE',
+              delayValidation: false,
+              retainSameConnection: false,
+              sanitizedConnectionString: 'data/errors.csv',
+              hasPassword: false,
+              secretSlotOwnerId: 'pkg:glmonthlyclose.dtsx:{bbbb}',
+              propertyExpressions: []
+            }
+          ]
+        } as never
+      }
+      if (method === 'ssisStudio.testConnection') {
+        const p = params as { draft?: { creationName: string; connectionString: string } }
+        if (p.draft?.creationName === 'FLATFILE' || p.draft?.creationName === 'EXCEL') {
+          return {
+            ok: false,
+            status: 'requires_host',
+            engine: 'ssishost',
+            elapsedMs: 2,
+            message: 'Requires Varia.SsisHost',
+            hostCreationName: p.draft.creationName,
+            hostSanitizedConnectionString: p.draft.connectionString,
+            hostSecretSlotOwnerId: 'proj:draft-ora'
+          } as never
+        }
+        return {
+          ok: true,
+          status: 'succeeded',
+          engine: 'sqlclient',
+          elapsedMs: 14,
+          message: 'Connected to SQL Server (sql-prod.corp.local).'
+        } as never
+      }
+      throw new Error(`Unexpected backend call: ${method}`)
+    })
+
+    const hostTest = vi.fn(async () => ({
+      ok: true,
+      status: 'succeeded' as const,
+      elapsedMs: 8,
+      message: 'Host verified connection.'
+    }))
+
+    const service = new SsisConnectionsService({
+      session: {
+        resolveConnectionProject: () => ({
+          solutionSessionId: 'sess-1',
+          projectId,
+          projectName: sampleProject.name,
+          projectKey: sampleProject.projectKey,
+          canonicalRoot: '/repo/finance',
+          canonicalPath: '/repo/finance/FinanceLedger.dtproj',
+          isStandalone: false,
+          targetServerVersion: 'SQLServer2022',
+          packages: sampleProject.packages
+        }),
+        refreshProjectSummary: vi.fn(async () => {})
+      },
+      backend: { request: backendRequest },
+      trust: { isTrusted: async () => options.trusted },
+      host: options.hostSupported ? { supported: true, testConnection: hostTest } : { supported: false, testConnection: hostTest },
+      sqlConnections: options.sqlProfiles ? { load: async () => ({ library: options.sqlProfiles!, trusted: true }) } : undefined,
+      savedPasswords: options.savedPasswordIds ? { load: async () => ({ ids: options.savedPasswordIds! }) } : undefined,
+      providerOfConnection: options.providerOfConnection
+    })
+
+    return { service, backendRequest, hostTest, projectId }
+  }
+
+  it('refuses Test Connection in Restricted (Untrusted) Mode without touching backend or SsisHost', async () => {
+    const { service, backendRequest, hostTest, projectId } = createHarness({ trusted: false, hostSupported: true })
+    const result = await service.testConnection({
+      projectId,
+      scope: 'project',
+      draft: { creationName: 'OLEDB', connectionString: 'Data Source=evil.local;' }
+    })
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('untrusted')
+    expect(result.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+    expect(backendRequest).not.toHaveBeenCalled()
+    expect(hostTest).not.toHaveBeenCalled()
+  })
+
+  it('enforces Providers.cs SQL-Server-only parity when connectionId belongs to BigQuery', async () => {
+    const { service, backendRequest, projectId } = createHarness({
+      trusted: true,
+      hostSupported: true,
+      providerOfConnection: id => id === '99999999-9999-4999-8999-999999999999' ? 'bigquery' : 'sqlserver'
+    })
+    const result = await service.testConnection({
+      projectId,
+      scope: 'project',
+      connectionId: '99999999-9999-4999-8999-999999999999'
+    })
+    expect(result.ok).toBe(false)
+    expect(result.code).toBe('UNSUPPORTED_PROVIDER')
+    expect(backendRequest).not.toHaveBeenCalled()
+  })
+
+  it('delegates non-SQL providers to Varia.SsisHost on Windows and returns clean unsupported-platform diagnostic on Linux/macOS', async () => {
+    // Windows host path (merges session-staged secret into sensitive host frame, scrubs afterwards)
+    const win = createHarness({ trusted: true, hostSupported: true })
+    win.service.rememberSessionSecret(win.projectId, 'proj:draft-ora', 'HostSecret!42')
+    const winRes = await win.service.testConnection({
+      projectId: win.projectId,
+      scope: 'project',
+      draft: { creationName: 'EXCEL', connectionString: 'Data Source=budget.xlsx;Provider=Microsoft.ACE.OLEDB.12.0;', secretSlotOwnerId: 'proj:draft-ora' }
+    })
+    expect(winRes.ok).toBe(true)
+    expect(winRes.engine).toBe('ssishost')
+    expect(win.hostTest).toHaveBeenCalledTimes(1)
+    expect((win.hostTest.mock.calls[0] as unknown as [{ connectionString: string }])[0].connectionString).toContain('Password=HostSecret!42;')
+
+    // Linux / macOS non-SQL clean diagnostic
+    const posix = createHarness({ trusted: true, hostSupported: false })
+    const posixRes = await posix.service.testConnection({
+      projectId: posix.projectId,
+      scope: 'project',
+      draft: { creationName: 'FLATFILE', connectionString: 'data/errors.csv' }
+    })
+    expect(posixRes.ok).toBe(false)
+    expect(posixRes.status).toBe('unsupported')
+    expect(posixRes.code).toBe('UNSUPPORTED_PLATFORM')
+    expect(posix.hostTest).not.toHaveBeenCalled()
+  })
+
+  it('matches saved SQL Workbench profiles in main without ever sending raw passwords to the renderer', async () => {
+    const profileId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const { service, projectId } = createHarness({
+      trusted: true,
+      hostSupported: true,
+      sqlProfiles: {
+        version: 1,
+        profiles: [
+          {
+            id: profileId,
+            favorite: true,
+            registered: true,
+            autoReconnect: 'inherit',
+            options: {
+              provider: 'sqlserver',
+              displayName: 'Prod Finance DW',
+              server: 'tcp:SQL-PROD.CORP.LOCAL',
+              database: 'master',
+              authentication: 'sql',
+              username: 'svc_etl',
+              encrypt: 'mandatory',
+              trustServerCertificate: false
+            }
+          }
+        ]
+      },
+      savedPasswordIds: [profileId]
+    })
+
+    const connections = await service.listConnections(projectId)
+    expect(connections).toHaveLength(2)
+    expect(connections[0].hasPassword).toBe(true)
+
+    const plan = await service.openInSqlWorkbench({
+      projectId,
+      scope: 'project',
+      connectionManagerId: connections[0].id
+    })
+    expect(plan.matchedProfileId).toBe(profileId)
+    expect(plan.matchedProfileName).toBe('Prod Finance DW')
+    expect(plan.hasSavedPassword).toBe(true)
+    expect(plan.database).toBe('FinanceDW')
+    expect('password' in plan.options).toBe(false)
+
+    // Non-SQL connection manager is cleanly rejected for SQL Workbench bridge.
+    await expect(service.openInSqlWorkbench({
+      projectId,
+      scope: 'package',
+      packageId: sampleProject.packages[0].id,
+      connectionManagerId: connections[1].id
+    })).rejects.toThrow('not a SQL Server connection manager')
+  })
+})
+
+describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge', () => {
+  it('renders ConnectionManagersTab & ConnectionManagersTray with scope badges, fx chips, arrow-right icons, and zero inline SVG or Unicode arrows', () => {
+    const onOpenWorkbench = vi.fn()
+    const onOpenExpr = vi.fn()
+    const onTest = vi.fn()
+    const testResults: Record<string, SsisTestConnectionResult> = {
+      [sampleConnections[0].id]: { ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 14, message: 'Connected to SQL Server.' }
+    }
+
+    const tabHost = mount(createElement(ConnectionManagersTab, {
+      project: sampleProject,
+      connections: sampleConnections,
+      testResults,
+      testingIds: new Set<string>(),
+      trusted: true,
+      loading: false,
+      error: '',
+      onDismissError: () => {},
+      onTrustWorkspace: () => {},
+      onRefresh: () => {},
+      onNewConnection: () => {},
+      onEditConnection: () => {},
+      onDeleteConnection: () => {},
+      onMoveScope: () => {},
+      onTestConnection: onTest,
+      onTestAll: () => {},
+      onOpenExpression: onOpenExpr,
+      onOpenInSqlWorkbench: onOpenWorkbench
+    }))
+
+    expect(tabHost.textContent).toContain('DW_Prod')
+    expect(tabHost.textContent).toContain('PartnerErrCsv')
+    expect(tabHost.textContent).toContain('Project')
+    expect(tabHost.textContent).toContain('Package')
+    expect(tabHost.textContent).toContain('@[$Project::DwConnStr]')
+    expect(tabHost.textContent).toContain('Open in SQL Workbench')
+    expect(tabHost.textContent).not.toContain('→')
+    expect(tabHost.querySelector('.codicon-arrow-right')).not.toBeNull()
+
+    const bridgeBtn = [...tabHost.querySelectorAll('button')].find(b => b.textContent?.includes('Open in SQL Workbench'))!
+    act(() => { bridgeBtn.click() })
+    expect(onOpenWorkbench).toHaveBeenCalledWith(sampleConnections[0])
+
+    const trayHost = mount(createElement(ConnectionManagersTray, {
+      connections: sampleConnections,
+      testResults,
+      testingIds: new Set<string>(),
+      trusted: true,
+      loading: false,
+      onOpenStudioTab: () => {},
+      onNewConnection: () => {},
+      onEditConnection: () => {},
+      onTestConnection: onTest,
+      onTestAll: () => {},
+      onOpenExpression: onOpenExpr,
+      onOpenInSqlWorkbench: onOpenWorkbench
+    }))
+    expect(trayHost.textContent).toContain('DW_Prod')
+    expect(trayHost.textContent).toContain('SQL Workbench')
+    expect(trayHost.textContent).not.toContain('→')
+    expect(trayHost.querySelector('.codicon-arrow-right')).not.toBeNull()
+  })
+
+  it('wires fx expression chips in ConnectionManagerEditor to PR 2A expression-hook seam and keeps password write-only', async () => {
+    const unregister = registerExpressionEditorHook(async req => ({
+      accepted: true,
+      expression: `@[$Project::${req.propertyName}Override]`
+    }))
+    cleanups.push(unregister)
+
+    const onSave = vi.fn(async () => {})
+    const onTest = vi.fn(async (): Promise<SsisTestConnectionResult> => ({
+      ok: true,
+      status: 'succeeded',
+      engine: 'sqlclient',
+      elapsedMs: 11,
+      message: 'Connected.'
+    }))
+
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit',
+      project: sampleProject,
+      initialConnection: sampleConnections[0],
+      trusted: true,
+      onSave,
+      onTest,
+      onClose: () => {}
+    }))
+
+    const passwordInput = host.querySelector<HTMLInputElement>('#ssis-cm-password')!
+    expect(passwordInput.value).toBe('')
+    expect(host.textContent).toContain('Password Stored')
+
+    // Click existing fx chip -> invokes PR 2A expression hook.
+    const fxChip = [...host.querySelectorAll<HTMLButtonElement>('button.ssis-fx-chip')][0]
+    await act(async () => { fxChip.click() })
+    expect(host.textContent).toContain('@[$Project::ConnectionStringOverride]')
+
+    // Click Test Connection inside modal -> surfaces feedback.
+    const testBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
+    await act(async () => { testBtn.click() })
+    expect(onTest).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('Connected.')
+  })
+
+  it('switches workspace cleanly from SSIS Studio to SQL Workbench and emits sanitized bridge plan on openInSqlWorkbench', async () => {
+    const workspace = new WorkspaceService({ initial: 'ssis' })
+    const events = new EventBus()
+    const emitted: SsisSqlWorkbenchBridgePlan[] = []
+    const sub = events.subscribe(ev => {
+      if (ev.type === 'ssis.openInSqlWorkbench') emitted.push(ev.plan)
+    })
+    cleanups.push(() => { sub.dispose(); workspace.dispose() })
+
+    const bridgePlan: SsisSqlWorkbenchBridgePlan = {
+      connectionName: 'DW_Prod',
+      server: 'sql-prod.corp.local',
+      database: 'FinanceDW',
+      authentication: 'sql',
+      user: 'svc_etl',
+      encrypt: true,
+      trustServerCertificate: false,
+      matchedProfileId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      matchedProfileName: 'Prod Finance DW',
+      hasSavedPassword: true,
+      options: {
+        provider: 'sqlserver',
+        server: 'sql-prod.corp.local',
+        database: 'FinanceDW',
+        authentication: 'sql',
+        username: 'svc_etl',
+        encrypt: 'mandatory',
+        trustServerCertificate: false
+      }
+    }
+
+    const setSecretSpy = vi.fn(async () => ({ ok: true as const, value: { stored: true } }))
+    const saveConnectionSpy = vi.fn(async () => ({ ok: true as const, value: sampleConnections[0] }))
+    const service = new SsisStudioService({
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: { kind: 'none', name: '', displayLocation: '', trusted: false, projects: [], vaultAvailable: false, hostState: { supported: true, status: 'standby' } } }),
+        openSolutionDialog: async () => ({ ok: true, value: null }),
+        openStandaloneDialog: async () => ({ ok: true, value: null }),
+        pickProjectFolder: async () => ({ ok: true, value: null }),
+        createProject: async () => ({ ok: false, error: 'noop' }),
+        closeSolution: async () => ({ ok: false, error: 'noop' }),
+        loadProject: async () => ({ ok: false, error: 'noop' }),
+        unloadProject: async () => ({ ok: false, error: 'noop' }),
+        unlockProject: async () => ({ ok: false, error: 'noop' }),
+        setStartupProject: async () => ({ ok: false, error: 'noop' }),
+        trustWorkspace: async () => ({ ok: false, error: 'noop' }),
+        revokeTrust: async () => ({ ok: false, error: 'noop' }),
+        listVault: async () => ({ ok: true, value: { available: false, entries: [] } }),
+        forgetProjectPassword: async () => ({ ok: false, error: 'noop' }),
+        clearVault: async () => ({ ok: false, error: 'noop' }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        openRecent: async () => ({ ok: true, value: null }),
+        pinRecent: async () => ({ ok: true, value: [] }),
+        removeRecent: async () => ({ ok: true, value: [] }),
+        probeHost: async () => ({ ok: true, value: { supported: true, status: 'standby' } }),
+        setSecret: setSecretSpy,
+        listConnections: async () => ({ ok: true, value: sampleConnections }),
+        saveConnection: saveConnectionSpy,
+        deleteConnection: async () => ({ ok: true, value: { deleted: true } }),
+        moveConnectionScope: async () => ({ ok: true, value: sampleConnections[0] }),
+        testConnection: async () => ({ ok: true, value: { ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 10, message: 'OK' } }),
+        openInSqlWorkbench: async () => ({ ok: true, value: bridgePlan }),
+        cancel: async () => ({ ok: true, value: { cancelled: 0 } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      }
+    }, workspace, events)
+    cleanups.push(() => service.dispose())
+
+    // Save with typed password routes through write-only setSecret BEFORE saveConnection.
+    await service.saveConnection({
+      projectId: sampleProject.id,
+      scope: 'project',
+      name: 'DW_Prod',
+      creationName: 'OLEDB',
+      delayValidation: false,
+      retainSameConnection: true,
+      connectionString: 'Data Source=sql-prod.corp.local;Initial Catalog=FinanceDW;',
+      secretSlotOwnerId: 'proj:{aaaa}',
+      propertyExpressions: []
+    }, 'TypedWriteOnlySecret!')
+    expect(setSecretSpy).toHaveBeenCalledWith(expect.objectContaining({
+      slotKind: 'connectionPassword',
+      ownerId: 'proj:{aaaa}',
+      secretName: 'Password',
+      value: 'TypedWriteOnlySecret!'
+    }))
+    expect(saveConnectionSpy).toHaveBeenCalledTimes(1)
+
+    // Cross-workspace SQL Workbench bridge switches workspace 'ssis' -> 'sql' and emits sanitized plan.
+    expect(workspace.active).toBe('ssis')
+    await service.openInSqlWorkbench({
+      projectId: sampleProject.id,
+      scope: 'project',
+      connectionManagerId: sampleConnections[0].id
+    })
+    expect(workspace.active).toBe('sql')
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0].matchedProfileId).toBe(bridgePlan.matchedProfileId)
+    expect('password' in emitted[0].options).toBe(false)
+  })
+})

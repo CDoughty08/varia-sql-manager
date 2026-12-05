@@ -12,7 +12,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
+import { SsisConnectionsService, SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -1165,6 +1165,7 @@ app.whenReady().then(async () => {
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
   const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
   const ssisVault = new SsisProjectVault(join(app.getPath('userData'), 'ssis-project-passwords.json'), secretCipher)
+  let ssisConnections: SsisConnectionsService | undefined
   ssisStudioSession = new SsisStudioSessionService({
     backend: {
       request: (method, params, options) => backend.request(method, params, options),
@@ -1178,9 +1179,22 @@ app.whenReady().then(async () => {
     host: ssisHost,
     authorizeExternalProject: request => promptExternalProjectAuthorization(() => mainWindow, request),
     onWorkspaceChanged: snapshot => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-workspace-changed', snapshot) },
-    onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) }
+    onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) },
+    onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
+    onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets()
   })
-  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession })
+  ssisConnections = new SsisConnectionsService({
+    session: ssisStudioSession,
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1)
+    },
+    trust: ssisTrust,
+    host: ssisHost,
+    sqlConnections: connectionStore,
+    savedPasswords
+  })
+  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
