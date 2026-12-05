@@ -815,15 +815,26 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
       filterInput.value = 'Inventory'
       filterInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    const invOption = [...host.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('InventorySync')) as HTMLButtonElement
+    const invOption = [...host.querySelectorAll('.ssis-deploy-catalog-project')].find(el => el.textContent?.includes('InventorySync')) as HTMLButtonElement
     expect(invOption).toBeDefined()
+    expect(host.querySelector('.ssis-deploy-catalog-tree')?.getAttribute('role')).toBe('list')
     await act(async () => { invOption.click() })
     expect((host.querySelector('#ssis-deploy-folder') as HTMLSelectElement).value).toBe('Staging')
     expect((host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement).value).toBe('InventorySync')
     expect(host.textContent).toContain('Updates LSN 12')
     expect(host.textContent).not.toContain('Project Already Exists in Another SSISDB Folder')
 
-    // Uncheck createFolderIfMissing, then choose + Create new folder... -> reveals new-folder input AND re-checks createFolderIfMissing!
+    // Switching project picker to + New project name... focuses #ssis-deploy-new-project after commit!
+    const projectSelect = host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement
+    await act(async () => {
+      projectSelect.value = '__varia_new_project_name__'
+      projectSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const newProjectInput = host.querySelector('#ssis-deploy-new-project') as HTMLInputElement
+    expect(newProjectInput).toBeTruthy()
+    expect(document.activeElement).toBe(newProjectInput)
+
+    // Uncheck createFolderIfMissing, then choose + Create new folder... -> reveals & focuses #ssis-deploy-new-folder AND re-checks createFolderIfMissing!
     const createFolderCheckbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement
     await act(async () => { createFolderCheckbox.click() })
     expect(createFolderCheckbox.checked).toBe(false)
@@ -831,11 +842,13 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
       folderSelect.value = '__varia_create_new_folder__'
       folderSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(host.querySelector('#ssis-deploy-new-folder')).toBeTruthy()
+    const newFolderInput = host.querySelector('#ssis-deploy-new-folder') as HTMLInputElement
+    expect(newFolderInput).toBeTruthy()
+    expect(document.activeElement).toBe(newFolderInput)
     expect(createFolderCheckbox.checked).toBe(true)
   })
 
-  it('clears Tier B runtime prerequisite warning when all Tier B scripts are Self-Contained (win-x64) while preserving ProxyPath notice', async () => {
+  it('clears Tier B runtime prerequisite warning when all Tier B scripts are Self-Contained (win-x64), labels non-ProxyPath warnings accurately, and avoids duplicate runtime copy', async () => {
     const onBuild = vi.fn()
       .mockResolvedValueOnce({
         mode: 'ispac',
@@ -862,6 +875,58 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
         }],
         hasProxyPathParameter: false,
         warnings: ['One or more Tier B scripts use ProxyPath delivery mode, but $Project::ProxyPath is not defined in Project.params.']
+      } satisfies SsisBuildIspacView)
+      .mockResolvedValueOnce({
+        mode: 'ispac',
+        projectId: sampleProject.id,
+        projectName: 'RetailDW',
+        artifactId: 'art-sc-2',
+        displayOutput: 'RetailDW/bin/Development/RetailDW.ispac',
+        sizeBytes: 32768,
+        sha256Hex: '1234567890abcdef',
+        protectionLevel: 'DontSaveSensitive',
+        targetServerVersion: 'SQLServer2022',
+        packageNames: ['DailyLoad.dtsx'],
+        connectionManagerNames: [],
+        projectParameterCount: 2,
+        injectedScriptCount: 1,
+        tierBScripts: [{
+          packageName: 'DailyLoad.dtsx',
+          scriptName: 'FetchPartnerCsv',
+          sourcePath: 'scripts/DailyLoad/FetchPartnerCsv',
+          targetFramework: defaultTierBTargetFramework,
+          deliveryMode: 'verifiedCache',
+          proxyPathParameter: '$Project::ProxyPath',
+          runtimeDeployment: 'selfContained'
+        }],
+        hasProxyPathParameter: true,
+        warnings: ['Project connection manager Missing.conmgr was not found on disk.']
+      } satisfies SsisBuildIspacView)
+      .mockResolvedValueOnce({
+        mode: 'ispac',
+        projectId: sampleProject.id,
+        projectName: 'RetailDW',
+        artifactId: 'art-fd-1',
+        displayOutput: 'RetailDW/bin/Development/RetailDW.ispac',
+        sizeBytes: 24576,
+        sha256Hex: '1234567890abcdef',
+        protectionLevel: 'DontSaveSensitive',
+        targetServerVersion: 'SQLServer2022',
+        packageNames: ['DailyLoad.dtsx'],
+        connectionManagerNames: [],
+        projectParameterCount: 2,
+        injectedScriptCount: 1,
+        tierBScripts: [{
+          packageName: 'DailyLoad.dtsx',
+          scriptName: 'FetchPartnerCsv',
+          sourcePath: 'scripts/DailyLoad/FetchPartnerCsv',
+          targetFramework: 'net10.0',
+          deliveryMode: 'verifiedCache',
+          proxyPathParameter: '$Project::ProxyPath',
+          runtimeDeployment: 'frameworkDependent'
+        }],
+        hasProxyPathParameter: true,
+        warnings: ['Project includes 1 Tier B .NET Core proxy script(s) (net10.0). Ensure the target SQL Server / SSIS host has the matching .NET runtime installed, or switch scripts to Self-Contained (win-x64) in Script Editor.']
       } satisfies SsisBuildIspacView)
 
     const host = mount(createElement(DeployModal, {
@@ -890,6 +955,19 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
 
     expect(host.textContent).not.toContain('Tier B .NET Script Runtime Prerequisite')
     expect(host.textContent).toContain('Tier B Self-Contained (win-x64) — no .NET runtime required on the target SQL Server host')
+    expect(host.textContent).toContain('Tier B ProxyPath Configuration Notice')
     expect(host.textContent).toContain('$Project::ProxyPath is not defined in Project.params')
+
+    // Non-ProxyPath warnings in Self-Contained mode use generic "Build & Deployment Warnings" heading, not ProxyPath notice.
+    await act(async () => { buildBtn.click() })
+    expect(host.textContent).not.toContain('Tier B ProxyPath Configuration Notice')
+    expect(host.textContent).toContain('Build & Deployment Warnings')
+    expect(host.textContent).toContain('Missing.conmgr was not found on disk')
+
+    // Framework-dependent Tier B banner formats runtime label dynamically (net10.0 -> .NET 10) and strips duplicate IspacBuilder runtime sentence.
+    await act(async () => { buildBtn.click() })
+    expect(host.textContent).toContain('Tier B .NET Script Runtime Prerequisite')
+    expect(host.textContent).toContain('without installing .NET 10 on the SQL Server host')
+    expect(host.textContent).not.toContain('Ensure the target SQL Server / SSIS host has the matching .NET runtime installed')
   })
 })

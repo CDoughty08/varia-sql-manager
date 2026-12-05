@@ -571,16 +571,24 @@ static class SsisScriptProxyProtocolChecks
                 "TierBProjectStager reads runtimeDeployment='selfContained' from varia.script.json");
 
             var scWorkerCsproj = File.ReadAllText(scStaged.WorkerProjectFilePath);
+            var scWorkerXml = System.Xml.Linq.XDocument.Parse(scWorkerCsproj);
+            var scOutputPath = scWorkerXml.Descendants().FirstOrDefault(e => e.Name.LocalName == "OutputPath")?.Value?.Trim();
+            var scPublishDir = scWorkerXml.Descendants().FirstOrDefault(e => e.Name.LocalName == "PublishDir")?.Value?.Trim();
             check(scWorkerCsproj.Contains("<RuntimeIdentifier>win-x64</RuntimeIdentifier>")
                 && scWorkerCsproj.Contains("<SelfContained>true</SelfContained>")
                 && scWorkerCsproj.Contains("<PublishSingleFile>true</PublishSingleFile>")
                 && scWorkerCsproj.Contains("<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>")
-                && scWorkerCsproj.Contains("<PublishDir>")
+                && !string.IsNullOrWhiteSpace(scOutputPath)
+                && !string.IsNullOrWhiteSpace(scPublishDir)
+                && !string.Equals(scOutputPath, scPublishDir, StringComparison.OrdinalIgnoreCase)
+                && scOutputPath!.Contains("out-worker-build", StringComparison.OrdinalIgnoreCase)
+                && scPublishDir!.Contains("out-worker", StringComparison.OrdinalIgnoreCase)
+                && !scPublishDir.Contains("out-worker-build", StringComparison.OrdinalIgnoreCase)
                 && scWorkerCsproj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>")
                 && scWorkerCsproj.Contains("<ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>")
                 && scWorkerCsproj.Contains("<ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>")
                 && scWorkerCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>"),
-                "Self-Contained Tier B worker .csproj emits win-x64 single-file publish props while preserving all MSBuild hardening flags");
+                "Self-Contained Tier B worker .csproj emits win-x64 single-file publish props with distinct OutputPath != PublishDir while preserving all MSBuild hardening flags");
 
             var scTaskGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(scStaged.ShimProjectFilePath)!, "src", "ScriptMain.g.cs"));
             check(scTaskGlue.Contains("WorkerAssemblyFileName = \"ST_SelfContainedTask.Worker.exe\"")

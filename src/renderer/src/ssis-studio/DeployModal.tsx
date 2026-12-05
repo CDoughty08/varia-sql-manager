@@ -16,6 +16,10 @@ import {
   type SsisListCatalogInput,
   type SsisTierBDiagnosticView
 } from '../../../shared/ssis-studio/deploy'
+import {
+  defaultTierBDisplayName,
+  formatDotNetTfmLabel
+} from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
@@ -140,6 +144,7 @@ export default function DeployModal({
   const [browseCatalogOpen, setBrowseCatalogOpen] = useState(false)
   const [catalogSearch, setCatalogSearch] = useState('')
   const [collapsedCatalogFolders, setCollapsedCatalogFolders] = useState<ReadonlySet<number>>(() => new Set())
+  const [pendingFocus, setPendingFocus] = useState<'newFolder' | 'newProject' | null>(null)
   const [createFolderIfMissing, setCreateFolderIfMissing] = useState(true)
   const [configuration, setConfiguration] = useState('Development')
   const [protectionLevel, setProtectionLevel] = useState<SsisProtectionLevel>(
@@ -251,6 +256,10 @@ export default function DeployModal({
     () => allTierBScripts.filter(s => s.runtimeDeployment !== 'selfContained'),
     [allTierBScripts]
   )
+  const frameworkDependentRuntimeLabel = useMemo(() => {
+    const labels = [...new Set(frameworkDependentTierB.map(s => formatDotNetTfmLabel(s.targetFramework)))]
+    return labels.length > 0 ? labels.join(' / ') : defaultTierBDisplayName
+  }, [frameworkDependentTierB])
   const allTierBSelfContained = allTierBScripts.length > 0 && frameworkDependentTierB.length === 0
   const combinedWarnings = useMemo(() => {
     const items = new Set<string>()
@@ -268,14 +277,18 @@ export default function DeployModal({
     [allTierBScripts, buildResult, combinedWarnings]
   )
   const nonRuntimeWarnings = useMemo(() => {
-    const list = allTierBSelfContained
+    const list = allTierBScripts.length > 0
       ? combinedWarnings.filter(w => !/\.NET runtime installed/i.test(w))
       : combinedWarnings
     if (missingProxyPathNotice) {
       return [...list, 'One or more Tier B scripts use ProxyPath delivery mode, but $Project::ProxyPath is not defined in Project.params.']
     }
     return list
-  }, [allTierBSelfContained, combinedWarnings, missingProxyPathNotice])
+  }, [allTierBScripts.length, combinedWarnings, missingProxyPathNotice])
+  const selfContainedWarningsHeading = nonRuntimeWarnings.length > 0
+    && nonRuntimeWarnings.every(w => w.includes('$Project::ProxyPath'))
+    ? 'Tier B ProxyPath Configuration Notice'
+    : 'Build & Deployment Warnings'
 
   const catalogFolders = catalogState?.catalogAvailable ? catalogState.folders : []
   const hasLiveCatalogPicker = catalogFolders.length > 0
@@ -321,6 +334,16 @@ export default function DeployModal({
     ? matchedCatalogProject.name
     : NEW_PROJECT_NAME_SENTINEL
   const showNewProjectInput = hasLiveCatalogPicker && !showNewFolderInput && (customProjectMode || !matchedCatalogProject)
+
+  useEffect(() => {
+    if (pendingFocus === 'newFolder' && showNewFolderInput) {
+      newFolderInputRef.current?.focus()
+      setPendingFocus(null)
+    } else if (pendingFocus === 'newProject' && showNewProjectInput) {
+      newProjectInputRef.current?.focus()
+      setPendingFocus(null)
+    }
+  }, [pendingFocus, showNewFolderInput, showNewProjectInput])
 
   const handleSelectExistingFolder = useCallback((nextFolderName: string, nextProjectName?: string) => {
     setCreatingNewFolder(false)
@@ -615,7 +638,7 @@ export default function DeployModal({
               Framework-dependent scripts: {frameworkDependentTierB.map(s => `${s.scriptName} (${s.targetFramework})`).join(', ')}.
             </span>
             {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
-            <span>Switch scripts to Self-Contained (win-x64) in Script Editor to deploy without installing .NET 11 on the SQL Server host.</span>
+            <span>{`Switch scripts to Self-Contained (win-x64) in Script Editor to deploy without installing ${frameworkDependentRuntimeLabel} on the SQL Server host.`}</span>
           </div>
         </div>}
 
@@ -633,7 +656,7 @@ export default function DeployModal({
         {allTierBSelfContained && nonRuntimeWarnings.length > 0 && <div className="ssis-deploy-banner tone-warn" role="status">
           <Icon name="warning" />
           <div className="ssis-deploy-banner-copy">
-            <strong>Tier B ProxyPath Configuration Notice</strong>
+            <strong>{selfContainedWarningsHeading}</strong>
             {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
           </div>
         </div>}
@@ -749,7 +772,7 @@ export default function DeployModal({
                       }
                       setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
                       setError('')
-                      queueMicrotask(() => newFolderInputRef.current?.focus())
+                      setPendingFocus('newFolder')
                     } else {
                       handleSelectExistingFolder(next)
                     }
@@ -818,7 +841,7 @@ export default function DeployModal({
                       }
                       setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
                       setError('')
-                      queueMicrotask(() => newProjectInputRef.current?.focus())
+                      setPendingFocus('newProject')
                     } else {
                       setCustomProjectMode(false)
                       setTargetProjectName(next)
@@ -885,17 +908,18 @@ export default function DeployModal({
                 {`${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${formatProjectCount(totalCatalogProjects)}`}
               </span>
             </div>
-            <div className="ssis-deploy-catalog-tree" role="listbox" aria-label="SSISDB folders and projects">
+            <div className="ssis-deploy-catalog-tree" role="list" aria-label="SSISDB folders and projects">
               {filteredCatalogFolders.length === 0 ? <div className="ssis-deploy-catalog-empty">
                 No SSISDB folder or project matches &ldquo;{catalogSearch.trim()}&rdquo;.
               </div> : filteredCatalogFolders.map(folder => {
                 const isCollapsed = !catalogSearch.trim() && collapsedCatalogFolders.has(folder.folderId)
                 const isSelectedFolder = !showNewFolderInput && folder.name.trim().toLowerCase() === folderName.trim().toLowerCase()
-                return <div key={folder.folderId} className="ssis-deploy-catalog-group">
+                return <div key={folder.folderId} role="listitem" className="ssis-deploy-catalog-group">
                   <div className={`ssis-deploy-catalog-folder${isSelectedFolder ? ' is-selected' : ''}`}>
                     <button
                       type="button"
                       className="ssis-deploy-catalog-toggle"
+                      aria-expanded={!isCollapsed}
                       aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${folder.name}`}
                       onClick={() => toggleCatalogFolderExpanded(folder.folderId)}
                     >
@@ -919,8 +943,7 @@ export default function DeployModal({
                     return <button
                       key={proj.projectId}
                       type="button"
-                      role="option"
-                      aria-selected={isSelectedProj}
+                      aria-current={isSelectedProj ? 'true' : undefined}
                       className={`ssis-deploy-catalog-project${isSelectedProj ? ' is-selected' : ''}`}
                       onClick={() => {
                         handleSelectExistingFolder(folder.name, proj.name)

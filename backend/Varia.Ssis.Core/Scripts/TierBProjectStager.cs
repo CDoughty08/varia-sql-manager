@@ -204,6 +204,9 @@ public static class TierBProjectStager
         }
 
         var workerOutputDir = SsisPathGuard.ResolveContainedPath(stagingDir, "out-worker");
+        var workerBuildOutputDir = isSelfContained
+            ? SsisPathGuard.ResolveContainedPath(stagingDir, "out-worker-build")
+            : workerOutputDir;
         var workerAssemblyName = safeName + ".Worker";
         var workerProjectPath = SsisPathGuard.ResolveContainedPath(workerDir, workerAssemblyName + ".csproj");
         var workerCsproj = GenerateWorkerCsproj(
@@ -212,6 +215,7 @@ public static class TierBProjectStager
             manifest,
             workerCompilePaths.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.Ordinal).ToList(),
             stagedSharedLibs,
+            workerBuildOutputDir,
             workerOutputDir,
             runtimeDeployment);
         WriteUtf8(workerProjectPath, workerCsproj);
@@ -810,7 +814,8 @@ public static class TierBProjectStager
         SsisScriptManifest manifest,
         IReadOnlyList<string> compileItems,
         IReadOnlyList<TierBSharedLibraryInfo> sharedLibs,
-        string outputDir,
+        string buildOutputDir,
+        string publishOutputDir,
         RuntimeDeploymentMode runtimeDeployment)
     {
         var propGroup = new XElement(
@@ -832,7 +837,7 @@ public static class TierBProjectStager
             new XElement("RunAnalyzersDuringBuild", "false"),
             new XElement("UseSharedCompilation", "false"),
             new XElement("AppendTargetFrameworkToOutputPath", "false"),
-            new XElement("OutputPath", outputDir + Path.DirectorySeparatorChar));
+            new XElement("OutputPath", buildOutputDir + Path.DirectorySeparatorChar));
 
         if (runtimeDeployment == RuntimeDeploymentMode.SelfContained)
         {
@@ -841,7 +846,7 @@ public static class TierBProjectStager
                 new XElement("SelfContained", "true"),
                 new XElement("PublishSingleFile", "true"),
                 new XElement("IncludeNativeLibrariesForSelfExtract", "true"),
-                new XElement("PublishDir", outputDir + Path.DirectorySeparatorChar));
+                new XElement("PublishDir", publishOutputDir + Path.DirectorySeparatorChar));
         }
 
         var root = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"), propGroup);
