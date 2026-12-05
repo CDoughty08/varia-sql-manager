@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { z } from 'zod'
 import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import { profilePathsRefused } from './sandbox-guard'
@@ -124,7 +124,7 @@ export class SsisRecentStore {
     const ordered = [...this.entries.filter(entry => entry.pinned), ...this.entries.filter(entry => !entry.pinned)]
     return ordered.slice(0, limit).map(entry => ({
       id: this.idOf(entry.path),
-      name: basename(entry.path).slice(0, ssisRecentLimits.nameChars),
+      name: (this.platform === 'win32' ? win32.basename : posix.basename)(entry.path).slice(0, ssisRecentLimits.nameChars),
       path: entry.path,
       kind: entry.kind,
       openedAt: entry.openedAt,

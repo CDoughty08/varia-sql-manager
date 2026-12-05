@@ -1,5 +1,6 @@
 // Node-only Protocol v2 mock sidecar for testing SsisHostSupervisor cross-platform without .NET (keeps the docs CI lane .NET-free).
 import { createHash, randomUUID } from 'node:crypto'
+import { writeSync } from 'node:fs'
 import { FrameKind, FrameParser, encodeFrame } from '../../src/shared/ipc/wire/frames.ts'
 import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.ts'
 import { PROTOCOL_VERSION, limits } from '../../src/shared/ipc/wire/protocol.ts'
@@ -31,7 +32,7 @@ function respondErr(id, code, message) {
 function handleRequest(id, envelope) {
   const { method, params } = envelope
   if (mode === 'crash-on-request') {
-    process.stderr.write(`mock-ssishost: simulated crash on ${method}\n`)
+    writeSync(2, `mock-ssishost: simulated crash on ${method}\n`)
     process.exit(1)
   }
   if (mode === 'hang') {

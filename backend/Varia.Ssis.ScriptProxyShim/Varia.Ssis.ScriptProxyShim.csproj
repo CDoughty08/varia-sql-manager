@@ -10,8 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Build-only .NET Framework 4.7.2 reference assemblies (MIT) so ScriptProxyShim builds cleanly on Linux, macOS, and Windows CI. -->
-    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
+    <!-- Build-only .NET Framework reference assemblies (pinned explicitly to the metapackage so packages.lock.json is identical on Windows, Linux, and macOS with or without local targeting packs). -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
   <!-- ZERO compile-time Microsoft.SqlServer.* references. TierBProjectStager generates the thin

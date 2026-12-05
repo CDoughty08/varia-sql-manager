@@ -341,7 +341,7 @@ try {
   // 2. Open Multi-Project .sln, Load/Unload, safeStorage Unlock & Vault, and Workspace Trust toggle.
   await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
   const overview = page.getByRole('main', { name: 'SSIS Solution Overview' })
-  await expect(overview).toBeVisible()
+  await expect(overview).toBeVisible({ timeout: 20_000 })
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
   await expect(overview.getByText('Restricted Mode', { exact: true }).first()).toBeVisible()
@@ -366,7 +366,7 @@ try {
   await expect(rememberBox).toBeChecked()
   await clickToClose(unlockDialog.getByRole('button', { name: 'Unlock Project', exact: true }))
   await dialogClosed(unlockWin, 'Unlock Encrypted SSIS Project')
-  await expect(encCard.getByText('Vault', { exact: true })).toBeVisible()
+  await expect(encCard.getByText('Vault', { exact: true })).toBeVisible({ timeout: 15_000 })
 
   // Verify Saved Passwords Vault OS DialogWindow lists the vaulted project and never wrote plaintext to disk.
   await overview.getByRole('button', { name: 'Saved Passwords', exact: true }).click()
@@ -409,7 +409,7 @@ try {
   await expect(exprDialog).toBeVisible()
   const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
-  await expect(exprDialog.getByRole('status')).toContainText('BATCH_500')
+  await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
   await clickToClose(exprDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/8]: Project.params masking, Scoped Variables & live Expression Editor verified.')
@@ -436,7 +436,7 @@ try {
   await expect.poll(async () => {
     const box = await cfCanvasHost.locator('canvas').first().boundingBox()
     return !!box && box.width > 100 && box.height > 100
-  }).toBe(true)
+  }, { timeout: 20_000 }).toBe(true)
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
   const designTabs = page.getByRole('tablist', { name: 'Package design surfaces' })

@@ -280,7 +280,8 @@ describe('ScriptBuildRunner', () => {
       isWorkspaceTrusted: async () => true,
       resolveSpawn: () => ({
         command: process.execPath,
-        args: ['-e', `process.stdout.write('ScriptMain.cs(4,9): error CS1002: ; expected\\n' + 'A'.repeat(${ssisScriptBuildLimits.maxOutputBytes + 4096})); process.exit(1)`]
+        // Set exitCode instead of calling process.exit(1) immediately so POSIX pipes drain the full >512 KiB write before exit.
+        args: ['-e', `process.exitCode = 1; process.stdout.write('ScriptMain.cs(4,9): error CS1002: ; expected\\n' + 'A'.repeat(${ssisScriptBuildLimits.maxOutputBytes + 4096}))`]
       })
     })
 
@@ -312,6 +313,26 @@ describe('ScriptBuildRunner', () => {
       code: 'MSB1009',
       message: 'Project file does not exist.'
     }])
+
+    // Multi-phase restore + build shares the total maxOutputBytes budget across phases.
+    const halfPlus = Math.floor(ssisScriptBuildLimits.maxOutputBytes / 2) + 2048
+    const multiPhaseRunner = new ScriptBuildRunner({
+      isWorkspaceTrusted: async () => true,
+      resolveSpawn: () => ({
+        command: process.execPath,
+        args: ['-e', `process.stdout.write('B'.repeat(${halfPlus}))`]
+      })
+    })
+    const multiResult = await multiPhaseRunner.runTierABuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      projectFilePath,
+      nuGetConfigPath
+    })
+    expect(multiResult.ok).toBe(true)
+    expect(multiResult.outputTruncated).toBe(true)
+    expect(Buffer.byteLength(multiResult.stdout, 'utf8')).toBeLessThanOrEqual(ssisScriptBuildLimits.maxOutputBytes)
   })
 
   it('enforces bounded timeout and kills hung child processes', async () => {

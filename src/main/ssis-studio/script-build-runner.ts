@@ -233,6 +233,7 @@ interface PhaseOutcome {
   readonly exitCode: number | null
   readonly stdout: string
   readonly stderr: string
+  readonly capturedBytes: number
   readonly truncated: boolean
   readonly spawnError?: string
 }
@@ -473,6 +474,7 @@ export class ScriptBuildRunner {
 
     const stdoutChunks: string[] = []
     const stderrChunks: string[] = []
+    let remainingOutputBytes: number = ssisScriptBuildLimits.maxOutputBytes
     let truncated = false
     let finalExitCode: number | null = 0
 
@@ -506,9 +508,10 @@ export class ScriptBuildRunner {
           cwd: request.stagingDir,
           env
         }
-        const outcome = await this.executePhase(entry, phase.name, spec, remainingMs)
+        const outcome = await this.executePhase(entry, phase.name, spec, remainingMs, remainingOutputBytes)
         if (outcome.stdout) stdoutChunks.push(outcome.stdout)
         if (outcome.stderr) stderrChunks.push(outcome.stderr)
+        remainingOutputBytes = Math.max(0, remainingOutputBytes - outcome.capturedBytes)
         if (outcome.truncated) truncated = true
         finalExitCode = outcome.exitCode
 
@@ -709,6 +712,7 @@ export class ScriptBuildRunner {
 
     const stdoutChunks: string[] = []
     const stderrChunks: string[] = []
+    let remainingOutputBytes: number = ssisScriptBuildLimits.maxOutputBytes
     let truncated = false
     let finalExitCode: number | null = 0
 
@@ -769,9 +773,10 @@ export class ScriptBuildRunner {
           cwd: request.stagingDir,
           env
         }
-        const outcome = await this.executePhase(entry, phase.name, spec, remainingMs)
+        const outcome = await this.executePhase(entry, phase.name, spec, remainingMs, remainingOutputBytes)
         if (outcome.stdout) stdoutChunks.push(outcome.stdout)
         if (outcome.stderr) stderrChunks.push(outcome.stderr)
+        remainingOutputBytes = Math.max(0, remainingOutputBytes - outcome.capturedBytes)
         if (outcome.truncated) truncated = true
         finalExitCode = outcome.exitCode
 
@@ -903,7 +908,8 @@ export class ScriptBuildRunner {
     entry: ActiveBuild,
     phase: 'restore' | 'build' | 'publish',
     spec: ScriptBuildCommandSpec,
-    timeoutMs: number
+    timeoutMs: number,
+    maxOutputBytes: number = ssisScriptBuildLimits.maxOutputBytes
   ): Promise<PhaseOutcome> {
     return new Promise(resolveOutcome => {
       const resolved = this.options.resolveSpawn
@@ -925,6 +931,7 @@ export class ScriptBuildRunner {
           exitCode: null,
           stdout: '',
           stderr: '',
+          capturedBytes: 0,
           truncated: false,
           spawnError: error instanceof Error ? error.message : String(error)
         })
@@ -939,11 +946,12 @@ export class ScriptBuildRunner {
       let settled = false
 
       const appendChunk = (target: Buffer[], chunk: Buffer): void => {
-        if (capturedBytes >= ssisScriptBuildLimits.maxOutputBytes) {
+        if (chunk.length === 0) return
+        if (capturedBytes >= maxOutputBytes) {
           truncated = true
           return
         }
-        const remaining = ssisScriptBuildLimits.maxOutputBytes - capturedBytes
+        const remaining = maxOutputBytes - capturedBytes
         if (chunk.length > remaining) {
           target.push(chunk.subarray(0, remaining))
           capturedBytes += remaining
@@ -986,6 +994,7 @@ export class ScriptBuildRunner {
           exitCode,
           stdout: Buffer.concat(outBufs).toString('utf8'),
           stderr: Buffer.concat(errBufs).toString('utf8'),
+          capturedBytes,
           truncated,
           spawnError
         })

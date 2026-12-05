@@ -186,7 +186,7 @@ describe('SsisProjectVault', () => {
     const vault = new SsisProjectVault(join(dir, 'ssis-project-passwords.json'), testCipher())
     const secretPassword = 'AutoUnlockVaultPassword!42'
     await vault.set({
-      canonicalProjectPath: realpathSync(projPath),
+      canonicalProjectPath: realpathSync.native(projPath),
       projectKey: projectGuid,
       projectName: 'FinanceSecure'
     }, secretPassword)
@@ -194,7 +194,7 @@ describe('SsisProjectVault', () => {
     const registry = new SsisWorkspaceRegistry()
     const trust = new SsisWorkspaceTrustStore(join(dir, 'ssis-workspace-trust.json'))
     const recent = new SsisRecentStore(join(dir, 'ssis-recent.json'))
-    await recent.add({ path: realpathSync(slnPath), kind: 'sln' })
+    await recent.add({ path: realpathSync.native(slnPath), kind: 'sln' })
 
     const backendCalls: Array<{ method: string; params: unknown }> = []
     const session = new SsisStudioSessionService({
@@ -315,7 +315,7 @@ describe('SsisProjectVault', () => {
           options?.onSent?.(77, 3)
           if (method === 'ssisStudio.openSolution') {
             const p = params as { solutionPath: string }
-            if (p.solutionPath === realpathSync(sln1)) {
+            if (p.solutionPath === realpathSync.native(sln1)) {
               return {
                 solutionSessionId: 'sess-1',
                 name: 'Sol1',
@@ -380,8 +380,8 @@ describe('SsisProjectVault', () => {
             createCalls.push(params as Record<string, unknown>)
             return {
               solutionSessionId: 'sess-1',
-              solutionPath: realpathSync(sln1),
-              projectPath: realpathSync(p2Path),
+              solutionPath: realpathSync.native(sln1),
+              projectPath: realpathSync.native(p2Path),
               projectGuid: '22222222-2222-2222-2222-222222222222',
               project: {
                 solutionSessionId: 'sess-1',

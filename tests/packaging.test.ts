@@ -131,7 +131,8 @@ describe('Packaging (issue #163)', () => {
   it('tells ReadyToRun assemblies from IL-only ones, as the packaged smoke test reads the backend', () => {
     // The shared framework ships ReadyToRun; its reference pack is IL only.
     const runtimes = spawnSync('dotnet', ['--list-runtimes'], { encoding: 'utf8' }).stdout
-    const [, version, folder] = /^Microsoft\.NETCore\.App (10\.\S+) \[(.+)\]$/m.exec(runtimes) ?? []
+    const runtimePattern = new RegExp(`^Microsoft\\.NETCore\\.App (${backendTfms.netMajor}\\.\\S+) \\[(.+)\\]$`, 'm')
+    const [, version, folder] = runtimePattern.exec(runtimes) ?? []
     expect(version, runtimes).toBeDefined()
     const shared = join(folder, version)
     expect(isReadyToRun(join(shared, 'System.Text.Json.dll'))).toBe(true)
@@ -254,7 +255,8 @@ describe('Packaging (issue #163)', () => {
     expect(shimStripped).toContain('<TargetFramework>net472</TargetFramework>')
     expect(shimStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
     expect(shimStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
-    expect(shimStripped).toContain('Microsoft.NETFramework.ReferenceAssemblies.net472')
+    // Pin the metapackage (not .net472 directly) so Linux/macOS locked restores match Windows without NU1004.
+    expect(shimStripped).toContain('Include="Microsoft.NETFramework.ReferenceAssemblies"')
     expect(shimStripped).not.toMatch(/Microsoft\.SqlServer/i)
 
     const builder = await readFile('electron-builder.yml', 'utf8')

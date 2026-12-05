@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 
 const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
   parseDirectoryBuildProps: () => { netTfm: string }
@@ -52,5 +53,24 @@ describe('backend restore', () => {
     const prepare = readFileSync('scripts/package-prepare.mjs', 'utf8')
     expect(prepare).toMatch(/dotnet publish backend\/Varia\.Backend\/Varia\.Backend\.csproj .*-r \$\{rid\} .*-p:RestoreLockedMode=true/)
     expect(prepare).toMatch(/dotnet publish backend\/Varia\.Ssis\.ScriptLangHost\/Varia\.Ssis\.ScriptLangHost\.csproj .*-r \$\{rid\} .*-p:RestoreLockedMode=true/)
+  })
+  it('pins the Microsoft.NETFramework.ReferenceAssemblies metapackage on every locked net4* project so Linux/macOS restore never fails with NU1004', () => {
+    const lockedNet4Projects: string[] = []
+    for (const entry of readdirSync('backend', { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const csproj = join('backend', entry.name, `${entry.name}.csproj`)
+      let xml: string
+      try { xml = readFileSync(csproj, 'utf8') } catch { continue }
+      if (!/<RestorePackagesWithLockFile>\s*true\s*<\/RestorePackagesWithLockFile>/i.test(xml)) continue
+      // Locked projects must never declare OS-conditional PackageReferences that diverge across Windows/Linux/macOS.
+      expect(xml, csproj).not.toMatch(/<PackageReference\b[^>]*\bCondition\s*=/)
+      expect(xml, csproj).not.toMatch(/<ItemGroup\b[^>]*\bCondition\s*=\s*"[^"]*(?:IsOSPlatform|'?\$\(OS\)'?)[^"]*"[^>]*>(?:(?!<\/ItemGroup>)[\s\S])*?<PackageReference\b/)
+      if (/<TargetFramework>\s*net4\d+\s*<\/TargetFramework>/i.test(xml)) {
+        lockedNet4Projects.push(csproj)
+        expect(xml, csproj).toMatch(/<PackageReference\s+Include="Microsoft\.NETFramework\.ReferenceAssemblies"\s+Version="[^"]+"/)
+        expect(xml, csproj).not.toMatch(/<PackageReference\s+Include="Microsoft\.NETFramework\.ReferenceAssemblies\.net\d+"/)
+      }
+    }
+    expect(lockedNet4Projects.length).toBeGreaterThanOrEqual(3)
   })
 })
