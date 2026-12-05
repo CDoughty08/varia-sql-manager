@@ -27,6 +27,8 @@ export interface ProjectParamsTabProps {
   readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
   readonly ssisdbEnvName?: string
   readonly ssisdbOverrides?: Readonly<Record<string, string>>
+  readonly ssisdbOverrideStatuses?: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
+  readonly onOpenEnvMatrix?: () => void
 }
 
 interface EditableParamRow {
@@ -86,7 +88,9 @@ export default function ProjectParamsTab({
   setSecret,
   onDirtyChange,
   ssisdbEnvName,
-  ssisdbOverrides
+  ssisdbOverrides,
+  ssisdbOverrideStatuses,
+  onOpenEnvMatrix
 }: ProjectParamsTabProps) {
   const [snapshot, setSnapshot] = useState<SsisProjectParamsSnapshot | null>(null)
   const [rows, setRows] = useState<readonly EditableParamRow[]>([])
@@ -99,6 +103,15 @@ export default function ProjectParamsTab({
   const [notice, setNotice] = useState('')
   const [filter, setFilter] = useState('')
   const [envPreset, setEnvPreset] = useState<string>(ssisdbEnvName && ssisdbOverrides ? 'custom' : 'none')
+  const prevEnvNameRef = useRef<string | undefined>(ssisdbEnvName)
+  useEffect(() => {
+    if (ssisdbEnvName && ssisdbOverrides && ssisdbEnvName !== prevEnvNameRef.current) {
+      setEnvPreset('custom')
+    } else if ((!ssisdbEnvName || !ssisdbOverrides) && envPreset === 'custom') {
+      setEnvPreset('none')
+    }
+    prevEnvNameRef.current = ssisdbEnvName
+  }, [envPreset, ssisdbEnvName, ssisdbOverrides])
   const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
   const [secretDraft, setSecretDraft] = useState('')
   const [secretBusy, setSecretBusy] = useState(false)
@@ -343,6 +356,16 @@ export default function ProjectParamsTab({
         </select>
       </label>
 
+      {onOpenEnvMatrix && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        onClick={onOpenEnvMatrix}
+      >
+        <Icon name="ssis-environment" />
+        <span>Env Matrix</span>
+      </button>}
+
       <div className="ssis-search-box ssis-toolbar-search">
         <Icon name="search" />
         <input
@@ -543,12 +566,30 @@ export default function ProjectParamsTab({
                 </label>
               </td>
               <td className="ssis-cell-mono">
-                {envOverride
-                  ? <span className="ssis-env-override-val" title="Preview of SSISDB Environment Variable binding">
-                    <Icon name="ssis-environment" />
-                    <span>{envOverride}</span>
-                  </span>
-                  : <span className="ssis-muted-cell">(Design default)</span>}
+                {(() => {
+                  const statusInfo = envPreset === 'custom' ? ssisdbOverrideStatuses?.[row.name] : undefined
+                  if (envOverride) {
+                    const tone = statusInfo?.status === 'Matched'
+                      ? 'ok'
+                      : statusInfo?.status === 'MissingRequired' || statusInfo?.status === 'TypeMismatch'
+                        ? 'error'
+                        : statusInfo?.status === 'SensitivityMismatch'
+                          ? 'warn'
+                          : 'accent'
+                    return <span className={`ssis-env-override-val ssis-pill ${tone}`} title={statusInfo?.detail || 'Preview of SSISDB Environment Variable binding'}>
+                      <Icon name="ssis-environment" />
+                      <span>{envOverride}</span>
+                    </span>
+                  }
+                  if (statusInfo && (statusInfo.status === 'MissingRequired' || statusInfo.status === 'TypeMismatch' || statusInfo.status === 'SensitivityMismatch')) {
+                    const tone = statusInfo.status === 'SensitivityMismatch' ? 'warn' : 'error'
+                    return <span className={`ssis-pill ${tone}`} title={statusInfo.detail}>
+                      <Icon name={tone === 'warn' ? 'warning' : 'error'} />
+                      <span>{statusInfo.status === 'MissingRequired' ? 'Missing Req' : statusInfo.status === 'TypeMismatch' ? 'Type Mismatch' : 'Sens. Mismatch'}</span>
+                    </span>
+                  }
+                  return <span className="ssis-muted-cell">(Design default)</span>
+                })()}
               </td>
               <td>
                 <input

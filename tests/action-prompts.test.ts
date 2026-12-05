@@ -118,6 +118,7 @@ describe('long runs in main (varia:long-runs)', () => {
     expect(longRunMessages.stop({ kind: 'createCatalog', server: 'a\nb' })).toBe('Create Catalog is running on a⟨U+000A⟩b. Stop it first.')
     expect(longRunMessages.stop(localRun)).toBe('A local SSIS execution is running on WarehouseEtl.dtsx. Stop it first.')
     expect(longRunMessages.stop(ssisDeploy)).toBe('An SSIS deployment is running on sql-prod-01. Stop it first.')
+    expect(longRunMessages.stop({ kind: 'ssis.envSync', server: 'sql-prod-01' })).toBe('An SSIS environment sync is running on sql-prod-01. Stop it first.')
   })
   it('puts the runs first in the reload prompt\'s detail, then what AutoRecover keeps', () => {
     expect(reloadDetail(noLongRuns, 'Unsaved queries are kept.')).toBe('Unsaved queries are kept.')

@@ -12,6 +12,7 @@ import ConnectionManagersTray from './ConnectionManagersTray'
 import ExpressionEditorModal from './ExpressionEditorModal'
 import NewProjectModal from './NewProjectModal'
 import ProjectParamsTab from './ProjectParamsTab'
+import EnvMatrixTab from './EnvMatrixTab'
 import PackageDesignerTab from './canvas/PackageDesignerTab'
 import ScriptEditorTab from './ScriptEditorTab'
 import './canvas/DataFlowView'
@@ -65,6 +66,7 @@ interface SsisShellState {
   readonly trustWorkspace: (projectId?: string) => void
   readonly manageVault: () => void
   readonly openProjectParams: (projectId: string) => void
+  readonly openEnvMatrix: (projectId: string) => void
   readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
   readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly openScript: (projectId: string, script: SsisScriptNode) => void
@@ -294,6 +296,10 @@ function SsisWorkspaceOverview() {
                 <Icon name="ssis-parameters" />
                 <span>Project.params</span>
               </button>}
+              {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openEnvMatrix(project.id)}>
+                <Icon name="ssis-environment" />
+                <span>Env Matrix</span>
+              </button>}
               {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => {
                 const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
                 shell.openPackageVariables(project.id, entry.id, entry.name)
@@ -515,7 +521,9 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
 }
 
 function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
+  const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
@@ -538,6 +546,36 @@ function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId:
 
   useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
 
+  const livePreviewFromPin = state.envPreviewByProject[props.params.projectId]
+  const liveMatrix = state.envMatrixByProject[props.params.projectId]
+  const previewColumnId = state.envPreviewColumnByProject[props.params.projectId]
+  const livePreview = useMemo(() => {
+    if (livePreviewFromPin) {
+      return {
+        envName: livePreviewFromPin.envLabel,
+        overrides: livePreviewFromPin.overrides,
+        statuses: livePreviewFromPin.statuses
+      }
+    }
+    if (!liveMatrix?.catalogAvailable || liveMatrix.columns.length === 0) return undefined
+    const col = liveMatrix.columns.find(c => c.columnId === previewColumnId)
+      ?? liveMatrix.columns.find(c => c.isReferenced)
+      ?? liveMatrix.columns[0]
+    if (!col) return undefined
+    const overrides: Record<string, string> = {}
+    const statuses: Record<string, { readonly status: string; readonly detail: string }> = {}
+    for (const row of liveMatrix.rows) {
+      if (row.rowKind !== 'parameter' || row.objectType !== 20) continue
+      const cell = row.cells.find(c => c.columnId === col.columnId)
+      if (!cell) continue
+      statuses[row.parameterName] = { status: cell.status, detail: cell.detail }
+      if (cell.displayValue !== null && cell.displayValue !== undefined) {
+        overrides[row.parameterName] = row.sensitive ? '[SSISDB Sensitive]' : cell.displayValue
+      }
+    }
+    return { envName: col.displayLabel, overrides, statuses }
+  }, [liveMatrix, livePreviewFromPin, previewColumnId])
+
   return <ProjectParamsTab
     projectId={props.params.projectId}
     projectName={props.params.projectName}
@@ -545,6 +583,74 @@ function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId:
     saveParams={input => ssisStudio.saveProjectParams(input)}
     setSecret={input => ssisStudio.setSecret(input)}
     onDirtyChange={handleDirtyChange}
+    ssisdbEnvName={livePreview?.envName}
+    ssisdbOverrides={livePreview?.overrides}
+    ssisdbOverrideStatuses={livePreview?.statuses}
+    onOpenEnvMatrix={() => shell.openEnvMatrix(props.params.projectId)}
+  />
+}
+
+function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
+  const shell = useContext(SsisShellContext)!
+  const { connections, documents, longRuns, ssisStudio, workspace: workbenchWorkspace } = useWorkbench()
+  const liveConnections = useServiceSnapshot(connections)
+  const state = useServiceSnapshot(ssisStudio)
+  const project = state.workspace.projects.find(p => p.id === props.params.projectId)
+  const projectTrusted = project?.trusted ?? state.workspace.trusted
+
+  const handleLoadMatrix = useCallback(
+    (input: Parameters<typeof ssisStudio.loadEnvMatrix>[0]) => ssisStudio.loadEnvMatrix(input),
+    [ssisStudio]
+  )
+  const handleGenerateSyncScript = useCallback(
+    (input: Parameters<typeof ssisStudio.generateEnvSyncScript>[0]) => ssisStudio.generateEnvSyncScript(input),
+    [ssisStudio]
+  )
+  const handleApplySync = useCallback(
+    (input: Parameters<typeof ssisStudio.applyEnvSync>[0]) => ssisStudio.applyEnvSync(input),
+    [ssisStudio]
+  )
+  const handleOpenSqlScript = useCallback(
+    (script: string, title: string, connectionId: string, database: string) => {
+      workbenchWorkspace.switchTo('sql')
+      documents.newQuery(script, title, connectionId || null, database || undefined)
+    },
+    [documents, workbenchWorkspace]
+  )
+  const handleTrustWorkspace = useCallback(
+    (projectId: string) => shell.trustWorkspace(projectId),
+    [shell]
+  )
+  const handlePinEnvPreview = useCallback(
+    (projectId: string, preview: Parameters<typeof ssisStudio.setProjectEnvPreview>[1]) =>
+      ssisStudio.setProjectEnvPreview(projectId, preview),
+    [ssisStudio]
+  )
+  const handleBeginLongRun = useCallback(
+    (connectionId: string, server: string, onRefused: (message: string) => void) => longRuns.begin({
+      kind: 'ssis.envSync',
+      connectionId,
+      server,
+      scope: 'server',
+      refused: onRefused
+    }),
+    [longRuns]
+  )
+
+  return <EnvMatrixTab
+    projectId={props.params.projectId}
+    projectName={props.params.projectName}
+    trusted={projectTrusted}
+    connections={liveConnections}
+    cachedMatrix={state.envMatrixByProject[props.params.projectId]}
+    activePreviewColumnKey={state.envPreviewColumnByProject[props.params.projectId]}
+    onLoadMatrix={handleLoadMatrix}
+    onGenerateSyncScript={handleGenerateSyncScript}
+    onApplySync={handleApplySync}
+    onOpenSqlScript={handleOpenSqlScript}
+    onTrustWorkspace={handleTrustWorkspace}
+    onPinEnvPreview={handlePinEnvPreview}
+    onBeginLongRun={handleBeginLongRun}
   />
 }
 
@@ -687,6 +793,7 @@ const components = {
   ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
   ssisProjectParams: SsisProjectParamsPanel,
+  ssisEnvMatrix: SsisEnvMatrixPanel,
   ssisVariables: SsisVariablesPanel,
   ssisSearch: SsisSearchPanel,
   ssisPackage: SsisPackagePanel,
@@ -806,6 +913,28 @@ export default function SsisStudioShell({
     syncSinglePanelHeaders(api)
   }, [])
 
+  const openEnvMatrix = useCallback((projectId: string) => {
+    const api = dockApiRef.current
+    const project = workspaceRef.current.projects.find(p => p.id === projectId)
+    if (!api || !project) return
+    const panelId = `ssis-env-matrix-${project.id}`
+    const existing = api.getPanel(panelId)
+    if (existing) {
+      existing.api.setActive()
+      return
+    }
+    const startPanel = api.getPanel('ssis-start')
+    api.addPanel({
+      id: panelId,
+      title: `Env Matrix — ${project.name}`,
+      component: 'ssisEnvMatrix',
+      renderer: 'always',
+      params: { projectId: project.id, projectName: project.name },
+      ...(startPanel ? { position: { referencePanel: startPanel, direction: 'within' } } : {})
+    })
+    syncSinglePanelHeaders(api)
+  }, [])
+
   const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
     const api = dockApiRef.current
     if (!api) return
@@ -915,7 +1044,7 @@ export default function SsisStudioShell({
     if (studioState.workspace.kind === 'none') {
       lastHandledNodeKeyRef.current = null
       for (const panel of [...api.panels]) {
-        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script') {
+        if (panel.id.startsWith('ssis-params-') || panel.id.startsWith('ssis-env-matrix-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script') {
           api.removePanel(panel)
         }
       }
@@ -946,6 +1075,7 @@ export default function SsisStudioShell({
     trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
     manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
     openProjectParams,
+    openEnvMatrix,
     openPackageVariables,
     openPackage: pkg => { ssisStudio.openPackage(pkg) },
     openScript: (projectId, script) => {
@@ -975,6 +1105,7 @@ export default function SsisStudioShell({
     onOpenRecent,
     onManageVault,
     openProjectParams,
+    openEnvMatrix,
     openPackageVariables,
     ssisStudio
   ])

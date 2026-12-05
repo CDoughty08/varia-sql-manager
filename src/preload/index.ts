@@ -352,6 +352,9 @@ const api: VariaApi = {
     validatePackage: input => ipcRenderer.invoke('varia:ssis-studio-validate-package', input),
     searchSolution: input => ipcRenderer.invoke('varia:ssis-studio-search', input),
     findAllReferences: input => ipcRenderer.invoke('varia:ssis-studio-find-references', input),
+    loadEnvMatrix: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-load', input),
+    generateEnvSyncScript: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-generate-sync', input),
+    applyEnvSync: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-apply-sync', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

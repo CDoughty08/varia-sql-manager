@@ -65,3 +65,10 @@ export {
   searchSsisSolution,
   type SsisStudioSearchIpcDeps
 } from './search'
+export {
+  applySsisEnvSync,
+  generateSsisEnvSyncScript,
+  loadSsisEnvMatrix,
+  registerSsisStudioEnvMatrixIpc,
+  type SsisStudioEnvMatrixIpcDeps
+} from './env-matrix'

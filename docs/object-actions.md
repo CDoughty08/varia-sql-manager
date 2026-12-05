@@ -397,6 +397,7 @@ last resort.
 | `stopAgent` | A stop of SQL Server Agent |
 | `restartAgent` | A restart of SQL Server Agent |
 | `ssis.deploy` | An SSIS deployment |
+| `ssis.envSync` | An SSIS environment sync |
 | `ssis.localRun` | A local SSIS execution |
 
 Create Catalog, New Database and Attach Databases are the long runs so far; the others are reserved for the actions that will use them.

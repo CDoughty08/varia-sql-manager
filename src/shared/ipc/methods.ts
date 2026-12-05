@@ -289,6 +289,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.diagnostics.readValidationProjectStreamChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
   'ssisStudio.search.query': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.search.references': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.load': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.envMatrix.generateSyncScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.applySync': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -313,7 +316,8 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject',
   'ssisStudio.diagnostics.lintPackage', 'ssisStudio.diagnostics.buildValidationProjectStream',
   'ssisStudio.diagnostics.readValidationProjectStreamChunk',
-  'ssisStudio.search.query', 'ssisStudio.search.references'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.search.query', 'ssisStudio.search.references',
+  'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */
