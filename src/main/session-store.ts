@@ -267,7 +267,7 @@ export class SessionStore {
       const { bytes } = encodeSession(session, this.options)
       await this.prepare()
       // A failed restore must not allow a later close to replace the only copy we could not read or quarantine.
-      await this.setAsideUnrestored(await this.read(this.current), await this.read(this.previous))
+      await this.setAsideUnrestored()
       await writeBytesAtomic(this.current, bytes, { mode: 0o600 })
       await rm(this.previous, { force: true })
       this.kept = generation
@@ -282,8 +282,9 @@ export class SessionStore {
    * of tabs the user never saw. The first close after it sets them aside as quarantined copies, dated now so the purge
    * keeps them for the full Keep AutoRecover information for, instead of overwriting or deleting them.
    */
-  private async setAsideUnrestored(current: SessionRecord | undefined, previous: SessionRecord | undefined): Promise<void> {
+  private async setAsideUnrestored(): Promise<void> {
     if (!this.unrestored) return
+    const current = await this.read(this.current), previous = await this.read(this.previous)
     for (const [record, path] of [[current, this.current], [previous, this.previous]] as const) {
       if (!record) continue
       const aside = `${path}.invalid-${randomUUID()}.json`, now = this.options.now?.() ?? new Date()
@@ -327,7 +328,7 @@ export class SessionStore {
   /** Deletes what was kept when the close leaves no session to reopen. */
   clear(): Promise<void> {
     return this.serial(async () => {
-      await this.setAsideUnrestored(await this.read(this.current), await this.read(this.previous))
+      await this.setAsideUnrestored()
       await rm(this.current, { force: true })
       await rm(this.previous, { force: true })
       this.kept = undefined

@@ -30,7 +30,7 @@ import { cancellableRequests, connectionRequestLimits, RendererRequests } from '
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
 import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
-import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileSchema, type TargetCache } from './sql-files'
+import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptAgentKind } from '../shared/agent/kept'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
 import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, type SecondInstanceData } from './launch-files'
@@ -106,6 +106,7 @@ import { applyStaged, helperStaging } from './update-staging'
 import { assetUrl, releasesPageUrl, updateErrors, updateFeedUrl, updateManifestName, type InstallKind } from '../shared/updates'
 import { productLinkUrl, productName } from '../shared/product'
 import { onWayland, placeWindow, WindowStateStore, WindowStateTracker, type WindowPlacement } from './window-state'
+import { windowIconPath } from './window-icon'
 import { BigQueryCredentials, BigQueryKeyFiles, federationSource, readCredentialFile } from './bigquery-credentials'
 import { BigQueryConnectionStore } from './bigquery-connection-store'
 import { connectionHistory } from './connection-history'
@@ -119,6 +120,7 @@ const smokeProfile = smokeDebuggingProfile({ packaged: app.isPackaged, env: proc
 const remoteDebugging = stripRemoteDebugging(app.commandLine, app.isPackaged, smokeProfile)
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererDir = join(here, '../renderer')
+const windowIcon = windowIconPath({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: here })
 const developmentUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 const isRendererUrl = rendererUrlVerifier(developmentUrl)
 // Built pages load from app://varia/ (app-protocol.ts), never file:, whose origin would reach every local file.
@@ -218,7 +220,8 @@ const popouts = new PopoutWindows<BrowserWindow>({
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && process.env.VARIA_SMOKE_TEST !== '1') },
   parent: () => mainWindow ?? undefined,
   parentFocusSeq: () => mainFocusSeq,
-  holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow)
+  holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow),
+  ...windowIcon ? { icon: windowIcon } : {}
 })
 /** The window the user is working in: a popout or main with newer trusted input (e.g. background right-click on macOS), else the focused window. */
 function activeWindow(): { window: BrowserWindow; activation: UserActivation } | undefined {
@@ -468,9 +471,10 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   sessionCheckpoint = replacePage && checkpoint && (checkpoint.kind === 'disk' || checkpoint.record.documents.length || checkpoint.record.workspace?.targets.length)
     ? { ...checkpoint, generation: rendererGeneration } : undefined
   longRuns = noLongRuns
+  // Abort any open message box before destroying popouts that may parent it.
+  oneDialog.reset()
   // A popout's content belongs to the page that opened it.
   popouts.closeAll()
-  oneDialog.reset()
   menuBridge.reset()
   contextMenus.close()
   endPreview()
@@ -484,14 +488,21 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   files = new SqlFileStore(fileStoreOptions)
 }
 
-/** A dialog the page asked for, on the window, in turn. If the page reloads or crashes before the user answers, the
- *  answer is `cancelled`: that page is gone, and what it asked for must not happen for the next one. A message box is
- *  `abortable`: it gets a signal, and the reset closes it then, so the crash prompt and the next page's dialogs do not
- *  wait behind it (a file chooser cannot be closed from main). */
+/** A dialog the page asked for, on the active non-dialog window (popout or main), in turn. If the page reloads or
+ *  crashes before the user answers, the answer is `cancelled`: that page is gone, and what it asked for must not happen
+ *  for the next one. A message box is `abortable`: it gets a signal, and the reset closes it then, so the crash prompt
+ *  and the next page's dialogs do not wait behind it (a file chooser cannot be closed from main). */
 function pageDialog<T>(show: (window: BrowserWindow, signal?: AbortSignal) => Promise<T>, cancelled: T, abortable = false): Promise<T> {
   const asked = rendererGeneration
-  return oneDialog(signal => mainWindow && !mainWindow.isDestroyed() ? show(mainWindow, signal) : Promise.resolve(cancelled), cancelled, abortable)
-    .then(answer => asked === rendererGeneration ? answer : cancelled)
+  return oneDialog(async signal => {
+    const main = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const parent = popouts.dialogParent(main ? { window: main, activation: userActivation, focusSeq: mainFocusSeq } : undefined)
+    if (!parent || parent.isDestroyed()) return cancelled
+    if (parent.isMinimized()) parent.restore()
+    const release = parent === main ? undefined : popouts.attachDialog(parent)
+    try { return await show(parent, signal) }
+    finally { release?.() }
+  }, cancelled, abortable).then(answer => asked === rendererGeneration ? answer : cancelled)
 }
 
 /** Visual Studio's Save of Read-Only File, for a plain Save. Cancel, and a page that reloads meanwhile, save nothing. */
@@ -824,6 +835,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   mainWindow = new BrowserWindow({
     title: 'Varia SQL Manager', width: 1440, height: 960, ...place.bounds, ...placement?.bounds, minWidth: 1024, minHeight: 700,
     backgroundColor: chrome.backgroundColor, show: process.env.VARIA_SMOKE_TEST !== '1',
+    ...windowIcon ? { icon: windowIcon } : {},
     titleBarStyle: 'hidden',
     // The header is one --varia-header row; the traffic lights and the window-controls overlay are centred in it.
     ...(process.platform === 'darwin' ? { trafficLightPosition: controls.trafficLights } : { titleBarOverlay: { ...chrome.overlay, height: controls.overlayHeight } }),
@@ -1650,14 +1662,19 @@ app.whenReady().then(async () => {
     const encoding = values['environment.documents.saveWithSpecificEncoding'] ? values['environment.documents.saveEncoding'] : undefined
     let before: string | undefined
     try { before = options.fileId ? files.get(options.fileId).path : undefined } catch { /* saveDocument reports it. */ }
-    const saved = await saveDocument(files, options, encoding, {
-      readOnly: askReadOnly, changed: askChanged, unicode: askUnicode,
-      saveDialog: async registeredPath => {
-        const defaultPath = saveDefaultPath(registeredPath, options.name, app.getPath('documents'), kind.filters[0]?.extensions[0] ?? 'sql')
-        const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: kind.title, defaultPath, filters: kind.filters, properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
-        return selection.canceled || !selection.filePath ? undefined : selection.filePath
-      }
-    }, values['environment.documents.detectExternalChanges'])
+    let saved
+    try {
+      saved = await saveDocument(files, options, encoding, {
+        readOnly: askReadOnly, changed: askChanged, unicode: askUnicode,
+        saveDialog: async registeredPath => {
+          const defaultPath = saveDefaultPath(registeredPath, options.name, app.getPath('documents'), kind.filters[0]?.extensions[0] ?? 'sql')
+          const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: kind.title, defaultPath, filters: kind.filters, properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
+          return selection.canceled || !selection.filePath ? undefined : selection.filePath
+        }
+      }, values['environment.documents.detectExternalChanges'])
+    } catch (error) {
+      throw new Error(saveFileError(error))
+    }
     // Saved under a new name: Recent Files lists it, as Visual Studio's does.
     if (saved && saved.path !== before) void recent.add(saved.path).catch(() => {})
     return saved

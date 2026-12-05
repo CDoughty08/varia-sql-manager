@@ -11,7 +11,7 @@ import { exited, removeProfile } from './fixtures/owned-app.mjs'
 import { closeMs, within } from './fixtures/smoke.mjs'
 import { backendReady } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
-import { asarProblems, isReadyToRun, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
+import { asarProblems, isReadyToRun, packagedIconProblems, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
 
 const { fuseMismatches, fuseTarget } = createRequire(import.meta.url)('../build/fuses.cjs')
 const executablePath = process.env.VARIA_PACKAGED_EXECUTABLE
@@ -36,6 +36,8 @@ if (!appImage) {
   if (!contents.has('out/main/index.js')) throw new Error(`${asar} does not hold out/main/index.js.`)
   const problems = asarProblems(contents)
   if (problems.length) throw new Error(`Packaged app.asar: ${problems.join('; ')}`)
+  const iconProblems = packagedIconProblems(resources, process.platform)
+  if (iconProblems.length) throw new Error(`Packaged icon resources: ${iconProblems.join('; ')}`)
   // The backend is published ReadyToRun, and SQL language services run 100% in-process with zero bundled STS files.
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(resolve(resources, 'backend', name)))
   if (interpreted.length) throw new Error(`Packaged backend assemblies are not ReadyToRun: ${interpreted.join(', ')}`)

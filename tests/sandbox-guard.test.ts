@@ -22,7 +22,11 @@ describe('Chromium sandbox guard', () => {
       // Unpackaged runs keep --no-sandbox for smoke tests as root.
       expect(sandboxRefusal({ packaged: false, platform, noSandbox: true })).toBeNull()
     }
-    expect(sandboxRefusal({ packaged: true, platform: 'linux', noSandbox: true })).toMatch(/AppArmor/)
+    const linuxRefusal = sandboxRefusal({ packaged: true, platform: 'linux', noSandbox: true })
+    expect(linuxRefusal).toMatch(/AppArmor/)
+    expect(linuxRefusal).toMatch(/userns/)
+    expect(linuxRefusal).toMatch(/README\.md/)
+    expect(linuxRefusal).not.toMatch(/setuid root|install a package/)
     expect(sandboxRefusal({ packaged: true, platform: 'win32', noSandbox: true })).not.toMatch(/AppArmor/)
   })
 

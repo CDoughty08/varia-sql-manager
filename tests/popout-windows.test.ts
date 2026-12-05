@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dialogRequest, editorPopoutRequest, onDisplay, popoutRequest, PopoutWindows, scaleBounds, settledNativeTheme, zoomFactor, type OpenDetails, type PopoutWindow, restoreFocusMs } from '../src/main/popout-windows'
 import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutWindowName } from '../src/shared/popouts'
 import { windowControls } from '../src/shared/theme/metrics'
-import { nextActivationSequence } from '../src/main/window-roles'
+import { nextActivationSequence, UserActivation } from '../src/main/window-roles'
 
 const name = 'varia-popout-' + crypto.randomUUID()
 const request = (overrides: Partial<OpenDetails> = {}): OpenDetails => ({ url: 'about:blank', frameName: name, features: 'left=100,top=80,width=640,height=420', disposition: 'new-window', ...overrides })
@@ -610,5 +610,81 @@ describe('editor popout windows', () => {
     const allowedEvent = { preventDefault: vi.fn() }
     editor2.emit('close', allowedEvent)
     expect(allowedEvent.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('passes the configured window icon to panel popouts, editor popouts, and dialog windows', () => {
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'linux', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), icon: '/opt/varia/resources/icons/256x256.png' })
+    expect(allowed(popouts.open(request(), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
+    expect(allowed(popouts.open(editorReq(), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
+    expect(allowed(popouts.open(request({ frameName: `varia-dialog-options-${crypto.randomUUID()}`, features: 'left=100,top=80,width=900,height=680' }), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
+  })
+
+  it('resolves native dialog parent to the active editor/panel popout, never a dialog window, and guards popout close while attached', () => {
+    const main = fakeWindow(1), mainActivation = new UserActivation()
+    let mainFocusSeq = 0
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), parent: () => main.window })
+    const editor = fakeWindow(2), panel = fakeWindow(3), dlg = fakeWindow(4)
+    const editorId = editorName(), panelId = name, dlgId = `varia-dialog-connect-${crypto.randomUUID()}`
+    popouts.adopt(editor.window, editorId)
+    popouts.adopt(panel.window, panelId)
+    popouts.adopt(dlg.window, dlgId)
+    const mainRef = () => ({ window: main.window, activation: mainActivation, focusSeq: mainFocusSeq })
+
+    // Focused editor popout is chosen as the native dialog parent.
+    editor.focus(true)
+    editor.emit('focus')
+    expect(popouts.dialogParent(mainRef())).toBe(editor.window)
+
+    // Focused panel popout is chosen as well.
+    editor.focus(false)
+    panel.focus(true)
+    panel.emit('focus')
+    expect(popouts.dialogParent(mainRef())).toBe(panel.window)
+
+    // A transient frameless dialog window (Connect/Options/About) is NEVER chosen as parent; falls back to main.
+    panel.focus(false)
+    dlg.focus(true)
+    dlg.emit('focus')
+    expect(popouts.dialogParent(mainRef())).toBe(main.window)
+
+    // When main is focused (and no popout has newer input), main is chosen.
+    dlg.focus(false)
+    main.focus(true)
+    mainFocusSeq = nextActivationSequence()
+    expect(popouts.dialogParent(mainRef())).toBe(main.window)
+
+    // If an editor popout received newer trusted input (e.g. background right-click) while unfocused, it is chosen; once destroyed, falls back to main.
+    main.focus(false)
+    editor.emitContents('input-event', {}, { type: 'mouseDown' })
+    expect(popouts.dialogParent(mainRef())).toBe(editor.window)
+    editor.window.destroy()
+    expect(popouts.dialogParent(mainRef())).toBe(main.window)
+
+    // While a native dialog is attached to a popout, both OS close and programmatic closeByName are held until released.
+    const release = popouts.attachDialog(panel.window)
+    expect(popouts.hasAttachedDialog(panel.window)).toBe(true)
+    const blocked = { preventDefault: vi.fn() }
+    panel.emit('close', blocked)
+    expect(blocked.preventDefault).toHaveBeenCalledTimes(1)
+    expect(popouts.closeByName(panelId)).toBe(false)
+    expect(panel.window.destroy).not.toHaveBeenCalled()
+    release()
+    expect(popouts.hasAttachedDialog(panel.window)).toBe(false)
+    const allowedClose = { preventDefault: vi.fn() }
+    panel.emit('close', allowedClose)
+    expect(allowedClose.preventDefault).not.toHaveBeenCalled()
+    expect(popouts.closeByName(panelId)).toBe(true)
+    expect(panel.window.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts queued/open dialogs before closing popouts in resetRendererState and restores a minimized dialog parent', () => {
+    const source = readFileSync('src/main/index.ts', 'utf8')
+    const resetFn = source.slice(source.indexOf('function resetRendererState'), source.indexOf('function pageDialog'))
+    expect(resetFn.indexOf('oneDialog.reset()')).toBeGreaterThan(-1)
+    expect(resetFn.indexOf('popouts.closeAll()')).toBeGreaterThan(resetFn.indexOf('oneDialog.reset()'))
+    const dialogFn = source.slice(source.indexOf('function pageDialog'), source.indexOf('async function askReadOnly'))
+    expect(dialogFn).toContain('popouts.dialogParent(')
+    expect(dialogFn).toContain('if (parent.isMinimized()) parent.restore()')
+    expect(dialogFn).toContain('popouts.attachDialog(parent)')
   })
 })

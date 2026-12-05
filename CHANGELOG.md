@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Application icons and `.sql` / `.sqlplan` file associations:** Packaged builds now ship Varia's OS application icon on Windows, macOS and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
+- **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only or disk-full failures show plain sentences instead of raw system errors naming temporary files.
+- **Linux keyring and sandbox guidance, plus SQL login error handling:** Keyring notices and docs now explain `--password-store=gnome-libsecret` / `--password-store=kwallet6` for unrecognised Linux window managers, the Linux sandbox refusal points to AppArmor `userns` install notes instead of a nonexistent setuid package, and locked/expired SQL login errors (`18486`, `18487`, `18488`) prompt for credentials instead of reporting a network failure.
 
 ## [0.10.1] - 2026-12-04
 
