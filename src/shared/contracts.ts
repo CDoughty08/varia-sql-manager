@@ -135,8 +135,12 @@ import type {
   SsisScriptUpdateInput
 } from './ssis-studio/script-lang.ts'
 import type {
+  SsisApplySchemaPropagationInput,
+  SsisApplySchemaPropagationResult,
   SsisDataFlowGraphDto,
   SsisLoadDataFlowInput,
+  SsisPlanSchemaPropagationInput,
+  SsisPlanSchemaPropagationResult,
   SsisRefreshMetadataInput,
   SsisRefreshMetadataResult,
   SsisSaveDataFlowInput,
@@ -1620,6 +1624,8 @@ export interface SsisStudioApi {
   loadDataFlow?(input: SsisLoadDataFlowInput): Promise<ApiResult<SsisDataFlowGraphDto>>
   saveDataFlow?(input: SsisSaveDataFlowInput): Promise<ApiResult<SsisSaveDataFlowResult>>
   refreshMetadata?(input: SsisRefreshMetadataInput): Promise<ApiResult<SsisRefreshMetadataResult>>
+  planSchemaPropagation?(input: SsisPlanSchemaPropagationInput): Promise<ApiResult<SsisPlanSchemaPropagationResult>>
+  applySchemaPropagation?(input: SsisApplySchemaPropagationInput): Promise<ApiResult<SsisApplySchemaPropagationResult>>
   getExecutionState?(): Promise<ApiResult<readonly SsisActiveExecutionSnapshot[]>>
   startExecution?(input: SsisStartExecutionInput): Promise<ApiResult<SsisStartExecutionResult>>
   resumeExecution?(input: SsisResumeExecutionInput): Promise<ApiResult<SsisResumeExecutionResult>>

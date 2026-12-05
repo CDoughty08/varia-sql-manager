@@ -59,6 +59,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new LoadDataFlowHandler(State));
         Register(new SaveDataFlowHandler(State));
         Register(new RefreshMetadataHandler(metadataRefreshService ?? new SsisMetadataRefreshService(State)));
+        Register(new PlanSchemaPropagationHandler(State));
+        Register(new ApplySchemaPropagationHandler(State));
         var effectiveDeploy = deployService ?? new SsisDeployService(State);
         Register(new BuildIspacHandler(effectiveDeploy));
         Register(new DiffDeployHandler(effectiveDeploy));

@@ -644,7 +644,9 @@ describe('IPC validation', () => {
       'ssisStudio.applyPackageXml',
       'ssisStudio.loadDataFlow',
       'ssisStudio.saveDataFlow',
-      'ssisStudio.refreshMetadata'
+      'ssisStudio.refreshMetadata',
+      'ssisStudio.planSchemaPropagation',
+      'ssisStudio.applySchemaPropagation'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

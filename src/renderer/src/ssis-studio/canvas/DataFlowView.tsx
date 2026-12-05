@@ -10,7 +10,9 @@ import {
   type SsisDataFlowComponentKind,
   type SsisDataFlowDiagnosticDto,
   type SsisDataFlowGraphDto,
-  type SsisRefreshMetadataResult
+  type SsisRefreshMetadataResult,
+  type SsisSchemaColumnSnapshotDto,
+  type SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
 import {
@@ -39,6 +41,7 @@ import {
   addDataFlowComponentFromToolbox,
   addDataFlowExtensionFromToolbox,
   addDataFlowPath,
+  applyPropagationSnapshotToModel,
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
   collectUpstreamColumns,
@@ -56,6 +59,7 @@ import Minimap from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
+import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -76,6 +80,40 @@ function engineDisplayLabel(engine: SsisRefreshMetadataResult['engine']): string
     case 'flatfile': return 'Flat File Column Inference'
     default: return 'Metadata Refresh'
   }
+}
+
+function captureComponentOutputSnapshot(comp: SsisDataFlowComponentDto | undefined): readonly SsisSchemaColumnSnapshotDto[] {
+  if (!comp) return []
+  const outDetails = comp.outputDetails?.filter(o => !o.isErrorOut) ?? []
+  if (outDetails.length > 0) {
+    const snaps: SsisSchemaColumnSnapshotDto[] = []
+    for (const o of outDetails) {
+      for (const col of o.outputColumns) {
+        if (!col.lineageId || !col.name) continue
+        snaps.push({
+          lineageId: col.lineageId,
+          name: col.name,
+          ...(col.dataType ? { dataType: col.dataType } : {}),
+          ...(col.length !== undefined ? { length: col.length } : {}),
+          ...(col.precision !== undefined ? { precision: col.precision } : {}),
+          ...(col.scale !== undefined ? { scale: col.scale } : {}),
+          ...(col.codePage !== undefined ? { codePage: col.codePage } : {})
+        })
+      }
+    }
+    if (snaps.length > 0) return snaps
+  }
+  return comp.columns
+    .filter(c => !c.isErrorColumn && c.lineageId && c.name)
+    .map(c => ({
+      lineageId: c.lineageId,
+      name: c.name,
+      ...(c.dataType ? { dataType: c.dataType } : {}),
+      ...(c.length !== undefined ? { length: c.length } : {}),
+      ...(c.precision !== undefined ? { precision: c.precision } : {}),
+      ...(c.scale !== undefined ? { scale: c.scale } : {}),
+      ...(c.codePage !== undefined ? { codePage: c.codePage } : {})
+    }))
 }
 
 export default function DataFlowView({
@@ -143,6 +181,13 @@ export default function DataFlowView({
   const [refreshBusy, setRefreshBusy] = useState(false)
   const [refreshNotice, setRefreshNotice] = useState<{ readonly kind: 'ok' | 'err'; readonly text: string } | null>(null)
 
+  // PR 7A: Downstream Schema Propagation state (strictly in-memory, single atomic DataFlowHistory Undo/Redo step)
+  const [propagationPlan, setPropagationPlan] = useState<SsisSchemaPropagationPlanDto | null>(null)
+  const [propagationDrawerOpen, setPropagationDrawerOpen] = useState(false)
+  const [propagationBusy, setPropagationBusy] = useState(false)
+  const [propagationError, setPropagationError] = useState('')
+  const propagationPrevColsRef = useRef<readonly SsisSchemaColumnSnapshotDto[]>([])
+
   // PixiJS engine & canvas viewport state
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
@@ -185,7 +230,9 @@ export default function DataFlowView({
     const initial: DataFlowModelState = {
       components: loaded.components,
       paths: loaded.paths,
-      layout: loaded.taskLayout
+      layout: loaded.taskLayout,
+      tracesByLineageId: loaded.tracesByLineageId,
+      diagnostics: loaded.diagnostics
     }
     sidecarRef.current = loaded.layout
     historyRef.current = new DataFlowHistory(initial)
@@ -200,6 +247,10 @@ export default function DataFlowView({
     setSelectedComponents(new Set())
     setSelectedPaths(new Set())
     setActiveLineageId(prev => (prev && loaded.tracesByLineageId[prev] ? prev : null))
+    setPropagationPlan(null)
+    setPropagationDrawerOpen(false)
+    setPropagationError('')
+    propagationPrevColsRef.current = []
     if (loaded.taskLayout.viewport) {
       setCamera({
         x: loaded.taskLayout.viewport.x,
@@ -410,6 +461,12 @@ export default function DataFlowView({
     const prev = hist.undo()
     if (!prev) return
     setModel(prev)
+    if (prev.tracesByLineageId) setTracesByLineageId(prev.tracesByLineageId)
+    if (prev.diagnostics) setDiagnostics(prev.diagnostics)
+    setPropagationPlan(null)
+    setPropagationDrawerOpen(false)
+    setPropagationError('')
+    propagationPrevColsRef.current = []
     setRevisionTick(t => t + 1)
     if (hist.isLayoutDirty && prev.layout !== beforeLayout) {
       scheduleLayoutSave(prev.layout)
@@ -423,6 +480,12 @@ export default function DataFlowView({
     const next = hist.redo()
     if (!next) return
     setModel(next)
+    if (next.tracesByLineageId) setTracesByLineageId(next.tracesByLineageId)
+    if (next.diagnostics) setDiagnostics(next.diagnostics)
+    setPropagationPlan(null)
+    setPropagationDrawerOpen(false)
+    setPropagationError('')
+    propagationPrevColsRef.current = []
     setRevisionTick(t => t + 1)
     if (hist.isLayoutDirty && next.layout !== beforeLayout) {
       scheduleLayoutSave(next.layout)
@@ -709,21 +772,16 @@ export default function DataFlowView({
 
   const handleRunMetadataRefresh = useCallback(async () => {
     if (!resolvedTaskId || !refreshTargetCompId) return
+    const targetHistory = historyRef.current
+    const targetGeneration = loadGenerationRef.current
     setRefreshBusy(true)
     setRefreshNotice(null)
+    setPropagationError('')
     try {
-      // Persist any unsaved logical pipeline edits first so metadata refresh never silently discards them.
-      if (historyRef.current?.isLogicalDirty) {
-        const saved = await saveLogicalDataFlow()
-        if (!mountedRef.current) return
-        if (!saved) {
-          setRefreshNotice({
-            kind: 'err',
-            text: 'Save your unsaved Data Flow edits before refreshing metadata.'
-          })
-          return
-        }
-      }
+      const curBefore = targetHistory?.current
+      const prevComp = curBefore?.components.find(c => c.id === refreshTargetCompId)
+      const previousOutputColumns = captureComponentOutputSnapshot(prevComp)
+
       const result = await ssisStudio.refreshMetadata({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId,
@@ -732,14 +790,60 @@ export default function DataFlowView({
         ...(refreshSqlCommand.trim() ? { sqlCommand: refreshSqlCommand.trim() } : {}),
         ...(refreshTableName.trim() ? { tableName: refreshTableName.trim() } : {}),
         ...(refreshFlatFilePath.trim() ? { flatFilePath: refreshFlatFilePath.trim() } : {}),
-        persistToDisk: true
+        persistToDisk: false
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       if (result.ok && result.dataFlow) {
-        applyLoadedGraph(result.dataFlow)
+        const refreshedCompId = result.componentId || refreshTargetCompId
+        const refreshedComp = result.dataFlow.components.find(
+          c => c.id === refreshedCompId || c.id === refreshTargetCompId
+        )
+
+        // Merge refreshed component strictly in memory so unsaved edits on other components & DataFlowHistory Undo stay intact!
+        let nextComponents = result.dataFlow.components
+        let nextPaths = result.dataFlow.paths
+        if (curBefore && refreshedComp) {
+          nextComponents = curBefore.components.map(c => (c.id === refreshedComp.id ? refreshedComp : c))
+          nextPaths = curBefore.paths
+        }
+
+        // Compute in-memory downstream schema propagation plan immediately (zero disk writes).
+        // Preserve merged unsaved sibling edits even if planSchemaPropagation fails!
+        let detectedPlan: SsisSchemaPropagationPlanDto | null = null
+        let plannedGraph: SsisDataFlowGraphDto = {
+          ...result.dataFlow,
+          components: nextComponents,
+          paths: nextPaths
+        }
+        try {
+          const planRes = await ssisStudio.planSchemaPropagation({
+            packageId: packageGraph.packageId,
+            taskId: resolvedTaskId,
+            refreshedComponentId: refreshedCompId,
+            components: toComponentEdits(nextComponents),
+            paths: toPathEdits(nextPaths),
+            ...(previousOutputColumns.length > 0 ? { previousOutputColumns } : {})
+          })
+          if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
+          plannedGraph = planRes.dataFlow
+          detectedPlan = planRes.plan.totalCount > 0 ? planRes.plan : null
+        } catch {
+          // If propagation planning fails, still apply the merged refreshed component metadata cleanly.
+        }
+
+        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, plannedGraph))
+        setTracesByLineageId(plannedGraph.tracesByLineageId)
+        setDiagnostics(plannedGraph.diagnostics)
+        propagationPrevColsRef.current = previousOutputColumns
+        setPropagationPlan(detectedPlan)
+        if (detectedPlan && detectedPlan.totalCount > 0) {
+          setShowLineagePanel(true)
+        }
         setRefreshNotice({
           kind: 'ok',
-          text: `${result.message} (${engineDisplayLabel(result.engine)})`
+          text: detectedPlan && detectedPlan.totalCount > 0
+            ? `${result.message} (${engineDisplayLabel(result.engine)}) — ${detectedPlan.totalCount} downstream schema ${detectedPlan.totalCount === 1 ? 'change' : 'changes'} detected.`
+            : `${result.message} (${engineDisplayLabel(result.engine)})`
         })
       } else {
         setRefreshNotice({
@@ -748,13 +852,13 @@ export default function DataFlowView({
         })
       }
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       setRefreshNotice({
         kind: 'err',
         text: error instanceof Error ? error.message : 'Metadata refresh failed.'
       })
     } finally {
-      if (mountedRef.current) setRefreshBusy(false)
+      if (mountedRef.current && loadGenerationRef.current === targetGeneration) setRefreshBusy(false)
     }
   }, [
     resolvedTaskId,
@@ -765,8 +869,51 @@ export default function DataFlowView({
     refreshFlatFilePath,
     packageGraph.packageId,
     ssisStudio,
-    saveLogicalDataFlow,
-    applyLoadedGraph
+    commitMutation
+  ])
+
+  const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {
+    const hist = historyRef.current
+    const targetGeneration = loadGenerationRef.current
+    if (!hist || !resolvedTaskId || selectedChangeIds.length === 0) return
+    setPropagationBusy(true)
+    setPropagationError('')
+    try {
+      const cur = hist.current
+      const applied = await ssisStudio.applySchemaPropagation({
+        packageId: packageGraph.packageId,
+        taskId: resolvedTaskId,
+        ...(propagationPlan?.refreshedComponentId ? { refreshedComponentId: propagationPlan.refreshedComponentId } : {}),
+        selectedChangeIds,
+        components: toComponentEdits(cur.components),
+        paths: toPathEdits(cur.paths),
+        ...(propagationPrevColsRef.current.length > 0 ? { previousOutputColumns: propagationPrevColsRef.current } : {})
+      })
+      if (!mountedRef.current || historyRef.current !== hist || loadGenerationRef.current !== targetGeneration) return
+
+      // Push ONE atomic DataFlowHistory snapshot (zero disk writes; Ctrl+Z undoes everything in 1 click!)
+      commitMutation('logical', state => applyPropagationSnapshotToModel(state, applied.dataFlow))
+      setTracesByLineageId(applied.dataFlow.tracesByLineageId)
+      setDiagnostics(applied.dataFlow.diagnostics)
+      const nextPlan = applied.remainingPlan.totalCount > 0 ? applied.remainingPlan : null
+      setPropagationPlan(nextPlan)
+      setPropagationDrawerOpen(false)
+      setRefreshNotice({
+        kind: 'ok',
+        text: `Propagated ${applied.appliedCount} downstream schema ${applied.appliedCount === 1 ? 'change' : 'changes'} in memory (Ctrl+Z to Undo, Ctrl+S to Save).`
+      })
+    } catch (error) {
+      if (!mountedRef.current || historyRef.current !== hist || loadGenerationRef.current !== targetGeneration) return
+      setPropagationError(error instanceof Error ? error.message : 'Could not apply downstream schema propagation.')
+    } finally {
+      if (mountedRef.current && loadGenerationRef.current === targetGeneration) setPropagationBusy(false)
+    }
+  }, [
+    resolvedTaskId,
+    packageGraph.packageId,
+    propagationPlan?.refreshedComponentId,
+    ssisStudio,
+    commitMutation
   ])
 
   // Register active Data Flow canvas controller for Varia's KeybindingService & MenuService
@@ -976,6 +1123,14 @@ export default function DataFlowView({
   useEffect(() => {
     engineRef.current?.colors(palette)
   }, [palette])
+
+  useEffect(() => {
+    if (!propagationDrawerOpen) return
+    const raf = requestAnimationFrame(() => {
+      engineRef.current?.zoomToFit()
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [propagationDrawerOpen])
 
   const selectedSingleComp: SsisDataFlowComponentDto | undefined = useMemo(() => {
     if (!model || selectedComponents.size !== 1) return undefined
@@ -1265,6 +1420,17 @@ export default function DataFlowView({
       {refreshNotice && <div className={`ssis-df-refresh-notice is-${refreshNotice.kind}`} role={refreshNotice.kind === 'err' ? 'alert' : 'status'}>
         <Icon name={refreshNotice.kind === 'err' ? 'error' : 'pass'} />
         <span>{refreshNotice.text}</span>
+        {refreshNotice.kind === 'ok' && propagationPlan && propagationPlan.totalCount > 0 && <button
+          type="button"
+          className="ui-button primary ssis-prop-inline-btn"
+          onClick={() => {
+            setRefreshOpen(false)
+            setPropagationDrawerOpen(true)
+          }}
+        >
+          <Icon name="sync" />
+          <span>Review &amp; Propagate ({propagationPlan.totalCount})</span>
+        </button>}
       </div>}
     </section>}
 
@@ -1489,6 +1655,15 @@ export default function DataFlowView({
             onNavigate={nextCam => engineRef.current?.setCamera(nextCam, true)}
           />}
         </div>}
+
+        {propagationDrawerOpen && propagationPlan && <SchemaPropagationDrawer
+          plan={propagationPlan}
+          applying={propagationBusy}
+          error={propagationError}
+          onApply={ids => { void handleApplySchemaPropagation(ids) }}
+          onClose={() => setPropagationDrawerOpen(false)}
+          onFocusComponent={handleFocusComponent}
+        />}
       </div>
 
       {showLineagePanel && <ColumnLineagePanel
@@ -1499,6 +1674,15 @@ export default function DataFlowView({
         selectedComponentId={selectedSingleComp?.id ?? null}
         onSelectLineage={id => setActiveLineageId(id)}
         onFocusComponent={handleFocusComponent}
+        propagationPlan={propagationPlan}
+        onOpenPropagationDrawer={() => {
+          setRefreshOpen(false)
+          setPropagationDrawerOpen(true)
+        }}
+        onDismissPropagationBanner={() => {
+          setPropagationPlan(null)
+          setPropagationDrawerOpen(false)
+        }}
       />}
     </div>
 

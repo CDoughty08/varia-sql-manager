@@ -6,12 +6,18 @@ import type { ProviderId } from '../../shared/providers'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
+  ssisApplySchemaPropagationSchema,
   ssisLoadDataFlowSchema,
+  ssisPlanSchemaPropagationSchema,
   ssisRefreshMetadataSchema,
   ssisSaveDataFlowSchema,
   type BackendSsisLoadDataFlowResult,
+  type SsisApplySchemaPropagationInput,
+  type SsisApplySchemaPropagationResult,
   type SsisDataFlowGraphDto,
   type SsisLoadDataFlowInput,
+  type SsisPlanSchemaPropagationInput,
+  type SsisPlanSchemaPropagationResult,
   type SsisRefreshMetadataInput,
   type SsisRefreshMetadataResult,
   type SsisSaveDataFlowInput,
@@ -284,7 +290,65 @@ export async function refreshSsisMetadata(
   }
 }
 
-/** Registers PR 3B Data Flow & Metadata Refresh IPC channels (`varia:ssis-studio-*`) with `trusted()` + strict zod. */
+/**
+ * Plans downstream schema propagation strictly in memory (zero disk writes; safe in Restricted Mode).
+ * Merges unsaved renderer Data Flow components/paths over the package DOM so unsaved edits are preserved.
+ */
+export async function planSsisSchemaPropagation(
+  session: SsisStudioSessionService,
+  input: SsisPlanSchemaPropagationInput
+): Promise<SsisPlanSchemaPropagationResult> {
+  const target = session.resolvePackageTarget(input.packageId)
+  const res = await session.invokeBackend('ssisStudio.planSchemaPropagation', {
+    ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+    ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+    rootPath: target.canonicalRoot,
+    packagePath: target.canonicalPath,
+    taskId: input.taskId,
+    ...(input.refreshedComponentId ? { refreshedComponentId: input.refreshedComponentId } : {}),
+    ...(input.components ? { components: input.components } : {}),
+    ...(input.paths ? { paths: input.paths } : {}),
+    ...(input.previousOutputColumns ? { previousOutputColumns: input.previousOutputColumns } : {})
+  }, input.requestId)
+  return {
+    plan: res.plan,
+    dataFlow: attachTargetIds(target.packageId, target.projectId, res.dataFlow)
+  }
+}
+
+/**
+ * Applies user-selected schema propagation changes strictly in memory (zero disk writes!) and returns the
+ * updated `SsisDataFlowGraphDto` so `DataFlowView` pushes a single atomic `DataFlowHistory` snapshot.
+ */
+export async function applySsisSchemaPropagation(
+  session: SsisStudioSessionService,
+  input: SsisApplySchemaPropagationInput
+): Promise<SsisApplySchemaPropagationResult> {
+  const target = session.resolvePackageTarget(input.packageId)
+  const res = await session.invokeBackend('ssisStudio.applySchemaPropagation', {
+    ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+    ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+    rootPath: target.canonicalRoot,
+    packagePath: target.canonicalPath,
+    taskId: input.taskId,
+    selectedChangeIds: input.selectedChangeIds,
+    ...(input.refreshedComponentId ? { refreshedComponentId: input.refreshedComponentId } : {}),
+    ...(input.components ? { components: input.components } : {}),
+    ...(input.paths ? { paths: input.paths } : {}),
+    ...(input.previousOutputColumns ? { previousOutputColumns: input.previousOutputColumns } : {})
+  }, input.requestId)
+  return {
+    appliedCount: res.appliedCount,
+    skippedCount: res.skippedCount,
+    appliedChangeIds: res.appliedChangeIds,
+    warnings: res.warnings,
+    savedToDisk: res.savedToDisk,
+    remainingPlan: res.remainingPlan,
+    dataFlow: attachTargetIds(target.packageId, target.projectId, res.dataFlow)
+  }
+}
+
+/** Registers PR 3B/PR 7A Data Flow, Metadata Refresh & Schema Propagation IPC channels (`varia:ssis-studio-*`) with `trusted()` + strict zod. */
 export function registerSsisStudioDataFlowIpc(deps: SsisStudioDataFlowIpcDeps): void {
   const { ipcMain, trusted, session } = deps
 
@@ -313,4 +377,14 @@ export function registerSsisStudioDataFlowIpc(deps: SsisStudioDataFlowIpcDeps): 
     const input = ssisRefreshMetadataSchema.parse(arg)
     return refreshSsisMetadata(deps, input)
   }, 'Could not refresh Data Flow metadata.')
+
+  register('varia:ssis-studio-plan-schema-propagation', async arg => {
+    const input = ssisPlanSchemaPropagationSchema.parse(arg)
+    return planSsisSchemaPropagation(session, input)
+  }, 'Could not plan downstream schema propagation.')
+
+  register('varia:ssis-studio-apply-schema-propagation', async arg => {
+    const input = ssisApplySchemaPropagationSchema.parse(arg)
+    return applySsisSchemaPropagation(session, input)
+  }, 'Could not apply downstream schema propagation.')
 }
