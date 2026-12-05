@@ -231,6 +231,37 @@ internal static class RenameDatabaseLiveChecks
             "Stop after the server's rename applied returns an incomplete binding acknowledgement, never proof that the old database stayed unchanged");
         await Sql("ALTER DATABASE " + Bracket(renamed) + " MODIFY NAME = " + Bracket(db) + ";");
 
+        // Close Connections and Rename stopped at the exact commit instant of MODIFY NAME: compensation checks sys.databases by
+        // database_id, skips the missing old name, and restores MULTI_USER under the new name instead of leaving it SINGLE_USER.
+        var raceDescribe = await Describe(db);
+        var raceIdentity = raceDescribe.RenameDatabase?.Identity;
+        ActionExecuteResult? raceStop = null;
+        using (var context = new RequestContext(1, "actions.execute", RequestLane.Actions, 0))
+        {
+            var boundRenameText = ActionSql.Executable(new PlannedStatement(ActionTemplate.RenameDatabase, "master", [db, renamed], Bound: ActionService.BoundOf(raceIdentity)));
+            ActionService.ReaderEnded = command =>
+            {
+                if (command.CommandText == boundRenameText
+                    && command.Parameters["@p1"].Value as string == db && command.Parameters["@p2"].Value as string == renamed)
+                    context.Cancel(CancelReason.User);
+            };
+            try { raceStop = await Execute(Rename(db, renamed, close: true, raceIdentity), context); }
+            finally { ActionService.ReaderEnded = null; }
+        }
+        check(raceIdentity is not null && raceStop is { Error.Code: "CANCELLED" }
+            && Steps(raceStop) == "done:Close existing connections, cancelled:Rename, skipped:Restore multi-user access, done:Restore multi-user access(undo)"
+            && await State(renamed) == "ONLINE MULTI_USER" && await State(db) is null,
+            "Close Connections and Rename stopped after MODIFY NAME committed restores MULTI_USER under the new name: "
+            + (raceStop is null ? "null" : Steps(raceStop) + ", " + raceStop.Error?.Message) + " | " + await State(renamed));
+        // A bound rename plan whose create_date is stale is refused by DatabaseCheck past the preflight, leaving the database untouched.
+        var staleRename = await service.Actions.ExecutePlanAsync(info.Id, Guid.NewGuid().ToString(), "rename",
+            ActionService.RenameDatabasePlan(renamed, db, closeConnections: true, userAccess: 0, bound: new DatabaseBinding(raceIdentity!.Id, new DateTime(2000, 1, 1))), CancellationToken.None);
+        check(staleRename is { Error.Code: "NOT_FOUND" } && Steps(staleRename) == "failed:Close existing connections, skipped:Rename, skipped:Restore multi-user access"
+            && await State(renamed) == "ONLINE MULTI_USER" && await State(db) is null,
+            "a bound rename plan with a stale create_date is refused in SINGLE_USER's batch before modifying the database: "
+            + Steps(staleRename) + ", " + staleRename.Error?.Message);
+        await Sql("ALTER DATABASE " + Bracket(renamed) + " MODIFY NAME = " + Bracket(db) + ";");
+
         // A SINGLE_USER database: with no other session, MODIFY NAME alone renames it and keeps its access, and the describe offers no
         // Close (SET SINGLE_USER again would wait for a session that holds it rather than close it, probed on 2025).
         await Sql("ALTER DATABASE " + Bracket(db) + " SET SINGLE_USER;");

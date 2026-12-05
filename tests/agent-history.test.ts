@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { actionExecuteRequestSchema } from '../src/shared/actions/schema'
 import { agentLimits } from '../src/shared/agent/catalog'
 import {
-  agentHistoryArgsSchema, agentHistoryDeleteSchema, agentHistoryMessageSchema, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyRunKeyText, logViewerCommandEntries, parseHistoryRunKey
+  agentHistoryArgsSchema, agentHistoryDeleteSchema, agentHistoryMessageSchema, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyRunKeyText, isHistoryMessageCut, isValidHistoryRunDate,
+  logViewerCommandEntries, parseHistoryRunDate, parseHistoryRunKey
 } from '../src/shared/agent/history'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
@@ -84,7 +85,20 @@ describe("agent.history's shared rules", () => {
     expect(requestSchemas['agent.historyMessage']).toBe(agentHistoryMessageSchema)
     expect(methodPolicies['agent.historyMessage']).toMatchObject({ kind: 'unary', lane: 'metadata' })
     expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1 }).success).toBe(true)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, stepId: 0, runDate: 20261122 }).success).toBe(true)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, stepId: 2, runDate: 20240229 }).success).toBe(true)
     expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 0 }).success).toBe(false)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, stepId: -1 }).success).toBe(false)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, runDate: 19891231 }).success).toBe(false)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, runDate: 20260229 }).success).toBe(false)
+    expect(agentHistoryMessageSchema.safeParse({ connectionId: uuid, requestId: uuid, jobId: nightly, instanceId: 1, runDate: 20261301 }).success).toBe(false)
+    expect(isValidHistoryRunDate(20261122)).toBe(true)
+    expect(isValidHistoryRunDate(20260229)).toBe(false)
+    expect(parseHistoryRunDate('2026-11-22 14:00:00')).toBe(20261122)
+    expect(parseHistoryRunDate('2026-02-29 14:00:00')).toBeUndefined()
+    expect(parseHistoryRunDate('')).toBeUndefined()
+    expect(isHistoryMessageCut('short')).toBe(false)
+    expect(isHistoryMessageCut('x'.repeat(agentLimits.gridMessageChars - 1) + '…')).toBe(true)
   })
   it('offers Delete History as msdb allows it', () => {
     const base = { checked: 1, live: true } as const
@@ -489,5 +503,87 @@ describe('the Log File Viewer', () => {
     handle().set({ status: 'ended', probes: {}, ended: { ended: 'failed', code: 'SQL_ERROR', message: 'boom' } as never })
     logViewer.setOutcome(id, 'succeeded')
     expect(handle().refreshes).toBe(beforeEnded + 1)
+  })
+
+  it('skips agent.historyMessage when grid text is not cut and passes stepId/runDate when truncated', async () => {
+    const { logViewer, handle, api } = viewer()
+    const id = logViewer.open('c1')
+    const tableOf = (index: number, rows: Record<string, string>[]): LiveTable => {
+      const cols = liveProbes['agent.history.list'].tables![index].columns.map(col => col.id)
+      const cells = rows.map(row => cols.map(col => row[col] ?? ''))
+      return {
+        handle: { getWindow: async (first: number, count: number) => { const slice = cells.slice(first, first + count); return { first, count: slice.length, colStart: 0, colEnd: cols.length, text: slice.flat(), flags: new Uint8Array(slice.length * cols.length) } } },
+        descriptor: { rowsAvailable: rows.length, columns: cols.map(() => ({})) }
+      } as unknown as LiveTable
+    }
+    const cut = 'E'.repeat(agentLimits.gridMessageChars - 1) + '…'
+    const runs = tableOf(0, [
+      { runKey: `${nightly}:12`, runDate: '2026-11-22 14:00:00', runJob: 'Nightly', runOutcome: 'Failed', runMessage: 'Short outcome message.' },
+      { runKey: `${backup}:20`, runDate: '2026-11-23 02:30:00', runJob: 'Backup', runOutcome: 'Succeeded', runMessage: cut },
+      { runKey: `${nightly}:30`, runDate: '2026-11-24 08:00:00', runJob: 'Nightly', runOutcome: 'In progress', runMessage: 'This job is still running; its outcome row is written when it finishes.' }
+    ])
+    const steps12 = tableOf(1, [
+      { stepInstance: '12', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:00:00', stepMessage: 'Short outcome message.', stepJobId: nightly },
+      { stepInstance: '11', stepId: '2', stepName: 'Load', stepOutcome: 'Failed', stepStarted: '2026-11-22 14:01:00', stepMessage: cut, stepJobId: nightly },
+      { stepInstance: '10', stepId: '1', stepName: 'Extract', stepOutcome: 'Succeeded', stepStarted: '2026-11-22 14:00:10', stepMessage: 'Extracted 5 rows.', stepJobId: nightly }
+    ])
+    const steps30 = tableOf(1, [
+      { stepInstance: '30', stepId: '1', stepName: 'Extract', stepOutcome: 'Succeeded', stepStarted: '2026-11-24 08:00:00', stepMessage: 'Step 1 finished cleanly.', stepJobId: nightly }
+    ])
+    api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { elapsedMs: 1, message: cut + ' Full error.' } })
+    const runsListeners: (() => void)[] = []
+    const runsGrid = {
+      snapshot: { activeKey: `${nightly}:12`, table: runs, selection: { active: { row: 0, col: 0 } } } as Record<string, unknown>,
+      subscribe(listener: () => void) { runsListeners.push(listener); return () => {} },
+      getSnapshot() { return this.snapshot }
+    }
+    logViewer.attachRuns(id, runsGrid as never)
+    await settled()
+    // Finished run with uncut message: ready immediately from table 0, zero RPCs.
+    expect(api.agentHistoryMessage).not.toHaveBeenCalled()
+    expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:12`, state: 'ready', text: 'Short outcome message.' })
+
+    // Deliver steps for run 12 and select an uncut step -> still zero RPCs.
+    handle().tables.set('agent.history.list:1', steps12)
+    handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    const stepListeners: (() => void)[] = []
+    const stepsGrid = {
+      snapshot: { activeKey: '10', table: steps12, selection: { active: { row: 2, col: 0 } } } as Record<string, unknown>,
+      subscribe(listener: () => void) { stepListeners.push(listener); return () => {} },
+      getSnapshot() { return this.snapshot }
+    }
+    logViewer.attachSteps(id, stepsGrid as never)
+    await settled()
+    expect(api.agentHistoryMessage).not.toHaveBeenCalled()
+    expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:10`, state: 'ready', text: 'Extracted 5 rows.' })
+
+    // Select a truncated step -> calls agentHistoryMessage WITH stepId and runDate.
+    stepsGrid.snapshot = { activeKey: '11', table: steps12, selection: { active: { row: 1, col: 0 } } }
+    stepListeners.forEach(fn => fn())
+    await settled()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith({ connectionId: 'c1', requestId: expect.any(String), jobId: nightly, instanceId: 11, stepId: 2, runDate: 20261122 })
+    expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:11`, state: 'ready', text: cut + ' Full error.' })
+
+    // Select a finished run with a truncated runMessage -> calls agentHistoryMessage WITH stepId: 0 and runDate.
+    api.agentHistoryMessage.mockClear()
+    runsGrid.snapshot = { activeKey: `${backup}:20`, table: runs, selection: { active: { row: 1, col: 0 } } }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(1)
+    expect(api.agentHistoryMessage).toHaveBeenLastCalledWith({ connectionId: 'c1', requestId: expect.any(String), jobId: backup, instanceId: 20, stepId: 0, runDate: 20261123 })
+
+    // Select an In progress run (table 0 holds synthetic text) -> waits for headStep from table 1 and skips RPC when headStep.message is uncut.
+    api.agentHistoryMessage.mockClear()
+    runsGrid.snapshot = { activeKey: `${nightly}:30`, table: runs, selection: { active: { row: 2, col: 0 } } }
+    runsListeners.forEach(fn => fn())
+    await settled()
+    expect(api.agentHistoryMessage).not.toHaveBeenCalled()
+    handle().tables.set('agent.history.list:1', steps30)
+    handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.history.list', costMs: 0, effectiveIntervalMs: 15_000, resorted: true, tables: [{ table: 1 } as never] }] })
+    await settled()
+    expect(api.agentHistoryMessage).not.toHaveBeenCalled()
+    expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:30`, state: 'ready', text: 'Step 1 finished cleanly.' })
   })
 })

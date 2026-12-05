@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **Object Actions, Scripting, and SQL Server Agent hardening:**
+  - Quoted database and schema names in `HAS_PERMS_BY_NAME` permission checks behind a 256-byte `DATALENGTH(QUOTENAME(...))` guard so databases and schemas with dots or brackets are no longer skipped or misread (including Delete Login's mapped-user scan).
+  - Bound database Rename steps (`SET SINGLE_USER`, `MODIFY NAME`, and pre-rename access restore) to the database's `(database_id, create_date)` identity, bound post-rename access restores by `database_id`, and resolved a Stop race at the `MODIFY NAME` commit instant so access is restored under whichever name owns the database.
+  - Caught unexpected non-SQL exceptions in the object action step runner as neutral `BACKEND_ERROR` values without leaking raw exception text while preserving completed-step reporting and compensation steps.
+  - Added a warning when scripting a credential with `CREATE` or `DROP And CREATE` explaining that SQL Server catalog views omit `SECRET` and that it must be supplied before running.
+  - Skipped unnecessary `agent.historyMessage` requests in Log File Viewer when the grid already holds the full message, and narrowed non-sysadmin `sp_help_jobhistory` fallback reads with optional `stepId` and `runDate`.
+  - Reworded SQL Server Agent step, mail, and CPU-idle guidance strings to offer cross-platform T-SQL / `Script Job As › CREATE` / query window remedies instead of Windows-only SSMS instructions.
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 
 ## [0.10.1] - 2026-12-04

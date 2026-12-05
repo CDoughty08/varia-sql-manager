@@ -316,7 +316,7 @@ export const agentJobText = {
   noSteps: 'This job has no steps yet, so it does nothing when it runs. Add one on Steps.',
   mailOff: 'Database Mail is off on this server (Database Mail XPs), so e-mail notifications are not sent.',
   mailNoProfile: 'No Database Mail profile exists on this server, so e-mail notifications are not sent.',
-  mailAgentProfile: 'SQL Server Agent has no Database Mail profile set (SQL Server Agent Properties › Alert System), so it sends no e-mail. Set one in SSMS, then restart SQL Server Agent.',
+  mailAgentProfile: 'SQL Server Agent has no Database Mail profile set, so it sends no e-mail. Set one with msdb.dbo.sp_set_sqlagent_properties in a query window, then restart SQL Server Agent.',
   mailManagedInstance: 'On Managed Instance, SQL Server Agent sends e-mail only through the Database Mail profile AzureManagedInstance_dbmail_profile.',
   mailReady: (profile: string) => `SQL Server Agent sends mail through Database Mail profile ${profile}.`,
   operatorDisabled: (name: string) => `${name} is disabled, so it is not notified.`,

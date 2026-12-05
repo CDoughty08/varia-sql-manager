@@ -190,7 +190,7 @@ internal static class LoginDeleteChecks
             "the lint refuses HAS_DBACCESS or a metadata built-in inside a database and a call's parameter list it does not know, and the call quotes its database");
         // The total is its own statement, first: a connection that may open no database still learns how many it did not check.
         check(ActionSql.LoginDatabases.StartsWith("SELECT COUNT(*) AS total FROM sys.databases AS a WHERE a.source_database_id IS NULL;", StringComparison.Ordinal)
-            && ActionSql.LoginDatabases.Contains("HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER ANY USER')", StringComparison.Ordinal)
+            && ActionSql.LoginDatabases.Contains("CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER ANY USER') END", StringComparison.Ordinal)
             && ActionSql.MappedUser.Contains("g.grantor_principal_id = u.principal_id AND g.grantee_principal_id <> u.principal_id", StringComparison.Ordinal)
             && ActionSql.MappedUser.Contains("AS owned_securables", StringComparison.Ordinal) && ActionSql.Login.Contains("g.grantor_principal_id = p.principal_id AND g.grantee_principal_id <> p.principal_id", StringComparison.Ordinal)
             && ActionSql.Login.Contains("sys.availability_replicas AS ar WHERE ar.owner_sid = p.sid", StringComparison.Ordinal) && !ActionSql.LoginAlter.Contains("granted_permissions", StringComparison.Ordinal),

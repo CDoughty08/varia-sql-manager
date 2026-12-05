@@ -67,7 +67,7 @@ internal sealed class SmoScriptRunner
     {
         CultureInfo.CurrentCulture = ScriptingCulture.Formatting;
         CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
-        if (target.Kind == "credential") return Credential(target, verb, dto, max, warnings);
+        if (target.Kind == "credential") return Credential(target, verb, dto, max, session.Cloud, warnings);
         // Before any SMO: two jobs' first dependency walks would otherwise fill SMO's static type table together.
         SmoDependencyTypes.Ensure();
         var smo = Server();
@@ -401,10 +401,14 @@ internal sealed class SmoScriptRunner
     /// set-based (47 commands), whatever else the database holds.</summary>
     internal static readonly HashSet<string> PrefetchKinds = ["table", "view", "tableType"];
 
+    /// <summary>Warned when a credential's script creates it: SQL Server never stores a credential's secret in catalog views,
+    /// so CREATE CREDENTIAL omits SECRET.</summary>
+    public const string CredentialSecretWarning = "The credential's secret is not stored in SQL Server's catalog views and is omitted from this script; supply SECRET before running.";
+
     /// <summary>SMO 181's Scripter refuses credentials (they are not scriptable objects to it), so they are written here as
     /// SMO writes the rest: USE, then for each pass a header and the statement. The identity is a string literal; the
     /// secret is in no catalog view and never in a script.</summary>
-    private string Credential(ResolvedTarget target, ScriptVerb verb, ScriptingOptionsDto dto, long max, List<string> warnings)
+    internal static string Credential(ResolvedTarget target, ScriptVerb verb, ScriptingOptionsDto dto, long max, bool cloud, List<string> warnings)
     {
         var name = target.Ref.Name!;
         static string Literal(string value) => "N'" + value.Replace("'", "''") + "'";
@@ -412,9 +416,11 @@ internal sealed class SmoScriptRunner
         var header = "/****** Object:  Credential " + ScriptFormatter.Quote(name) + "    Script Date: " + DateTime.Now.ToString(CultureInfo.CurrentCulture) + " ******/" + ScriptFormatter.NewLine;
         var headers = dto.IncludeHeaders && HeaderGuard.Safe(header);
         if (dto.IncludeHeaders && !headers) warnings.Add(HeaderGuard.Warning);
+        var passes = SmoOptionsMapper.Passes(verb);
+        if (passes.Contains(ScriptVerb.Create) && !warnings.Contains(CredentialSecretWarning)) warnings.Insert(0, CredentialSecretWarning);
         var text = new StringBuilder();
-        if (dto.ScriptUseDatabase && !session.Cloud) text.Append(ScriptFormatter.Frame(ScriptFormatter.Use("master"), dto.DelimitStatements));
-        foreach (var pass in SmoOptionsMapper.Passes(verb))
+        if (dto.ScriptUseDatabase && !cloud) text.Append(ScriptFormatter.Frame(ScriptFormatter.Use("master"), dto.DelimitStatements));
+        foreach (var pass in passes)
         {
             var statement = pass == ScriptVerb.Drop ? "DROP CREDENTIAL " + ScriptFormatter.Quote(name)
                 : "CREATE CREDENTIAL " + ScriptFormatter.Quote(name) + " WITH IDENTITY = " + Literal(target.Identity ?? "")

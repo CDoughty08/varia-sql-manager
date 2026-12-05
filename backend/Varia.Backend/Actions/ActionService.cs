@@ -1135,7 +1135,7 @@ internal sealed partial class ActionService : IDisposable
         if (args.Action == "takeOffline") return [new(args.DropConnections == true ? ActionTemplate.SetOfflineRollback : ActionTemplate.SetOffline, "master", [target.Name!])];
         if (args.Action == "bringOnline") return [new(ActionTemplate.SetOnline, "master", [target.Name!])];
         if (args.Action == "rename" && target.Kind != "database") return [new(ActionTemplate.RenameObject, target.Database!, [target.Schema!, target.Name!, args.NewName!])];
-        if (args.Action == "rename") return RenameDatabasePlan(target.Name!, args.NewName!, args.CloseConnections == true, facts?.UserAccess ?? 0);
+        if (args.Action == "rename") return RenameDatabasePlan(target.Name!, args.NewName!, args.CloseConnections == true, facts?.UserAccess ?? 0, BoundOf(args.Identity));
         if (target.Kind != "database") return [new(ActionSql.DropOf(target.Kind), target.Database!, [target.Schema!, target.Name!])];
         // SSMS deletes the backup history first; deleting it after the DROP keeps it when the DROP fails (IN_USE).
         var plan = new List<PlannedStatement>();
@@ -1163,18 +1163,20 @@ internal sealed partial class ActionService : IDisposable
     /// new one when only the restore did not complete. A database already in SINGLE_USER keeps it, so it has nothing to restore: setting
     /// it again would wait for a session that holds the database, and MODIFY NAME alone fails with 924 while one does (probed on 2025),
     /// which the describe refuses first.</summary>
-    internal static List<PlannedStatement> RenameDatabasePlan(string name, string newName, bool closeConnections, int userAccess)
+    internal static List<PlannedStatement> RenameDatabasePlan(string name, string newName, bool closeConnections, int userAccess, DatabaseBinding? bound = null)
     {
-        var rename = new PlannedStatement(ActionTemplate.RenameDatabase, "master", [name, newName]);
+        var rename = new PlannedStatement(ActionTemplate.RenameDatabase, "master", [name, newName], Bound: bound);
         if (!closeConnections || userAccess == 1) return [rename];
         var restore = userAccess == 2 ? ActionTemplate.SetRestrictedUser : ActionTemplate.SetMultiUser;
+        // MODIFY NAME gives the database a new create_date (sys.databases: "created or renamed"), so post-rename restores bind by database_id alone.
+        var byId = bound is { } database ? new DatabaseBinding(database.Id) : null;
         return
         [
-            new(ActionTemplate.SetSingleUser, "master", [name]),
+            new(ActionTemplate.SetSingleUser, "master", [name], Bound: bound),
             rename,
-            new(restore, "master", [newName]),
-            new(restore, "master", [name], StepKind.Compensation, 0, statuses => statuses[1] != "done"),
-            new(restore, "master", [newName], StepKind.Compensation, 0, statuses => statuses[1] == "done" && statuses[2] != "done")
+            new(restore, "master", [newName], Bound: byId),
+            new(restore, "master", [name], StepKind.Compensation, 0, statuses => statuses[1] != "done", Bound: bound),
+            new(restore, "master", [newName], StepKind.Compensation, 0, statuses => statuses[1] == "cancelled" || (statuses[1] == "done" && statuses[2] != "done"), Bound: byId)
         ];
     }
 
@@ -1246,13 +1248,39 @@ internal sealed partial class ActionService : IDisposable
     /// can answer after DBCC DETACHDB finished. So a failed or stopped detach whose database is gone is done, with SQL Server's
     /// errors kept in <paramref name="messages"/>, and no compensation runs on a database that no longer exists.</summary>
     private async Task<RunOutcome> RunPlannedAsync(SqlConnection connection, string connectionId, string action, IReadOnlyList<PlannedStatement> plan, string? inUseAdvice, CancellationToken token,
-        ActionProgress? progress = null, MessageLog? messages = null)
+        ActionProgress? progress = null, MessageLog? messages = null, int? databaseId = null)
     {
         var freed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // A database rename that does not close the connections waits for them (Rename When Free).
         var closes = plan.Any(statement => statement.Template == ActionTemplate.SetSingleUser);
+        var renameStep = plan.FirstOrDefault(statement => statement.Kind == StepKind.Main && statement.Template == ActionTemplate.RenameDatabase);
+        var renameCompensations = renameStep is null ? [] : plan.Where(statement => statement.Kind == StepKind.Compensation).ToList();
+        var renameOldRestore = renameCompensations.Count == 2 ? renameCompensations[0] : null;
+        var renameNewRestore = renameCompensations.Count == 2 ? renameCompensations[1] : null;
+        var renameCompleted = false;
+        var renameCancelled = false;
+        var checkedRenamedName = false;
+        string? renamedCurrentName = null;
+        async Task<string?> ResolveRenamedNameAsync(PlannedStatement statement, CancellationToken cleanupToken)
+        {
+            if (checkedRenamedName) return renamedCurrentName;
+            checkedRenamedName = true;
+            var id = statement.Bound?.Id ?? renameStep?.Bound?.Id ?? databaseId;
+            if (id is > 0) renamedCurrentName = await DatabaseNameByIdAsync(connection, id.Value, cleanupToken);
+            return renamedCurrentName;
+        }
         var steps = plan.Select(ActionSql.Checked).Select(statement => new RunStep(StepTitle(statement.Template), async context =>
         {
+            if (ReferenceEquals(statement, renameOldRestore) && !renameCompleted && renameCancelled)
+            {
+                if (string.Equals(await ResolveRenamedNameAsync(statement, context.Token), renameStep!.Names[1], StringComparison.Ordinal))
+                    throw new StepNotDueException();
+            }
+            if (ReferenceEquals(statement, renameNewRestore) && !renameCompleted)
+            {
+                if (!renameCancelled || !string.Equals(await ResolveRenamedNameAsync(statement, context.Token), renameStep!.Names[1], StringComparison.Ordinal))
+                    throw new StepNotDueException();
+            }
             if (statement.Kind == StepKind.Main && NeedsFreeDatabase(statement.Template) && freed.Add(statement.Names[0]))
                 await FreeDatabaseAsync(connection, connectionId, statement.Names[0], context.Token);
             try
@@ -1260,6 +1288,12 @@ internal sealed partial class ActionService : IDisposable
                 if (statement.Template == ActionTemplate.RenameDatabase && !closes)
                     await WhileLockedAsync(() => RunStatementAsync(connection, statement, dryRun: false, context.Token, context.Transaction), LockedByOthers, Options.RenameRetryDelay, context.Token);
                 else await RunStatementAsync(connection, statement, dryRun: false, context.Token, context.Transaction);
+                if (ReferenceEquals(statement, renameStep)) renameCompleted = true;
+            }
+            catch (Exception error) when (ReferenceEquals(statement, renameStep) && context.Token.IsCancellationRequested && error is SqlException or OperationCanceledException)
+            {
+                renameCancelled = true;
+                throw;
             }
             catch (Exception error) when (statement is { Template: ActionTemplate.DetachDatabase, Kind: StepKind.Main } && error is SqlException or OperationCanceledException)
             {
@@ -1269,6 +1303,22 @@ internal sealed partial class ActionService : IDisposable
             }
         }, statement.Kind, statement.Undoes, statement.When, StepDetail(statement))).ToList();
         return await RunStepsAsync(connection, steps, inUseAdvice, token, CleanupBudget(action), progress: progress);
+    }
+
+    /// <summary>A database's current name by its database_id (ActionSql.DatabaseNameById), or null when it cannot be read or is gone.</summary>
+    private static async Task<string?> DatabaseNameByIdAsync(SqlConnection connection, int id, CancellationToken token)
+    {
+        try
+        {
+            if (connection.State != ConnectionState.Open) return null;
+            await using var command = connection.CreateCommand();
+            command.CommandText = ActionSql.DatabaseNameById;
+            command.CommandTimeout = 0;
+            Add(command, "@id", SqlDbType.Int, 0, id);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            return await reader.ReadAsync(token) && !reader.IsDBNull(0) ? reader.GetString(0) : null;
+        }
+        catch (Exception error) when (error is SqlException or OperationCanceledException or InvalidOperationException) { return null; }
     }
 
     /// <summary>Whether a database is gone from sys.databases (ActionSql.DatabaseAccess), read under a fresh budget because a Stop
@@ -1523,7 +1573,8 @@ internal sealed partial class ActionService : IDisposable
         // The backend's own pools leave the database before the first statement that needs it to itself (RunPlannedAsync).
         var inUseAdvice = target.Kind != "database" ? null : args.Action == "delete" ? ActionErrors.CloseConnectionsAdvice
             : args.Action == "rename" ? RenameInUseAdvice(subject.Row.Int("user_access")) : null;
-        var (steps, failure, done) = await RunPlannedAsync(connection, args.ConnectionId, args.Action, plan, inUseAdvice, token, progress);
+        var (steps, failure, done) = await RunPlannedAsync(connection, args.ConnectionId, args.Action, plan, inUseAdvice, token, progress,
+            databaseId: target.Kind == "database" ? subject.Row.Int("database_id") : null);
         // The database's new name, or its absence, from now on: a connection opened in it must not keep asking for it. An offline
         // database keeps its name, so its connections keep it too and fail until it is back online, as in SSMS.
         var changed = plan.Where(statement => statement.Kind == StepKind.Main).Take(done).Any(statement => statement.Template is ActionTemplate.DropDatabase or ActionTemplate.RenameDatabase);
@@ -1882,7 +1933,7 @@ internal sealed partial class ActionService : IDisposable
     public const string DatabasePropertiesPreflight = "SELECT d.database_id AS database_id, d.create_date AS create_date, d.state AS state, d.state_desc AS state_desc, "
         + "CONVERT(bit, CASE WHEN d.source_database_id IS NULL THEN 0 ELSE 1 END) AS is_snapshot, "
         + "CONVERT(bit, ISNULL(CASE WHEN d.user_access = 1 THEN 1 ELSE HAS_DBACCESS(d.name) END, 0)) AS has_access, "
-        + "CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER'), 1)) AS can_alter, d.is_auto_create_stats_on AS auto_create, "
+        + "CONVERT(bit, ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1)) AS can_alter, d.is_auto_create_stats_on AS auto_create, "
         + "CONVERT(int, SERVERPROPERTY('EngineEdition')) AS engine_edition, CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) AS major, "
         + "CONVERT(bit, CASE WHEN @owner IS NULL OR EXISTS (SELECT 1 FROM sys.server_principals AS p WHERE p.name = @owner) THEN 1 ELSE 0 END) AS owner_exists, "
         + "CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER STATE') = 1 THEN (SELECT COUNT(*) FROM sys.dm_exec_sessions AS es WHERE es.database_id = d.database_id AND " + ActionSql.UserSession + ") END AS sessions "
@@ -2090,11 +2141,11 @@ internal sealed partial class ActionService : IDisposable
                 Add(command, "@created", SqlDbType.DateTime, 0, bound.Created!.Value);
             }
         }
-        // A statement bound to a database checks it first (ActionSql.DatabaseCheck); its dry run selects the statement and binds nothing.
+        // A statement bound to a database checks it first (ActionSql.CheckOf); its dry run selects the statement and binds nothing.
         if (statement.Bound is { } database && !dryRun)
         {
             Add(command, "@id", SqlDbType.Int, 0, database.Id);
-            Add(command, "@created", SqlDbType.DateTime, 0, database.Created);
+            if (database.Created is { } created) Add(command, "@created", SqlDbType.DateTime, 0, created);
         }
         return await ReadAllAsync(command, token);
     }

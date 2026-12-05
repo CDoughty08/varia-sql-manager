@@ -709,7 +709,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(lastRunSection).not.toBeNull()
     expect(lastRunSection.querySelector('[role="separator"][aria-label="Resize last run message"]')).not.toBeNull()
     expect(lastRunSection.textContent).toContain("Only this run's newest steps are shown")
-    expect(fixture.api.agentHistoryMessage).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', jobId: nightly, instanceId: 12 }))
+    expect(fixture.api.agentHistoryMessage).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', jobId: nightly, instanceId: 12, stepId: 2, runDate: 20261115 }))
     const preview = lastRunSection.querySelector('[role="region"][aria-label="Step message preview"]')!
     expect(preview.textContent).toContain('Step 2 · Load')
     expect(preview.textContent).toContain(fullMessage)

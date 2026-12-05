@@ -219,6 +219,11 @@ describe('the steps draft', () => {
     const moved = moveStep(odd, 's2', 0)
     expect(agentStepProblems(moved, { sysadmin: true, original: odd }).filter(problem => problem.severity === 'error').map(problem => problem.message))
       .toEqual([stepText.targetPast, stepText.unsavableOptions, stepText.retriesPast])
+    for (const message of [stepText.truncated, stepText.truncatedSave, stepText.stepsTruncated, stepText.unsavableOptions]) {
+      expect(message).not.toContain('in SSMS')
+      expect(message).toContain('Script Job As › CREATE')
+      expect(message).toContain('msdb.dbo.sp_update_jobstep')
+    }
     // Names compare upper-cased, as the backend's OrdinalIgnoreCase does.
     const dotless = initialStepsDraft([step(1, 'ı'), step(2, 'I')], 1)
     expect(agentStepProblems(dotless, { sysadmin: true }).filter(problem => problem.field === 'name')).toHaveLength(2)

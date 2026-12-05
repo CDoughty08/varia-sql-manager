@@ -24,10 +24,11 @@ internal enum ActionTemplate
     DropLogin, DropMappedUser, CheckPolicyOff, CheckPolicyOn, CheckPolicyExpirationOn, DropServerRoleMember, RenameUser, DropRoleMember, AddLoginCredential, DropLoginCredential
 }
 
-/// <summary>The database a statement was planned for (<see cref="ActionSql.DatabaseBound"/>): the database_id and create_date Delete Object
-/// read. SQL Server checks both in the statement's own batch, right before it (<see cref="ActionSql.DatabaseCheck"/>), so a database that
-/// took the name after the preflight (while Varia's pools left it, or SET SINGLE_USER waited) is never closed, dropped or given access.</summary>
-internal sealed record DatabaseBinding(int Id, DateTime Created);
+/// <summary>The database a statement was planned for (<see cref="ActionSql.DatabaseBound"/>): its database_id, and (before a
+/// rename, which changes create_date) its create_date. SQL Server checks them in the statement's own batch, right before it
+/// (<see cref="ActionSql.CheckOf(ActionTemplate, DatabaseBinding)"/>), so a database that took the name after the preflight
+/// (while Varia's pools left it, or SET SINGLE_USER or Rename When Free waited) is never closed, renamed, dropped or given access.</summary>
+internal sealed record DatabaseBinding(int Id, DateTime? Created = null);
 
 /// <summary>The principal a guarded DROP was planned for (D4c): its SID, and for a login its principal_id and create_date. SQL Server
 /// checks them in the statement's own batch, waiting behind any change to the row, and rolls the DROP back when the name it quoted
@@ -135,7 +136,9 @@ internal static partial class ActionSql
         if (plan.Principal is { } bound && (!(Guarded(plan.Template) || BindingOf(plan.Template) is not null) || bound.Sid.Length is < 1 or > 85
             || (plan.Template == ActionTemplate.DropLogin || BindingOf(plan.Template)?.Login == true) != (bound.PrincipalId is not null && bound.Created is not null)))
             throw new InvalidOperationException("The principal binding does not fit " + plan.Template + ".");
-        if (plan.Bound is { } database && (!DatabaseBound(plan.Template) || database.Id < 1)) throw new InvalidOperationException("The database binding does not fit " + plan.Template + ".");
+        if (plan.Bound is { } database && (!DatabaseBound(plan.Template) || database.Id < 1
+            || (database.Created is null && plan.Template is not (ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser))))
+            throw new InvalidOperationException("The database binding does not fit " + plan.Template + ".");
         return plan;
     }
 
@@ -290,10 +293,14 @@ internal static partial class ActionSql
     /// one does not repeat its advice.</summary>
     internal const string NotTheDatabaseRestored = "N'The database with this name is not the one Delete Object read, so Varia did not restore its access. The database Varia set to single-user may still be single-user under another name.'";
 
-    /// <summary>The templates a database's Delete binds to the database it read (<see cref="DatabaseBinding"/>): every statement its plan
-    /// runs on the database by name.</summary>
+    /// <summary>Why the access a post-rename restore was left alone: another database has the name now, so the one Varia set to
+    /// single-user may still be single-user under another name.</summary>
+    internal const string NotTheDatabaseRestoredById = "N'The database with this name is not the one that was read, so Varia did not restore its access. The database Varia set to single-user may still be single-user under another name.'";
+
+    /// <summary>The templates a database's Delete or Rename binds to the database it read (<see cref="DatabaseBinding"/>): every
+    /// statement its plan runs on the database by name.</summary>
     public static bool DatabaseBound(ActionTemplate template) =>
-        template is ActionTemplate.SetSingleUser or ActionTemplate.DropDatabase or ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser;
+        template is ActionTemplate.SetSingleUser or ActionTemplate.DropDatabase or ActionTemplate.RenameDatabase or ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser;
 
     /// <summary>A bound statement's check, the first statement of its batch: the database with its name (@p1, compared, never run) is the
     /// one with the bound database_id (@id) and create_date (@created), else 50010 (NOT_FOUND) before anything runs. The text is constant.</summary>
@@ -304,13 +311,23 @@ internal static partial class ActionSql
     public const string RestoreCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id AND d.create_date = @created) THROW 50010, "
         + NotTheDatabaseRestored + ", 1;\n";
 
+    /// <summary>A post-rename restore's check: MODIFY NAME gives the database a new create_date, so post-rename restores bind by
+    /// database_id (@id) and name (@p1) alone, else 50010 (NOT_FOUND) before anything runs.</summary>
+    public const string RestoreIdCheck = "IF NOT EXISTS (SELECT 1 FROM sys.databases AS d WHERE d.name = @p1 AND d.database_id = @id) THROW 50010, "
+        + NotTheDatabaseRestoredById + ", 1;\n";
+
     /// <summary>The check a bound statement of <paramref name="template"/> runs first.</summary>
     public static string CheckOf(ActionTemplate template) => template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RestoreCheck : DatabaseCheck;
 
-    /// <summary>The batch a planned statement runs: its template's, after its check (<see cref="CheckOf"/>) when it is bound. A dry run selects the
-    /// statement alone, as Script shows it.</summary>
+    /// <summary>The check a bound statement of <paramref name="template"/> runs first for <paramref name="bound"/>: id-only for
+    /// post-rename access restores (whose <see cref="DatabaseBinding.Created"/> is null), else database_id and create_date.</summary>
+    public static string CheckOf(ActionTemplate template, DatabaseBinding bound) =>
+        bound.Created is null && template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser ? RestoreIdCheck : CheckOf(template);
+
+    /// <summary>The batch a planned statement runs: its template's, after its check (<see cref="CheckOf(ActionTemplate, DatabaseBinding)"/>)
+    /// when it is bound. A dry run selects the statement alone, as Script shows it.</summary>
     public static string Executable(PlannedStatement plan, bool dryRun = false) =>
-        (plan.Bound is not null && !dryRun ? CheckOf(plan.Template) : "") + Executable(plan.Template, dryRun);
+        (plan.Bound is { } bound && !dryRun ? CheckOf(plan.Template, bound) : "") + Executable(plan.Template, dryRun);
 
     /// <summary>Why the cleanup left a database alone: it is no longer the RESTORING database this restore created.</summary>
     internal const string NotRestoring = "N'The database is not the RESTORING database this restore created, so it was not removed.'";
@@ -377,7 +394,7 @@ internal static partial class ActionSql
     /// <summary>Advisory permission checks (SQL Server enforces the real ones), and whether @new is taken in the schema. A
     /// check that cannot answer (NULL) does not refuse.</summary>
     private const string Checks = "CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), N'OBJECT', N'ALTER'), 1)) AS can_alter, "
-        + "CONVERT(bit, CASE WHEN ISNULL(HAS_PERMS_BY_NAME(s.name, N'SCHEMA', N'ALTER'), 1) = 1 OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), N'OBJECT', N'CONTROL') = 1 "
+        + "CONVERT(bit, CASE WHEN ISNULL(CASE WHEN DATALENGTH(QUOTENAME(s.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(s.name), N'SCHEMA', N'ALTER') END, 1) = 1 OR HAS_PERMS_BY_NAME(QUOTENAME(s.name) + N'.' + QUOTENAME(o.name), N'OBJECT', N'CONTROL') = 1 "
         + "THEN 1 ELSE 0 END) AS can_drop, "
         + "CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM sys.objects AS x WHERE x.schema_id = o.schema_id AND x.name = @new AND x.object_id <> o.object_id) THEN 1 ELSE 0 END) AS name_in_use";
 
@@ -455,15 +472,15 @@ internal static partial class ActionSql
         + "CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER STATE') = 1 THEN (SELECT COUNT(*) FROM sys.dm_exec_sessions AS es WHERE es.database_id = d.database_id AND " + UserSession + " AND es.session_id <> @@SPID) END AS sessions, "
         + "CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER STATE') = 1 THEN (SELECT COUNT(*) FROM sys.dm_exec_sessions AS es WHERE es.database_id = d.database_id "
         + "AND " + UserSession + " AND es.open_transaction_count > 0 AND es.session_id <> @@SPID) END AS with_transaction, "
-        + "CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER'), 1)) AS can_alter, "
+        + "CONVERT(bit, ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1)) AS can_alter, "
         + "CONVERT(bit, CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY DATABASE') = 1 OR d.owner_sid = SUSER_SID() "
         + "OR EXISTS (SELECT 1 FROM sys.login_token AS t WHERE t.type = N'SERVER ROLE' AND t.name = N'dbcreator') THEN 1 "
-        + "WHEN d.state = 0 THEN ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER'), 1) ELSE 0 END) AS can_alter_state, "
+        + "WHEN d.state = 0 THEN ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1) ELSE 0 END) AS can_alter_state, "
         + "CONVERT(bit, CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, N'CONTROL SERVER') = 1 OR d.owner_sid = SUSER_SID() THEN 1 "
-        + "ELSE ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER'), 1) END) AS can_rename, "
+        + "ELSE ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1) END) AS can_rename, "
         + "CONVERT(bit, CASE WHEN IS_SRVROLEMEMBER(N'sysadmin') = 1 OR d.owner_sid = SUSER_SID() THEN 1 ELSE 0 END) AS can_detach, "
         + "CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM sys.login_token AS t WHERE t.type = N'SQL LOGIN') THEN 1 ELSE 0 END) AS sql_login, "
-        + "CONVERT(bit, CASE WHEN ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'CONTROL'), 1) = 1 OR HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY DATABASE') = 1 THEN 1 ELSE 0 END) AS can_drop, "
+        + "CONVERT(bit, CASE WHEN ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'CONTROL') END, 1) = 1 OR HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY DATABASE') = 1 THEN 1 ELSE 0 END) AS can_drop, "
         + "CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM sys.databases AS x WHERE x.name = @new AND x.database_id <> d.database_id) THEN 1 ELSE 0 END) AS name_in_use "
         + "FROM sys.databases AS d LEFT JOIN sys.database_mirroring AS dm ON dm.database_id = d.database_id LEFT JOIN sys.server_principals AS sp ON sp.sid = d.owner_sid "
         + "WHERE d.name = @name;";
@@ -534,9 +551,9 @@ internal static partial class ActionSql
     /// either fails. The ones left out (offline, restoring, not accessible or readable, past @take) count as not checked. Snapshots
     /// are read-only copies of a database the scan reads, so they are neither read nor counted.</summary>
     public const string LoginDatabases = "SELECT COUNT(*) AS total FROM sys.databases AS a WHERE a.source_database_id IS NULL;\n"
-        + "SELECT TOP (@take) d.name AS database_name, d.is_read_only AS is_read_only, CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'ALTER ANY USER'), 0)) AS can_drop "
+        + "SELECT TOP (@take) d.name AS database_name, d.is_read_only AS is_read_only, CONVERT(bit, ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER ANY USER') END, 0)) AS can_drop "
         + "FROM sys.databases AS d WHERE d.state = 0 AND d.source_database_id IS NULL AND HAS_DBACCESS(d.name) = 1 "
-        + "AND ISNULL(HAS_PERMS_BY_NAME(d.name, N'DATABASE', N'VIEW DEFINITION'), 0) = 1 ORDER BY d.name;";
+        + "AND ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'VIEW DEFINITION') END, 0) = 1 ORDER BY d.name;";
 
     /// <summary>Inside one database (through <see cref="MappedUserCall"/>): at most @take users mapped to the login's SID, by name,
     /// with what DROP USER fails on: the schemas (15138) and roles (15421) each owns, the other securables it owns (15138, 15183: an
@@ -612,6 +629,9 @@ internal static partial class ActionSql
     /// <summary>A database's identity by name, in master: a renamed database's under its new name (MODIFY NAME gives it a new create_date).</summary>
     public const string DatabaseIdentity = "SELECT d.database_id AS database_id, d.create_date AS create_date FROM sys.databases AS d WHERE d.name = @name;";
 
+    /// <summary>A database's current name by database_id, in master: resolves which name owns the database when Stop arrives during MODIFY NAME.</summary>
+    public const string DatabaseNameById = "SELECT d.name AS name FROM sys.databases AS d WHERE d.database_id = @id;";
+
     // --- Lint -----------------------------------------------------------------------------------------------------------
 
     private static readonly HashSet<string> Literals =
@@ -635,8 +655,8 @@ internal static partial class ActionSql
         "N'SERVER ROLE'", "N'dbcreator'",
         // Detach's permission and the login kind its files note reads (Database, DetachInside).
         "N'db_owner'", "N'SQL LOGIN'",
-        // Restore Database's cleanup (DropRestoring), and a database's Delete bound to the database it read (DatabaseCheck).
-        NotRestoring, NotTheDatabase, NotTheDatabaseRestored,
+        // Restore Database's cleanup (DropRestoring), and a database's Delete or Rename bound to the database it read (DatabaseCheck, RestoreIdCheck).
+        NotRestoring, NotTheDatabase, NotTheDatabaseRestored, NotTheDatabaseRestoredById,
         // A login's Delete (D4c): DROP LOGIN and the mapped-user scan's call (MappedUserCall).
         "N'DROP LOGIN '", "N'@sid varbinary(85), @take int'", "N'VIEW DEFINITION'", "N'ALTER ANY USER'",
         // Its guarded DROPs (PrincipalBinding).
@@ -673,7 +693,7 @@ internal static partial class ActionSql
     private static partial Regex NamedArgument();
     [GeneratedRegex(@"@p\d+")]
     private static partial Regex Placeholder();
-    [GeneratedRegex(@"QUOTENAME\(@p\d+\)|(?<=EXEC [^;]*= )@p\d+(?=[,;])|(?<=SELECT )@p\d+(?= AS )|, @p\d+(?= AS )|(?<=WHERE d\.name = )@p1(?= AND d\.state = 1 AND )|(?<=WHERE d\.name = )@p1(?= AND d\.database_id = @id AND d\.create_date = @created\) THROW )|(?<=d\.database_id = )CONVERT\(int, @p2\)(?=\) THROW )")]
+    [GeneratedRegex(@"QUOTENAME\(@p\d+\)|(?<=EXEC [^;]*= )@p\d+(?=[,;])|(?<=SELECT )@p\d+(?= AS )|, @p\d+(?= AS )|(?<=WHERE d\.name = )@p1(?= AND d\.state = 1 AND )|(?<=WHERE d\.name = )@p1(?= AND d\.database_id = @id(?: AND d\.create_date = @created)?\) THROW )|(?<=d\.database_id = )CONVERT\(int, @p2\)(?=\) THROW )")]
     private static partial Regex QuotedPlaceholder();
     /// <summary>Builder batches' keyword text: letters, digits, underscores, spaces and the punctuation SMO's forms use. No quote,
     /// bracket, comment or line break can be written with it, and it comes only from an embedded catalogue.</summary>
@@ -695,18 +715,23 @@ internal static partial class ActionSql
 
     /// <summary>Problems with one executable batch (empty when it passes): leftover format holes, a name parameter outside
     /// QUOTENAME or a procedure argument, an undeclared variable, and literals beyond the fixed keyword fragments. Only a
-    /// <paramref name="bound"/> batch of a <see cref="DatabaseBound"/> template may read @id and @created, which only its check binds.</summary>
-    public static List<string> LintExecutable(string text, ActionTemplate template, bool bound = false)
+    /// <paramref name="bound"/> batch of a <see cref="DatabaseBound"/> template may read @id and @created, which only its check binds;
+    /// <paramref name="idOnly"/> (without @created) is admitted only for post-rename access restores.</summary>
+    public static List<string> LintExecutable(string text, ActionTemplate template, bool bound = false, bool idOnly = false)
     {
         var problems = new List<string>();
         if (text.Contains('{', StringComparison.Ordinal) || text.Contains('}', StringComparison.Ordinal)) problems.Add("has a format hole");
         problems.AddRange(SecretUses(text));
+        var restore = template is ActionTemplate.SetMultiUser or ActionTemplate.SetRestrictedUser;
+        if (idOnly && !restore) problems.Add("binds " + template + " by id alone");
+        if (!restore && text.Contains("d.database_id = @id) THROW", StringComparison.Ordinal)) problems.Add("checks database_id without create_date");
         var bare = QuotedPlaceholder().Replace(text, "");
         if (Placeholder().IsMatch(bare)) problems.Add("uses a name parameter outside QUOTENAME or a procedure argument");
         // The database a batch runs in reaches T-SQL only as QUOTENAME(@db) + N'.sys.…'.
         if (Variable().Matches(text.Replace("QUOTENAME(@db)", "", StringComparison.Ordinal)).Any(used => used.Value == "@db")) problems.Add("uses @db outside QUOTENAME");
+        string[] databaseParams = bound && DatabaseBound(template) ? (idOnly && restore ? ["@id"] : ["@id", "@created"]) : [];
         var parameters = Enumerable.Range(1, ParameterCount(template)).Select(index => "@p" + index.ToString(CultureInfo.InvariantCulture)).Append("@db").Concat(Bindings(template))
-            .Concat(bound && DatabaseBound(template) ? ["@id", "@created"] : []).ToHashSet(StringComparer.Ordinal);
+            .Concat(databaseParams).ToHashSet(StringComparer.Ordinal);
         foreach (Match used in Placeholder().Matches(text)) if (!parameters.Contains(used.Value)) problems.Add("uses " + used.Value + ", which the template does not bind");
         // A guarded DROP's constant check and recheck are sp_executesql's own batch, whose variables its constant parameter list declares.
         problems.AddRange(Undeclared(GuardedTexts.Aggregate(text, (rest, inner) => rest.Replace(inner, "N''", StringComparison.Ordinal)), parameters));
@@ -821,7 +846,9 @@ internal static partial class ActionSql
             foreach (var dry in new[] { false, true })
                 yield return (template + (dry ? " (dry run)" : ""), LintExecutable(Executable(template, dry), template));
         foreach (var template in Enum.GetValues<ActionTemplate>().Where(DatabaseBound))
-            yield return (template + " (bound)", LintExecutable(Executable(new PlannedStatement(template, "master", ["x"], Bound: new(1, DateTime.UnixEpoch))), template, bound: true));
+            yield return (template + " (bound)", LintExecutable(Executable(new PlannedStatement(template, "master", [.. Enumerable.Repeat("x", ParameterCount(template))], Bound: new(1, DateTime.UnixEpoch))), template, bound: true));
+        foreach (var template in new[] { ActionTemplate.SetMultiUser, ActionTemplate.SetRestrictedUser })
+            yield return (template + " (bound by id)", LintExecutable(Executable(new PlannedStatement(template, "master", ["x"], Bound: new(1))), template, bound: true, idOnly: true));
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
             foreach (var kind in new[] { "table", "view", "procedure", "function" }) yield return (kind + " band " + band, LintCatalog(Object(kind, band), band, database: true));
@@ -845,6 +872,7 @@ internal static partial class ActionSql
         yield return ("database sessions", LintCatalog(DatabaseSessions, ExplorerCatalog.MaxBand, database: false));
         yield return ("database access", LintCatalog(DatabaseAccess, ExplorerCatalog.MaxBand, database: false));
         yield return ("database identity", LintCatalog(DatabaseIdentity, ExplorerCatalog.MaxBand, database: false));
+        yield return ("database name by id", LintCatalog(DatabaseNameById, ExplorerCatalog.MaxBand, database: false));
         yield return ("logins defaulting", LintCatalog(LoginsDefaulting, ExplorerCatalog.MaxBand, database: false));
         yield return ("database files", LintCatalog(DatabaseFiles, ExplorerCatalog.MaxBand, database: false));
         yield return ("detach inside", LintCatalog(DetachInside, ExplorerCatalog.MaxBand, database: true));
