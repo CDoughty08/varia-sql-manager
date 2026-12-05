@@ -129,6 +129,23 @@ describe('the hot exit session store', () => {
     expect(await files()).not.toContain('previous.json')
   })
 
+  it('skips reading session.json and previous.json in write() and clear() when unrestored is false', async () => {
+    const store = new SessionStore(folder)
+    const read = vi.spyOn(jsonFile, 'readJsonFile')
+    // Initial write on a fresh store (unrestored === false) reads nothing.
+    await store.write(tabs, 1)
+    expect(read).not.toHaveBeenCalled()
+    // After take() + restored(), previous.json sits on disk, yet write() and clear() must not read or parse it.
+    expect((await store.take(true))?.documents).toEqual(tabs.documents)
+    store.restored()
+    read.mockClear()
+    await store.write({ activeIndex: 0, documents: [tabs.documents[0]] }, 2)
+    expect(read).not.toHaveBeenCalled()
+    await store.clear()
+    expect(read).not.toHaveBeenCalled()
+    expect(await files()).toEqual([])
+  })
+
   it('keeps a cancelled close out of a reload, but for the next start', async () => {
     const store = new SessionStore(folder)
     await store.write(tabs, 4)

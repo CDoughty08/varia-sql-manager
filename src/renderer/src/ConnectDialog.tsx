@@ -115,7 +115,7 @@ export function FailureDetails({ details }: { details: ErrorDetails }) {
   return <details className="connect-error-details"><summary>Error details</summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
 }
 const storageNotes: Record<NonNullable<SecretStorageState['reason']>, string> = {
-  'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was found. Passwords are used for this connection only.',
+  'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was detected. On Linux window managers that Chromium does not auto-detect, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6. Passwords are used for this connection only.',
   'unknown-backend': 'Remember password is unavailable because the operating system could not encrypt passwords. Passwords are used for this connection only.',
   unavailable: 'Remember password is unavailable because the operating system could not encrypt passwords. Passwords are used for this connection only.'
 }

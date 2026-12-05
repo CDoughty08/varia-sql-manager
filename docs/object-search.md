@@ -403,8 +403,9 @@ index](#reloading-a-sql-server-index)).
   `search-index-key.json`, then rename the one set aside to that name. That brings back the key, for a key store that
   opens it again, but not the indexes already deleted, which the next builds save again. A file set aside because it did
   not parse cannot be restored: it would only be set aside again.
-- **No key store.** Where the system has none (Linux without GNOME Keyring or KWallet), nothing is saved, and Options
-  says so beside the settings. A keyring that is there but not reachable yet (locked, or a prompt nobody has answered)
+- **No key store.** Where no system keyring is detected (Linux without GNOME Keyring or KWallet, or a window manager
+  Chromium does not auto-detect — start Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6`
+  to select one), nothing is saved, and Options says so beside the settings. A keyring that is there but not reachable yet (locked, or a prompt nobody has answered)
   is not taken for none: nothing is saved or deleted meanwhile, and Varia asks it again a little later. Nor does
   anything happen to the saved index before Varia has read its settings, or while one of the three was reset because
   `settings.json` could not be read. **Save index unencrypted when there is no key

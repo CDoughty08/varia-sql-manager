@@ -73,7 +73,7 @@ export function sandboxRefusal(options: { packaged: boolean, platform: NodeJS.Pl
   if (!options.packaged) return null
   if (options.noSandbox) {
     const remedy = options.platform === 'linux'
-      ? ' On Linux this happens when unprivileged user namespaces are restricted (Ubuntu 23.10 and later restrict them through AppArmor). Allow them for Varia with an AppArmor profile that grants userns, or install a package whose chrome-sandbox helper is setuid root.'
+      ? ' On Linux this happens when unprivileged user namespaces are restricted (Ubuntu 23.10 and later restrict them through AppArmor). Allow userns for Varia with an AppArmor profile (see the Linux install notes in README.md) and start it without --no-sandbox.'
       : ''
     return `Varia SQL Manager was started with the Chromium sandbox turned off (--no-sandbox) and will not run without it.${remedy}`
   }

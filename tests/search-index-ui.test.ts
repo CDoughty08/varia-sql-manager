@@ -61,7 +61,7 @@ describe('Options › Object Explorer › Commands where the system has no key s
   })
   it('says that nothing is being saved and how to opt in, by the reason', () => {
     expect(indexStorageNote({ available: false, reason: 'no-keyring' }, true, false))
-      .toBe('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was found. To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
+      .toBe('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognised Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6). To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
     expect(indexStorageNote({ available: false, reason: 'unknown-backend' }, true, false)).toContain('the operating system has no key store to hold the index’s key')
   })
   it('says a key store that is not reachable yet holds saving back, with no opt-in advice and no claim of clear text', () => {
@@ -74,7 +74,7 @@ describe('Options › Object Explorer › Commands where the system has no key s
   })
   it('says the index is saved unencrypted, and what that exposes, once the user opted in', () => {
     expect(indexStorageNote({ available: false, reason: 'no-keyring' }, true, true))
-      .toBe('Search Objects indexes are saved unencrypted on this system, as chosen below: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was found. Any program or person that can read your files can read the saved object names and definitions.')
+      .toBe('Search Objects indexes are saved unencrypted on this system, as chosen below: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognised Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6). Any program or person that can read your files can read the saved object names and definitions.')
   })
   it('names the setting by its catalogue label, and shows on its page only, as a note with a warning icon', () => {
     const label = 'Save index unencrypted when there is no key store'
