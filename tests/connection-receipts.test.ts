@@ -244,4 +244,30 @@ describe('authenticated connection receipt adoption', () => {
     expect(await acceptInteractiveConnection({ ...declined, documents: idleDocs, signal: liveSignal })).toBeUndefined()
     expect(liveSignal.aborted).toBe(false)
   })
+
+  it('interactive connect returns undefined and abandons association if the connection drops during a post-receipt busy wait', async () => {
+    const setup = fixture()
+    let busy = false
+    const listeners = new Set<() => void>()
+    const documents = {
+      getSnapshot: () => ({ documents: [], activeId: '', busy }),
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+    }
+    const pendingAck = deferred<Awaited<ReturnType<typeof setup.api.acceptConnectionRequest>>>()
+    setup.api.acceptConnectionRequest.mockImplementationOnce(() => pendingAck.promise)
+    const controller = new AbortController()
+    const connecting = acceptInteractiveConnection({ ...setup, documents, signal: controller.signal })
+    await Promise.resolve()
+    // Documents become busy while acceptConnectionRequest is in flight, forcing the post-receipt idle wait.
+    busy = true
+    pendingAck.resolve({ ok: true, value: { accepted: true, retained: true } })
+    await Promise.resolve()
+    await Promise.resolve()
+    // Connection drops before the document task finishes.
+    setup.connections.disconnected(setup.info.id)
+    busy = false
+    for (const listener of [...listeners]) listener()
+    expect(await connecting).toBeUndefined()
+    expect(setup.connections.isLive(setup.info.id)).toBe(false)
+  })
 })

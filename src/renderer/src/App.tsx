@@ -348,11 +348,11 @@ export default function App() {
     // Labels the user changed in Connect are their choice already, and only those reach a reused connection: its other
     // labels (a connection-only environment, say) stay. Without such a change, labels that differ still ask.
     if (changedDetails.length) {
-      if (!await finishConnected(withChangedDetails(opened, changedDetails), 'selected') && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
+      if (!await finishConnected(withChangedDetails(opened, changedDetails), 'selected', interactiveConnectChangedMessage) && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
       return
     }
     if (needsDetailsConfirmation(opened)) { reviewConnectionDetails(opened); return }
-    if (!await finishConnected(opened, 'current') && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
+    if (!await finishConnected(opened, 'current', interactiveConnectChangedMessage) && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
   }
   const acceptConnectRequest = useCallback((request: ConnectIncomingRequest) => {
     setReconnecting(current => nextConnectReconnecting(current, request))
@@ -360,14 +360,14 @@ export default function App() {
     setPendingExecute(request.pendingExecute)
     setPendingMonitor(!!request.pendingMonitor)
   }, [])
-  async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel'): Promise<boolean> {
+  async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined
     setDetailsReviewNotice('')
     setDetailsReview(undefined)
     try {
       if (choice === 'cancel') return true
       const info = finishConnectionDetails(workbench.connections, opened, choice)
-      if (!info) { setExplorerError('This connection changed while reviewing its details. Select it again to reconnect.'); return false }
+      if (!info) { setExplorerError(changedMessage); return false }
       showConnectRef.current = 0
       setShowConnect(0)
       setIncomingConnect(undefined)

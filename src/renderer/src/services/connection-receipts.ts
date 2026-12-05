@@ -121,5 +121,14 @@ export async function acceptInteractiveConnection({ api, connections, documents,
     opened.association?.abandon(true)
     return undefined
   }
+  if (opened.association?.current() === false) {
+    opened.association.abandon(false)
+    return undefined
+  }
+  const connection = connections.get(opened.targetId ?? opened.id)
+  if (!connection || !connections.isLive(connection.id) || connection.id !== opened.id || connection.generation !== opened.generation || connections.bindingRevision(connection) !== opened.bindingRevision) {
+    opened.association?.abandon(false)
+    return undefined
+  }
   return opened
 }
