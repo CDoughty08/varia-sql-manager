@@ -44,6 +44,11 @@ export default function ExpressionEditorModal({
   const [fnCategory, setFnCategory] = useState<'All' | 'NULL' | 'String' | 'Date/Time' | 'Math'>('All')
   const [footerTip, setFooterTip] = useState('Double-click any variable, parameter, function, or type cast to insert at cursor.')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null)
+  const setTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    textareaRef.current = el
+    setTextareaEl(el)
+  }, [])
   const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)
 
@@ -55,10 +60,10 @@ export default function ExpressionEditorModal({
     hl.scrollLeft = ta.scrollLeft
   }, [])
 
-  // Focus textarea on open.
+  // Focus textarea once mounted inside DialogWindow (OS window portal or in-page fallback).
   useEffect(() => {
-    textareaRef.current?.focus()
-  }, [])
+    textareaEl?.focus()
+  }, [textareaEl])
 
   // Build IPC overrides payload combining request variables' previews (for non-package contexts) and user overrides.
   const ipcOverrides = useMemo<Readonly<Record<string, SsisExpressionOverrideInput>>>(() => {
@@ -267,7 +272,7 @@ export default function ExpressionEditorModal({
               </>}
           </div>
           <textarea
-            ref={textareaRef}
+            ref={setTextarea}
             className="ssis-expr-textarea"
             aria-label="SSIS Expression Input"
             spellCheck={false}

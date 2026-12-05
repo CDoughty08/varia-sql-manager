@@ -410,4 +410,61 @@ describe('MonacoSqlField', () => {
     expect(childDoc.body.contains(overflow)).toBe(true)
     expect(document.body.contains(overflow)).toBe(false)
   })
+
+  it('updates ariaLabel via updateOptions without recreating editor/model and handles partial settingsService safely', async () => {
+    vi.useFakeTimers()
+    const { monaco, models, editors } = makeFakeMonaco()
+    const diagnostics = vi.fn(async (model: { getVersionId(): number }) => ({ version: model.getVersionId(), items: [] }))
+    // Partial settingsService without `.get` (defensive guard regression test).
+    const partialSettings = { getSnapshot: () => ({ values: defaultSettings }), subscribe: () => () => {} }
+    const connectionsStore = new FakeConnectionsStore([makeLiveConn({ id: 'live-1', database: 'RetailDW' })])
+    const workbench = {
+      monaco,
+      settings: partialSettings,
+      connections: connectionsStore,
+      sqlLanguage: { diagnostics, subscribe: () => () => {} }
+    } as unknown as Workbench
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MonacoSqlField, {
+          ariaLabel: 'Initial SQL Label',
+          value: 'SELECT 1',
+          connection: makeSsisConn(),
+          onChange: vi.fn()
+        })
+      }))
+    })
+    expect(editors).toHaveLength(1)
+    expect(models).toHaveLength(1)
+
+    // Changing ariaLabel must NOT destroy/recreate Monaco editor or model.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MonacoSqlField, {
+          ariaLabel: 'Updated SQL Label',
+          value: 'SELECT 1',
+          connection: makeSsisConn(),
+          onChange: vi.fn()
+        })
+      }))
+    })
+    expect(editors).toHaveLength(1)
+    expect(models).toHaveLength(1)
+    expect(editors[0]!.updatedOptions).toContainEqual({ ariaLabel: 'Updated SQL Label' })
+
+    // Debounced diagnostics run cleanly even when settingsService lacks `.get`.
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+  })
 })

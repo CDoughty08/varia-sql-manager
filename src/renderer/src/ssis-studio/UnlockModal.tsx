@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -46,14 +46,22 @@ export default function UnlockModal({
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const formRef = useRef<HTMLFormElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
+  const setPasswordInput = useCallback((el: HTMLInputElement | null) => {
+    inputRef.current = el
+    setInputEl(el)
+  }, [])
   const aliveRef = useRef(true)
 
   useEffect(() => {
     aliveRef.current = true
-    inputRef.current?.focus()
     return () => { aliveRef.current = false }
   }, [])
+
+  useEffect(() => {
+    inputEl?.focus()
+  }, [inputEl])
 
   const close = () => {
     setPassword('')
@@ -138,7 +146,7 @@ export default function UnlockModal({
           <label htmlFor="ssis-unlock-password">Project password</label>
           <div className="ssis-password-row">
             <input
-              ref={inputRef}
+              ref={setPasswordInput}
               id="ssis-unlock-password"
               type={showPassword ? 'text' : 'password'}
               value={password}

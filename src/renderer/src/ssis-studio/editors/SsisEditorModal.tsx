@@ -1,7 +1,7 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
@@ -74,16 +74,20 @@ export default function SsisEditorModal({
   const [showPropertyGrid, setShowPropertyGrid] = useState(
     (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
   )
-  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setShowPropertyGrid((target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false)
   }, [target])
 
   useEffect(() => {
-    const firstInput = dialogRef.current?.querySelector<HTMLElement>('input, select, textarea, button')
-    firstInput?.focus()
-  }, [])
+    if (!dialogEl) return
+    const firstInput =
+      dialogEl.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
+      ?? dialogEl.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
+      ?? dialogEl.querySelector<HTMLElement>('button:not(:disabled)')
+    ;(firstInput ?? dialogEl).focus()
+  }, [dialogEl])
 
   const close = () => {
     onClose()
@@ -111,11 +115,12 @@ export default function SsisEditorModal({
     onClose={close}
   >
     <div
-      ref={dialogRef}
+      ref={setDialogEl}
       className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-editor-modal-title"
+      tabIndex={-1}
       onKeyDown={event => {
         trapFocus(event)
         if (event.key === 'Escape' || closesDialogWindow(event, platform)) {

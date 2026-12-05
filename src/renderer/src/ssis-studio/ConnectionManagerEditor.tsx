@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   buildSsisConnectionString,
   classifySsisConnectionKind,
@@ -140,7 +140,12 @@ export default function ConnectionManagerEditor({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const nameRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  const [nameEl, setNameEl] = useState<HTMLInputElement | null>(null)
+  const setNameInput = useCallback((el: HTMLInputElement | null) => {
+    nameRef.current = el
+    setNameEl(el)
+  }, [])
   const aliveRef = useRef(true)
   // Always allocate an ephemeral draft slot so Test Connection + Cancel never mutates the live stored password.
   const [draftSlotId] = useState<string>(() =>
@@ -152,7 +157,6 @@ export default function ConnectionManagerEditor({
 
   useEffect(() => {
     aliveRef.current = true
-    nameRef.current?.focus()
     return () => {
       aliveRef.current = false
       if (stagedDraftSecretRef.current) {
@@ -161,6 +165,10 @@ export default function ConnectionManagerEditor({
       }
     }
   }, [project.id, draftSlotId])
+
+  useEffect(() => {
+    nameEl?.focus()
+  }, [nameEl])
 
   const effectiveCreationName = kind === 'custom'
     ? (customCreationName.trim() || 'OLEDB')
@@ -389,7 +397,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-name">Name</label>
             <input
-              ref={nameRef}
+              ref={setNameInput}
               id="ssis-cm-name"
               type="text"
               value={name}

@@ -410,7 +410,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const wasMaximized = Boolean(item.window.isMaximized?.())
     if (wasMaximized) item.window.unmaximize?.()
     else item.window.maximize?.()
-    return { maximized: !wasMaximized }
+    return { maximized: typeof item.window.isMaximized === 'function' ? Boolean(item.window.isMaximized()) : !wasMaximized }
   }
   /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking. */
   closeAll(): void {

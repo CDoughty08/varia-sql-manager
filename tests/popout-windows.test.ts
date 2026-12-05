@@ -477,6 +477,14 @@ describe('dialog windows', () => {
     expect(popouts.toggleDialogMaximize(ssisName)).toEqual({ maximized: false })
     expect(unmaximize).toHaveBeenCalledTimes(1)
 
+    // Reads real post-call isMaximized() when the WM refuses maximize.
+    const stubbornDlg = fakeWindow(93), stubbornName = dialogName('ssisExpression')
+    const stubbornMaximize = vi.fn()
+    Object.assign(stubbornDlg.window, { isMaximized: () => false, maximize: stubbornMaximize, unmaximize: vi.fn() })
+    popouts.adopt(stubbornDlg.window, stubbornName)
+    expect(popouts.toggleDialogMaximize(stubbornName)).toEqual({ maximized: false })
+    expect(stubbornMaximize).toHaveBeenCalledTimes(1)
+
     // Non-maximizable dialogs and panel popouts are refused.
     const optionsDlg = fakeWindow(91), optionsName = dialogName('options')
     popouts.adopt(optionsDlg.window, optionsName)

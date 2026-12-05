@@ -31,11 +31,11 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
   const [returnFocus] = useState(focusToReturn)
   const [localError, setLocalError] = useState('')
   const dialogRef = useRef<HTMLDivElement>(null)
-  const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const [closeBtnEl, setCloseBtnEl] = useState<HTMLButtonElement | null>(null)
 
   useEffect(() => {
-    closeBtnRef.current?.focus()
-  }, [])
+    closeBtnEl?.focus()
+  }, [closeBtnEl])
 
   const close = () => {
     onClose()
@@ -136,7 +136,7 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
         >
           Forget All
         </button>}
-        trailing={<button ref={closeBtnRef} className="primary" type="button" disabled={busy} onClick={close}>Close</button>}
+        trailing={<button ref={setCloseBtnEl} className="primary" type="button" disabled={busy} onClick={close}>Close</button>}
       />
     </div>
   </DialogWindow>

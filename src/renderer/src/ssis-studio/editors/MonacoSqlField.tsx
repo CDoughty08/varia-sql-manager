@@ -2,7 +2,7 @@
 // Inherits Varia's full Tools -> Options -> Editor & Advanced Monaco settings (updating live), binds to Varia's
 // SQL Language / Indexer IntelliSense when matched to an active SQL Workbench connection (without auto-connecting),
 // and flex-fills its resizable/maximizable OS DialogWindow container cleanly.
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { LanguageDiagnostic } from '../../../../shared/language-service'
 import { normalizeSsisServerName, type SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
@@ -211,6 +211,7 @@ export default function MonacoSqlField({
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<Monaco.editor.ITextModel | null>(null)
+  const [activeModel, setActiveModel] = useState<Monaco.editor.ITextModel | null>(null)
   const docIdRef = useRef<string>(crypto.randomUUID())
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -219,6 +220,8 @@ export default function MonacoSqlField({
   latestValueRef.current = value
   const readOnlyRef = useRef(readOnly)
   readOnlyRef.current = readOnly
+  const ariaLabelRef = useRef(ariaLabel)
+  ariaLabelRef.current = ariaLabel
 
   useEffect(() => {
     const container = hostRef.current
@@ -234,6 +237,7 @@ export default function MonacoSqlField({
     const uri = monacoApi.Uri.parse(`varia-sql://ssis/${documentId}`)
     const model = monacoApi.editor.createModel(latestValueRef.current, 'sql', uri)
     modelRef.current = model
+    setActiveModel(model)
 
     const applyModelOptions = () => {
       if (!settingsService || model.isDisposed?.()) return
@@ -259,7 +263,7 @@ export default function MonacoSqlField({
       selectionClipboard: false,
       overtypeCursorStyle: 'block',
       readOnly: readOnlyRef.current,
-      ariaLabel
+      ariaLabel: ariaLabelRef.current
     })
     editorRef.current = instance
     overflow.setAttribute('data-query-editor-id', instance.getId())
@@ -305,14 +309,19 @@ export default function MonacoSqlField({
       editorRef.current = null
       if (!model.isDisposed?.()) model.dispose()
       modelRef.current = null
+      setActiveModel(current => current === model ? null : current)
       overflow.remove()
     }
-  }, [monacoApi, editorOptionsService, settingsService, ariaLabel])
+  }, [monacoApi, editorOptionsService, settingsService])
 
-  // Keep readOnly synchronized without tearing down the editor or losing undo history.
+  // Keep readOnly and ariaLabel synchronized without tearing down the editor or losing undo history.
   useEffect(() => {
     editorRef.current?.updateOptions({ readOnly })
   }, [readOnly])
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({ ariaLabel })
+  }, [ariaLabel])
 
   // Synchronize external value updates (e.g. expression or template apply) without resetting cursor during typing.
   useEffect(() => {
@@ -333,7 +342,7 @@ export default function MonacoSqlField({
   const matchedDatabase = matchedSession?.database
 
   useEffect(() => {
-    const model = modelRef.current
+    const model = activeModel
     if (!model || model.isDisposed?.()) return
 
     if (!matchedConnectionId) {
@@ -363,7 +372,7 @@ export default function MonacoSqlField({
     const runDiagnostics = () => {
       if (disposed || model.isDisposed?.()) return
       controller?.abort()
-      const enabled = settingsService ? settingsService.get('textEditor.sql.errorChecking') : true
+      const enabled = settingsService?.get ? settingsService.get('textEditor.sql.errorChecking') : true
       if (!enabled || !model.getValue().trim()) {
         monacoApi.editor.setModelMarkers(model, ssisSqlDiagnosticOwner, [])
         return
@@ -408,7 +417,7 @@ export default function MonacoSqlField({
       unregisterSqlModel(model)
       if (!model.isDisposed?.()) monacoApi.editor.setModelMarkers(model, ssisSqlDiagnosticOwner, [])
     }
-  }, [matchedConnectionId, matchedGeneration, matchedDatabase, monacoApi, editorOptionsService, ariaLabel, sqlLanguageService, settingsService])
+  }, [activeModel, matchedConnectionId, matchedGeneration, matchedDatabase, monacoApi, sqlLanguageService, settingsService])
 
   const minHeight = Math.max(160, height)
   const liveLabel = matchedSession ? (matchedSession.database || matchedSession.connection.server) : undefined

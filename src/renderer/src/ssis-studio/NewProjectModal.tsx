@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ssisDeploymentModels,
   ssisProtectionLevels,
@@ -74,15 +74,24 @@ export default function NewProjectModal({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const nameRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  const [nameEl, setNameEl] = useState<HTMLInputElement | null>(null)
+  const setNameInput = useCallback((el: HTMLInputElement | null) => {
+    nameRef.current = el
+    setNameEl(el)
+  }, [])
   const aliveRef = useRef(true)
 
   useEffect(() => {
     aliveRef.current = true
-    nameRef.current?.focus()
-    nameRef.current?.select()
     return () => { aliveRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (!nameEl) return
+    nameEl.focus()
+    nameEl.select()
+  }, [nameEl])
 
   const close = () => {
     setPassword('')
@@ -210,7 +219,7 @@ export default function NewProjectModal({
           <div className="ssis-form-field">
             <label htmlFor="ssis-new-project-name">Project name</label>
             <input
-              ref={nameRef}
+              ref={setNameInput}
               id="ssis-new-project-name"
               type="text"
               value={projectName}

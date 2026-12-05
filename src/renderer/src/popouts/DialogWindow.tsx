@@ -193,8 +193,14 @@ export default function DialogWindow({
   // undefined until the window is tried; null when the dialog shows over the main window.
   // When dialogWindows is disabled (e.g. unit tests without WorkbenchProvider), start in fallback mode immediately.
   const [host, setHost] = useState<Host | null | undefined>(() => workbench?.dialogWindows ? undefined : null)
+  const hostRef = useRef<Host | null | undefined>(host)
+  hostRef.current = host
   const [maximized, setMaximized] = useState(false)
   const maximizedRef = useRef(false)
+  const togglingMaximizeRef = useRef(false)
+  const maximizeSeqRef = useRef(0)
+  const cancelSaveTimerRef = useRef<(() => void) | undefined>(undefined)
+  const saveNowRef = useRef<(() => void) | undefined>(undefined)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   const titleRef = useRef(title)
@@ -202,6 +208,7 @@ export default function DialogWindow({
 
   useLayoutEffect(() => {
     if (!workbench?.dialogWindows) {
+      hostRef.current = null
       setHost(null)
       return
     }
@@ -216,41 +223,52 @@ export default function DialogWindow({
     // The window the user opened the dialog from: a popout or parent dialog gets its own focus back.
     const opener = windows.active()
     const opened = workbench?.dialogWindows ? openHost(kind, target => workbench.attachWindow(target), titleRef.current) : undefined
+    maximizeSeqRef.current++
+    togglingMaximizeRef.current = false
     maximizedRef.current = false
     setMaximized(false)
+    hostRef.current = opened ?? null
     setHost(opened ?? null)
     if (!opened) return undefined
     const { child } = opened
     let closing = false, timer: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setInterval> | undefined
     let lastSnapshot = ''
+    const cancelPendingSave = () => {
+      clearTimeout(timer)
+      timer = undefined
+    }
     const saveNow = () => {
-      if (child.closed || maximizedRef.current) return
+      if (child.closed || maximizedRef.current || togglingMaximizeRef.current || childLooksMaximized(child) === true) return
       const current = readChildBounds(child)
       const encoded = JSON.stringify(current)
       if (encoded === lastSnapshot) return
       lastSnapshot = encoded
       rememberDialogWindowBounds(kind, current)
     }
+    cancelSaveTimerRef.current = cancelPendingSave
+    saveNowRef.current = saveNow
     // Once, whichever notices first (pagehide or the poll): a dialog still open after it (a save failed) stays open.
     const closed = () => {
       if (closing) return
       closing = true
       clearInterval(poll)
+      cancelPendingSave()
       closeRef.current()
       // A dialog that stays open (Options while OK saves) shows over the main window from here; one that closed is gone
       // in the same render.
-      setHost(current => current === opened ? null : current)
+      setHost(current => {
+        if (current !== opened) return current
+        hostRef.current = null
+        return null
+      })
     }
     const resized = () => {
-      if (maximizable) {
-        const snap = childLooksMaximized(child)
-        if (snap !== undefined && snap !== maximizedRef.current) {
-          maximizedRef.current = snap
-          setMaximized(snap)
-        }
+      if (maximizedRef.current || togglingMaximizeRef.current) {
+        cancelPendingSave()
+        return
       }
-      clearTimeout(timer)
+      cancelPendingSave()
       timer = setTimeout(saveNow, 300)
     }
     child.addEventListener('pagehide', closed)
@@ -263,8 +281,12 @@ export default function DialogWindow({
     }, 1000)
     return () => {
       closing = true
+      maximizeSeqRef.current++
+      togglingMaximizeRef.current = false
       clearInterval(poll)
-      clearTimeout(timer)
+      cancelPendingSave()
+      if (cancelSaveTimerRef.current === cancelPendingSave) cancelSaveTimerRef.current = undefined
+      if (saveNowRef.current === saveNow) saveNowRef.current = undefined
       saveNow()
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
@@ -287,14 +309,24 @@ export default function DialogWindow({
   const toggleMaximize = useCallback(() => {
     if (!maximizable) return
     if (host && !host.child.closed) {
+      cancelSaveTimerRef.current?.()
       const ipc = typeof window !== 'undefined' ? window.varia?.toggleDialogMaximize : undefined
       if (ipc) {
-        void ipc(host.name).then(res => {
+        if (!maximizedRef.current) saveNowRef.current?.()
+        const targetHost = host
+        const seq = ++maximizeSeqRef.current
+        togglingMaximizeRef.current = true
+        void ipc(targetHost.name).then(res => {
+          if (hostRef.current !== targetHost || targetHost.child.closed || maximizeSeqRef.current !== seq) return
+          togglingMaximizeRef.current = false
           if (res.ok) {
             maximizedRef.current = res.value.maximized
             setMaximized(res.value.maximized)
           }
-        }, () => {})
+        }, () => {
+          if (hostRef.current !== targetHost || maximizeSeqRef.current !== seq) return
+          togglingMaximizeRef.current = false
+        })
       } else {
         setMaximized(current => { maximizedRef.current = !current; return !current })
       }
