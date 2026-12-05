@@ -579,6 +579,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const longRuns = new LongRunService({ api })
   // The Agent node's Start, Stop and Restart grey while one of them runs on its server (agentServiceRules' busy).
   const explorerLongRuns = explorer.useLongRuns(longRuns)
+  const ssisLongRuns = ssisStudio.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
     connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts,
@@ -1091,6 +1092,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       agentTree.dispose()
       explorerRuntime.dispose()
       explorerLongRuns.dispose()
+      ssisLongRuns.dispose()
       explorerStatus.dispose()
       live.dispose()
       resultVisibility.dispose()

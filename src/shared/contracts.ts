@@ -69,6 +69,16 @@ import type {
   SsisWinFormsOpenResult
 } from './ssis-studio/winforms.ts'
 import type {
+  SsisActiveExecutionSnapshot,
+  SsisExecutionEvent,
+  SsisResumeExecutionInput,
+  SsisResumeExecutionResult,
+  SsisStartExecutionInput,
+  SsisStartExecutionResult,
+  SsisStopExecutionInput,
+  SsisStopExecutionResult
+} from './ssis-studio/execution.ts'
+import type {
   SsisEvaluateExpressionInput,
   SsisEvaluateExpressionResult,
   SsisPackageVariablesSnapshot,
@@ -1583,10 +1593,15 @@ export interface SsisStudioApi {
   loadDataFlow?(input: SsisLoadDataFlowInput): Promise<ApiResult<SsisDataFlowGraphDto>>
   saveDataFlow?(input: SsisSaveDataFlowInput): Promise<ApiResult<SsisSaveDataFlowResult>>
   refreshMetadata?(input: SsisRefreshMetadataInput): Promise<ApiResult<SsisRefreshMetadataResult>>
+  getExecutionState?(): Promise<ApiResult<readonly SsisActiveExecutionSnapshot[]>>
+  startExecution?(input: SsisStartExecutionInput): Promise<ApiResult<SsisStartExecutionResult>>
+  resumeExecution?(input: SsisResumeExecutionInput): Promise<ApiResult<SsisResumeExecutionResult>>
+  stopExecution?(input: SsisStopExecutionInput): Promise<ApiResult<SsisStopExecutionResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
   onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
+  onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>

@@ -93,6 +93,7 @@ export default function DataFlowView({
   )
 
   const workspaceTrusted = studioState.workspace.trusted
+  const pathRowCounts = studioState.executionsByPackage[packageGraph.packageId]?.pathRowCounts
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -702,6 +703,7 @@ export default function DataFlowView({
     selectedPaths,
     activeTrace,
     activeLineageId,
+    pathRowCounts,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -716,6 +718,7 @@ export default function DataFlowView({
     selectedPaths,
     activeTrace,
     activeLineageId,
+    pathRowCounts,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -796,6 +799,7 @@ export default function DataFlowView({
           selectedPaths: cur.selectedPaths,
           activeLineage: cur.activeTrace,
           selectedLineageId: cur.activeLineageId,
+          pathRowCounts: cur.pathRowCounts,
           onSelectComponents: ids => {
             setSelectedComponents(ids)
             if (ids.size > 0) setSelectedPaths(new Set())
@@ -852,9 +856,10 @@ export default function DataFlowView({
       selectedPaths,
       activeTrace,
       activeLineageId,
-      interactionMode
+      interactionMode,
+      pathRowCounts
     )
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts])
 
   useEffect(() => {
     engineRef.current?.colors(palette)

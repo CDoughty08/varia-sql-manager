@@ -1,6 +1,7 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
+import type { SsisNodeExecutionStatus } from '../../../../shared/ssis-studio/execution'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { SsisCanvasTarget } from '../../menus/targets'
@@ -33,6 +34,7 @@ export interface ControlFlowCanvasViewProps {
   readonly layout: SsisCanvasLayoutDto
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
+  readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
   readonly onInteractionModeChange: (mode: 'select' | 'pan') => void
@@ -91,6 +93,7 @@ export default function ControlFlowCanvasView({
   layout,
   selectedNodes,
   selectedConstraints,
+  nodeExecutionStatuses,
   interactionMode,
   showMinimap,
   onInteractionModeChange,
@@ -137,6 +140,7 @@ export default function ControlFlowCanvasView({
     palette,
     selectedNodes,
     selectedConstraints,
+    nodeExecutionStatuses,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -152,6 +156,7 @@ export default function ControlFlowCanvasView({
     palette,
     selectedNodes,
     selectedConstraints,
+    nodeExecutionStatuses,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -268,6 +273,7 @@ export default function ControlFlowCanvasView({
         colors: cur.palette,
         selectedNodes: cur.selectedNodes,
         selectedConstraints: cur.selectedConstraints,
+        nodeExecutionStatuses: cur.nodeExecutionStatuses,
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -303,8 +309,8 @@ export default function ControlFlowCanvasView({
   }, [scopeKey, retryCount, platform])
 
   useEffect(() => {
-    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode)
-  }, [scene, selectedNodes, selectedConstraints, interactionMode])
+    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses)
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses])
 
   useEffect(() => {
     engineRef.current?.colors(palette)

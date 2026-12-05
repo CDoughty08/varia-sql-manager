@@ -1,0 +1,555 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { cancelReasons, type CancelReason } from '../../shared/ipc/wire/protocol'
+import {
+  ssisHostTargetBands,
+  type SsisHostMethods,
+  type SsisHostProbeResult,
+  type SsisHostTargetBand
+} from '../../shared/ssis-host/methods'
+import {
+  ssisExecutionLimits,
+  ssisExecutionLogLevels,
+  ssisExecutionScopes,
+  ssisNodeExecutionStatuses,
+  type SsisActiveExecutionSnapshot,
+  type SsisExecutionEvent,
+  type SsisExecutionScope,
+  type SsisResumeExecutionResult,
+  type SsisStartExecutionResult,
+  type SsisStopExecutionResult
+} from '../../shared/ssis-studio/execution.ts'
+import type { SsisHostRequestOptions } from './supervisor'
+
+/**
+ * Minimal Varia.SsisHost transport contract needed by SsisHostExecutionClient.
+ * Satisfied by `SsisHostSupervisor` and by lightweight Node mock sidecars in Vitest.
+ */
+export interface SsisHostExecutionTransport {
+  readonly supported: boolean
+  probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult>
+  stageSnapshot(
+    bytes: Uint8Array,
+    options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
+  ): Promise<{ stageId: string; generation: number; bytes: number; sha256: string }>
+  runExecution(
+    params: SsisHostMethods['ssisHost.exec.run']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.exec.run']['result']>
+  resumeExecution(
+    params: SsisHostMethods['ssisHost.exec.resume']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.exec.resume']['result']>
+  stopExecution(
+    params: SsisHostMethods['ssisHost.exec.stop']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.exec.stop']['result']>
+  cancel(generation: number, id: number, reason: CancelReason): void
+  restart?(): Promise<void>
+  stop(): Promise<void>
+}
+
+export interface HostExecutionStartParams {
+  readonly trusted: boolean
+  readonly packageId: string
+  readonly packageName: string
+  readonly scope: SsisExecutionScope
+  readonly targetBand: SsisHostTargetBand
+  readonly packageXml: string
+  readonly packagePassword?: string
+  readonly targetExecutableId?: string
+  readonly selectedExecutableIds?: readonly string[]
+  readonly pauseAtStart?: boolean
+}
+
+export interface SsisHostExecutionClientDeps {
+  readonly host?: SsisHostExecutionTransport
+  readonly onEvent?: (event: SsisExecutionEvent) => void
+  /** Package XML payloads larger than this UTF-8 byte threshold transfer via PR 1C chunked stage RPC (`ssisHost.stage.*`). */
+  readonly inlineThresholdBytes?: number
+  /** Grace window (ms) after CANCEL + ssisHost.exec.stop before falling back to host restart/kill. */
+  readonly stopGraceMs?: number
+}
+
+interface ActiveRunEntry {
+  snapshot: SsisActiveExecutionSnapshot
+  generation?: number
+  requestId?: number
+  stopping: boolean
+  settled: boolean
+  done: Promise<void>
+}
+
+const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
+const DEFAULT_STOP_GRACE_MS = 2_500
+
+const hostStartedEventSchema = z.object({
+  type: z.literal('execution.started'),
+  runId: z.string().min(1).max(64),
+  scope: z.enum(ssisExecutionScopes),
+  targetBand: z.enum(ssisHostTargetBands),
+  ssisHostPid: z.number().int().min(1),
+  skippedExecutableIds: z.array(z.string().max(ssisExecutionLimits.maxIdChars)).max(2048).optional()
+}).strict()
+
+const hostPausedEventSchema = z.object({
+  type: z.literal('execution.paused'),
+  runId: z.string().min(1).max(64),
+  ssisHostPid: z.number().int().min(1),
+  scriptProxyPid: z.number().int().min(1).optional(),
+  targetBand: z.enum(ssisHostTargetBands),
+  scope: z.enum(ssisExecutionScopes),
+  message: z.string().max(ssisExecutionLimits.maxMessageChars)
+}).strict()
+
+const hostResumedEventSchema = z.object({
+  type: z.literal('execution.resumed'),
+  runId: z.string().min(1).max(64),
+  ssisHostPid: z.number().int().min(1)
+}).strict()
+
+const hostNodeStatusEventSchema = z.object({
+  type: z.literal('execution.nodeStatus'),
+  runId: z.string().min(1).max(64),
+  updates: z.array(z.object({
+    executableId: z.string().max(ssisExecutionLimits.maxIdChars).optional(),
+    refId: z.string().max(ssisExecutionLimits.maxIdChars).optional(),
+    name: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
+    status: z.enum(ssisNodeExecutionStatuses),
+    durationMs: z.number().int().min(0).optional()
+  }).strict()).max(512)
+}).strict()
+
+const hostRowCountsEventSchema = z.object({
+  type: z.literal('execution.rowCounts'),
+  runId: z.string().min(1).max(64),
+  updates: z.array(z.object({
+    pathId: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
+    pathName: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
+    sourceName: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
+    destName: z.string().max(ssisExecutionLimits.maxSourceChars).optional(),
+    rows: z.number().int().min(0),
+    active: z.boolean()
+  }).strict()).max(512)
+}).strict()
+
+const hostLogEventSchema = z.object({
+  type: z.literal('execution.log'),
+  runId: z.string().min(1).max(64),
+  entries: z.array(z.object({
+    seq: z.number().int().min(1),
+    timestamp: z.string().max(64),
+    level: z.enum(ssisExecutionLogLevels),
+    source: z.string().max(ssisExecutionLimits.maxSourceChars),
+    message: z.string().max(ssisExecutionLimits.maxMessageChars),
+    code: z.number().int().optional(),
+    rows: z.number().int().min(0).optional()
+  }).strict()).max(256),
+  droppedCount: z.number().int().min(0).optional()
+}).strict()
+
+const hostEventSchema = z.discriminatedUnion('type', [
+  hostStartedEventSchema,
+  hostPausedEventSchema,
+  hostResumedEventSchema,
+  hostNodeStatusEventSchema,
+  hostRowCountsEventSchema,
+  hostLogEventSchema
+])
+
+/**
+ * Main-process client supervising local SSIS execution in `Varia.SsisHost` (PR 5B).
+ * - Cleanly reports `{ supported: false, reason }` on non-Windows or missing local SSIS runtime.
+ * - Transfers package XML strictly in memory (inline sensitive frame ≤ 1.5 MiB or PR 1C chunked
+ *   `stageSnapshot` > 1.5 MiB; zero plaintext temp files; sensitive buffers zeroed in `finally`).
+ * - Streams validated `IDTSEvents` / row counts / Pause-at-Start PID updates to the renderer.
+ * - Supports Resume (`ssisHost.exec.resume`) and Stop (`CANCEL` frame + `ssisHost.exec.stop` + kill fallback).
+ */
+export class SsisHostExecutionClient {
+  private readonly inlineThresholdBytes: number
+  private readonly stopGraceMs: number
+  private readonly activeByRunId = new Map<string, ActiveRunEntry>()
+  private readonly activeByPackageId = new Map<string, ActiveRunEntry>()
+
+  constructor(private readonly deps: SsisHostExecutionClientDeps = {}) {
+    this.inlineThresholdBytes = deps.inlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD_BYTES
+    this.stopGraceMs = deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS
+  }
+
+  get supported(): boolean {
+    return !!this.deps.host?.supported
+  }
+
+  getActiveRuns(): readonly SsisActiveExecutionSnapshot[] {
+    return [...this.activeByRunId.values()].map(entry => entry.snapshot)
+  }
+
+  getActiveForPackage(packageId: string): SsisActiveExecutionSnapshot | null {
+    return this.activeByPackageId.get(packageId)?.snapshot ?? null
+  }
+
+  async start(params: HostExecutionStartParams): Promise<SsisStartExecutionResult> {
+    if (!params.trusted) {
+      throw Object.assign(
+        new Error('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running packages locally.'),
+        { code: 'SSIS_UNTRUSTED_WORKSPACE' }
+      )
+    }
+
+    const host = this.deps.host
+    if (!host || !host.supported) {
+      return {
+        supported: false,
+        reason: 'windows-only',
+        message: 'Local SSIS package execution requires Windows with a local SQL Server Integration Services runtime.'
+      }
+    }
+
+    if (this.activeByPackageId.has(params.packageId)) {
+      throw new Error(`Package "${params.packageName}" is already running locally. Stop the active run first.`)
+    }
+
+    // Probe installed ManagedDTS bands cleanly before launching execution.
+    let probeResult: SsisHostProbeResult
+    try {
+      probeResult = await host.probe(params.targetBand)
+    } catch (error) {
+      const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
+      return {
+        supported: false,
+        reason: 'host-unavailable',
+        message: detail
+      }
+    }
+
+    if (!probeResult.supported) {
+      return {
+        supported: false,
+        reason: 'windows-only',
+        message: 'Local SSIS package execution requires Windows.'
+      }
+    }
+
+    const installedBands = probeResult.bands.filter(b => b.installed)
+    if (installedBands.length === 0) {
+      return {
+        supported: false,
+        reason: 'runtime-missing',
+        message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to execute packages locally.'
+      }
+    }
+
+    const effectiveBand: SsisHostTargetBand = installedBands.some(b => b.band === params.targetBand)
+      ? params.targetBand
+      : installedBands[installedBands.length - 1]!.band
+
+    const runId = randomUUID()
+    const pauseAtStart = params.pauseAtStart === true
+    let resolveDone!: () => void
+    const done = new Promise<void>(resolve => { resolveDone = resolve })
+
+    const entry: ActiveRunEntry = {
+      snapshot: {
+        runId,
+        packageId: params.packageId,
+        packageName: params.packageName,
+        scope: params.scope,
+        status: 'starting',
+        targetBand: effectiveBand,
+        startedAt: new Date().toISOString()
+      },
+      stopping: false,
+      settled: false,
+      done
+    }
+
+    this.activeByRunId.set(runId, entry)
+    this.activeByPackageId.set(params.packageId, entry)
+
+    // Launch execution in the background so `start()` returns immediately and events stream live over IPC.
+    void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, resolveDone)
+
+    return {
+      supported: true,
+      runId,
+      packageId: params.packageId,
+      packageName: params.packageName,
+      scope: params.scope,
+      targetBand: effectiveBand,
+      pauseAtStart
+    }
+  }
+
+  async resume(runId: string): Promise<SsisResumeExecutionResult> {
+    const entry = this.activeByRunId.get(runId)
+    const host = this.deps.host
+    if (!entry || !host || !host.supported) {
+      return { runId, resumed: false, found: false }
+    }
+    return host.resumeExecution(
+      { runId },
+      entry.generation !== undefined ? { generation: entry.generation } : {}
+    )
+  }
+
+  async stop(runId: string): Promise<SsisStopExecutionResult> {
+    const entry = this.activeByRunId.get(runId)
+    const host = this.deps.host
+    if (!entry) {
+      return { runId, stopped: false, found: false }
+    }
+    entry.stopping = true
+
+    if (host && host.supported) {
+      // 1. Send Protocol v2 CANCEL frame on the active request ID immediately.
+      if (entry.generation !== undefined && entry.requestId !== undefined) {
+        host.cancel(entry.generation, entry.requestId, cancelReasons.user)
+      }
+      // 2. Also send ssisHost.exec.stop so the Pause-at-Start gate & OnQueryCancel flag trip synchronously.
+      await host.stopExecution(
+        { runId },
+        entry.generation !== undefined ? { generation: entry.generation } : {}
+      ).catch(() => {})
+
+      // 3. Wait up to stopGraceMs for graceful settlement; if still stuck in a COM call, fall back to restart/kill.
+      if (!entry.settled) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timedOut = await Promise.race([
+          entry.done.then(() => false),
+          new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), this.stopGraceMs) })
+        ])
+        if (timer) clearTimeout(timer)
+        if (timedOut && !entry.settled) {
+          try {
+            if (typeof host.restart === 'function') await host.restart()
+            else await host.stop()
+          } catch {
+            // Host already closed.
+          }
+          return { runId, stopped: true, found: true, forced: true }
+        }
+      }
+    }
+
+    return { runId, stopped: true, found: true }
+  }
+
+  async reset(): Promise<void> {
+    const runIds = [...this.activeByRunId.keys()]
+    for (const runId of runIds) {
+      await this.stop(runId).catch(() => {})
+    }
+  }
+
+  private async driveRun(
+    host: SsisHostExecutionTransport,
+    entry: ActiveRunEntry,
+    params: HostExecutionStartParams,
+    effectiveBand: SsisHostTargetBand,
+    pauseAtStart: boolean,
+    resolveDone: () => void
+  ): Promise<void> {
+    const xmlBytes = Buffer.from(params.packageXml, 'utf8')
+    const startedMs = Date.now()
+    try {
+      let runParams: SsisHostMethods['ssisHost.exec.run']['params']
+      let pinnedGeneration: number | undefined
+
+      if (xmlBytes.byteLength > this.inlineThresholdBytes) {
+        const staged = await host.stageSnapshot(xmlBytes, { kind: 'package', targetBand: effectiveBand })
+        pinnedGeneration = staged.generation
+        entry.generation = staged.generation
+        runParams = {
+          trusted: true,
+          runId: entry.snapshot.runId,
+          kind: 'package',
+          scope: params.scope,
+          stageId: staged.stageId,
+          ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          targetBand: effectiveBand,
+          ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
+          ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
+          pauseAtStart
+        }
+      } else {
+        runParams = {
+          trusted: true,
+          runId: entry.snapshot.runId,
+          kind: 'package',
+          scope: params.scope,
+          packageXmlBase64: xmlBytes.toString('base64'),
+          ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          targetBand: effectiveBand,
+          ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
+          ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
+          pauseAtStart
+        }
+      }
+
+      const result = await host.runExecution(runParams, {
+        ...(pinnedGeneration !== undefined ? { generation: pinnedGeneration } : {}),
+        targetBand: effectiveBand,
+        onSent: (id, gen) => {
+          entry.requestId = id
+          entry.generation = gen
+        },
+        onEvent: raw => this.handleHostEvent(entry, raw)
+      })
+
+      const finalStatus = entry.stopping || result.status === 'cancelled'
+        ? 'cancelled'
+        : result.status === 'succeeded'
+          ? 'succeeded'
+          : 'failed'
+
+      this.emit({
+        type: 'completed',
+        runId: entry.snapshot.runId,
+        packageId: entry.snapshot.packageId,
+        status: finalStatus,
+        elapsedMs: result.elapsedMs,
+        ssisHostPid: result.ssisHostPid,
+        ...(result.scriptProxyPid !== undefined ? { scriptProxyPid: result.scriptProxyPid } : {}),
+        errorCount: result.errorCount,
+        warningCount: result.warningCount,
+        droppedEvents: result.droppedEvents,
+        message: result.message,
+        ...(result.code ? { code: result.code } : {})
+      })
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : undefined
+      const cancelled = entry.stopping || code === 'CANCELLED'
+      const message = cancelled
+        ? 'Local SSIS execution was cancelled.'
+        : error instanceof Error && error.message
+          ? error.message
+          : 'Local SSIS execution failed unexpectedly.'
+
+      this.emit({
+        type: 'completed',
+        runId: entry.snapshot.runId,
+        packageId: entry.snapshot.packageId,
+        status: cancelled ? 'cancelled' : 'failed',
+        elapsedMs: Math.max(0, Date.now() - startedMs),
+        ...(entry.snapshot.ssisHostPid !== undefined ? { ssisHostPid: entry.snapshot.ssisHostPid } : {}),
+        ...(entry.snapshot.scriptProxyPid !== undefined ? { scriptProxyPid: entry.snapshot.scriptProxyPid } : {}),
+        errorCount: cancelled ? 0 : 1,
+        warningCount: 0,
+        droppedEvents: 0,
+        message,
+        ...(code ? { code } : {})
+      })
+    } finally {
+      xmlBytes.fill(0)
+      entry.settled = true
+      if (this.activeByRunId.get(entry.snapshot.runId) === entry) {
+        this.activeByRunId.delete(entry.snapshot.runId)
+      }
+      if (this.activeByPackageId.get(entry.snapshot.packageId) === entry) {
+        this.activeByPackageId.delete(entry.snapshot.packageId)
+      }
+      resolveDone()
+    }
+  }
+
+  private handleHostEvent(entry: ActiveRunEntry, raw: unknown): boolean {
+    const parsed = hostEventSchema.safeParse(raw)
+    if (!parsed.success) return true // Ignore malformed non-fatal event frames rather than killing the stream.
+    const ev = parsed.data
+    if (ev.runId !== entry.snapshot.runId) return true
+
+    const packageId = entry.snapshot.packageId
+    switch (ev.type) {
+      case 'execution.started':
+        entry.snapshot = {
+          ...entry.snapshot,
+          status: 'running',
+          ssisHostPid: ev.ssisHostPid
+        }
+        this.emit({
+          type: 'started',
+          runId: ev.runId,
+          packageId,
+          packageName: entry.snapshot.packageName,
+          scope: ev.scope,
+          targetBand: ev.targetBand,
+          ssisHostPid: ev.ssisHostPid,
+          skippedExecutableIds: ev.skippedExecutableIds ?? []
+        })
+        return true
+
+      case 'execution.paused':
+        entry.snapshot = {
+          ...entry.snapshot,
+          status: 'paused',
+          ssisHostPid: ev.ssisHostPid,
+          ...(ev.scriptProxyPid !== undefined ? { scriptProxyPid: ev.scriptProxyPid } : {}),
+          pauseMessage: ev.message
+        }
+        this.emit({
+          type: 'paused',
+          runId: ev.runId,
+          packageId,
+          ssisHostPid: ev.ssisHostPid,
+          ...(ev.scriptProxyPid !== undefined ? { scriptProxyPid: ev.scriptProxyPid } : {}),
+          targetBand: ev.targetBand,
+          scope: ev.scope,
+          message: ev.message
+        })
+        return true
+
+      case 'execution.resumed':
+        entry.snapshot = {
+          ...entry.snapshot,
+          status: 'running',
+          ssisHostPid: ev.ssisHostPid,
+          pauseMessage: undefined
+        }
+        this.emit({
+          type: 'resumed',
+          runId: ev.runId,
+          packageId,
+          ssisHostPid: ev.ssisHostPid
+        })
+        return true
+
+      case 'execution.nodeStatus':
+        this.emit({
+          type: 'nodeStatus',
+          runId: ev.runId,
+          packageId,
+          updates: ev.updates
+        })
+        return true
+
+      case 'execution.rowCounts':
+        this.emit({
+          type: 'rowCounts',
+          runId: ev.runId,
+          packageId,
+          updates: ev.updates
+        })
+        return true
+
+      case 'execution.log':
+        this.emit({
+          type: 'log',
+          runId: ev.runId,
+          packageId,
+          entries: ev.entries,
+          ...(ev.droppedCount !== undefined ? { droppedCount: ev.droppedCount } : {})
+        })
+        return true
+    }
+  }
+
+  private emit(event: SsisExecutionEvent): void {
+    try {
+      this.deps.onEvent?.(event)
+    } catch {
+      // Isolate listener errors so execution lifecycle stays clean.
+    }
+  }
+}

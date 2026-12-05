@@ -10,3 +10,9 @@ export {
   type WinFormsModalOpenParams
 } from './winforms-modal'
 export { SsisHostMetadataClient, type HostMetadataRefreshInput, type HostMetadataRefreshResult, type SsisHostMetadataRefreshClientDeps } from './metadata-client'
+export {
+  SsisHostExecutionClient,
+  type HostExecutionStartParams,
+  type SsisHostExecutionClientDeps,
+  type SsisHostExecutionTransport
+} from './execution-client'

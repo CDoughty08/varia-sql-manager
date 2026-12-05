@@ -51,6 +51,22 @@ import type {
   SsisSaveDataFlowInput,
   SsisSaveDataFlowResult
 } from '../../../shared/ssis-studio/dataflow'
+import type {
+  SsisActiveExecutionSnapshot,
+  SsisExecutionEvent,
+  SsisExecutionLogEntry,
+  SsisExecutionScope,
+  SsisExecutionStatus,
+  SsisNodeExecutionStatus,
+  SsisPathRowCountUpdate,
+  SsisResumeExecutionResult,
+  SsisStartExecutionInput,
+  SsisStartExecutionResult,
+  SsisStopExecutionResult
+} from '../../../shared/ssis-studio/execution'
+import { ssisExecutionLimits } from '../../../shared/ssis-studio/execution'
+import type { SsisHostTargetBand } from '../../../shared/ssis-host/methods'
+import type { LongRunService } from '../services/long-runs'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import type {
   ScriptLangDiagnosticItem,
@@ -81,6 +97,28 @@ export interface SsisOpenPackageRef {
   readonly projectId?: string
 }
 
+export interface SsisPackageExecutionState {
+  readonly runId: string
+  readonly packageId: string
+  readonly packageName: string
+  readonly scope: SsisExecutionScope
+  readonly status: SsisExecutionStatus
+  readonly targetBand?: SsisHostTargetBand
+  readonly startedAtMs: number
+  readonly finishedAtMs?: number
+  readonly elapsedMs?: number
+  readonly ssisHostPid?: number
+  readonly scriptProxyPid?: number
+  readonly pauseMessage?: string
+  readonly nodeStatuses: Readonly<Record<string, SsisNodeExecutionStatus>>
+  readonly pathRowCounts: Readonly<Record<string, SsisPathRowCountUpdate>>
+  readonly logs: readonly SsisExecutionLogEntry[]
+  readonly errorCount: number
+  readonly warningCount: number
+  readonly droppedCount: number
+  readonly summary?: string
+}
+
 export interface SsisStudioSnapshot {
   readonly workspace: SsisWorkspaceSnapshot
   readonly recent: readonly SsisRecentView[]
@@ -107,6 +145,7 @@ export interface SsisStudioSnapshot {
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
   readonly winFormsSession: SsisWinFormsActiveSession | null
+  readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -151,6 +190,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
   private readonly contextStore: SsisContextStore
+  private longRunsService: Pick<LongRunService, 'begin'> | undefined
+  private readonly activeLocalLongRuns = new Map<string, Disposable>()
 
   readonly context: ExternalStore<SsisStudioContextState>
 
@@ -200,7 +241,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptSession: null,
       activeScriptDiagnostics: [],
       activeScriptBuildOutcome: null,
-      winFormsSession: null
+      winFormsSession: null,
+      executionsByPackage: {}
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -219,6 +261,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         this.unsubscribers.push(ssis.onWinFormsChanged(winFormsSession => {
           if (this.disposed) return
           this.patch({ winFormsSession })
+        }))
+      }
+      if (ssis.onExecutionEvent) {
+        this.unsubscribers.push(ssis.onExecutionEvent(event => {
+          if (this.disposed) return
+          this.applyExecutionEvent(event)
         }))
       }
       void this.hydrate()
@@ -300,17 +348,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     try {
-      const [ws, recent, vault, wf] = await Promise.all([
+      const [ws, recent, vault, wf, execs] = await Promise.all([
         ssis.getWorkspace(),
         ssis.listRecent(),
         ssis.listVault(),
-        ssis.getWinFormsState ? ssis.getWinFormsState() : Promise.resolve({ ok: true as const, value: null })
+        ssis.getWinFormsState ? ssis.getWinFormsState() : Promise.resolve({ ok: true as const, value: null }),
+        ssis.getExecutionState ? ssis.getExecutionState() : Promise.resolve({ ok: true as const, value: [] as readonly SsisActiveExecutionSnapshot[] })
       ])
       if (this.disposed) return
       if (ws.ok) this.applyWorkspace(ws.value)
       if (recent.ok) this.patch({ recent: recent.value })
       if (vault.ok) this.patch({ vault: vault.value })
       if (wf.ok) this.patch({ winFormsSession: wf.value })
+      if (execs.ok && execs.value.length > 0) this.hydrateActiveExecutions(execs.value)
     } catch {
       // Initial hydration is best-effort; user actions report errors directly.
     }
@@ -998,6 +1048,265 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
+  /** Connects LongRunService so active local SSIS runs register `ssis.localRun` (scope: 'local'), guarding window close/reload without blocking Restart SQL Backend. */
+  useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable {
+    this.longRunsService = longRuns
+    return {
+      dispose: () => {
+        if (this.longRunsService === longRuns) this.longRunsService = undefined
+        this.releaseAllLocalLongRuns()
+      }
+    }
+  }
+
+  private trackLocalLongRun(runId: string, packageName: string): void {
+    if (!this.longRunsService || this.activeLocalLongRuns.has(runId)) return
+    const handle = this.longRunsService.begin({
+      kind: 'ssis.localRun',
+      connectionId: '',
+      server: packageName || 'SSIS Package',
+      scope: 'local'
+    })
+    this.activeLocalLongRuns.set(runId, handle)
+  }
+
+  private releaseLocalLongRun(runId: string): void {
+    const handle = this.activeLocalLongRuns.get(runId)
+    if (!handle) return
+    this.activeLocalLongRuns.delete(runId)
+    handle.dispose()
+  }
+
+  private releaseAllLocalLongRuns(): void {
+    for (const handle of this.activeLocalLongRuns.values()) handle.dispose()
+    this.activeLocalLongRuns.clear()
+  }
+
+  private hydrateActiveExecutions(active: readonly SsisActiveExecutionSnapshot[]): void {
+    const nextMap = { ...this.getSnapshot().executionsByPackage }
+    for (const snap of active) {
+      nextMap[snap.packageId] = {
+        runId: snap.runId,
+        packageId: snap.packageId,
+        packageName: snap.packageName,
+        scope: snap.scope,
+        status: snap.status,
+        targetBand: snap.targetBand,
+        startedAtMs: Date.parse(snap.startedAt) || Date.now(),
+        ...(snap.ssisHostPid !== undefined ? { ssisHostPid: snap.ssisHostPid } : {}),
+        ...(snap.scriptProxyPid !== undefined ? { scriptProxyPid: snap.scriptProxyPid } : {}),
+        ...(snap.pauseMessage ? { pauseMessage: snap.pauseMessage } : {}),
+        nodeStatuses: {},
+        pathRowCounts: {},
+        logs: [],
+        errorCount: 0,
+        warningCount: 0,
+        droppedCount: 0
+      }
+      if (snap.status === 'starting' || snap.status === 'paused' || snap.status === 'running') {
+        this.trackLocalLongRun(snap.runId, snap.packageName)
+      }
+    }
+    this.patch({ executionsByPackage: nextMap })
+  }
+
+  async startLocalExecution(input: SsisStartExecutionInput, packageName: string): Promise<SsisStartExecutionResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.startExecution) {
+      return {
+        supported: false,
+        reason: 'host-unavailable',
+        message: 'Local SSIS execution bridge is unavailable in this session.'
+      }
+    }
+    const result = unwrap(await ssis.startExecution(input))
+    if (this.disposed) return result
+    if (result.supported) {
+      this.trackLocalLongRun(result.runId, result.packageName || packageName)
+      const existing = this.getSnapshot().executionsByPackage[input.packageId]
+      // Preserve early events if main already emitted them before the invoke promise resolved.
+      if (!existing || existing.runId !== result.runId) {
+        this.patch({
+          executionsByPackage: {
+            ...this.getSnapshot().executionsByPackage,
+            [input.packageId]: {
+              runId: result.runId,
+              packageId: input.packageId,
+              packageName: result.packageName || packageName,
+              scope: result.scope,
+              status: 'starting',
+              targetBand: result.targetBand,
+              startedAtMs: Date.now(),
+              nodeStatuses: {},
+              pathRowCounts: {},
+              logs: [],
+              errorCount: 0,
+              warningCount: 0,
+              droppedCount: 0
+            }
+          }
+        })
+      }
+    }
+    return result
+  }
+
+  async resumeLocalExecution(runId: string): Promise<SsisResumeExecutionResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.resumeExecution) return { runId, resumed: false, found: false }
+    return unwrap(await ssis.resumeExecution({ runId }))
+  }
+
+  async stopLocalExecution(runId: string): Promise<SsisStopExecutionResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.stopExecution) return { runId, stopped: false, found: false }
+    return unwrap(await ssis.stopExecution({ runId }))
+  }
+
+  clearExecutionOutput(packageId: string): void {
+    const current = this.getSnapshot().executionsByPackage[packageId]
+    if (!current) return
+    this.patch({
+      executionsByPackage: {
+        ...this.getSnapshot().executionsByPackage,
+        [packageId]: { ...current, logs: [], droppedCount: 0 }
+      }
+    })
+  }
+
+  applyExecutionEvent(event: SsisExecutionEvent): void {
+    const curMap = this.getSnapshot().executionsByPackage
+    const prev = curMap[event.packageId]
+    const base: SsisPackageExecutionState = prev && prev.runId === event.runId ? prev : {
+      runId: event.runId,
+      packageId: event.packageId,
+      packageName: event.type === 'started' ? event.packageName : (prev?.packageName ?? ''),
+      scope: event.type === 'started' || event.type === 'paused' ? event.scope : (prev?.scope ?? 'package'),
+      status: 'running',
+      startedAtMs: Date.now(),
+      nodeStatuses: {},
+      pathRowCounts: {},
+      logs: [],
+      errorCount: 0,
+      warningCount: 0,
+      droppedCount: 0
+    }
+
+    let next: SsisPackageExecutionState = base
+    switch (event.type) {
+      case 'started': {
+        this.trackLocalLongRun(event.runId, event.packageName)
+        const skippedMap: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
+        for (const id of event.skippedExecutableIds) {
+          skippedMap[id] = 'skipped'
+          skippedMap[id.toLowerCase()] = 'skipped'
+        }
+        next = {
+          ...base,
+          packageName: event.packageName,
+          scope: event.scope,
+          targetBand: event.targetBand,
+          status: 'running',
+          ssisHostPid: event.ssisHostPid,
+          nodeStatuses: skippedMap
+        }
+        break
+      }
+      case 'paused':
+        this.trackLocalLongRun(event.runId, base.packageName)
+        next = {
+          ...base,
+          status: 'paused',
+          targetBand: event.targetBand,
+          scope: event.scope,
+          ssisHostPid: event.ssisHostPid,
+          ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
+          pauseMessage: event.message
+        }
+        break
+      case 'resumed':
+        next = {
+          ...base,
+          status: 'running',
+          ssisHostPid: event.ssisHostPid,
+          pauseMessage: undefined
+        }
+        break
+      case 'nodeStatus': {
+        const updated: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
+        for (const u of event.updates) {
+          for (const key of [u.executableId, u.refId, u.name]) {
+            if (key) {
+              updated[key] = u.status
+              updated[key.toLowerCase()] = u.status
+            }
+          }
+        }
+        next = { ...base, nodeStatuses: updated }
+        break
+      }
+      case 'rowCounts': {
+        const updated: Record<string, SsisPathRowCountUpdate> = { ...base.pathRowCounts }
+        for (const u of event.updates) {
+          const keys = [
+            u.pathId,
+            u.pathName,
+            u.sourceName && u.destName ? `${u.sourceName}->${u.destName}` : undefined,
+            u.sourceName
+          ].filter((k): k is string => !!k)
+          for (const key of keys) {
+            updated[key] = u
+            updated[key.toLowerCase()] = u
+          }
+        }
+        next = { ...base, pathRowCounts: updated }
+        break
+      }
+      case 'log': {
+        const combined = base.logs.length + event.entries.length > ssisExecutionLimits.maxLogEntries
+          ? [...base.logs, ...event.entries].slice(-ssisExecutionLimits.maxLogEntries)
+          : [...base.logs, ...event.entries]
+        let addedErrors = 0
+        let addedWarnings = 0
+        for (const e of event.entries) {
+          if (e.level === 'error') addedErrors++
+          else if (e.level === 'warning') addedWarnings++
+        }
+        next = {
+          ...base,
+          logs: combined,
+          errorCount: base.errorCount + addedErrors,
+          warningCount: base.warningCount + addedWarnings,
+          droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
+        }
+        break
+      }
+      case 'completed':
+        this.releaseLocalLongRun(event.runId)
+        next = {
+          ...base,
+          status: event.status,
+          finishedAtMs: Date.now(),
+          elapsedMs: event.elapsedMs,
+          ...(event.ssisHostPid !== undefined ? { ssisHostPid: event.ssisHostPid } : {}),
+          ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
+          pauseMessage: undefined,
+          errorCount: Math.max(base.errorCount, event.errorCount),
+          warningCount: Math.max(base.warningCount, event.warningCount),
+          droppedCount: Math.max(base.droppedCount, event.droppedEvents),
+          summary: event.message
+        }
+        break
+    }
+
+    this.patch({
+      executionsByPackage: {
+        ...curMap,
+        [event.packageId]: next
+      }
+    })
+  }
+
   async openWinFormsEditor(input: SsisOpenWinFormsInput): Promise<SsisWinFormsOpenResult> {
     const ssis = this.api.ssisStudio
     if (!ssis?.openWinFormsEditor) {
@@ -1043,6 +1352,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.releaseAllLocalLongRuns()
     this.unsubscribers.splice(0).forEach(stop => stop())
     this.dirtyMap.clear()
     this.contextStore.dispose()

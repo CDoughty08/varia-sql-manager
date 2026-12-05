@@ -1,0 +1,741 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using Varia.SsisHost.Execution;
+using Varia.SsisHost.Handlers;
+using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
+
+namespace Varia.SsisHost.Tests;
+
+internal static class ExecutionHandlerChecks
+{
+    private const string SamplePackageXml = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts""
+  DTS:ExecutableType=""Microsoft.Package""
+  DTS:ObjectName=""DailyWarehouseLoad""
+  DTS:DTSID=""{11111111-1111-1111-1111-111111111111}""
+  DTS:refId=""Package""
+  DTS:ProtectionLevel=""0"">
+  <DTS:Variables>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""BatchDate"" DTS:DTSID=""{AAAA0001-0000-0000-0000-000000000001}"">
+      <DTS:VariableValue DTS:DataType=""8"">2026-12-05</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""StagingRowCount"" DTS:DTSID=""{AAAA0002-0000-0000-0000-000000000002}"">
+      <DTS:VariableValue DTS:DataType=""3"">0</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:PackageParameters>
+    <DTS:PackageParameter DTS:ObjectName=""TargetEnv"" DTS:DataType=""8"">
+      <DTS:Property DTS:Name=""ParameterValue"">Staging</DTS:Property>
+    </DTS:PackageParameter>
+  </DTS:PackageParameters>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""Stage_SQL"" DTS:DTSID=""{CCCC0001-0000-0000-0000-000000000001}"">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=localhost;Initial Catalog=RetailStage;Integrated Security=SSPI;"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Truncate Stage"" DTS:DTSID=""{22222222-2222-2222-2222-222222222221}"" DTS:refId=""Package\Truncate Stage"" />
+    <DTS:Executable DTS:ExecutableType=""STOCK:SEQUENCE"" DTS:ObjectName=""ETL Sequence"" DTS:DTSID=""{22222222-2222-2222-2222-222222222222}"" DTS:refId=""Package\ETL Sequence"">
+      <DTS:Executables>
+        <DTS:Executable DTS:ExecutableType=""Microsoft.Pipeline"" DTS:ObjectName=""Load FactSales"" DTS:DTSID=""{22222222-2222-2222-2222-222222222223}"" DTS:refId=""Package\ETL Sequence\Load FactSales"" />
+        <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Rebuild Indexes"" DTS:DTSID=""{22222222-2222-2222-2222-222222222224}"" DTS:refId=""Package\ETL Sequence\Rebuild Indexes"" />
+      </DTS:Executables>
+    </DTS:Executable>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ScriptTask"" DTS:ObjectName=""Archive Batch"" DTS:DTSID=""{22222222-2222-2222-2222-222222222225}"" DTS:refId=""Package\Archive Batch"" />
+  </DTS:Executables>
+</DTS:Executable>";
+
+    public static void Run(Action<bool, string> check, Action<Action, string> checkThrows)
+    {
+        CheckDispatcherRegistration(check);
+        CheckSubsetMutationPreservesVariablesConnectionsAndAncestors(check, checkThrows);
+        CheckSingleContainerAndFullExecutionWithEvents(check);
+        CheckPauseAtStartGateAndPids(check);
+        CheckCancelStopsPausedAndRunningExecution(check);
+        CheckBoundedEventQueueUnderBurst(check);
+        CheckTrustEncryptionAndStageStoreZeroPlaintextTempFiles(check, checkThrows);
+        CheckOptionalLiveWindowsSsisExecution(check);
+    }
+
+    private static void CheckDispatcherRegistration(Action<bool, string> check)
+    {
+        using var dispatcher = new SsisHostDispatcher(new MockExecDtsLocator(null));
+        check(dispatcher.Methods.Contains(ExecutionRunHandler.MethodName), "Dispatcher registers ssisHost.exec.run");
+        check(dispatcher.Methods.Contains(ExecutionResumeHandler.MethodName), "Dispatcher registers ssisHost.exec.resume");
+        check(dispatcher.Methods.Contains(ExecutionStopHandler.MethodName), "Dispatcher registers ssisHost.exec.stop");
+        check(dispatcher.IsSensitiveRequest(ExecutionRunHandler.MethodName), "ssisHost.exec.run is marked SensitiveRequest");
+        check(SsisHostDispatcher.SensitiveMethods.Contains(ExecutionRunHandler.MethodName), "SensitiveMethods contains ssisHost.exec.run");
+        check(!dispatcher.IsSensitiveResponse(ExecutionRunHandler.MethodName), "ssisHost.exec.run is not SensitiveResponse");
+        check(!dispatcher.IsSensitiveRequest(ExecutionResumeHandler.MethodName), "ssisHost.exec.resume is not SensitiveRequest");
+        check(!dispatcher.IsSensitiveRequest(ExecutionStopHandler.MethodName), "ssisHost.exec.stop is not SensitiveRequest");
+    }
+
+    private static void CheckSubsetMutationPreservesVariablesConnectionsAndAncestors(
+        Action<bool, string> check,
+        Action<Action, string> checkThrows)
+    {
+        // Select ONLY the nested child "Load FactSales" inside "ETL Sequence".
+        var mutated = SubsetPackageMutator.MutateForSubset(
+            SamplePackageXml,
+            new[] { "{22222222-2222-2222-2222-222222222223}" });
+
+        check(mutated.SelectedExecutableIds.Count == 1, "Subset mutation matched 1 selected executable");
+        check(mutated.SkippedExecutableIds.Count == 3, $"Subset mutation disabled 3 unselected siblings (got {mutated.SkippedExecutableIds.Count})");
+
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.LoadXml(mutated.EffectiveXml);
+        var nsmgr = new XmlNamespaceManager(doc.NameTable);
+        nsmgr.AddNamespace("DTS", "www.microsoft.com/SqlServer/Dts");
+
+        // Variables, PackageParameters, and ConnectionManagers MUST all be preserved untouched!
+        check(doc.SelectNodes("//DTS:Variable", nsmgr)?.Count == 2, "Subset mutation preserves all package variables");
+        check(doc.SelectNodes("//DTS:PackageParameter", nsmgr)?.Count == 1, "Subset mutation preserves package parameters");
+        check(doc.SelectNodes("//DTS:ConnectionManager[@DTS:ObjectName='Stage_SQL']", nsmgr)?.Count == 1, "Subset mutation preserves connection managers");
+
+        // Ancestor container ("ETL Sequence") and selected child ("Load FactSales") MUST stay enabled!
+        var seq = (XmlElement?)doc.SelectSingleNode("//DTS:Executable[@DTS:ObjectName='ETL Sequence']", nsmgr);
+        var load = (XmlElement?)doc.SelectSingleNode("//DTS:Executable[@DTS:ObjectName='Load FactSales']", nsmgr);
+        var trunc = (XmlElement?)doc.SelectSingleNode("//DTS:Executable[@DTS:ObjectName='Truncate Stage']", nsmgr);
+        var rebuild = (XmlElement?)doc.SelectSingleNode("//DTS:Executable[@DTS:ObjectName='Rebuild Indexes']", nsmgr);
+        var archive = (XmlElement?)doc.SelectSingleNode("//DTS:Executable[@DTS:ObjectName='Archive Batch']", nsmgr);
+
+        check(seq is not null && seq.GetAttribute("Disabled", "www.microsoft.com/SqlServer/Dts") != "True", "Ancestor container 'ETL Sequence' remains enabled");
+        check(load is not null && load.GetAttribute("Disabled", "www.microsoft.com/SqlServer/Dts") != "True", "Selected task 'Load FactSales' remains enabled");
+        check(trunc?.GetAttribute("Disabled", "www.microsoft.com/SqlServer/Dts") == "True", "Unselected sibling 'Truncate Stage' is disabled in memory");
+        check(rebuild?.GetAttribute("Disabled", "www.microsoft.com/SqlServer/Dts") == "True", "Unselected sibling 'Rebuild Indexes' is disabled in memory");
+        check(archive?.GetAttribute("Disabled", "www.microsoft.com/SqlServer/Dts") == "True", "Unselected sibling 'Archive Batch' is disabled in memory");
+
+        // Selecting a container keeps all its descendants enabled.
+        var containerSubset = SubsetPackageMutator.MutateForSubset(SamplePackageXml, new[] { "ETL Sequence" });
+        check(containerSubset.SkippedExecutableIds.Count == 2, "Selecting container keeps its descendants enabled and skips 2 outer siblings");
+
+        // Selecting an unknown ID fails cleanly with NOT_FOUND.
+        checkThrows(() => SubsetPackageMutator.MutateForSubset(SamplePackageXml, new[] { "{99999999-9999-9999-9999-999999999999}" }), "Unknown subset executable throws NOT_FOUND");
+    }
+
+    private static void CheckSingleContainerAndFullExecutionWithEvents(Action<bool, string> check)
+    {
+        var mockDts = typeof(MockManagedDtsNamespaceMarker).Assembly;
+        // Build a synthetic ManagedDTS assembly using Reflection.Emit with real Microsoft.SqlServer.Dts.Runtime.* names!
+        var syntheticDts = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ExecAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        // 1. Full package execution with live IDTSEvents + Data Flow OnPipelineRowsSent row counts.
+        var events = new ConcurrentQueue<Dictionary<string, object?>>();
+        using (var ctx = new RequestContext(1, ExecutionRunHandler.MethodName, 10_000, sendEvent: (_, val, _) =>
+        {
+            if (val is Dictionary<string, object?> map) events.Enqueue(map);
+        }))
+        {
+            var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-full-1",
+                ["kind"] = "package",
+                ["scope"] = "package",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                ["targetBand"] = "16.0"
+            }, ctx).GetAwaiter().GetResult();
+
+            check((bool?)res["ok"] == true && (string?)res["status"] == "succeeded", "Full package execution succeeded via TypeBuilder IDTSEvents proxy");
+            check((long?)res["warningCount"] >= 1, "Captured OnWarning event from mock ManagedDTS");
+            check(events.Any(e => (string?)e["type"] == "execution.started"), "Emitted execution.started event");
+            check(events.Any(e => (string?)e["type"] == "execution.nodeStatus"), "Emitted execution.nodeStatus events");
+            check(events.Any(e => (string?)e["type"] == "execution.rowCounts"), "Emitted execution.rowCounts from OnPipelineRowsSent");
+            check(events.Any(e => (string?)e["type"] == "execution.log"), "Emitted execution.log entries");
+        }
+
+        // 2. Single container execution ("ETL Sequence").
+        var containerEvents = new ConcurrentQueue<Dictionary<string, object?>>();
+        using (var ctx = new RequestContext(2, ExecutionRunHandler.MethodName, 10_000, sendEvent: (_, val, _) =>
+        {
+            if (val is Dictionary<string, object?> map) containerEvents.Enqueue(map);
+        }))
+        {
+            var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-container-1",
+                ["scope"] = "container",
+                ["targetExecutableId"] = "{22222222-2222-2222-2222-222222222222}",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                ["targetBand"] = "16.0"
+            }, ctx).GetAwaiter().GetResult();
+
+            check((bool?)res["ok"] == true && (string?)res["status"] == "succeeded", "Single container execution succeeded");
+            var executedContainer = containerEvents.Any(e =>
+                (string?)e["type"] == "execution.log"
+                && e["entries"] is List<object?> list
+                && list.OfType<Dictionary<string, object?>>().Any(l => ((string?)l["message"] ?? "").Contains("ETL Sequence")));
+            check(executedContainer, "Single container execution ran target container 'ETL Sequence'");
+        }
+
+        _ = mockDts;
+    }
+
+    private static void CheckPauseAtStartGateAndPids(Action<bool, string> check)
+    {
+        var syntheticDts = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.PauseAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        const int simulatedProxyPid = 43210;
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry, scriptProxyPidProbe: () => simulatedProxyPid);
+        var resumeHandler = new ExecutionResumeHandler(registry);
+
+        var pausedSeen = new ManualResetEventSlim(false);
+        Dictionary<string, object?>? pausedEvent = null;
+        var resumedSeen = new ManualResetEventSlim(false);
+
+        using var ctx = new RequestContext(10, ExecutionRunHandler.MethodName, 0, sendEvent: (_, val, _) =>
+        {
+            if (val is not Dictionary<string, object?> map) return;
+            var type = (string?)map["type"];
+            if (type == "execution.paused")
+            {
+                pausedEvent = map;
+                pausedSeen.Set();
+            }
+            else if (type == "execution.resumed")
+            {
+                resumedSeen.Set();
+            }
+        });
+
+        var runTask = runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["runId"] = "run-pause-1",
+            ["scope"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+            ["targetBand"] = "16.0",
+            ["pauseAtStart"] = true
+        }, ctx);
+
+        check(pausedSeen.Wait(TimeSpan.FromSeconds(5)), "Pause-at-Start emitted execution.paused event");
+        check(!runTask.IsCompleted, "Execution remains blocked at Pause-at-Start gate until resume");
+        check(pausedEvent is not null && (long?)pausedEvent["ssisHostPid"] == System.Diagnostics.Process.GetCurrentProcess().Id, "Paused event surfaced Varia.SsisHost PID");
+        check(pausedEvent is not null && (long?)pausedEvent["scriptProxyPid"] == simulatedProxyPid, "Paused event surfaced .NET Script Proxy PID");
+
+        using (var resumeCtx = new RequestContext(11, ExecutionResumeHandler.MethodName, 5000))
+        {
+            var resumeRes = (Dictionary<string, object?>)resumeHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["runId"] = "run-pause-1"
+            }, resumeCtx).GetAwaiter().GetResult();
+            check((bool?)resumeRes["resumed"] == true && (bool?)resumeRes["found"] == true, "ssisHost.exec.resume released paused run");
+        }
+
+        check(resumedSeen.Wait(TimeSpan.FromSeconds(5)), "Execution emitted execution.resumed event");
+        var finalRes = (Dictionary<string, object?>)runTask.GetAwaiter().GetResult();
+        check((bool?)finalRes["ok"] == true && (string?)finalRes["status"] == "succeeded", "Execution completed cleanly after resume");
+        check((long?)finalRes["scriptProxyPid"] == simulatedProxyPid, "Final outcome preserved scriptProxyPid");
+    }
+
+    private static void CheckCancelStopsPausedAndRunningExecution(Action<bool, string> check)
+    {
+        var syntheticDts = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.CancelAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+        var stopHandler = new ExecutionStopHandler(registry);
+
+        // 1. CANCEL frame cancels a paused execution cleanly before running any task.
+        var pausedSeen = new ManualResetEventSlim(false);
+        using (var ctx = new RequestContext(20, ExecutionRunHandler.MethodName, 0, sendEvent: (_, val, _) =>
+        {
+            if (val is Dictionary<string, object?> map && (string?)map["type"] == "execution.paused")
+                pausedSeen.Set();
+        }))
+        {
+            var runTask = runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-cancel-paused",
+                ["scope"] = "package",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                ["targetBand"] = "16.0",
+                ["pauseAtStart"] = true
+            }, ctx);
+
+            check(pausedSeen.Wait(TimeSpan.FromSeconds(5)), "Paused execution reached gate before CANCEL");
+            ctx.Cancel(CancelReason.User);
+            check(runTask.Wait(TimeSpan.FromSeconds(5)), "CANCEL frame unblocked paused execution promptly");
+            var res = (Dictionary<string, object?>)runTask.GetAwaiter().GetResult();
+            check((string?)res["status"] == "cancelled" && (bool?)res["ok"] == false, "Cancelled paused execution returned status='cancelled'");
+        }
+
+        // 2. ssisHost.exec.stop cancels a running execution via OnQueryCancel() == true.
+        var startedRunning = new ManualResetEventSlim(false);
+        var slowXml = SamplePackageXml.Replace("DailyWarehouseLoad", "SlowLoopPackage");
+        using (var ctx = new RequestContext(21, ExecutionRunHandler.MethodName, 0, sendEvent: (_, val, _) =>
+        {
+            if (val is Dictionary<string, object?> map && (string?)map["type"] == "execution.nodeStatus")
+                startedRunning.Set();
+        }))
+        {
+            var runTask = runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-cancel-active",
+                ["scope"] = "package",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(slowXml)),
+                ["targetBand"] = "16.0"
+            }, ctx);
+
+            check(startedRunning.Wait(TimeSpan.FromSeconds(5)), "Slow running execution entered OnPreExecute");
+            using (var stopCtx = new RequestContext(22, ExecutionStopHandler.MethodName, 5000))
+            {
+                var stopRes = (Dictionary<string, object?>)stopHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["runId"] = "run-cancel-active"
+                }, stopCtx).GetAwaiter().GetResult();
+                check((bool?)stopRes["stopped"] == true, "ssisHost.exec.stop signalled cancellation");
+            }
+
+            check(runTask.Wait(TimeSpan.FromSeconds(5)), "Running execution exited cleanly after OnQueryCancel() == true");
+            var res = (Dictionary<string, object?>)runTask.GetAwaiter().GetResult();
+            check((string?)res["status"] == "cancelled", $"Stopped running execution returned status='cancelled' (got '{res["status"]}')");
+        }
+    }
+
+    private static void CheckBoundedEventQueueUnderBurst(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        // Disable timer so we can burst 1,500 items synchronously into a max-64 queue and verify bounded behavior.
+        using var batcher = new ExecutionEventBatcher(
+            "run-burst",
+            (payload, _) =>
+            {
+                if (payload is Dictionary<string, object?> map)
+                {
+                    lock (emitted) emitted.Add(map);
+                }
+            },
+            secretsToScrub: new[] { "UltraSecretPwd99!" },
+            maxQueueItems: 64,
+            maxBatchLogs: 32,
+            flushIntervalMs: 0);
+
+        for (var i = 1; i <= 500; i++)
+        {
+            batcher.EnqueueRowCount("path-1", "Source -> Dest", "OLE DB Source", "OLE DB Dest", i * 1000L, active: i < 500);
+        }
+        for (var i = 0; i < 300; i++)
+        {
+            // Fill past queue bound without flushing automatically (use flushIntervalMs=0 and enqueue faster than drain; Note: EnqueueLog auto-flushes at maxBatchLogs=32).
+            batcher.EnqueueLog("info", "Pipeline", $"Burst message {i} Password=UltraSecretPwd99!");
+        }
+        batcher.EnqueueLog("error", "Pipeline", "Critical error with UltraSecretPwd99!");
+        batcher.EnqueueNodeStatus("node-1", "Package\\Task1", "Task1", "succeeded", 42);
+        batcher.FlushFinal();
+
+        // Also explicitly verify bounded queue overflow when emit blocks or maxBatchLogs > maxQueueItems:
+        var overflowEmitted = new List<Dictionary<string, object?>>();
+        using (var smallBatcher = new ExecutionEventBatcher(
+            "run-overflow",
+            (p, _) => { if (p is Dictionary<string, object?> m) overflowEmitted.Add(m); },
+            maxQueueItems: 16,
+            maxBatchLogs: 64,
+            flushIntervalMs: 0))
+        {
+            for (var i = 0; i < 100; i++) smallBatcher.EnqueueLog("info", "Src", $"msg {i}");
+            smallBatcher.EnqueueLog("error", "Src", "Must keep error");
+            smallBatcher.FlushFinal();
+            check(smallBatcher.DroppedCount >= 80, $"Bounded queue dropped burst info messages (dropped={smallBatcher.DroppedCount})");
+            var hasError = overflowEmitted.Any(e =>
+                (string?)e["type"] == "execution.log"
+                && e["entries"] is List<object?> entries
+                && entries.OfType<Dictionary<string, object?>>().Any(l => (string?)l["level"] == "error"));
+            check(hasError, "High-priority error event preserved under queue overflow");
+        }
+
+        var rowEvents = emitted.Where(e => (string?)e["type"] == "execution.rowCounts").ToList();
+        check(rowEvents.Count == 1, $"500 rapid row-count updates coalesced into 1 IPC event (got {rowEvents.Count})");
+        var lastRowUpdate = ((List<object?>)rowEvents[0]["updates"]!)[0] as Dictionary<string, object?>;
+        check((long?)lastRowUpdate?["rows"] == 500_000L, "Coalesced row-count retained exact final value 500,000");
+
+        var leakedSecret = emitted.Any(e =>
+            (string?)e["type"] == "execution.log"
+            && e["entries"] is List<object?> entries
+            && entries.OfType<Dictionary<string, object?>>().Any(l => ((string?)l["message"] ?? "").Contains("UltraSecretPwd99!")));
+        check(!leakedSecret, "ExecutionEventBatcher scrubbed secrets from all streamed log events");
+    }
+
+    private static void CheckTrustEncryptionAndStageStoreZeroPlaintextTempFiles(
+        Action<bool, string> check,
+        Action<Action, string> checkThrows)
+    {
+        var syntheticDts = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.SecurityAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        // 1. Untrusted workspace refused with SSIS_UNTRUSTED_WORKSPACE.
+        using (var ctx = new RequestContext(30, ExecutionRunHandler.MethodName, 5000))
+        {
+            try
+            {
+                runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = false,
+                    ["runId"] = "run-untrusted",
+                    ["scope"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml))
+                }, ctx).GetAwaiter().GetResult();
+                check(false, "Untrusted workspace should be refused");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "SSIS_UNTRUSTED_WORKSPACE", $"Untrusted execution returned {ex.Code}");
+            }
+        }
+
+        // 2. UserKey (ProtectionLevel=1) fails closed.
+        var userKeyXml = SamplePackageXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"1\"");
+        using (var ctx = new RequestContext(31, ExecutionRunHandler.MethodName, 5000))
+        {
+            try
+            {
+                runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["runId"] = "run-userkey",
+                    ["scope"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyXml))
+                }, ctx).GetAwaiter().GetResult();
+                check(false, "UserKey package should fail closed");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "SSIS_UNSUPPORTED_PROTECTION_LEVEL", $"UserKey package returned {ex.Code}");
+            }
+        }
+
+        // 3. StageStore chunked snapshot execution zeroes buffers & creates zero temp .dtsx files.
+        var bytes = Encoding.UTF8.GetBytes(SamplePackageXml);
+        var stageId = store.Begin("package", bytes.Length, 1, "16.0");
+        store.AddChunk(stageId, 0, (byte[])bytes.Clone());
+        store.Commit(stageId, null);
+        var assembledRef = store.PeekAssembledForTest(stageId)!;
+        check(assembledRef.Any(b => b != 0), "Staged snapshot buffer is populated before execution");
+
+        var tempDtsxBefore = Directory.GetFiles(Path.GetTempPath(), "*.dtsx").Length;
+        using (var ctx = new RequestContext(32, ExecutionRunHandler.MethodName, 10_000))
+        {
+            var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-staged-1",
+                ["scope"] = "package",
+                ["stageId"] = stageId,
+                ["targetBand"] = "16.0"
+            }, ctx).GetAwaiter().GetResult();
+            check((bool?)res["ok"] == true, "StageStore in-memory execution succeeded");
+        }
+        var tempDtsxAfter = Directory.GetFiles(Path.GetTempPath(), "*.dtsx").Length;
+        check(assembledRef.All(b => b == 0), "StageStore snapshot buffer was zeroed immediately after execution");
+        check(store.Count == 0 && store.ReservedBytes == 0, "StageStore entry aborted & memory released after execution");
+        check(tempDtsxAfter == tempDtsxBefore, "Zero plaintext .dtsx temp files were created during execution");
+
+        _ = checkThrows;
+    }
+
+    private static void CheckOptionalLiveWindowsSsisExecution(Action<bool, string> check)
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_SSIS_LIVE"), "1", StringComparison.Ordinal))
+            return;
+
+        var locator = new WindowsManagedDtsLocator();
+        var installed = locator.ProbeBands().LastOrDefault(b => b.Installed);
+        check(installed is not null, "VARIA_TEST_SSIS_LIVE=1 requires at least one installed ManagedDTS band (15.0/16.0/17.0)");
+        if (installed is null) return;
+
+        var loader = new RuntimeAssemblyLoader(locator);
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.LiveSsisAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        var minimalValidDtsx = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts""
+  DTS:ExecutableType=""Microsoft.Package""
+  DTS:ObjectName=""VariaLiveSmokePkg""
+  DTS:DTSID=""{A1B2C3D4-E5F6-4789-9012-3456789ABCDE}""
+  DTS:CreationName=""Microsoft.Package""
+  DTS:PackageFormatVersion=""8""
+  DTS:ProtectionLevel=""0"">
+  <DTS:Executables />
+</DTS:Executable>";
+
+        using var ctx = new RequestContext(99, ExecutionRunHandler.MethodName, 30_000);
+        var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["runId"] = "live-ssis-smoke",
+            ["scope"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(minimalValidDtsx)),
+            ["targetBand"] = installed.Band
+        }, ctx).GetAwaiter().GetResult();
+
+        check((bool?)res["ok"] == true && (string?)res["status"] == "succeeded", $"Live Windows SSIS execution succeeded on band {installed.Band}");
+    }
+
+    private sealed class MockManagedDtsNamespaceMarker { }
+
+    private sealed class MockExecDtsLocator : IManagedDtsLocator
+    {
+        private readonly Assembly? assembly;
+        public MockExecDtsLocator(Assembly? assembly) => this.assembly = assembly;
+
+        public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => new[]
+        {
+            new ManagedDtsBandInfo("15.0", "2019", "15.0.0.0", false, null, null),
+            new ManagedDtsBandInfo("16.0", "2022", "16.0.0.0", assembly is not null, "16.0.0.0", "mock"),
+            new ManagedDtsBandInfo("17.0", "2025", "17.0.0.0", false, null, null)
+        };
+
+        public Assembly LoadBand(string band)
+        {
+            if (assembly is null) throw new FileNotFoundException("Mock ManagedDTS not installed.");
+            return assembly;
+        }
+    }
+}
+
+/// <summary>
+/// Emits a pure-in-memory mock ManagedDTS assembly (Microsoft.SqlServer.Dts.Runtime.IDTSEvents, Application, Package, Executable)
+/// via Reflection.Emit so ExecutionHandlerTests run cleanly on CI with ZERO SQL Server / SSIS assemblies installed.
+/// </summary>
+internal static class SyntheticManagedDtsBuilder
+{
+    private static Assembly? cached;
+    private static readonly object gate = new();
+
+    public static Assembly BuildAssembly()
+    {
+        lock (gate)
+        {
+            if (cached is not null) return cached;
+
+            var asmName = new AssemblyName("Varia.SsisHost.Tests.SyntheticManagedDts");
+            var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
+            var mod = asmBuilder.DefineDynamicModule("Varia.SsisHost.Tests.SyntheticManagedDts.dll");
+
+            // interface Microsoft.SqlServer.Dts.Runtime.IDTSEvents
+            var eventsIface = mod.DefineType(
+                "Microsoft.SqlServer.Dts.Runtime.IDTSEvents",
+                TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+
+            eventsIface.DefineMethod("OnPreExecute", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(object), typeof(bool).MakeByRefType() });
+            eventsIface.DefineMethod("OnPostExecute", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(object), typeof(bool).MakeByRefType() });
+            eventsIface.DefineMethod("OnWarning", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(object), typeof(int), typeof(string), typeof(string), typeof(string), typeof(int), typeof(string) });
+            eventsIface.DefineMethod("OnInformation", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(string), typeof(int), typeof(string), typeof(string), typeof(string), typeof(int), typeof(string), typeof(bool).MakeByRefType() });
+            eventsIface.DefineMethod("OnCustomEvent", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(object), typeof(string), typeof(string), typeof(object[]).MakeByRefType(), typeof(string), typeof(bool).MakeByRefType() });
+            eventsIface.DefineMethod("OnQueryCancel", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(bool), Type.EmptyTypes);
+            var eventsType = eventsIface.CreateType()!;
+
+            // Helper runtime delegate class lives in this test assembly and is called by the emitted Package/Executable!
+            var runtimeHelper = typeof(SyntheticDtsRuntimeCore);
+
+            // class Microsoft.SqlServer.Dts.Runtime.MockExecutable
+            var execBuilder = mod.DefineType(
+                "Microsoft.SqlServer.Dts.Runtime.Package",
+                TypeAttributes.Public | TypeAttributes.Class);
+            var idField = execBuilder.DefineField("_id", typeof(string), FieldAttributes.Private);
+            var refIdField = execBuilder.DefineField("_refId", typeof(string), FieldAttributes.Private);
+            var nameField = execBuilder.DefineField("_name", typeof(string), FieldAttributes.Private);
+            var disabledField = execBuilder.DefineField("_disabled", typeof(bool), FieldAttributes.Private);
+            var childrenField = execBuilder.DefineField("_children", typeof(List<object>), FieldAttributes.Private);
+            var slowField = execBuilder.DefineField("_slow", typeof(bool), FieldAttributes.Private);
+
+            var execCtor = execBuilder.DefineConstructor(
+                MethodAttributes.Public,
+                CallingConventions.Standard,
+                new[] { typeof(string), typeof(string), typeof(string), typeof(bool), typeof(List<object>), typeof(bool) });
+            var cIl = execCtor.GetILGenerator();
+            cIl.Emit(OpCodes.Ldarg_0);
+            cIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_1); cIl.Emit(OpCodes.Stfld, idField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_2); cIl.Emit(OpCodes.Stfld, refIdField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_3); cIl.Emit(OpCodes.Stfld, nameField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)4); cIl.Emit(OpCodes.Stfld, disabledField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)5); cIl.Emit(OpCodes.Stfld, childrenField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)6); cIl.Emit(OpCodes.Stfld, slowField);
+            cIl.Emit(OpCodes.Ret);
+
+            EmitGetter(execBuilder, "ID", typeof(string), idField);
+            EmitGetter(execBuilder, "RefId", typeof(string), refIdField);
+            EmitGetter(execBuilder, "Name", typeof(string), nameField);
+            EmitGetter(execBuilder, "Disable", typeof(bool), disabledField);
+            EmitGetter(execBuilder, "Executables", typeof(List<object>), childrenField);
+            EmitGetter(execBuilder, "Slow", typeof(bool), slowField);
+
+            // public string Execute(object connections, object variables, IDTSEvents events, object logging, object tx)
+            var execMethod = execBuilder.DefineMethod(
+                "Execute",
+                MethodAttributes.Public,
+                typeof(string),
+                new[] { typeof(object), typeof(object), eventsType, typeof(object), typeof(object) });
+            var eIl = execMethod.GetILGenerator();
+            eIl.Emit(OpCodes.Ldarg_0);
+            eIl.Emit(OpCodes.Ldarg_3);
+            eIl.Emit(OpCodes.Call, runtimeHelper.GetMethod(nameof(SyntheticDtsRuntimeCore.ExecuteNode))!);
+            eIl.Emit(OpCodes.Ret);
+
+            var packageType = execBuilder.CreateType()!;
+
+            // class Microsoft.SqlServer.Dts.Runtime.Application
+            var appBuilder = mod.DefineType(
+                "Microsoft.SqlServer.Dts.Runtime.Application",
+                TypeAttributes.Public | TypeAttributes.Class);
+            var loadMethod = appBuilder.DefineMethod(
+                "LoadFromXml",
+                MethodAttributes.Public,
+                packageType,
+                new[] { typeof(string), eventsType });
+            var lIl = loadMethod.GetILGenerator();
+            lIl.Emit(OpCodes.Ldtoken, packageType);
+            lIl.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
+            lIl.Emit(OpCodes.Ldarg_1);
+            lIl.Emit(OpCodes.Call, runtimeHelper.GetMethod(nameof(SyntheticDtsRuntimeCore.LoadPackageFromXml))!);
+            lIl.Emit(OpCodes.Castclass, packageType);
+            lIl.Emit(OpCodes.Ret);
+            appBuilder.CreateType();
+
+            cached = asmBuilder;
+            return cached;
+        }
+    }
+
+    private static void EmitGetter(TypeBuilder tb, string name, Type propType, FieldBuilder field)
+    {
+        var prop = tb.DefineProperty(name, PropertyAttributes.None, propType, null);
+        var getter = tb.DefineMethod("get_" + name, MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig, propType, Type.EmptyTypes);
+        var il = getter.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, field);
+        il.Emit(OpCodes.Ret);
+        prop.SetGetMethod(getter);
+    }
+}
+
+public static class SyntheticDtsRuntimeCore
+{
+    public static object LoadPackageFromXml(Type packageType, string xml)
+    {
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.LoadXml(xml);
+        var root = doc.DocumentElement!;
+        var isSlow = string.Equals(GetAttr(root, "ObjectName"), "SlowLoopPackage", StringComparison.OrdinalIgnoreCase);
+        return BuildNode(packageType, root, isSlow);
+    }
+
+    private static object BuildNode(Type packageType, XmlElement elem, bool isSlow)
+    {
+        var id = GetAttr(elem, "DTSID") ?? Guid.NewGuid().ToString("B");
+        var refId = GetAttr(elem, "refId") ?? string.Empty;
+        var name = GetAttr(elem, "ObjectName") ?? "Executable";
+        var disabled = string.Equals(GetAttr(elem, "Disabled"), "True", StringComparison.OrdinalIgnoreCase);
+        var children = new List<object>();
+
+        foreach (XmlNode child in elem.ChildNodes)
+        {
+            if (child is XmlElement ce && ce.LocalName == "Executables")
+            {
+                foreach (XmlNode grand in ce.ChildNodes)
+                {
+                    if (grand is XmlElement ge && ge.LocalName == "Executable")
+                        children.Add(BuildNode(packageType, ge, isSlow));
+                }
+            }
+        }
+        return Activator.CreateInstance(packageType, id, refId, name, disabled, children, isSlow)!;
+    }
+
+    public static string ExecuteNode(object node, object? events)
+    {
+        var t = node.GetType();
+        var disabled = (bool)(t.GetProperty("Disable")?.GetValue(node) ?? false);
+        if (disabled) return "Success";
+
+        var name = t.GetProperty("Name")?.GetValue(node)?.ToString() ?? "Node";
+        var isSlow = (bool)(t.GetProperty("Slow")?.GetValue(node) ?? false);
+
+        if (events is not null)
+        {
+            var et = events.GetType().GetInterfaces().FirstOrDefault(i => i.Name == "IDTSEvents") ?? events.GetType();
+            var preArgs = new object?[] { node, true };
+            et.GetMethod("OnPreExecute")?.Invoke(events, preArgs);
+
+            if (isSlow)
+            {
+                var queryCancel = et.GetMethod("OnQueryCancel");
+                for (var i = 0; i < 200; i++)
+                {
+                    if (queryCancel?.Invoke(events, null) is bool cancelled && cancelled)
+                    {
+                        var postCancelArgs = new object?[] { node, true };
+                        et.GetMethod("OnPostExecute")?.Invoke(events, postCancelArgs);
+                        return "Canceled";
+                    }
+                    Thread.Sleep(25);
+                }
+            }
+
+            if (name == "Load FactSales")
+            {
+                et.GetMethod("OnWarning")?.Invoke(events, new object?[] { node, 1001, name, "36 unmatched rows diverted.", "", 0, "" });
+                var customArgs = new object?[] { node, "OnPipelineRowsSent", "Rows sent", new object[] { "path-1", "Source -> Dest", "src", "OLE DB Source", "dst", "OLE DB Destination", 142800 }, name, true };
+                et.GetMethod("OnCustomEvent")?.Invoke(events, customArgs);
+            }
+        }
+
+        if (t.GetProperty("Executables")?.GetValue(node) is List<object> children)
+        {
+            foreach (var child in children)
+            {
+                var childOutcome = ExecuteNode(child, events);
+                if (childOutcome == "Canceled") return "Canceled";
+            }
+        }
+
+        if (events is not null)
+        {
+            var et = events.GetType().GetInterfaces().FirstOrDefault(i => i.Name == "IDTSEvents") ?? events.GetType();
+            var postArgs = new object?[] { node, true };
+            et.GetMethod("OnPostExecute")?.Invoke(events, postArgs);
+        }
+
+        return "Success";
+    }
+
+    private static string? GetAttr(XmlElement elem, string name)
+    {
+        var v = elem.GetAttribute(name, "www.microsoft.com/SqlServer/Dts");
+        if (!string.IsNullOrEmpty(v)) return v;
+        v = elem.GetAttribute("DTS:" + name);
+        return string.IsNullOrEmpty(v) ? null : v;
+    }
+}

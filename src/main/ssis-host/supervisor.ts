@@ -135,6 +135,32 @@ const metadataRefreshResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
+const execRunResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'cancelled', 'unsupported']),
+  elapsedMs: z.number().int().min(0),
+  ssisHostPid: z.number().int().min(1),
+  scriptProxyPid: z.number().int().min(1).optional(),
+  errorCount: z.number().int().min(0),
+  warningCount: z.number().int().min(0),
+  droppedEvents: z.number().int().min(0),
+  skippedExecutableIds: z.array(z.string().max(1024)).max(2048),
+  message: z.string().max(4096),
+  code: z.string().max(64).optional()
+}).strict()
+
+const execResumeResultSchema = z.object({
+  runId: z.string().min(1).max(64),
+  resumed: z.boolean(),
+  found: z.boolean()
+}).strict()
+
+const execStopResultSchema = z.object({
+  runId: z.string().min(1).max(64),
+  stopped: z.boolean(),
+  found: z.boolean()
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -323,6 +349,33 @@ export class SsisHostSupervisor {
   ): Promise<SsisHostMethods['ssisHost.winforms.bringToFront']['result']> {
     if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
     return this.request('ssisHost.winforms.bringToFront', params, options)
+  }
+
+  /** Runs an SSIS package, single container, or Ctrl+Click partial subset strictly in memory inside Varia.SsisHost. */
+  async runExecution(
+    params: SsisHostMethods['ssisHost.exec.run']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.exec.run']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.exec.run', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
+  /** Releases a Pause-at-Start gate inside Varia.SsisHost for the specified runId. */
+  async resumeExecution(
+    params: SsisHostMethods['ssisHost.exec.resume']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.exec.resume']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.exec.resume', params, options)
+  }
+
+  /** Stops an active or paused local execution inside Varia.SsisHost. */
+  async stopExecution(
+    params: SsisHostMethods['ssisHost.exec.stop']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.exec.stop']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.exec.stop', params, options)
   }
 
   async request<M extends SsisHostMethod>(
@@ -515,7 +568,10 @@ export class SsisHostSupervisor {
                   : method === 'ssisHost.connection.test' ? connectionTestResultSchema
                     : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
                       : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
-                        : metadataRefreshResultSchema
+                        : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
+                          : method === 'ssisHost.exec.run' ? execRunResultSchema
+                            : method === 'ssisHost.exec.resume' ? execResumeResultSchema
+                              : execStopResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data

@@ -44,6 +44,8 @@ import {
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
+import AttachDebuggerBanner from '../AttachDebuggerBanner'
+import RunBar, { ExecutionOutputDock } from '../RunBar'
 import {
   activateSsisCanvasController,
   getSsisDataFlowView,
@@ -141,6 +143,10 @@ export default function PackageDesignerTab({
   const [showToolbox, setShowToolbox] = useState(true)
   const [showMinimap, setShowMinimap] = useState(true)
   const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(null)
+  const [pauseAtStart, setPauseAtStart] = useState(false)
+  const [outputOpen, setOutputOpen] = useState(false)
+  const [execNotice, setExecNotice] = useState('')
+  const [execActionBusy, setExecActionBusy] = useState(false)
 
   // Event Handlers tab state
   const [ehTargetId, setEhTargetId] = useState('__package__')
@@ -757,6 +763,92 @@ export default function PackageDesignerTab({
         ? 'Another native Windows SSIS editor dialog is currently open.'
         : undefined
 
+  const execState = studioState.executionsByPackage[packageId]
+  const execStatus = execState?.status ?? 'idle'
+  const runDisabledReason = !projectTrusted
+    ? 'This workspace is in Restricted Mode. Trust the workspace folder before running packages locally.'
+    : undefined
+
+  const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
+    if (!model || !graphMeta) return
+    setExecNotice('')
+    setSaveError('')
+    if (!projectTrusted) {
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running packages locally.')
+      return
+    }
+    if (historyRef.current?.isLogicalDirty) {
+      const saved = await saveLogicalPackage()
+      if (!saved || !mountedRef.current) return
+    }
+
+    let scope: 'package' | 'container' | 'subset' = 'package'
+    let targetExecutableId: string | undefined
+    let selectedExecutableIds: string[] | undefined
+
+    if (mode === 'selected') {
+      const ids = [...selectedNodes]
+      if (ids.length === 0) return
+      const resolved = ids
+        .map(id => findExecutableById(model.executables, id))
+        .filter((exec): exec is SsisExecutableDto => !!exec)
+      if (resolved.length === 0) return
+      if (resolved.length === 1 && resolved[0]!.isContainer) {
+        scope = 'container'
+        targetExecutableId = resolved[0]!.dtsId || resolved[0]!.refId || resolved[0]!.objectName
+      } else {
+        scope = 'subset'
+        selectedExecutableIds = resolved.map(exec => exec.dtsId || exec.refId || exec.objectName)
+      }
+    }
+
+    setOutputOpen(true)
+    try {
+      const res = await ssisStudio.startLocalExecution({
+        packageId,
+        scope,
+        ...(targetExecutableId ? { targetExecutableId } : {}),
+        ...(selectedExecutableIds ? { selectedExecutableIds } : {}),
+        pauseAtStart
+      }, graphMeta.packageName || packageName)
+      if (!mountedRef.current) return
+      if (!res.supported) {
+        setExecNotice(res.message)
+      }
+    } catch (error) {
+      if (!mountedRef.current) return
+      setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
+    }
+  }, [model, graphMeta, projectTrusted, saveLogicalPackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart])
+
+  const handleResumeExecution = useCallback(async (runId: string) => {
+    setExecActionBusy(true)
+    try {
+      await ssisStudio.resumeLocalExecution(runId)
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaveError(error instanceof Error ? error.message : 'Could not resume local SSIS execution.')
+      }
+    } finally {
+      if (mountedRef.current) setExecActionBusy(false)
+    }
+  }, [ssisStudio])
+
+  const handleStopExecution = useCallback(async (runId?: string) => {
+    const id = runId ?? execState?.runId
+    if (!id) return
+    setExecActionBusy(true)
+    try {
+      await ssisStudio.stopLocalExecution(id)
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaveError(error instanceof Error ? error.message : 'Could not stop local SSIS execution.')
+      }
+    } finally {
+      if (mountedRef.current) setExecActionBusy(false)
+    }
+  }, [execState?.runId, ssisStudio])
+
   const handleOpenWinFormsEditor = useCallback(async (nodeId?: string) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1059,6 +1151,44 @@ export default function PackageDesignerTab({
       </button>
     </div>
 
+    {/* PR 5B Calm Pro Local Execution Bar (Run Package, Run Selected (N), Pause at Start, Stop, live status + timer, Output dock) */}
+    <RunBar
+      status={execStatus}
+      startedAtMs={execState?.startedAtMs}
+      elapsedMs={execState?.elapsedMs}
+      selectedCount={subTab === 'controlFlow' ? selectedNodes.size : 0}
+      selectedLabel={subTab === 'controlFlow' && selectedSingleExec ? selectedSingleExec.objectName : undefined}
+      pauseAtStart={pauseAtStart}
+      outputOpen={outputOpen}
+      errorCount={execState?.errorCount ?? 0}
+      warningCount={execState?.warningCount ?? 0}
+      disabledReason={runDisabledReason}
+      onRunPackage={() => { void handleStartExecution('package') }}
+      onRunSelected={() => { void handleStartExecution('selected') }}
+      onTogglePauseAtStart={() => setPauseAtStart(v => !v)}
+      onStop={() => { void handleStopExecution() }}
+      onToggleOutput={() => setOutputOpen(v => !v)}
+    />
+
+    {execState?.status === 'paused' && execState.ssisHostPid !== undefined && <AttachDebuggerBanner
+      runId={execState.runId}
+      ssisHostPid={execState.ssisHostPid}
+      scriptProxyPid={execState.scriptProxyPid}
+      targetBand={execState.targetBand}
+      message={execState.pauseMessage}
+      busy={execActionBusy}
+      onResume={runId => { void handleResumeExecution(runId) }}
+      onStop={runId => { void handleStopExecution(runId) }}
+    />}
+
+    {execNotice && <div className="ssis-start-notice" role="status">
+      <Icon name="info" />
+      <span>{execNotice}</span>
+      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss execution notice" onClick={() => setExecNotice('')}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
     {saveError && <div className="ssis-designer-error" role="alert">
       <Icon name="warning" />
       <span>{saveError}</span>
@@ -1245,6 +1375,7 @@ export default function PackageDesignerTab({
           layout={model.layout.controlFlow}
           selectedNodes={selectedNodes}
           selectedConstraints={selectedConstraints}
+          nodeExecutionStatuses={execState?.nodeStatuses}
           interactionMode={interactionMode}
           showMinimap={showMinimap}
           onInteractionModeChange={setInteractionMode}
@@ -1336,5 +1467,20 @@ export default function PackageDesignerTab({
         </div>)}
       </div>
     </div>
+
+    <ExecutionOutputDock
+      open={outputOpen}
+      status={execStatus}
+      packageName={graphMeta.packageName || packageName}
+      ssisHostPid={execState?.ssisHostPid}
+      scriptProxyPid={execState?.scriptProxyPid}
+      entries={execState?.logs ?? []}
+      errorCount={execState?.errorCount ?? 0}
+      warningCount={execState?.warningCount ?? 0}
+      droppedCount={execState?.droppedCount ?? 0}
+      summary={execState?.summary}
+      onClear={() => ssisStudio.clearExecutionOutput(packageId)}
+      onClose={() => setOutputOpen(false)}
+    />
   </div>
 }
