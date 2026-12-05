@@ -1,3 +1,4 @@
+import type { NetworkConfigureParams, ProxySignInState } from './network'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
@@ -1025,6 +1026,11 @@ export interface AuthMethods {
 export interface ResultMemoryMethods {
   'results.setMemoryLimit': { params: { limitGiB: number }; result: { applied: boolean; globalBytes: number; queryBytes: number } }
 }
+/** network.configure, which only main sends: each backend use's proxy route and the proxy sign-in (Tools › Options ›
+ *  Environment › Network, docs/network.md). The request is sensitive: it may carry the proxy password. */
+export interface NetworkMethods {
+  'network.configure': { params: NetworkConfigureParams; result: { applied: boolean } }
+}
 /** The saved Search Objects index's methods, which only main sends: no renderer schema accepts them.
  *  `explorer.indexStore.configure` tells each backend where the store is (a folder main names under the user-data
  *  directory), how it is protected (`key`: 32 bytes in base64, the files' key when encrypted, a value that only names files
@@ -1058,7 +1064,7 @@ export interface DebugMethods {
 /** Every method main sends to the backend. */
 /** Main compresses plan input before the existing 4 MiB request boundary. Renderers can supply only raw XML. */
 export interface PlanMethods { 'plans.parse': { params: { xml: string; encoding: 'gzip' }; result: PlanDocument } }
-export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, DebugMethods {
+export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, NetworkMethods, IndexStoreMethods, BigQueryMainMethods, DebugMethods {
   'connections.connect': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: ConnectionInfo }
   'connections.databases': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: DatabaseInfo[] }
 }
@@ -1188,6 +1194,11 @@ export interface VariaApi {
   clearSavedSearchIndexes(): Promise<ApiResult<IndexStoreCleared | null>>
   /** Whether the system has a key store to encrypt the saved Search Objects index with (Options says so when it has none). */
   searchIndexStorage(): Promise<ApiResult<SecretStorageState>>
+  /** Options › Environment › Network's proxy sign-in, which main keeps (never the password back). Save without a password
+   *  keeps the one held for the same user name. */
+  proxySignIn(): Promise<ApiResult<ProxySignInState>>
+  saveProxySignIn(signIn: { user: string; password?: string; proxy?: string }): Promise<ApiResult<ProxySignInState>>
+  removeProxySignIn(): Promise<ApiResult<ProxySignInState>>
   discoverServers(scope: 'local' | 'network'): Promise<ApiResult<{ servers: DiscoveredServer[]; warning?: string }>>
   previewConnection(options: ConnectionOptions): Promise<ApiResult<{ connectionString: string }>>
   /** Both engines' saved connections: SQL Server's `library`, and BigQuery's (key files by name only). */

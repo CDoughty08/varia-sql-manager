@@ -316,6 +316,7 @@ noted where it matters.
 | `entra.cache.clear` | main only (`varia:entra-cache-clear`, after its confirmation) | unary | control | 10 s. Takes `{}` (unknown members refused); answers `{ cleared: true }` |
 | `results.setMemoryLimit` | main only (`ResultMemoryLimit`, `src/main/backend/result-memory.ts`) | unary | control | 10 s (note 3 below) |
 | `explorer.index.setMemoryLimit` | main only (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`) | unary | control | 10 s (note 6 below) |
+| `network.configure` | main only (`NetworkProxy`, `src/main/network-proxy.ts`) | unary | control | 10 s (note 7 below) |
 | `debug.results.synthesize` | `__variaTest` and tests only | unary | metadata | 120 s; only with `VARIA_BACKEND_TEST_HOOKS=1` |
 
 Notes:
@@ -362,10 +363,20 @@ Notes:
    flight, as each generation becomes ready, when `objectExplorer.search.memoryLimitMiB` changes, and after each successful
    settings read (`IndexMemoryLimit`, `src/main/backend/index-memory.ts`). A failed request is not re-sent: a value set while
    it was in flight, recovery from unresponsive, the next change or the next launch sends a new one.
+7. `network.configure { routes: { bigQuery, bigQueryStorage, entra }, credentials: { integrated, user?, password?, proxy? } }`:
+   each route is `{ mode: 'system' }`, `{ mode: 'direct' }`, `{ mode: 'manual', proxy, bypass }` or
+   `{ mode: 'automatic', proxy? }`; `proxy` is `http`, `https`, `socks4` or `socks5` with a host and an optional port, at
+   most 512 characters, with no user name or path; `bypass` holds at most 1,024 entries of 1 to 253 characters; `user` is
+   at most 256 characters and `password` at most 1,024; `credentials.proxy`, an address as `proxy` is, is the only proxy the
+   sign-in answers (`networkConfigureSchema`, `NetworkRoutes.Apply`; anything else is
+   `INVALID_PARAMS` and changes nothing). Answers `{ applied: true }`. The request is sensitive (it may carry the proxy
+   password). Main sends it, one in flight, as each generation becomes ready, when the settings or the proxy sign-in
+   change, and before connections that go over a route ([Network and proxies](network.md)). A failed request is not re-sent: the next change,
+   connection or generation sends a new one.
 
 `mainOnlyMethods` (`results.copy`, `results.export`, `entra.cache.clear`, `results.setMemoryLimit`,
 `explorer.index.setMemoryLimit`, `debug.results.synthesize`, `bigquery.endIdleSessions`, `bigquery.cancelJobs`,
-`bigquery.setDefaultDataset`, `explorer.indexStore.configure`, `explorer.indexStore.clear`) are sent only by main: they are in no renderer schema
+`bigquery.setDefaultDataset`, `explorer.indexStore.configure`, `explorer.indexStore.clear`, `network.configure`) are sent only by main: they are in no renderer schema
 (`requestSchemas`) and no port schema (`portRequestSchema`).
 
 **Microsoft Entra ID.** The six Entra types (`entraMfa`, `entraPassword`, `entraIntegrated`, `entraServicePrincipal`,

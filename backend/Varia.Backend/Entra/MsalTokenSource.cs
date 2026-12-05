@@ -63,6 +63,7 @@ internal sealed class MsalTokenSource : IEntraTokenSource
                 .WithRedirectUri(RedirectUri)
                 .WithClientName("Varia SQL Manager")
                 .WithClientVersion(Version)
+                .WithHttpClientFactory(EntraHttp.Shared)
                 .Build();
             applications[key] = application;
             return application;
@@ -129,8 +130,11 @@ internal sealed class MsalTokenSource : IEntraTokenSource
     {
         var clientId = request.User ?? throw new ArgumentException("A client ID is required.", nameof(request));
         return CredentialAsync("sp|" + request.Authority + "|" + clientId, secret, request,
-            () => new ClientSecretCredential(request.Tenant, clientId, secret, new ClientSecretCredentialOptions { AuthorityHost = request.AuthorityHost }), token);
+            () => new ClientSecretCredential(request.Tenant, clientId, secret, ServicePrincipalOptions(request)), token);
     }
+
+    internal static ClientSecretCredentialOptions ServicePrincipalOptions(EntraRequest request) =>
+        new() { AuthorityHost = request.AuthorityHost, Transport = EntraHttp.Shared.Transport() };
 
     /// <summary>MSAL's managed identity application, used directly: MSAL keeps managed identity tokens in a cache shared by
     /// the whole process, which a new application (or Azure.Identity credential) reads too, so the first token for each
@@ -149,7 +153,7 @@ internal sealed class MsalTokenSource : IEntraTokenSource
             if (!identities.TryGetValue(key, out application!))
             {
                 if (identities.Count >= MaxCredentials) { identities.Clear(); refreshed.Clear(); }
-                application = ManagedIdentityApplicationBuilder.Create(request.User is { } clientId ? MsalIdentity.WithUserAssignedClientId(clientId) : MsalIdentity.SystemAssigned).Build();
+                application = ManagedIdentityApplication(request.User);
                 identities[key] = application;
             }
             force = !refreshed.Contains(fetched);
@@ -161,15 +165,30 @@ internal sealed class MsalTokenSource : IEntraTokenSource
         return new EntraToken(result.AccessToken, result.ExpiresOn, null);
     }
 
+    /// <summary>
+    /// Whether Default sign-in takes Entra's client and route. Not on a Service Fabric node: there the chain's managed identity
+    /// pins the cluster's certificate, which only Azure.Identity's own client can do, so the whole chain keeps that client
+    /// and the system proxy.
+    /// </summary>
+    internal static bool DefaultTakesEntraRoute(Func<string, string?> environment) =>
+        string.IsNullOrEmpty(environment("IDENTITY_SERVER_THUMBPRINT"));
+
+    /// <summary>A managed identity application on its own client, which never uses a proxy.</summary>
+    internal static IManagedIdentityApplication ManagedIdentityApplication(string? clientId) =>
+        ManagedIdentityApplicationBuilder.Create(clientId is not null ? MsalIdentity.WithUserAssignedClientId(clientId) : MsalIdentity.SystemAssigned).WithHttpClientFactory(ManagedIdentityHttp.Shared).Build();
+
     public Task<EntraToken> DefaultAsync(EntraRequest request, CancellationToken token) =>
-        CredentialAsync("default|" + request.Authority + "|" + request.User, "", request, () =>
-        {
-            // The chain's own browser credential is left out: only the Connect dialog's MFA opens a browser. A user name names
-            // the managed or workload identity, as SqlClient's provider passes it.
-            var options = new DefaultAzureCredentialOptions { AuthorityHost = request.AuthorityHost, TenantId = request.Tenant, ExcludeInteractiveBrowserCredential = true };
-            if (request.User is { } clientId) { options.ManagedIdentityClientId = clientId; options.WorkloadIdentityClientId = clientId; }
-            return new DefaultAzureCredential(options);
-        }, token);
+        CredentialAsync("default|" + request.Authority + "|" + request.User, "", request, () => new DefaultAzureCredential(DefaultOptions(request, Environment.GetEnvironmentVariable)), token);
+
+    internal static DefaultAzureCredentialOptions DefaultOptions(EntraRequest request, Func<string, string?> environment)
+    {
+        // The chain's own browser credential is left out: only the Connect dialog's MFA opens a browser. A user name names
+        // the managed or workload identity, as SqlClient's provider passes it.
+        var options = new DefaultAzureCredentialOptions { AuthorityHost = request.AuthorityHost, TenantId = request.Tenant, ExcludeInteractiveBrowserCredential = true };
+        if (DefaultTakesEntraRoute(environment)) options.Transport = EntraHttp.Shared.Transport();
+        if (request.User is { } clientId) { options.ManagedIdentityClientId = clientId; options.WorkloadIdentityClientId = clientId; }
+        return options;
+    }
 
     /// <summary>Forgets every MSAL application and Azure.Identity credential with their tokens. Tokens held outside this
     /// process (the Azure CLI's, an Azure host's endpoint, and the managed identity leg of Default's chain, which shares MSAL's

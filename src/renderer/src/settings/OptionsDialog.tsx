@@ -21,6 +21,8 @@ import {
 import PropertyGrid, { controlId } from './PropertyGrid'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import { indexStorageNote } from './index-storage-note'
+import { ProxySignInSection } from './ProxySignInSection'
+import { usesProxyServer } from '../../../shared/network'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
 import { focusToReturn, isElement, returnFocusBeside } from '../core/focus'
@@ -92,6 +94,9 @@ function FormRow({ row, error, focused, label, descriptionSnippet, onFocus, onHo
         onChange={event => onChange(event.target.value)} />
       {hint && <span className="options-hint">{hint}</span>}
     </div>
+  } else if (def.type === 'text') {
+    control = <input {...common} className="ui-field options-control options-text" type="text" spellCheck={false} autoComplete="off" maxLength={def.maxLength} placeholder={def.placeholder} value={row.value}
+      aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onChange={event => onChange(event.target.value)} />
   } else if (isSegmented) {
     control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={row.key} onChange={onChange} />
   } else {
@@ -702,6 +707,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
                 {groups(visibleGroups)}
+                {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
               </div>}
         </>}
