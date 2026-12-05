@@ -220,10 +220,12 @@ export async function refreshSsisMetadata(
         hostRefreshedColumns = hostResult.columns
       } else if (
         hostResult.code === 'SSIS_UNSUPPORTED_PROTECTION_LEVEL'
-        || hostResult.code === 'INVALID_PASSWORD'
         || hostResult.code === 'SSIS_UNTRUSTED_WORKSPACE'
       ) {
-        // Fail closed immediately on encrypted/locked/untrusted refusals; never fall back or strip encryption.
+        // Fail closed immediately on UserKey / untrusted refusals; never fall back or strip encryption.
+        // Note: when Main did not pass a packagePassword to Varia.SsisHost and host reports INVALID_PASSWORD,
+        // fall through to Varia.Backend (which holds unlocked project passwords and still fails closed with
+        // SSIS_INVALID_PASSWORD if the project is locked!).
         return {
           ok: false,
           status: hostResult.code === 'SSIS_UNTRUSTED_WORKSPACE' ? 'untrusted' : 'failed',

@@ -237,29 +237,44 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
 
         string? protectionLevelRaw = null;
         var hasEncryptedData = false;
+        var hasSensitiveNode = false;
         try
         {
             using var sr = new StringReader(packageXml);
             using var reader = XmlReader.Create(sr, settings);
+            var rootDepth = -1;
             while (reader.Read())
             {
                 if (reader.NodeType != XmlNodeType.Element) continue;
-                if (protectionLevelRaw is null && reader.LocalName == "Executable")
+                if (rootDepth < 0 && reader.LocalName == "Executable")
                 {
+                    rootDepth = reader.Depth;
                     protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
                         ?? reader.GetAttribute("DTS:ProtectionLevel")
                         ?? reader.GetAttribute("ProtectionLevel");
                 }
+                else if (protectionLevelRaw is null
+                    && rootDepth >= 0
+                    && reader.Depth == rootDepth + 1
+                    && reader.LocalName == "Property")
+                {
+                    var propName = reader.GetAttribute("Name", "www.microsoft.com/SqlServer/Dts")
+                        ?? reader.GetAttribute("DTS:Name")
+                        ?? reader.GetAttribute("Name");
+                    if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                    }
+                }
+
                 if (reader.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
                 {
                     hasEncryptedData = true;
-                    break;
                 }
                 if (reader.GetAttribute("Sensitive", "www.microsoft.com/SqlServer/Dts") == "1"
-                    && !string.IsNullOrEmpty(reader.GetAttribute("Salt", "www.microsoft.com/SqlServer/Dts")))
+                    || reader.GetAttribute("DTS:Sensitive") == "1")
                 {
-                    hasEncryptedData = true;
-                    break;
+                    hasSensitiveNode = true;
                 }
             }
         }
@@ -268,10 +283,9 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             throw new RequestException("INVALID_PARAMS", "Package XML is malformed: " + ex.Message);
         }
 
-        if (!hasEncryptedData) return;
-
         var prot = (protectionLevelRaw ?? string.Empty).Trim();
-        // 1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey
+        // Fail closed UNCONDITIONALLY on UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey)
+        // regardless of whether EncryptedData / Salt is present.
         if (prot == "1" || prot == "4"
             || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
             || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase))
@@ -281,12 +295,17 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 "Metadata Refresh fails closed on UserKey (DPAPI) encrypted packages; never strips encryption.");
         }
 
-        // 2 = EncryptSensitiveWithPassword, 3 = EncryptAllWithPassword (or encrypted without password)
-        if (string.IsNullOrEmpty(packagePassword))
+        // Password-protected packages (2 = EncryptSensitiveWithPassword, 3 = EncryptAllWithPassword) OR any
+        // EncryptedData / DTS:Sensitive="1" element require an unlocked password before calling ManagedDTS.
+        var isPasswordProtected = prot == "2" || prot == "3"
+            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
+
+        if ((isPasswordProtected || hasEncryptedData || hasSensitiveNode) && string.IsNullOrEmpty(packagePassword))
         {
             throw new RequestException(
                 "INVALID_PASSWORD",
-                "Encrypted package requires an unlocked password before refreshing metadata.");
+                "Encrypted or sensitive package requires an unlocked password before refreshing metadata.");
         }
     }
 
@@ -482,50 +501,101 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         return null;
     }
 
+    private const int MaxTraversalDepth = 32;
+
     private static object? FindTaskHostRecursive(object container, string taskId)
     {
-        var executables = container.GetType().GetProperty("Executables")?.GetValue(container) as IEnumerable;
-        if (executables is null) return null;
-        foreach (var exec in executables)
+        var candidates = new List<object>();
+        CollectTaskHosts(container, candidates, depth: 0);
+
+        // Strict priority passes across the entire tree so colliding names can never hijack an explicit ID or RefId:
+        // Pass 1: exact ID match -> Pass 2: exact RefId/PackagePath match -> Pass 3: exact Name match.
+        foreach (var candidate in candidates)
         {
-            if (exec is null) continue;
-            var t = exec.GetType();
-            var id = t.GetProperty("ID")?.GetValue(exec)?.ToString();
-            var name = t.GetProperty("Name")?.GetValue(exec)?.ToString();
-            var refId = t.GetProperty("RefId")?.GetValue(exec)?.ToString();
-            var hasInner = t.GetProperty("InnerObject") is not null;
-
-            if (hasInner && (Matches(id, taskId) || Matches(name, taskId) || Matches(refId, taskId)))
-                return exec;
-
-            var nested = FindTaskHostRecursive(exec, taskId);
-            if (nested is not null) return nested;
+            if (Matches(candidate.GetType().GetProperty("ID")?.GetValue(candidate)?.ToString(), taskId))
+                return candidate;
+        }
+        foreach (var candidate in candidates)
+        {
+            var t = candidate.GetType();
+            var refId = t.GetProperty("RefId")?.GetValue(candidate)?.ToString()
+                ?? t.GetProperty("PackagePath")?.GetValue(candidate)?.ToString();
+            if (Matches(refId, taskId))
+                return candidate;
+        }
+        foreach (var candidate in candidates)
+        {
+            if (Matches(candidate.GetType().GetProperty("Name")?.GetValue(candidate)?.ToString(), taskId))
+                return candidate;
         }
         return null;
     }
 
+    private static void CollectTaskHosts(object container, List<object> results, int depth)
+    {
+        if (depth > MaxTraversalDepth) return;
+        var containerType = container.GetType();
+
+        if (containerType.GetProperty("Executables")?.GetValue(container) is IEnumerable executables)
+        {
+            foreach (var exec in executables)
+            {
+                if (exec is null) continue;
+                if (exec.GetType().GetProperty("InnerObject") is not null)
+                    results.Add(exec);
+                CollectTaskHosts(exec, results, depth + 1);
+            }
+        }
+
+        if (containerType.GetProperty("EventHandlers")?.GetValue(container) is IEnumerable eventHandlers)
+        {
+            foreach (var eh in eventHandlers)
+            {
+                if (eh is null) continue;
+                CollectTaskHosts(eh, results, depth + 1);
+            }
+        }
+    }
+
     private static object? FindTargetComponent(IEnumerable components, string? componentId)
     {
-        object? first = null;
+        var list = new List<object>();
         foreach (var comp in components)
         {
-            if (comp is null) continue;
-            first ??= comp;
-            if (string.IsNullOrEmpty(componentId))
+            if (comp is not null) list.Add(comp);
+        }
+        if (list.Count == 0) return null;
+
+        if (string.IsNullOrEmpty(componentId))
+        {
+            foreach (var comp in list)
             {
-                // Prefer first source component (zero inputs) when componentId is omitted.
                 var inputs = comp.GetType().GetProperty("InputCollection")?.GetValue(comp) as ICollection;
                 if (inputs is null || inputs.Count == 0) return comp;
-                continue;
             }
-            var t = comp.GetType();
-            var id = t.GetProperty("ID")?.GetValue(comp)?.ToString();
-            var name = t.GetProperty("Name")?.GetValue(comp)?.ToString();
-            var ident = t.GetProperty("IdentificationString")?.GetValue(comp)?.ToString();
-            if (Matches(id, componentId) || Matches(name, componentId) || Matches(ident, componentId))
+            return list[0];
+        }
+
+        // Strict priority passes: Pass 1 exact ID -> Pass 2 exact IdentificationString/RefId -> Pass 3 exact Name.
+        foreach (var comp in list)
+        {
+            if (Matches(comp.GetType().GetProperty("ID")?.GetValue(comp)?.ToString(), componentId))
                 return comp;
         }
-        return string.IsNullOrEmpty(componentId) ? first : null;
+        foreach (var comp in list)
+        {
+            var t = comp.GetType();
+            var ident = t.GetProperty("IdentificationString")?.GetValue(comp)?.ToString()
+                ?? t.GetProperty("RefId")?.GetValue(comp)?.ToString();
+            if (Matches(ident, componentId))
+                return comp;
+        }
+        foreach (var comp in list)
+        {
+            if (Matches(comp.GetType().GetProperty("Name")?.GetValue(comp)?.ToString(), componentId))
+                return comp;
+        }
+        return null;
     }
 
     private static List<HostRefreshedColumn> ReadRefreshedOutputColumns(object componentMetaData)

@@ -624,6 +624,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         if (args.TaskLayout is not null)
         {
             var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
+            var taskRefId = !string.IsNullOrWhiteSpace(task.RefId) ? task.RefId : $"Package\\{task.ObjectName}";
             var tempDto = new SsisStudioLayoutSidecarDto(
                 SchemaVersion: VariaLayoutSidecar.CurrentSchemaVersion,
                 PackageName: package.ObjectName,
@@ -631,12 +632,11 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 ControlFlow: new SsisStudioCanvasLayoutDto([], [], null),
                 DataFlows: new Dictionary<string, SsisStudioCanvasLayoutDto>(StringComparer.Ordinal)
                 {
-                    [string.IsNullOrWhiteSpace(task.RefId) ? task.ObjectName : task.RefId] = args.TaskLayout,
+                    [taskRefId] = args.TaskLayout,
                 },
                 EventHandlers: []);
             var parsed = PackageGraphMapper.FromLayoutDto(tempDto);
-            var key = string.IsNullOrWhiteSpace(task.RefId) ? task.ObjectName : task.RefId;
-            sidecar.DataFlows[key] = parsed.DataFlows[key];
+            sidecar.DataFlows[taskRefId] = parsed.DataFlows[taskRefId];
             var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
             PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
             layoutSaved = true;
@@ -668,12 +668,12 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
 internal sealed class SsisMetadataRefreshService
 {
     private readonly SsisStudioWorkspaceState state;
-    private readonly Func<string, string?, string, int, CancellationToken, Task<List<DescribedSqlColumn>>>? liveConnectionDescriber;
+    private readonly Func<string, string?, string?, string?, string?, int, CancellationToken, Task<List<DescribedSqlColumn>>>? liveConnectionDescriber;
     private readonly Func<string, string?, string?, string?, string?, int, CancellationToken, Task<List<DescribedSqlColumn>>> sqlDescriber;
 
     public SsisMetadataRefreshService(
         SsisStudioWorkspaceState state,
-        Func<string, string?, string, int, CancellationToken, Task<List<DescribedSqlColumn>>>? liveConnectionDescriber = null,
+        Func<string, string?, string?, string?, string?, int, CancellationToken, Task<List<DescribedSqlColumn>>>? liveConnectionDescriber = null,
         Func<string, string?, string?, string?, string?, int, CancellationToken, Task<List<DescribedSqlColumn>>>? sqlDescriber = null)
     {
         this.state = state;
@@ -744,14 +744,19 @@ internal sealed class SsisMetadataRefreshService
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found.");
         task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
 
-        // Locate target component (explicit componentId or first Source/Lookup component).
+        // Locate target component using strict priority passes: Key -> Id -> RefId -> Name (never let colliding names hijack an explicit ID).
         DtsxPipelineComponent? targetComp = null;
         if (!string.IsNullOrWhiteSpace(args.ComponentId))
         {
+            var wanted = args.ComponentId.Trim();
             targetComp = task.DataFlow.Components.FirstOrDefault(c =>
-                DataFlowComponentCatalog.ResolveComponentKey(c).Equals(args.ComponentId, StringComparison.OrdinalIgnoreCase)
-                || c.Id.Equals(args.ComponentId, StringComparison.OrdinalIgnoreCase)
-                || c.Name.Equals(args.ComponentId, StringComparison.OrdinalIgnoreCase));
+                    DataFlowComponentCatalog.ResolveComponentKey(c).Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? task.DataFlow.Components.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.Id) && c.Id.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? task.DataFlow.Components.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.RefId) && c.RefId.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? task.DataFlow.Components.FirstOrDefault(c =>
+                    c.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase));
         }
         else
         {
@@ -814,6 +819,23 @@ internal sealed class SsisMetadataRefreshService
                     $"Component '{targetComp.Name}' has no SqlCommand or OpenRowset table to describe via sp_describe_first_result_set.");
             }
 
+            var dbName = string.IsNullOrWhiteSpace(args.Database) ? null : args.Database.Trim();
+            if (dbName is not null && dbName.Length > 128)
+                throw new RequestException("INVALID_PARAMS", "SQL database identifier exceeds 128 characters.");
+
+            string? parsedSchema = null;
+            string? parsedTable = null;
+            if (string.IsNullOrWhiteSpace(sqlCommand))
+            {
+                (parsedSchema, parsedTable) = SplitTwoPartName(tableRef!);
+                if (string.IsNullOrWhiteSpace(parsedTable))
+                    throw new RequestException("INVALID_PARAMS", "SQL table name cannot be empty.");
+                if (parsedTable.Length > 128)
+                    throw new RequestException("INVALID_PARAMS", "SQL table identifier exceeds 128 characters.");
+                if (parsedSchema is not null && parsedSchema.Length > 128)
+                    throw new RequestException("INVALID_PARAMS", "SQL schema identifier exceeds 128 characters.");
+            }
+
             List<DescribedSqlColumn> described;
             if (!string.IsNullOrWhiteSpace(args.ConnectionId))
             {
@@ -821,15 +843,13 @@ internal sealed class SsisMetadataRefreshService
                 if (liveConnectionDescriber is null)
                     throw new RequestException("NOT_CONNECTED", "Live SQL Server connection metadata describer is unavailable.");
 
-                var queryOrTableSql = sqlCommand;
-                if (string.IsNullOrWhiteSpace(queryOrTableSql) && !string.IsNullOrWhiteSpace(tableRef))
+                if (string.IsNullOrWhiteSpace(sqlCommand))
                 {
-                    var (schema, table) = SplitTwoPartName(tableRef);
-                    described = await DescribeViaTableOnLiveConnectionAsync(args.ConnectionId, args.Database, schema, table, timeoutSeconds, token).ConfigureAwait(false);
+                    described = await liveConnectionDescriber(args.ConnectionId, dbName, null, parsedSchema, parsedTable, timeoutSeconds, token).ConfigureAwait(false);
                 }
                 else
                 {
-                    described = await liveConnectionDescriber(args.ConnectionId, args.Database, queryOrTableSql!, timeoutSeconds, token).ConfigureAwait(false);
+                    described = await liveConnectionDescriber(args.ConnectionId, dbName, sqlCommand, null, null, timeoutSeconds, token).ConfigureAwait(false);
                 }
             }
             else
@@ -840,12 +860,11 @@ internal sealed class SsisMetadataRefreshService
                 {
                     if (!string.IsNullOrWhiteSpace(sqlCommand))
                     {
-                        described = await sqlDescriber(sqlClientConnStr, args.Database, sqlCommand, null, null, timeoutSeconds, token).ConfigureAwait(false);
+                        described = await sqlDescriber(sqlClientConnStr, dbName, sqlCommand, null, null, timeoutSeconds, token).ConfigureAwait(false);
                     }
                     else
                     {
-                        var (schema, table) = SplitTwoPartName(tableRef!);
-                        described = await sqlDescriber(sqlClientConnStr, args.Database, null, schema, table, timeoutSeconds, token).ConfigureAwait(false);
+                        described = await sqlDescriber(sqlClientConnStr, dbName, null, parsedSchema, parsedTable, timeoutSeconds, token).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex) when (ex is not RequestException and not OperationCanceledException)
@@ -893,20 +912,6 @@ internal sealed class SsisMetadataRefreshService
             Message: $"Refreshed {updatedCount} column{(updatedCount == 1 ? string.Empty : "s")} on '{targetComp.Name}' via {engineUsed}.",
             Warnings: warnings,
             DataFlow: dataFlowDto);
-    }
-
-    private Task<List<DescribedSqlColumn>> DescribeViaTableOnLiveConnectionAsync(
-        string connectionId,
-        string? database,
-        string? schema,
-        string table,
-        int timeoutSeconds,
-        CancellationToken token)
-    {
-        // Format a safe token payload recognized by our live-connection callback (using server-side QUOTENAME).
-        // We encode table specs with an unambiguous prefix so SqlService runs DescribeTableFirstResultSet / DescribeDatabaseTableFirstResultSet!
-        var encoded = $"__TABLE__|{schema ?? string.Empty}|{table}";
-        return liveConnectionDescriber!(connectionId, database, encoded, timeoutSeconds, token);
     }
 
     internal static (string? Schema, string Table) SplitTwoPartName(string rawName)

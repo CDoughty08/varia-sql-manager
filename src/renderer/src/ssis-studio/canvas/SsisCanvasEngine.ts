@@ -1127,19 +1127,29 @@ export class SsisCanvasEngine {
     const alpha = dimmed ? 0.16 : 1
     const width = lit ? 3.1 : selected ? 2.8 : hovered ? 2.4 : 1.9
 
+    const strokeEdge = (strokeWidth: number, strokeAlpha: number) => {
+      if (edge.routedViaSamples && edge.samples.length >= 2) {
+        g.moveTo(edge.samples[0]!.x, edge.samples[0]!.y)
+        for (let i = 1; i < edge.samples.length; i++) {
+          g.lineTo(edge.samples[i]!.x, edge.samples[i]!.y)
+        }
+        g.stroke({ color, width: strokeWidth, alpha: strokeAlpha, cap: 'round', join: 'round' })
+      } else {
+        g.moveTo(edge.p0.x, edge.p0.y)
+          .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
+          .stroke({ color, width: strokeWidth, alpha: strokeAlpha, cap: 'round' })
+      }
+    }
+
     // Glow under highlighted lineage path
     if (lit && !dimmed) {
-      g.moveTo(edge.p0.x, edge.p0.y)
-        .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
-        .stroke({ color, width: width + 4.5, alpha: 0.22, cap: 'round' })
+      strokeEdge(width + 4.5, 0.22)
     }
 
     if (isErr) {
       this.drawDashedPolyline(g, edge.samples, color, width, alpha)
     } else {
-      g.moveTo(edge.p0.x, edge.p0.y)
-        .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
-        .stroke({ color, width, alpha, cap: 'round' })
+      strokeEdge(width, alpha)
     }
 
     // Arrowhead
@@ -1273,7 +1283,8 @@ export class SsisCanvasEngine {
       for (const pill of node.pills) {
         const isSelectedPill = !pill.isOverflowBadge && selectedLineageId === pill.lineageId
         const isLitPill = !pill.isOverflowBadge && highlightedLineageIds !== null && highlightedLineageIds.has(pill.lineageId)
-        const isHoveredPill = !pill.isOverflowBadge && this.hoveredPill?.componentId === node.id && this.hoveredPill.lineageId === pill.lineageId
+        const hoverId = pill.isOverflowBadge ? '__overflow__' : pill.lineageId
+        const isHoveredPill = this.hoveredPill?.componentId === node.id && this.hoveredPill.lineageId === hoverId
         const pr = pill.rect
 
         const pillFill = pill.hasBrokenLineage

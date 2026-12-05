@@ -32,6 +32,10 @@ import {
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
 import { SsisHostMetadataClient } from '../src/main/ssis-host/metadata-client'
 import { refreshSsisMetadata } from '../src/main/ssis-studio/dataflow'
+import { targetKeys } from '../src/renderer/src/menus/targets'
+import { commandCatalog } from '../src/shared/commands/catalog'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { evaluateWhen, parseWhen } from '../src/shared/commands/when'
 
 function makeSampleComponents(): readonly SsisDataFlowComponentDto[] {
   return [
@@ -284,12 +288,19 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(errPath.path.isErrorOutput).toBe(true)
     expect(errPath.p0).toEqual(derived.errorOutputPort)
 
-    // Hit-test priority: column pill -> port -> card -> path -> canvas
+    // Hit-test priority: column pill (including +N more overflow pill) -> port -> card -> path -> canvas
     const firstPill = src.pills[0]!
     expect(hitTestDataFlowScene(scene, firstPill.rect.x + 4, firstPill.rect.y + 4)).toEqual({
       kind: 'columnPill',
       componentId: '1',
       lineageId: '10'
+    })
+    const overflowPill = src.pills.at(-1)!
+    expect(overflowPill.isOverflowBadge).toBe(true)
+    expect(hitTestDataFlowScene(scene, overflowPill.rect.x + 4, overflowPill.rect.y + 4)).toEqual({
+      kind: 'columnPill',
+      componentId: '1',
+      lineageId: '__overflow__'
     })
     expect(hitTestDataFlowScene(scene, src.dataOutputPort!.x, src.dataOutputPort!.y)).toEqual({
       kind: 'port',
@@ -559,5 +570,182 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(refreshCallIdx).toBeGreaterThan(loadEffectIdx)
     const loadBlock = dfViewSrc.slice(loadEffectIdx - 120, loadEffectIdx + 600)
     expect(loadBlock).not.toContain('refreshMetadata')
+  })
+
+  it('routes multi-row forward transitions cleanly through the inter-row corridor and keeps back-edges underneath', () => {
+    const components = makeSampleComponents().slice(0, 2)
+    const path: SsisDataFlowPathDto = {
+      id: 'wrap-path',
+      refId: 'Package\\DFT Load.Paths[wrap]',
+      name: 'Row 0 Right to Row 1 Left',
+      startId: '101',
+      endId: '200',
+      sourceComponentId: '1',
+      sourceOutputId: '101',
+      sourceOutputName: 'Output',
+      targetComponentId: '2',
+      targetInputId: '200',
+      targetInputName: 'Input',
+      isErrorOutput: false,
+      carriedLineageIds: ['10', '11']
+    }
+    const multiRowLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        '1': { x: 640, y: 48, width: DF_CARD_WIDTH, height: 120 },
+        '2': { x: 48, y: 280, width: DF_CARD_WIDTH, height: 120 }
+      },
+      annotations: []
+    }
+    const scene = buildDataFlowScene(components, [path], multiRowLayout)
+    const src = scene.componentById.get('1')!
+    const dst = scene.componentById.get('2')!
+    const edge = scene.pathById.get('wrap-path')!
+    expect(edge.routedViaSamples).toBe(true)
+    expect(edge.mid.y).toBeGreaterThan(src.y + src.height)
+    expect(edge.mid.y).toBeLessThan(dst.y)
+    expect(edge.endAngle).toBe(0)
+
+    // True horizontal back-edge overlapping vertically still routes underneath (not via inter-row corridor)
+    const backLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        '1': { x: 420, y: 60, width: DF_CARD_WIDTH, height: 120 },
+        '2': { x: 60, y: 80, width: DF_CARD_WIDTH, height: 120 }
+      },
+      annotations: []
+    }
+    const backScene = buildDataFlowScene(components, [path], backLayout)
+    const backEdge = backScene.pathById.get('wrap-path')!
+    expect(backEdge.routedViaSamples).toBeUndefined()
+    expect(backEdge.mid.y).toBeGreaterThan(Math.max(backScene.componentById.get('1')!.y + backScene.componentById.get('1')!.height, backScene.componentById.get('2')!.y + backScene.componentById.get('2')!.height) - 20)
+  })
+
+  it('pre-checks file size before reading in SsisHostMetadataClient and falls through on host INVALID_PASSWORD', async () => {
+    const readPackageBytes = vi.fn(async () => new Uint8Array([1, 2, 3]))
+    const stageSnapshot = vi.fn()
+    const request = vi.fn()
+    const oversizedClient = new SsisHostMetadataClient({
+      host: { supported: true, stageSnapshot, request },
+      statPackageSize: async () => 256 * 1024 * 1024 + 1,
+      readPackageBytes
+    })
+    const tooLarge = await oversizedClient.refreshMetadata({
+      trusted: true,
+      canonicalPackagePath: 'C:\\ws\\Huge.dtsx',
+      taskId: 'Package\\DFT'
+    })
+    expect(tooLarge.ok).toBe(false)
+    expect(tooLarge.code).toBe('TOO_LARGE')
+    expect(readPackageBytes).not.toHaveBeenCalled()
+
+    // Main refreshSsisMetadata falls through to Backend when host returns INVALID_PASSWORD (unlocked project path),
+    // while still failing closed immediately on SSIS_UNSUPPORTED_PROTECTION_LEVEL.
+    const pkgId = crypto.randomUUID()
+    const invokeBackend = vi.fn(async () => ({
+      ok: true,
+      status: 'succeeded' as const,
+      engine: 'sp_describe_first_result_set' as const,
+      elapsedMs: 10,
+      componentId: '1',
+      componentName: 'OLE DB Source',
+      updatedColumnCount: 1,
+      savedToDisk: false,
+      message: 'Backend decrypted and refreshed',
+      warnings: []
+    }))
+    const hostMetadata = {
+      supported: true,
+      refreshMetadata: vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 'failed' as const, code: 'INVALID_PASSWORD', elapsedMs: 2, message: 'Password required', columns: [] })
+        .mockResolvedValueOnce({ ok: false, status: 'failed' as const, code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL', elapsedMs: 2, message: 'UserKey refused', columns: [] })
+    }
+    const deps = {
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: pkgId,
+          projectId: 'proj-1',
+          solutionSessionId: 'sess-1',
+          projectKey: 'proj-key',
+          canonicalRoot: 'C:\\ws',
+          canonicalPath: 'C:\\ws\\Pkg.dtsx'
+        }),
+        resolveConnectionProject: () => ({
+          isStandalone: false,
+          canonicalPath: 'C:\\ws\\Proj.dtproj',
+          targetServerVersion: 'SQLServer2022' as const
+        }),
+        invokeBackend
+      },
+      trust: { isTrusted: async () => true },
+      hostMetadata,
+      providerOfConnection: () => 'sqlserver' as const
+    } as never
+
+    const fellThrough = await refreshSsisMetadata(deps, {
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      componentId: '1'
+    })
+    expect(fellThrough.ok).toBe(true)
+    expect(hostMetadata.refreshMetadata).toHaveBeenCalledTimes(1)
+    expect(invokeBackend).toHaveBeenCalledTimes(1)
+
+    const userKeyBlocked = await refreshSsisMetadata(deps, {
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      componentId: '1'
+    })
+    expect(userKeyBlocked.ok).toBe(false)
+    expect(userKeyBlocked.code).toBe('SSIS_UNSUPPORTED_PROTECTION_LEVEL')
+    expect(hostMetadata.refreshMetadata).toHaveBeenCalledTimes(2)
+    expect(invokeBackend).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides Control-Flow-only context menu actions on Data Flow targets via ssisCanvasIsDataFlow', () => {
+    const dfTaskKeys = targetKeys({
+      kind: 'ssisCanvas',
+      packageId: 'df:pkg-1',
+      scopeKey: 'Package\\DFT Load',
+      targetKind: 'task',
+      nodeId: '1',
+      isDataFlow: true
+    })
+    expect(dfTaskKeys.ssisCanvasIsDataFlow).toBe(true)
+
+    const dfTaskCtx = contextRecord('win32', { ssisStudioEnabled: true, ssisSolutionOpen: true, ...dfTaskKeys })
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.rename'].menus[0]!.when), dfTaskCtx)).toBe(true)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.delete'].menus[0]!.when), dfTaskCtx)).toBe(true)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.disable'].menus[0]!.when), dfTaskCtx)).toBe(false)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.openEventHandlers'].menus[0]!.when), dfTaskCtx)).toBe(false)
+
+    const dfPathCtx = contextRecord('win32', {
+      ssisStudioEnabled: true,
+      ssisSolutionOpen: true,
+      ...targetKeys({
+        kind: 'ssisCanvas',
+        packageId: 'df:pkg-1',
+        scopeKey: 'Package\\DFT Load',
+        targetKind: 'constraint',
+        constraintId: 'p1',
+        isDataFlow: true
+      })
+    })
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.delete'].menus[0]!.when), dfPathCtx)).toBe(true)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.constraintSuccess'].menus[0]!.when), dfPathCtx)).toBe(false)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.constraintLogicalOr'].menus[0]!.when), dfPathCtx)).toBe(false)
+
+    // Control Flow targets (isDataFlow omitted/false) still show Disable / Event Handlers / Constraint items!
+    const cfTaskCtx = contextRecord('win32', {
+      ssisStudioEnabled: true,
+      ssisSolutionOpen: true,
+      ...targetKeys({
+        kind: 'ssisCanvas',
+        packageId: 'pkg-1',
+        scopeKey: 'ControlFlow',
+        targetKind: 'task',
+        nodeId: 't1'
+      })
+    })
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.disable'].menus[0]!.when), cfTaskCtx)).toBe(true)
+    expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.openEventHandlers'].menus[0]!.when), cfTaskCtx)).toBe(true)
   })
 })

@@ -124,6 +124,7 @@ export default function DataFlowView({
   const [refreshTargetCompId, setRefreshTargetCompId] = useState('')
   const [refreshConnectionId, setRefreshConnectionId] = useState('')
   const [refreshSqlCommand, setRefreshSqlCommand] = useState('')
+  const [refreshTableName, setRefreshTableName] = useState('')
   const [refreshFlatFilePath, setRefreshFlatFilePath] = useState('')
   const [refreshBusy, setRefreshBusy] = useState(false)
   const [refreshNotice, setRefreshNotice] = useState<{ readonly kind: 'ok' | 'err'; readonly text: string } | null>(null)
@@ -140,6 +141,7 @@ export default function DataFlowView({
 
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
+  const loadGenerationRef = useRef(0)
   const sidecarRef = useRef<SsisLayoutSidecarDto>(packageGraph.layout)
   const mountedRef = useRef(true)
 
@@ -196,7 +198,23 @@ export default function DataFlowView({
 
   // Load Data Flow graph & column lineage ONLY (NEVER auto-runs metadata refresh!)
   useEffect(() => {
+    // Flush & cancel any pending debounced layout save from the previous Data Flow task before switching tasks
+    // so an older timer can never overwrite the newly loaded task's sidecar state.
+    loadGenerationRef.current += 1
+    if (layoutTimerRef.current) {
+      clearTimeout(layoutTimerRef.current)
+      layoutTimerRef.current = null
+    }
+    const pendingBeforeSwitch = pendingLayoutRef.current
+    pendingLayoutRef.current = null
+
     if (!resolvedTaskId) {
+      if (pendingBeforeSwitch) {
+        void ssisStudio.savePackageLayout({
+          packageId: packageGraph.packageId,
+          layout: pendingBeforeSwitch
+        }).catch(() => {})
+      }
       setModel(null)
       setTaskMeta(null)
       setTracesByLineageId({})
@@ -210,11 +228,20 @@ export default function DataFlowView({
     setLoadError('')
     setSaveError('')
     setRefreshNotice(null)
-    void ssisStudio.loadDataFlow({
-      packageId: packageGraph.packageId,
-      taskId: resolvedTaskId
+    const flushPrevious = pendingBeforeSwitch
+      ? ssisStudio.savePackageLayout({
+          packageId: packageGraph.packageId,
+          layout: pendingBeforeSwitch
+        }).catch(() => {})
+      : Promise.resolve()
+    void flushPrevious.then(() => {
+      if (cancelled) return null
+      return ssisStudio.loadDataFlow({
+        packageId: packageGraph.packageId,
+        taskId: resolvedTaskId
+      })
     }).then(loaded => {
-      if (cancelled) return
+      if (cancelled || !loaded) return
       applyLoadedGraph(loaded)
       setLoading(false)
     }).catch(error => {
@@ -229,6 +256,7 @@ export default function DataFlowView({
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {
     const layoutKey = taskMeta?.taskRefId || resolvedTaskId
     if (!layoutKey) return
+    const scheduledGen = loadGenerationRef.current
     const nextSidecar: SsisLayoutSidecarDto = {
       ...sidecarRef.current,
       dataFlows: {
@@ -243,21 +271,21 @@ export default function DataFlowView({
       layoutTimerRef.current = null
       const pending = pendingLayoutRef.current
       pendingLayoutRef.current = null
-      if (!mountedRef.current || !pending) return
+      if (!mountedRef.current || !pending || loadGenerationRef.current !== scheduledGen) return
       const savedLayoutRev = historyRef.current?.layoutRevision
       setLayoutSaving(true)
       void ssisStudio.savePackageLayout({
         packageId: packageGraph.packageId,
         layout: pending
       }).then(() => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || loadGenerationRef.current !== scheduledGen) return
         if (historyRef.current && historyRef.current.layoutRevision === savedLayoutRev) {
           historyRef.current.markLayoutSaved()
         }
         setLayoutSaving(false)
         setRevisionTick(t => t + 1)
       }).catch(error => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || loadGenerationRef.current !== scheduledGen) return
         setLayoutSaving(false)
         setSaveError(error instanceof Error ? error.message : 'Could not save Data Flow layout sidecar.')
       })
@@ -565,6 +593,7 @@ export default function DataFlowView({
     const comp = model?.components.find(c => c.id === targetId)
     setRefreshTargetCompId(targetId)
     setRefreshSqlCommand(comp?.sqlCommand ?? '')
+    setRefreshTableName(comp?.openRowset ?? '')
     setRefreshFlatFilePath('')
     if (!refreshConnectionId && sqlServerConnections[0]) {
       setRefreshConnectionId(sqlServerConnections[0].id)
@@ -578,12 +607,25 @@ export default function DataFlowView({
     setRefreshBusy(true)
     setRefreshNotice(null)
     try {
+      // Persist any unsaved logical pipeline edits first so metadata refresh never silently discards them.
+      if (historyRef.current?.isLogicalDirty) {
+        const saved = await saveLogicalDataFlow()
+        if (!mountedRef.current) return
+        if (!saved) {
+          setRefreshNotice({
+            kind: 'err',
+            text: 'Save your unsaved Data Flow edits before refreshing metadata.'
+          })
+          return
+        }
+      }
       const result = await ssisStudio.refreshMetadata({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId,
         componentId: refreshTargetCompId,
         ...(refreshConnectionId ? { connectionId: refreshConnectionId } : {}),
         ...(refreshSqlCommand.trim() ? { sqlCommand: refreshSqlCommand.trim() } : {}),
+        ...(refreshTableName.trim() ? { tableName: refreshTableName.trim() } : {}),
         ...(refreshFlatFilePath.trim() ? { flatFilePath: refreshFlatFilePath.trim() } : {}),
         persistToDisk: true
       })
@@ -614,9 +656,11 @@ export default function DataFlowView({
     refreshTargetCompId,
     refreshConnectionId,
     refreshSqlCommand,
+    refreshTableName,
     refreshFlatFilePath,
     packageGraph.packageId,
     ssisStudio,
+    saveLogicalDataFlow,
     applyLoadedGraph
   ])
 
@@ -696,7 +740,8 @@ export default function DataFlowView({
           scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
           targetKind: 'task',
           nodeId: hit.componentId,
-          multiSelected: cur.selectedComponents.size > 1
+          multiSelected: cur.selectedComponents.size > 1,
+          isDataFlow: true
         } satisfies SsisCanvasTarget
       }
       if (hit.kind === 'path') {
@@ -705,7 +750,8 @@ export default function DataFlowView({
           packageId: controllerKey,
           scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
           targetKind: 'constraint',
-          constraintId: hit.pathId
+          constraintId: hit.pathId,
+          isDataFlow: true
         } satisfies SsisCanvasTarget
       }
     }
@@ -716,14 +762,16 @@ export default function DataFlowView({
         scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
         targetKind: 'task',
         nodeId: [...cur.selectedComponents][0]!,
-        multiSelected: cur.selectedComponents.size > 1
+        multiSelected: cur.selectedComponents.size > 1,
+        isDataFlow: true
       } satisfies SsisCanvasTarget
     }
     return {
       kind: 'ssisCanvas',
       packageId: controllerKey,
       scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
-      targetKind: 'canvas'
+      targetKind: 'canvas',
+      isDataFlow: true
     } satisfies SsisCanvasTarget
   })
 
@@ -994,7 +1042,7 @@ export default function DataFlowView({
       {!workspaceTrusted && <div className="ssis-cm-trust-note" role="alert">
         <Icon name="lock" />
         <span>
-          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust this workspace to run live SQL Server (`sp_describe_first_result_set`), Flat File inference, or Windows SSIS Host metadata inspection.
+          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust this workspace to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
         </span>
         <button
           type="button"
@@ -1017,6 +1065,7 @@ export default function DataFlowView({
               setRefreshTargetCompId(id)
               const comp = model?.components.find(c => c.id === id)
               setRefreshSqlCommand(comp?.sqlCommand ?? '')
+              setRefreshTableName(comp?.openRowset ?? '')
             }}
           >
             {(model?.components ?? []).map(comp => <option key={comp.id} value={comp.id}>
@@ -1040,13 +1089,24 @@ export default function DataFlowView({
         </label>
 
         <label className="ssis-df-field ssis-df-field-wide">
-          <span>SQL Command or Table (optional override)</span>
+          <span>SQL Query (optional override)</span>
           <input
             type="text"
             className="ui-field"
             placeholder="SELECT CustomerId, FullName FROM dbo.Customers"
             value={refreshSqlCommand}
             onChange={event => setRefreshSqlCommand(event.target.value)}
+          />
+        </label>
+
+        <label className="ssis-df-field">
+          <span>Table Name (optional, e.g. dbo.Customers)</span>
+          <input
+            type="text"
+            className="ui-field"
+            placeholder="dbo.Customers"
+            value={refreshTableName}
+            onChange={event => setRefreshTableName(event.target.value)}
           />
         </label>
 

@@ -516,8 +516,9 @@ public static partial class DataFlowLineageEngine
                             }
                         }
 
-                        var inExpr = DataFlowComponentCatalog.GetElementPropertyValue(inCol.UnknownElements, "FriendlyExpression")
-                            ?? DataFlowComponentCatalog.GetElementPropertyValue(inCol.UnknownElements, "Expression");
+                        var inRawExpr = DataFlowComponentCatalog.GetElementPropertyValue(inCol.UnknownElements, "Expression");
+                        var inFriendlyExpr = DataFlowComponentCatalog.GetElementPropertyValue(inCol.UnknownElements, "FriendlyExpression");
+                        var inExpr = inFriendlyExpr ?? inRawExpr;
                         var joinRef = DataFlowComponentCatalog.GetElementPropertyValue(inCol.UnknownElements, "JoinToReferenceColumn");
 
                         var upstreamName = upCol?.Name ?? upCol?.CachedName ?? inCol.CachedName;
@@ -544,14 +545,14 @@ public static partial class DataFlowLineageEngine
                                 ColumnName: effectiveName));
                         }
 
-                        // Record in-place Derived Column expression dependencies if any.
-                        if (!string.IsNullOrWhiteSpace(inExpr))
+                        // Record in-place Derived Column expression dependencies if any (prefer authoritative raw Expression #{...} refs).
+                        if (!string.IsNullOrWhiteSpace(inRawExpr) || !string.IsNullOrWhiteSpace(inFriendlyExpr))
                         {
-                            foreach (var refLid in ExtractExpressionLineageDependencies(inExpr, arriving, comp, diagnostics, compMeta.Key, effectiveName))
+                            foreach (var refLid in ExtractColumnExpressionDependencies(inRawExpr, inFriendlyExpr, arriving, comp, diagnostics, compMeta.Key, effectiveName))
                             {
                                 if (!refLid.Equals(lid, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    derivationLinks.Add(new DerivationLink(refLid, lid, compMeta.Key, "transform", inExpr.Trim(), "In-place replacement"));
+                                    derivationLinks.Add(new DerivationLink(refLid, lid, compMeta.Key, "transform", inExpr?.Trim(), "In-place replacement"));
                                 }
                             }
                         }
@@ -684,19 +685,20 @@ public static partial class DataFlowLineageEngine
                             }
                         }
 
-                        // Derived Column expression dependencies
-                        var expr = DataFlowComponentCatalog.GetElementPropertyValue(outCol.UnknownElements, "FriendlyExpression")
-                            ?? DataFlowComponentCatalog.GetElementPropertyValue(outCol.UnknownElements, "Expression");
-                        if (!string.IsNullOrWhiteSpace(expr))
+                        // Derived Column expression dependencies (prefer authoritative raw Expression #{...} refs before FriendlyExpression).
+                        var outRawExpr = DataFlowComponentCatalog.GetElementPropertyValue(outCol.UnknownElements, "Expression");
+                        var outFriendlyExpr = DataFlowComponentCatalog.GetElementPropertyValue(outCol.UnknownElements, "FriendlyExpression");
+                        var expr = outFriendlyExpr ?? outRawExpr;
+                        if (!string.IsNullOrWhiteSpace(outRawExpr) || !string.IsNullOrWhiteSpace(outFriendlyExpr))
                         {
                             var scopeCols = syncInput is not null && inputColumnsAvailable.TryGetValue(DataFlowComponentCatalog.ResolveInputKey(syncInput), out var sc)
                                 ? sc
                                 : allArrivingOnComp;
-                            foreach (var depLid in ExtractExpressionLineageDependencies(expr, scopeCols, comp, diagnostics, compMeta.Key, outCol.Name))
+                            foreach (var depLid in ExtractColumnExpressionDependencies(outRawExpr, outFriendlyExpr, scopeCols, comp, diagnostics, compMeta.Key, outCol.Name))
                             {
                                 if (!depLid.Equals(outLid, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    derivationLinks.Add(new DerivationLink(depLid, outLid, compMeta.Key, "transform", expr.Trim(), null));
+                                    derivationLinks.Add(new DerivationLink(depLid, outLid, compMeta.Key, "transform", expr?.Trim(), null));
                                 }
                             }
                         }
@@ -892,9 +894,13 @@ public static partial class DataFlowLineageEngine
         }
 
         var compOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < topoOrder.Count; i++)
+        {
+            compOrder[topoOrder[i]] = i;
+        }
         for (var i = 0; i < componentsOrdered.Count; i++)
         {
-            compOrder[componentsOrdered[i].Key] = i;
+            compOrder.TryAdd(componentsOrdered[i].Key, topoOrder.Count + i);
         }
 
         var traces = new Dictionary<string, DataFlowColumnTrace>(StringComparer.OrdinalIgnoreCase);
@@ -1009,7 +1015,10 @@ public static partial class DataFlowLineageEngine
                     if (!p.CarriedLineageIds.Contains(carrierLid, StringComparer.OrdinalIgnoreCase)) continue;
                     highlightedPathIds.Add(p.Id);
                     if (p.IsErrorOutput) errorBranchPathIds.Add(p.Id);
-                    upstreamCompIds.Add(p.SourceComponentId);
+                    if (selectedNode is null || !p.SourceComponentId.Equals(selectedNode.OriginComponentId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        upstreamCompIds.Add(p.SourceComponentId);
+                    }
                     highlightedCompIds.Add(p.SourceComponentId);
                     highlightedCompIds.Add(p.TargetComponentId);
                     if (visitedComps.Add(p.SourceComponentId))
@@ -1057,7 +1066,10 @@ public static partial class DataFlowLineageEngine
                 {
                     if (lid.Equals(selectedLineageId, StringComparison.OrdinalIgnoreCase) || upstreamLineageIds.Contains(lid))
                     {
-                        upstreamCompIds.Add(link.ComponentId);
+                        if (selectedNode is null || !link.ComponentId.Equals(selectedNode.OriginComponentId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            upstreamCompIds.Add(link.ComponentId);
+                        }
                         highlightedCompIds.Add(link.ComponentId);
                         TraceCarrierBackward(link.ComponentId, link.FromLineageId);
                     }
@@ -1262,8 +1274,35 @@ public static partial class DataFlowLineageEngine
             Diagnostics: relevantDiags);
     }
 
-    private static List<string> ExtractExpressionLineageDependencies(
-        string expression,
+    private static List<string> ExtractColumnExpressionDependencies(
+        string? rawExpression,
+        string? friendlyExpression,
+        Dictionary<string, DtsxPipelineColumn> availableCols,
+        DtsxPipelineComponent component,
+        List<DataFlowDiagnostic> diagnostics,
+        string componentKey,
+        string columnName)
+    {
+        // Authoritative SSIS lineage references live in raw `Expression` (`#{...}` / `#<id>`).
+        // Prefer those first so duplicate column names in `FriendlyExpression` never cause false attribution
+        // and dangling `#{...}` references are never masked.
+        if (!string.IsNullOrWhiteSpace(rawExpression))
+        {
+            var explicitMatches = LineageRefInExpressionRegex().Matches(rawExpression);
+            if (explicitMatches.Count > 0)
+            {
+                return ExtractExplicitLineageRefs(explicitMatches, availableCols, component, diagnostics, componentKey, columnName);
+            }
+        }
+
+        // Fall back to bracket `[ColumnName]` matching on `FriendlyExpression` (or `Expression` if no `FriendlyExpression`).
+        var fallbackExpr = !string.IsNullOrWhiteSpace(friendlyExpression) ? friendlyExpression : rawExpression;
+        if (string.IsNullOrWhiteSpace(fallbackExpr)) return [];
+        return ExtractExpressionLineageDependencies(fallbackExpr, availableCols, component, diagnostics, componentKey, columnName);
+    }
+
+    private static List<string> ExtractExplicitLineageRefs(
+        MatchCollection explicitMatches,
         Dictionary<string, DtsxPipelineColumn> availableCols,
         DtsxPipelineComponent component,
         List<DataFlowDiagnostic> diagnostics,
@@ -1271,9 +1310,7 @@ public static partial class DataFlowLineageEngine
         string columnName)
     {
         var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // 1. Match #{Package\...\Columns[Name]} or #123 lineage references
-        foreach (Match match in LineageRefInExpressionRegex().Matches(expression))
+        foreach (Match match in explicitMatches)
         {
             var raw = match.Groups[1].Success ? match.Groups[1].Value.Trim() : match.Groups[2].Value.Trim();
             if (string.IsNullOrWhiteSpace(raw)) continue;
@@ -1291,6 +1328,29 @@ public static partial class DataFlowLineageEngine
                     LineageId: raw,
                     ColumnName: columnName));
             }
+        }
+        return deps.ToList();
+    }
+
+    private static List<string> ExtractExpressionLineageDependencies(
+        string expression,
+        Dictionary<string, DtsxPipelineColumn> availableCols,
+        DtsxPipelineComponent component,
+        List<DataFlowDiagnostic> diagnostics,
+        string componentKey,
+        string columnName)
+    {
+        var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Match #{Package\...\Columns[Name]} or #123 lineage references
+        var explicitMatches = LineageRefInExpressionRegex().Matches(expression);
+        if (explicitMatches.Count > 0)
+        {
+            foreach (var dep in ExtractExplicitLineageRefs(explicitMatches, availableCols, component, diagnostics, componentKey, columnName))
+            {
+                deps.Add(dep);
+            }
+            return deps.ToList();
         }
 
         // 2. Match [ColumnName] references in FriendlyExpression (ignoring @[User::Var] / @[$Project::Param] variables)

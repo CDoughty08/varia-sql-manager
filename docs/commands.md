@@ -1330,20 +1330,20 @@ Right-click a task, container, precedence constraint, or empty background on an 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint'` |
-| `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint'` |
-| `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint'` |
+| `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
+| `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
+| `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
 | `1_edit` | **R**ename | `ssisCanvas.rename` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
-| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled` |
-| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled` |
-| `1_edit` | **C**ollapse Container | `ssisCanvas.collapseContainer` | `ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed` |
-| `1_edit` | E**x**pand Container | `ssisCanvas.expandContainer` | `ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed` |
-| `2_logic` | Switch to Lo**g**ical OR | `ssisCanvas.constraintLogicalOr` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr` |
-| `2_logic` | Switch to Logical A**N**D | `ssisCanvas.constraintLogicalAnd` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr` |
+| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **C**ollapse Container | `ssisCanvas.collapseContainer` | `ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
+| `1_edit` | E**x**pand Container | `ssisCanvas.expandContainer` | `ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
+| `2_logic` | Switch to Lo**g**ical OR | `ssisCanvas.constraintLogicalOr` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
+| `2_logic` | Switch to Logical A**N**D | `ssisCanvas.constraintLogicalAnd` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
 | `2_view` | Auto-A**r**range | `ssisCanvas.autoLayout` | `ssisCanvasTargetKind == 'canvas'` |
 | `2_view` | **Z**oom to Fit | `ssisCanvas.zoomFit` | `ssisCanvasTargetKind == 'canvas'` |
 | `2_view` | Select **A**ll | `ssisCanvas.selectAll` | `ssisCanvasTargetKind == 'canvas'` |
-| `3_events` | E**v**ent Handlers (OnError)… | `ssisCanvas.openEventHandlers` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'canvas'` |
+| `3_events` | E**v**ent Handlers (OnError)… | `ssisCanvas.openEventHandlers` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'canvas') && !ssisCanvasIsDataFlow` |
 | `9_delete` | **D**elete | `ssisCanvas.delete` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
@@ -1555,7 +1555,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (240)
+## Context keys (241)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1797,6 +1797,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasContainerCollapsed` | boolean | target | The SSIS Studio container the context menu is for is currently collapsed. |
 | `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | target | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
 | `ssisCanvasConstraintOr` | boolean | target | The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false). |
+| `ssisCanvasIsDataFlow` | boolean | target | The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |

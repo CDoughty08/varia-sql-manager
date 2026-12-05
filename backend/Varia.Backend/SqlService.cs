@@ -1347,21 +1347,16 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private async Task<List<DescribedSqlColumn>> DescribeSqlServerMetadataAsync(
         string connectionId,
         string? database,
-        string tsqlOrTable,
+        string? tsql,
+        string? schema,
+        string? table,
         int timeoutSeconds,
         CancellationToken token)
     {
         _ = Profile(connectionId);
         await using var conn = PoolConnection(connectionId, null, ExplorerPool);
         await OpenConnectionAsync(conn, token).ConfigureAwait(false);
-        if (tsqlOrTable.StartsWith("__TABLE__|", StringComparison.Ordinal))
-        {
-            var parts = tsqlOrTable.Split('|', 3);
-            var schema = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : null;
-            var table = parts.Length > 2 ? parts[2] : string.Empty;
-            return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, null, schema, table, timeoutSeconds, token).ConfigureAwait(false);
-        }
-        return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, tsqlOrTable, null, null, timeoutSeconds, token).ConfigureAwait(false);
+        return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, tsql, schema, table, timeoutSeconds, token).ConfigureAwait(false);
     }
 
     /// <summary>Object Explorer's own pool: the connection's settings under a distinct program name (as SSMS does), so its

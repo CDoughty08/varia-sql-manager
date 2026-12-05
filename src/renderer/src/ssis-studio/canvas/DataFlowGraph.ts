@@ -64,6 +64,7 @@ export interface PlacedDataFlowPath {
   readonly cp2: Point
   readonly p3: Point
   readonly samples: readonly Point[]
+  readonly routedViaSamples?: boolean
   readonly mid: Point
   readonly endAngle: number
   readonly badgeText: string
@@ -264,6 +265,44 @@ function computeDefaultPositions(
   return positions
 }
 
+function buildRoundedCorridorSamples(waypoints: readonly Point[], cornerRadius = 14): Point[] {
+  if (waypoints.length < 2) return [...waypoints]
+  const out: Point[] = [waypoints[0]!]
+  for (let i = 1; i < waypoints.length - 1; i++) {
+    const prev = waypoints[i - 1]!
+    const cur = waypoints[i]!
+    const next = waypoints[i + 1]!
+    const dx1 = cur.x - prev.x
+    const dy1 = cur.y - prev.y
+    const len1 = Math.hypot(dx1, dy1)
+    const dx2 = next.x - cur.x
+    const dy2 = next.y - cur.y
+    const len2 = Math.hypot(dx2, dy2)
+    if (len1 < 1e-3 || len2 < 1e-3) {
+      out.push(cur)
+      continue
+    }
+    const r = Math.min(cornerRadius, len1 * 0.45, len2 * 0.45)
+    const sx = cur.x - (dx1 / len1) * r
+    const sy = cur.y - (dy1 / len1) * r
+    const ex = cur.x + (dx2 / len2) * r
+    const ey = cur.y + (dy2 / len2) * r
+    out.push({ x: sx, y: sy })
+    const arcSteps = 4
+    for (let s = 1; s < arcSteps; s++) {
+      const t = s / arcSteps
+      const mt = 1 - t
+      out.push({
+        x: mt * mt * sx + 2 * mt * t * cur.x + t * t * ex,
+        y: mt * mt * sy + 2 * mt * t * cur.y + t * t * ey
+      })
+    }
+    out.push({ x: ex, y: ey })
+  }
+  out.push(waypoints[waypoints.length - 1]!)
+  return out
+}
+
 export function buildDataFlowScene(
   components: readonly SsisDataFlowComponentDto[],
   paths: readonly SsisDataFlowPathDto[],
@@ -337,29 +376,68 @@ export function buildDataFlowScene(
 
     let cp1: Point
     let cp2: Point
+    let samples: Point[]
+    let routedViaSamples = false
+    let mid: Point
+    let endAngle: number
+
     if (isError) {
       const dy = Math.max(40, Math.abs(p3.y - p0.y) * 0.5)
       cp1 = { x: p0.x, y: p0.y + dy }
       cp2 = { x: p3.x, y: p3.y - dy }
+      samples = []
+      const steps = 20
+      for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+      mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+      const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+      endAngle = Math.atan2(tangent.y, tangent.x)
     } else if (p3.x >= p0.x + 24) {
       const dx = Math.max(44, (p3.x - p0.x) * 0.45)
       cp1 = { x: p0.x + dx, y: p0.y }
       cp2 = { x: p3.x - dx, y: p3.y }
+      samples = []
+      const steps = 20
+      for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+      mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+      const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+      endAngle = Math.atan2(tangent.y, tangent.x)
+    } else if (dst.y > src.y + src.height + 12) {
+      // Multi-row forward transition (e.g., end of Row 0 -> start of Row 1):
+      // Route cleanly through the horizontal inter-row gap so the path & badge never cross a component card.
+      let rowBottom = src.y + src.height
+      for (const other of placedComponents) {
+        if (other.y < dst.y - 8 && other.y + other.height <= dst.y - 8 && other.y + other.height > src.y) {
+          rowBottom = Math.max(rowBottom, other.y + other.height)
+        }
+      }
+      const corridorY = Math.round((rowBottom + dst.y) / 2)
+      const exitX = p0.x + 28
+      const entryX = p3.x - 28
+      cp1 = { x: exitX, y: corridorY }
+      cp2 = { x: entryX, y: corridorY }
+      samples = buildRoundedCorridorSamples([
+        p0,
+        { x: exitX, y: p0.y },
+        { x: exitX, y: corridorY },
+        { x: entryX, y: corridorY },
+        { x: entryX, y: p3.y },
+        p3
+      ])
+      routedViaSamples = true
+      mid = { x: Math.round((exitX + entryX) / 2), y: corridorY }
+      endAngle = 0
     } else {
-      // Wrap-around curve for back-edges or stacked left-aligned components
+      // True horizontal back-edge overlapping vertically: loop underneath both cards
       const loopY = Math.max(src.y + src.height, dst.y + dst.height) + 46
       cp1 = { x: p0.x + 68, y: loopY }
       cp2 = { x: p3.x - 68, y: loopY }
+      samples = []
+      const steps = 20
+      for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+      mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+      const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+      endAngle = Math.atan2(tangent.y, tangent.x)
     }
-
-    const samples: Point[] = []
-    const steps = 20
-    for (let i = 0; i <= steps; i++) {
-      samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
-    }
-    const mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
-    const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
-    const endAngle = Math.atan2(tangent.y, tangent.x)
 
     const badgeText = isError
       ? (path.sourceOutputName || 'Error Output')
@@ -377,6 +455,7 @@ export function buildDataFlowScene(
       cp2,
       p3,
       samples,
+      ...(routedViaSamples ? { routedViaSamples: true } : {}),
       mid,
       endAngle,
       badgeText
@@ -413,14 +492,19 @@ export function buildDataFlowScene(
 }
 
 export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number): DataFlowHitTarget {
-  // 1. Column pills (top priority so clicking a pill directly triggers Column Lineage trace!)
+  // 1. Column pills (top priority so clicking a pill directly triggers Column Lineage trace,
+  //    and clicking the `+N more` overflow badge opens the full column list for that component!)
   for (let i = scene.components.length - 1; i >= 0; i--) {
     const comp = scene.components[i]!
     for (const pill of comp.pills) {
-      if (pill.isOverflowBadge || !pill.lineageId) continue
       const r = pill.rect
       if (worldX >= r.x && worldX <= r.x + r.width && worldY >= r.y && worldY <= r.y + r.height) {
-        return { kind: 'columnPill', componentId: comp.id, lineageId: pill.lineageId }
+        if (pill.isOverflowBadge) {
+          return { kind: 'columnPill', componentId: comp.id, lineageId: '__overflow__' }
+        }
+        if (pill.lineageId) {
+          return { kind: 'columnPill', componentId: comp.id, lineageId: pill.lineageId }
+        }
       }
     }
   }

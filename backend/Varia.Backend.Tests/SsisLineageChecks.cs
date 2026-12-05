@@ -21,6 +21,7 @@ internal static class SsisLineageChecks
         CheckPipelineEditorPreservesUnknownXml(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
+        await CheckRound1RegressionsAsync(check, json);
     }
 
     private static void CheckDispatchAndProvidersParity(Action<bool, string> check)
@@ -603,6 +604,295 @@ internal static class SsisLineageChecks
             catch (RequestException ex)
             {
                 check(ex.Code == "UNSUPPORTED_PROVIDER", $"BigQuery connectionId refused with {ex.Code} (expected UNSUPPORTED_PROVIDER)");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckRound1RegressionsAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // 1. Medium #6: Reverse XML component order still sorts hops topologically,
+        //    excludes OriginComponentId from UpstreamComponentIds, and prefers raw Expression #{...} over FriendlyExpression.
+        var reverseXml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="ReverseOrder" DTS:refId="Package">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT Reverse" DTS:DTSID="{REV-1}" DTS:refId="Package\DFT Reverse">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="3" refId="Package\DFT Reverse\Dest" name="Dest" componentClassID="Microsoft.OLEDBDestination">
+                          <inputs>
+                            <input id="300" name="Dest Input">
+                              <inputColumns>
+                                <inputColumn id="3001" cachedName="CleanEmail" lineageId="30" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                        </component>
+                        <component id="2" refId="Package\DFT Reverse\Derived" name="Derived" componentClassID="Microsoft.DerivedColumn">
+                          <inputs>
+                            <input id="200" name="Derived Input">
+                              <inputColumns>
+                                <inputColumn id="2001" cachedName="Email" lineageId="11" />
+                                <inputColumn id="2002" cachedName="Email" lineageId="12" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="201" name="Derived Output" synchronousInputId="200">
+                              <outputColumns>
+                                <outputColumn id="2011" name="CleanEmail" lineageId="30" dataType="wstr" length="100">
+                                  <properties>
+                                    <property name="FriendlyExpression">LOWER([Email])</property>
+                                    <property name="Expression">LOWER(#12)</property>
+                                  </properties>
+                                </outputColumn>
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="1" refId="Package\DFT Reverse\Src" name="Src" componentClassID="Microsoft.OLEDBSource">
+                          <outputs>
+                            <output id="101" name="Src Output">
+                              <outputColumns>
+                                <outputColumn id="1001" name="Email" lineageId="11" dataType="wstr" length="100" />
+                                <outputColumn id="1002" name="Email" lineageId="12" dataType="wstr" length="100" />
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                      </components>
+                      <paths>
+                        <path id="p1" name="Src to Derived" startId="101" endId="200" />
+                        <path id="p2" name="Derived to Dest" startId="201" endId="300" />
+                      </paths>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        var revPkg = DtsxSerializer.Parse(reverseXml);
+        var revTask = DataFlowPipelineEditor.FindDataFlowTask(revPkg, "{REV-1}");
+        check(revTask?.DataFlow is not null, "Found reverse-ordered Data Flow task");
+        var revGraph = DataFlowLineageEngine.Analyze(revTask!.DataFlow!);
+        var cleanTrace = revGraph.TracesByLineageId["30"];
+        check(cleanTrace.Hops.Count == 3
+            && cleanTrace.Hops[0].ComponentName == "Src"
+            && cleanTrace.Hops[1].ComponentName == "Derived"
+            && cleanTrace.Hops[2].ComponentName == "Dest",
+            $"Reverse-XML hops sorted topologically: {string.Join(" -> ", cleanTrace.Hops.Select(h => h.ComponentName))}");
+        check(!cleanTrace.UpstreamComponentIds.Contains(cleanTrace.OriginComponentId, StringComparer.OrdinalIgnoreCase),
+            "OriginComponentId is excluded from UpstreamComponentIds");
+        check(cleanTrace.HighlightedLineageIds.Contains("12") && !cleanTrace.HighlightedLineageIds.Contains("11"),
+            "Raw Expression (#12) took precedence over ambiguous FriendlyExpression ([Email])");
+
+        // 2. Medium #10: Empty lineageId on update does NOT match/overwrite existing column with empty lineageId.
+        var emptyLidOutput = new DtsxComponentOutput
+        {
+            Id = "10",
+            Name = "Out",
+            OutputColumns =
+            [
+                new DtsxPipelineColumn { Id = "1", Name = "ExistingBroken", LineageId = "", DataType = "i4" }
+            ]
+        };
+        var emptyLidComp = new DtsxPipelineComponent
+        {
+            Id = "1",
+            Name = "Src",
+            ComponentClassId = "Microsoft.OLEDBSource",
+            Outputs = [emptyLidOutput]
+        };
+        var emptyLidTask = new DtsxExecutable
+        {
+            CreationName = "Microsoft.Pipeline",
+            ExecutableType = "Microsoft.Pipeline",
+            ObjectName = "DFT EmptyLid",
+            DtsId = "{EMPTY-1}",
+            DataFlow = new DtsxDataFlowPipeline { Components = [emptyLidComp] }
+        };
+        DataFlowPipelineEditor.MergePipelineEdits(
+            emptyLidTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "1",
+                    RefId: "",
+                    Name: "Src",
+                    ComponentClassId: "Microsoft.OLEDBSource",
+                    Description: null,
+                    OutputColumns: [new DataFlowColumnEdit(LineageId: "", Name: "BrandNewCol", DataType: "wstr", Length: 40, Precision: null, Scale: null, CodePage: null)])
+            ],
+            []);
+        check(emptyLidOutput.OutputColumns.Count == 2
+            && emptyLidOutput.OutputColumns[0].Name == "ExistingBroken"
+            && emptyLidOutput.OutputColumns[1].Name == "BrandNewCol"
+            && !string.IsNullOrWhiteSpace(emptyLidOutput.OutputColumns[1].LineageId),
+            "ApplyOutputColumnUpdates does not collide on empty LineageId");
+
+        // 3. High #3 + High #4 + Medium #9: Sidecar key parity without RefId, colliding names priority,
+        //    and structured liveConnectionDescriber (no __TABLE__| hijacking + empty table / >128 length validation).
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-pr3b-reg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var noRefIdXml = """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="NoRefIdPkg" DTS:ProtectionLevel="0">
+                  <DTS:Executables>
+                    <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Shared DFT" DTS:DTSID="{TASK-A}">
+                      <DTS:ObjectData>
+                        <pipeline version="1">
+                          <components>
+                            <component id="10" name="DupSrc" componentClassID="Microsoft.OLEDBSource">
+                              <outputs>
+                                <output id="101" name="Out">
+                                  <outputColumns><outputColumn id="1001" name="ColA" lineageId="1" dataType="i4" /></outputColumns>
+                                </output>
+                              </outputs>
+                            </component>
+                          </components>
+                        </pipeline>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                    <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Shared DFT" DTS:DTSID="{TASK-B}">
+                      <DTS:ObjectData>
+                        <pipeline version="1">
+                          <components>
+                            <component id="10" name="DupSrc" componentClassID="Microsoft.OLEDBSource">
+                              <outputs>
+                                <output id="201" name="Out">
+                                  <outputColumns><outputColumn id="2001" name="ColB1" lineageId="2" dataType="i4" /></outputColumns>
+                                </output>
+                              </outputs>
+                            </component>
+                            <component id="20" name="DupSrc" componentClassID="Microsoft.OLEDBSource">
+                              <outputs>
+                                <output id="202" name="Out">
+                                  <outputColumns><outputColumn id="2002" name="ColB2" lineageId="3" dataType="i4" /></outputColumns>
+                                </output>
+                              </outputs>
+                            </component>
+                          </components>
+                        </pipeline>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """;
+            var pkgPath = Path.Combine(tempDir, "NoRefIdPkg.dtsx");
+            await File.WriteAllTextAsync(pkgPath, noRefIdXml);
+
+            string? capturedTsql = null;
+            string? capturedSchema = null;
+            string? capturedTable = null;
+            using var wsState = new SsisStudioWorkspaceState();
+            var svc = new SsisMetadataRefreshService(
+                wsState,
+                liveConnectionDescriber: (connId, db, tsql, schema, table, timeout, ct) =>
+                {
+                    capturedTsql = tsql;
+                    capturedSchema = schema;
+                    capturedTable = table;
+                    return Task.FromResult(new List<DescribedSqlColumn>
+                    {
+                        new("DescribedCol", "int", null, null, null, true)
+                    });
+                });
+
+            var loadHandler = new LoadDataFlowHandler(wsState);
+            var saveHandler = new SaveDataFlowHandler(wsState);
+
+            // High #3: Save layout for task without RefId, then reload and verify TaskLayout round-trips!
+            var saved = (SsisStudioSaveDataFlowResult)await saveHandler.HandleAsync(
+                JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(
+                    RootPath: tempDir,
+                    PackagePath: pkgPath,
+                    TaskId: "{TASK-B}",
+                    Components:
+                    [
+                        new SsisStudioDataFlowComponentEditDto(Id: "10", Name: "DupSrc", ComponentClassId: "Microsoft.OLEDBSource", RefId: null),
+                        new SsisStudioDataFlowComponentEditDto(Id: "20", Name: "DupSrc", ComponentClassId: "Microsoft.OLEDBSource", RefId: null)
+                    ],
+                    Paths: [],
+                    TaskLayout: new SsisStudioCanvasLayoutDto(
+                        Nodes: new Dictionary<string, SsisStudioNodeGeometryDto>
+                        {
+                            ["20"] = new SsisStudioNodeGeometryDto(333, 222, 246, 120)
+                        },
+                        Annotations: []),
+                    CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(saved.DataFlow.TaskLayout.Nodes.ContainsKey("20") && saved.DataFlow.TaskLayout.Nodes["20"].X == 333,
+                "SaveDataFlow persisted TaskLayout under consistent fallback key when RefId is absent");
+
+            var reloaded = (SsisStudioLoadDataFlowResult)await loadHandler.HandleAsync(
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(tempDir, pkgPath, "{TASK-B}"), json),
+                json,
+                CancellationToken.None);
+            check(reloaded.TaskLayout.Nodes.ContainsKey("20") && reloaded.TaskLayout.Nodes["20"].X == 333,
+                "LoadDataFlow reloaded TaskLayout for task without RefId");
+
+            // High #4: Exact DtsId/Id priority on colliding task/component names
+            var exactRefresh = await svc.RefreshMetadataAsync(
+                new SsisStudioRefreshMetadataArgs(
+                    RootPath: tempDir,
+                    PackagePath: pkgPath,
+                    TaskId: "{TASK-B}",
+                    Trusted: true,
+                    ComponentId: "20",
+                    PersistToDisk: false,
+                    HostRefreshedColumns: [new SsisStudioDataFlowColumnEditDto("Target20Col", DataType: "i8")]),
+                CancellationToken.None);
+            check(exactRefresh.Ok && exactRefresh.ComponentId == "20"
+                && exactRefresh.DataFlow!.Components.Single(c => c.Id == "20").Columns.Any(c => c.Name == "Target20Col")
+                && exactRefresh.DataFlow.Components.Single(c => c.Id == "10").Columns.All(c => c.Name != "Target20Col"),
+                "Exact DtsId/Id matching targeted component 20 on {TASK-B} without mutating colliding component 10");
+
+            // Medium #9: Structured describer does NOT misinterpret "__TABLE__|..." in sqlCommand as a table!
+            var literalSqlRes = await svc.RefreshMetadataAsync(
+                new SsisStudioRefreshMetadataArgs(
+                    RootPath: tempDir,
+                    PackagePath: pkgPath,
+                    TaskId: "{TASK-B}",
+                    Trusted: true,
+                    ComponentId: "20",
+                    ConnectionId: Guid.NewGuid().ToString(),
+                    SqlCommand: "SELECT '__TABLE__|dbo.Customers' AS Tag",
+                    PersistToDisk: false),
+                CancellationToken.None);
+            check(literalSqlRes.Ok
+                && capturedTsql == "SELECT '__TABLE__|dbo.Customers' AS Tag"
+                && capturedSchema is null && capturedTable is null,
+                "Structured liveConnectionDescriber kept __TABLE__| SQL literal in tsql parameter (no magic-string routing)");
+
+            // Medium #9: Reject empty table name ("dbo.") and oversized >128 char identifier with INVALID_PARAMS!
+            foreach (var badTable in new[] { "dbo.", new string('a', 129) })
+            {
+                try
+                {
+                    await svc.RefreshMetadataAsync(
+                        new SsisStudioRefreshMetadataArgs(
+                            RootPath: tempDir,
+                            PackagePath: pkgPath,
+                            TaskId: "{TASK-B}",
+                            Trusted: true,
+                            ComponentId: "20",
+                            ConnectionId: Guid.NewGuid().ToString(),
+                            TableName: badTable,
+                            PersistToDisk: false),
+                        CancellationToken.None);
+                    check(false, $"Invalid tableName '{badTable}' should have thrown INVALID_PARAMS");
+                }
+                catch (RequestException ex)
+                {
+                    check(ex.Code == "INVALID_PARAMS", $"Invalid tableName rejected with {ex.Code}");
+                }
             }
         }
         finally

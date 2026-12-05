@@ -1000,6 +1000,115 @@ public static class Program
             Check(res["ok"] is false && (string?)res["status"] == "unsupported" && (string?)res["code"] == "SSIS_RUNTIME_MISSING",
                 "Missing ManagedDTS runtime reports unsupported + SSIS_RUNTIME_MISSING cleanly");
         }
+
+        // 7. Regression (Round-1 High #1): Fail closed on UserKey (ProtectionLevel=1) even WITHOUT EncryptedData/Salt,
+        //    on legacy <DTS:Property DTS:Name="ProtectionLevel">1</DTS:Property> element, and on ProtectionLevel=2 without password.
+        var dpapiSensitiveXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"1\"><DTS:Property DTS:Name=\"Conn\" DTS:Sensitive=\"1\">AQAAANCM...</DTS:Property></DTS:Executable>";
+        using (var ctx = new RequestContext(7, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = true,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(dpapiSensitiveXml))
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "UserKey DPAPI DTS:Sensitive package without Salt must fail closed");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "SSIS_UNSUPPORTED_PROTECTION_LEVEL", $"UserKey DPAPI package without Salt failed closed with {ex.Code}");
+            }
+        }
+
+        var legacyElementUserKeyXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">1</DTS:Property></DTS:Executable>";
+        using (var ctx = new RequestContext(8, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = true,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(legacyElementUserKeyXml))
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "Legacy child ProtectionLevel=1 element must fail closed");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "SSIS_UNSUPPORTED_PROTECTION_LEVEL", $"Legacy child ProtectionLevel=1 failed closed with {ex.Code}");
+            }
+        }
+
+        var pwdNoEncryptedDataXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"2\"><DTS:Property DTS:Name=\"Secret\" DTS:Sensitive=\"1\">CIPHER</DTS:Property></DTS:Executable>";
+        using (var ctx = new RequestContext(9, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = true,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(pwdNoEncryptedDataXml))
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "ProtectionLevel=2 without EncryptedData and no password must fail closed");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "INVALID_PASSWORD", $"ProtectionLevel=2 without password failed closed with {ex.Code}");
+            }
+        }
+
+        // 8. Regression (Round-1 High #4): Strict ID -> RefId -> Name priority with colliding names + EventHandlers traversal.
+        MockMetadataRuntime.Reset();
+        using (var ctx = new RequestContext(10, MetadataRefreshHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                MetadataRefreshHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "{TASK-2}",
+                    ["componentId"] = "2",
+                    ["packageXmlBase64"] = plainPkgB64,
+                    ["targetBand"] = "16.0"
+                },
+                ctx).GetAwaiter().GetResult();
+            Check(res["ok"] is true, "Exact ID match on colliding task/component name succeeded");
+            Check(MockMetadataRuntime.LastReinitComponentId == 2,
+                $"Exact ID match hit component 2 instead of colliding component 1 (got {MockMetadataRuntime.LastReinitComponentId})");
+        }
+
+        MockMetadataRuntime.Reset();
+        using (var ctx = new RequestContext(11, MetadataRefreshHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                MetadataRefreshHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "{TASK-EH}",
+                    ["componentId"] = "3",
+                    ["packageXmlBase64"] = plainPkgB64,
+                    ["targetBand"] = "16.0"
+                },
+                ctx).GetAwaiter().GetResult();
+            Check(res["ok"] is true && MockMetadataRuntime.LastReinitComponentId == 3,
+                $"EventHandlers traversal found exact Data Flow task {{TASK-EH}} component 3 (got {MockMetadataRuntime.LastReinitComponentId})");
+        }
     }
 
     public static class MockMetadataRuntime
@@ -1008,6 +1117,7 @@ public static class Program
         public static bool ReinitCalled;
         public static bool ReleaseCalled;
         public static bool DisposedCalled;
+        public static int LastReinitComponentId;
 
         public static void Reset()
         {
@@ -1015,6 +1125,7 @@ public static class Program
             ReinitCalled = false;
             ReleaseCalled = false;
             DisposedCalled = false;
+            LastReinitComponentId = 0;
         }
 
         public static object LoadFromXml(string xml) => new MockDtsPackage();
@@ -1022,28 +1133,59 @@ public static class Program
 
     public sealed class MockDtsPackage : IDisposable
     {
-        public object[] Executables { get; } = new object[] { new MockDtsTaskHost() };
+        public object[] Executables { get; } = new object[]
+        {
+            new MockDtsTaskHost("{TASK-1}", "DFT Load", "Package\\DFT Load", new MockComponentMetaData(1, "OLE DB Source", "Package\\DFT Load\\OLE DB Source")),
+            new MockDtsTaskHost("{TASK-2}", "DFT Load", "Package\\Seq\\DFT Load",
+                new MockComponentMetaData(1, "OLE DB Source", "Package\\Seq\\DFT Load\\OLE DB Source"),
+                new MockComponentMetaData(2, "OLE DB Source", "Package\\Seq\\DFT Load\\OLE DB Source 2"))
+        };
+        public object[] EventHandlers { get; } = new object[]
+        {
+            new MockDtsEventHandler(new MockDtsTaskHost("{TASK-EH}", "DFT Load", "Package.EventHandlers[OnError]\\DFT Load",
+                new MockComponentMetaData(3, "OLE DB Source", "Package.EventHandlers[OnError]\\DFT Load\\OLE DB Source")))
+        };
         public void Dispose() => MockMetadataRuntime.DisposedCalled = true;
+    }
+
+    public sealed class MockDtsEventHandler
+    {
+        public MockDtsEventHandler(params object[] executables) => Executables = executables;
+        public object[] Executables { get; }
     }
 
     public sealed class MockDtsTaskHost
     {
-        public string ID => "{TASK-1}";
-        public string Name => "DFT Load";
-        public string RefId => "Package\\DFT Load";
-        public object InnerObject { get; } = new MockMainPipe();
+        public MockDtsTaskHost(string id, string name, string refId, params MockComponentMetaData[] components)
+        {
+            ID = id;
+            Name = name;
+            RefId = refId;
+            InnerObject = new MockMainPipe(components);
+        }
+        public string ID { get; }
+        public string Name { get; }
+        public string RefId { get; }
+        public object InnerObject { get; }
     }
 
     public sealed class MockMainPipe
     {
-        public object[] ComponentMetaDataCollection { get; } = new object[] { new MockComponentMetaData() };
+        public MockMainPipe(MockComponentMetaData[] components) => ComponentMetaDataCollection = components;
+        public object[] ComponentMetaDataCollection { get; }
     }
 
     public sealed class MockComponentMetaData
     {
-        public int ID => 1;
-        public string Name => "OLE DB Source";
-        public string IdentificationString => "Package\\DFT Load\\OLE DB Source";
+        public MockComponentMetaData(int id, string name, string identificationString)
+        {
+            ID = id;
+            Name = name;
+            IdentificationString = identificationString;
+        }
+        public int ID { get; }
+        public string Name { get; }
+        public string IdentificationString { get; }
         public object[] InputCollection { get; } = Array.Empty<object>();
         public object[] OutputCollection { get; private set; } = Array.Empty<object>();
 
@@ -1051,6 +1193,7 @@ public static class Program
 
         internal void PopulateRefreshedColumns()
         {
+            MockMetadataRuntime.LastReinitComponentId = ID;
             OutputCollection = new object[]
             {
                 new MockOutput("OLE DB Source Output", isErrorOut: false, new object[]

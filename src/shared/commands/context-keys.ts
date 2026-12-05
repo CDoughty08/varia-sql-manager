@@ -290,6 +290,7 @@ export const contextKeys = {
   ssisCanvasContainerCollapsed: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio container the context menu is for is currently collapsed.' },
   ssisCanvasConstraintValue: { type: 'enum', scope: 'target', menu: 'ssisCanvas.context', values: ['', 'Success', 'Failure', 'Completion'], description: "The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''." },
   ssisCanvasConstraintOr: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false).' },
+  ssisCanvasIsDataFlow: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },

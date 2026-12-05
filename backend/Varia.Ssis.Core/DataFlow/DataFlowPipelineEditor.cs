@@ -32,41 +32,59 @@ public sealed record DataFlowPathEdit(
 /// </summary>
 public static class DataFlowPipelineEditor
 {
+    private const int MaxTraversalDepth = 32;
+
     public static DtsxExecutable? FindDataFlowTask(DtsxPackage package, string taskIdOrRefId)
     {
         ArgumentNullException.ThrowIfNull(package);
         if (string.IsNullOrWhiteSpace(taskIdOrRefId)) return null;
-        return FindRecursive(package.Executables, taskIdOrRefId.Trim())
-            ?? FindInEventHandlers(package.EventHandlers, taskIdOrRefId.Trim());
+        var key = taskIdOrRefId.Trim();
+        var candidates = new List<DtsxExecutable>();
+        CollectExecutables(package.Executables, candidates, depth: 0);
+        CollectFromEventHandlers(package.EventHandlers, candidates, depth: 0);
+
+        // Strict priority passes across the entire tree so colliding ObjectNames never shadow exact DtsId or RefId:
+        // Pass 1: exact DtsId -> Pass 2: exact RefId -> Pass 3: exact ObjectName.
+        foreach (var exec in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(exec.DtsId) && exec.DtsId.Equals(key, StringComparison.OrdinalIgnoreCase))
+                return exec;
+        }
+        foreach (var exec in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(exec.RefId) && exec.RefId.Equals(key, StringComparison.OrdinalIgnoreCase))
+                return exec;
+        }
+        foreach (var exec in candidates)
+        {
+            if (exec.ObjectName.Equals(key, StringComparison.OrdinalIgnoreCase))
+                return exec;
+        }
+        return null;
     }
 
-    private static DtsxExecutable? FindRecursive(List<DtsxExecutable> list, string key)
+    private static void CollectExecutables(List<DtsxExecutable> list, List<DtsxExecutable> outList, int depth)
     {
+        if (depth > MaxTraversalDepth) return;
         foreach (var exec in list)
         {
-            if (MatchesTask(exec, key)) return exec;
-            var nested = FindRecursive(exec.Executables, key);
-            if (nested is not null) return nested;
-            var fromEh = FindInEventHandlers(exec.EventHandlers, key);
-            if (fromEh is not null) return fromEh;
+            outList.Add(exec);
+            if (exec.Executables.Count > 0)
+                CollectExecutables(exec.Executables, outList, depth + 1);
+            if (exec.EventHandlers.Count > 0)
+                CollectFromEventHandlers(exec.EventHandlers, outList, depth + 1);
         }
-        return null;
     }
 
-    private static DtsxExecutable? FindInEventHandlers(List<DtsxEventHandler> handlers, string key)
+    private static void CollectFromEventHandlers(List<DtsxEventHandler> handlers, List<DtsxExecutable> outList, int depth)
     {
+        if (depth > MaxTraversalDepth) return;
         foreach (var eh in handlers)
         {
-            var found = FindRecursive(eh.Executables, key);
-            if (found is not null) return found;
+            if (eh.Executables.Count > 0)
+                CollectExecutables(eh.Executables, outList, depth + 1);
         }
-        return null;
     }
-
-    private static bool MatchesTask(DtsxExecutable exec, string key) =>
-        (!string.IsNullOrWhiteSpace(exec.DtsId) && exec.DtsId.Equals(key, StringComparison.OrdinalIgnoreCase))
-        || (!string.IsNullOrWhiteSpace(exec.RefId) && exec.RefId.Equals(key, StringComparison.OrdinalIgnoreCase))
-        || exec.ObjectName.Equals(key, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Merges logical Data Flow component/path edits into <paramref name="task"/>'s pipeline
@@ -265,8 +283,11 @@ public static class DataFlowPipelineEditor
         if (primaryOut is null) return;
         foreach (var upd in updates)
         {
-            var existing = primaryOut.OutputColumns.FirstOrDefault(c =>
-                string.Equals(c.LineageId, upd.LineageId, StringComparison.OrdinalIgnoreCase));
+            var existing = !string.IsNullOrWhiteSpace(upd.LineageId)
+                ? primaryOut.OutputColumns.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.LineageId)
+                    && string.Equals(c.LineageId, upd.LineageId, StringComparison.OrdinalIgnoreCase))
+                : null;
             if (existing is not null)
             {
                 existing.Name = upd.Name;

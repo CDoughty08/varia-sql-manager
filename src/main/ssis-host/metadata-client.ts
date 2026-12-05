@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { ssisHostStageLimits, type SsisHostMethods, type SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisHostSupervisor } from './supervisor'
 
@@ -8,6 +8,8 @@ export interface SsisHostMetadataRefreshClientDeps {
   readonly inlineThresholdBytes?: number
   /** Optional file reader (injectable for tests). */
   readonly readPackageBytes?: (canonicalPath: string) => Promise<Uint8Array>
+  /** Optional file stat probe (injectable for tests). */
+  readonly statPackageSize?: (canonicalPath: string) => Promise<number>
 }
 
 export interface HostMetadataRefreshInput {
@@ -31,14 +33,16 @@ export type HostMetadataRefreshResult = SsisHostMethods['ssisHost.metadata.refre
  */
 export class SsisHostMetadataClient {
   private readonly inlineLimit: number
-  private readonly readBytes: (path: string) => Promise<Uint8Array>
+  private readonly customReader?: (path: string) => Promise<Uint8Array>
+  private readonly statSize: (path: string) => Promise<number>
 
   constructor(private readonly deps: SsisHostMetadataRefreshClientDeps) {
     this.inlineLimit = Math.min(
       ssisHostStageLimits.maxChunkBytes,
       Math.max(1, deps.inlineThresholdBytes ?? ssisHostStageLimits.maxChunkBytes)
     )
-    this.readBytes = deps.readPackageBytes ?? (async path => new Uint8Array(await readFile(path)))
+    this.customReader = deps.readPackageBytes
+    this.statSize = deps.statPackageSize ?? (async path => (await stat(path)).size)
   }
 
   get supported(): boolean {
@@ -68,10 +72,41 @@ export class SsisHostMetadataClient {
       }
     }
 
-    const rawBytes = await this.readBytes(input.canonicalPackagePath)
-    const bufferCopy = new Uint8Array(rawBytes)
+    // Pre-read file-size guard on default filesystem reader so oversized files never cause an OOM readFile().
+    if (!this.customReader || this.deps.statPackageSize) {
+      const size = await this.statSize(input.canonicalPackagePath)
+      if (size === 0) {
+        return {
+          ok: false,
+          status: 'failed',
+          elapsedMs: 0,
+          message: 'Package file is empty.',
+          columns: [],
+          code: 'INVALID_PARAMS'
+        }
+      }
+      if (size > ssisHostStageLimits.maxTotalBytes) {
+        return {
+          ok: false,
+          status: 'failed',
+          elapsedMs: 0,
+          message: 'Package exceeds the 256 MiB in-memory staging limit.',
+          columns: [],
+          code: 'TOO_LARGE'
+        }
+      }
+    }
+
+    // Zero owned Buffer directly in finally when reading from disk (no unzeroed duplicate copy left in RAM!).
+    let ownedBuf: Uint8Array
+    if (this.customReader) {
+      const supplied = await this.customReader(input.canonicalPackagePath)
+      ownedBuf = new Uint8Array(supplied)
+    } else {
+      ownedBuf = await readFile(input.canonicalPackagePath)
+    }
     try {
-      if (bufferCopy.byteLength === 0) {
+      if (ownedBuf.byteLength === 0) {
         return {
           ok: false,
           status: 'failed',
@@ -82,7 +117,7 @@ export class SsisHostMetadataClient {
         }
       }
 
-      if (bufferCopy.byteLength > ssisHostStageLimits.maxTotalBytes) {
+      if (ownedBuf.byteLength > ssisHostStageLimits.maxTotalBytes) {
         return {
           ok: false,
           status: 'failed',
@@ -93,8 +128,8 @@ export class SsisHostMetadataClient {
         }
       }
 
-      if (bufferCopy.byteLength > this.inlineLimit) {
-        const staged = await this.deps.host.stageSnapshot(bufferCopy, {
+      if (ownedBuf.byteLength > this.inlineLimit) {
+        const staged = await this.deps.host.stageSnapshot(ownedBuf, {
           kind: 'package',
           ...(input.targetBand ? { targetBand: input.targetBand } : {})
         })
@@ -119,7 +154,7 @@ export class SsisHostMetadataClient {
         }
       }
 
-      const packageXmlBase64 = Buffer.from(bufferCopy.buffer, bufferCopy.byteOffset, bufferCopy.byteLength).toString('base64')
+      const packageXmlBase64 = Buffer.from(ownedBuf.buffer, ownedBuf.byteOffset, ownedBuf.byteLength).toString('base64')
       return await this.deps.host.request('ssisHost.metadata.refresh', {
         trusted: true,
         taskId: input.taskId,
@@ -132,7 +167,7 @@ export class SsisHostMetadataClient {
         ...(input.targetBand ? { targetBand: input.targetBand } : {})
       })
     } finally {
-      bufferCopy.fill(0)
+      ownedBuf.fill(0)
     }
   }
 }
