@@ -429,3 +429,19 @@ High-leverage workflow, diagnostics, and UI/UX follow-ups planned after Phase 6:
    - Overlay task and Data Flow transform timings (from Local Run or live `SSISDB` execution history) onto the Control Flow & Data Flow canvases as a heat map, paired with a container concurrency Gantt timeline to pinpoint bottlenecks instantly.
 7. **Built-In Offline SSIS Best-Practices Linter & Optional On-Demand "Validate Package":**
    - Zero-network static diagnostics for common SSIS hazards (`SELECT *` in OLE DB Sources, missing `DelayValidation` on expression-driven connections, `RetainSameConnection` traps, unused variables/connections, hardcoded server names, missing `OnError` handlers, and `DontSaveSensitive` drift), plus an explicit non-blocking on-demand **Validate Package** button in `RunBar` (never auto-run at startup).
+
+---
+
+## 7. Phase 8+ Exploratory Roadmap (Cross-Platform Execution & Heterogeneous Scale-Out — Needs Deliberation)
+
+Blue-sky exploratory architecture to evaluate after Phase 7 — requires deliberate design around non-Windows component distribution, security, and interop before committing:
+
+1. **Cross-Platform `.NET 11` SSIS-Compatible Execution Engine (`Varia.Ssis.Engine`):**
+   - Build on `Varia.Ssis.Core`, the SSIS Expression Engine, `DataFlowLineageEngine`, the `VSPB` batch buffer codec, `SqlClient`/`SqlBulkCopy`, and `Varia.Ssis.ScriptSdk` to run pure cross-platform packages (built-in Control Flow & Data Flow + Tier B `.NET 11` scripts in-process) natively on Linux, macOS, and Windows without local SQL Server SSIS installed.
+2. **Clean-Room Managed `ManagedDTS` `AssemblyLoadContext` Facade + Static IL Scanner:**
+   - Enable pure-IL `.NET Framework` custom Control Flow `Task`s (e.g., tasks spawning child processes and piping output via `IDTSComponentEvents.FireInformation`/`FireError`) to run directly on `.NET 11` workers without recompilation, gated by a zero-execution `MetadataReader` IL scanner flagging Win32 P/Invoke, Registry, COM, WinForms, or `System.Data.OleDb` calls.
+3. **Non-Windows Component Packaging, Distribution & Interop (Key Design Area):**
+   - Because Windows WiX `.msi` installers and the Windows GAC cannot run on Linux/macOS workers, design a cross-platform plugin distribution model: signed NuGet / OCI / zip component bundles installed into each worker's isolated SHA-256-verified plugin store, plus declarative child-binary / OS runtime dependency manifests so the scheduler only routes tasks to capable nodes.
+4. **Heterogeneous Scale-Out Worker Pools (`SSISDB` / SQL Agent Bridge):**
+   - Static **Portability Analyzer** badge (`Cross-Platform (.NET 11)` vs. `Windows-Only`) + 1-click Roslyn `Tier A -> Tier B` migration helper.
+   - Orchestrate from SQL Server Agent / `SSISDB` over mTLS/gRPC: route pure cross-platform packages to elastic Linux/macOS/container `.NET 11` workers and automatically route COM / OLE DB / MSI-only Windows components to Windows `Varia.SsisHost` worker pools, streaming execution telemetry back to `SSISDB` and Varia.
