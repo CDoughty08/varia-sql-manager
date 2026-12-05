@@ -64,6 +64,9 @@ internal static class SsisSolutionSearchChecks
         dwConn.PropertyExpressions.Add(new SsisPropertyExpression(
             "ServerName",
             "@[$Project::TargetEnv] + \".corp.local\""));
+        dwConn.PropertyExpressions.Add(new SsisPropertyExpression(
+            "ConnectionString",
+            "\"Data Source=\" + @[$Project::TargetEnv] + \";Password=EXPR_CS_PWD_997;AccountKey=EXPR_CS_KEY_998;ApiKey=EXPR_CS_API_999;\""));
         File.WriteAllText(
             Path.Combine(projADir, "DW_Conn.conmgr"),
             ConnectionManagerSerializer.Write(dwConn, stripSensitive: false),
@@ -222,7 +225,8 @@ internal static class SsisSolutionSearchChecks
             ObjectName = "SecretVar",
             DataType = 8,
             Sensitive = true,
-            Value = "SUPER_SECRET_VAR_993"
+            Value = "SUPER_SECRET_VAR_993",
+            Expression = "\"SENSITIVE_VAR_EXPR_SECRET_996\""
         });
         pkg.Executables.Add(execSqlTask);
         pkg.Executables.Add(dftTask);
@@ -240,12 +244,16 @@ internal static class SsisSolutionSearchChecks
             DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit, stripSensitive: false),
             new UTF8Encoding(false));
 
-        // Externalized C# script in ProjAlpha
+        // Externalized C# script in ProjAlpha + oversized script (>2 MiB) that must be skipped safely
         var scriptDir = Path.Combine(projADir, "scripts", "LoadSales", "ValidateBatch");
         Directory.CreateDirectory(scriptDir);
         File.WriteAllText(
             Path.Combine(scriptDir, "ScriptMain.cs"),
             "using System;\npublic class ScriptMain {\n    public void Main() {\n        var batch = Dts.Variables[\"User::BatchId\"].Value;\n        var conn = Dts.Connections[\"DW_Conn\"];\n        var marker = \"UNIQUE_SCRIPT_TOKEN_7C\";\n    }\n}\n",
+            new UTF8Encoding(false));
+        File.WriteAllText(
+            Path.Combine(scriptDir, "OversizedScript.cs"),
+            "// OVERSIZED_SCRIPT_SECRET_MARKER\n" + new string('x', SsisSearchLimits.MaxScriptFileBytes + 1024),
             new UTF8Encoding(false));
 
         var projA = new SsisProject
@@ -334,6 +342,11 @@ internal static class SsisSolutionSearchChecks
             "SUPER_SECRET_VAR_993",
             "SUPER_SECRET_COMP_PROP_994",
             "SUPER_SECRET_XML_ENC_995",
+            "SENSITIVE_VAR_EXPR_SECRET_996",
+            "EXPR_CS_PWD_997",
+            "EXPR_CS_KEY_998",
+            "EXPR_CS_API_999",
+            "OVERSIZED_SCRIPT_SECRET_MARKER",
             "SECRET_CS_PASSWORD_101",
             "SECRET_CS_PWD_102",
             "SECRET_CS_ACCKEY_103",
@@ -377,8 +390,56 @@ internal static class SsisSolutionSearchChecks
         var paramRefs = (SsisStudioSearchResultDto)await dispatcher.DispatchAsync("ssisStudio.search.references", paramRefsArgs, json, CancellationToken.None).ConfigureAwait(false);
         check(paramRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Declaration && m.Surface == "projectParams"), "finds $Project::TargetEnv declaration in Project.params");
         check(paramRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Expression && m.Surface == "connections"), "finds $Project::TargetEnv in connection PropertyExpression");
+        check(paramRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Expression && m.Surface == "connections" && m.LocationLabel.Contains("ConnectionString", StringComparison.Ordinal) && !m.Snippet.Contains("EXPR_CS_", StringComparison.Ordinal)), "finds $Project::TargetEnv in PropertyExpression[ConnectionString] with inline secrets redacted");
         check(paramRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Expression && m.Surface == "controlFlow"), "finds $Project::TargetEnv in task PropertyExpression");
         check(paramRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Expression && m.Surface == "dataFlow"), "finds $Project::TargetEnv in Derived Column expression");
+
+        // 5b. Semantic Find All References: Canvas right-click raw DTSID GUID & Data Flow RefId resolution
+        var taskGuidRefsArgs = JsonSerializer.SerializeToElement(
+            new SsisStudioFindReferencesArgs(sessionId, "{E0000001-0000-0000-0000-000000000001}", "auto", targets),
+            json);
+        var taskGuidRefs = (SsisStudioSearchResultDto)await dispatcher.DispatchAsync("ssisStudio.search.references", taskGuidRefsArgs, json, CancellationToken.None).ConfigureAwait(false);
+        check(
+            taskGuidRefs.NormalizedSymbol == "Truncate Staging" && taskGuidRefs.SymbolKind == SsisSymbolKinds.Component &&
+            taskGuidRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Declaration && m.Surface == "controlFlow" && m.SymbolName == "Truncate Staging"),
+            "findAllReferences resolves Control Flow task raw DTSID GUID to component declaration");
+
+        var dfRefIdArgs = JsonSerializer.SerializeToElement(
+            new SsisStudioFindReferencesArgs(sessionId, "Package\\Load Sales DFT\\OLE DB Source", "auto", targets),
+            json);
+        var dfRefIdRefs = (SsisStudioSearchResultDto)await dispatcher.DispatchAsync("ssisStudio.search.references", dfRefIdArgs, json, CancellationToken.None).ConfigureAwait(false);
+        check(
+            dfRefIdRefs.NormalizedSymbol == "OLE DB Source" && dfRefIdRefs.SymbolKind == SsisSymbolKinds.Component &&
+            dfRefIdRefs.Matches.Any(m => m.ReferenceKind == SsisReferenceKinds.Declaration && m.Surface == "dataFlow" && m.SymbolName == "OLE DB Source"),
+            "findAllReferences resolves Data Flow component RefId to component declaration");
+
+        // 5c. Snapshot entry-cap sets filesTruncated = true (never silently truncates)
+        var cappedSnap = SsisSolutionSearchEngine.BuildSnapshot(
+            "entry-cap-check",
+            [new SsisSearchProjectSource("proj-a", "ProjAlpha", tempRoot, projAPath)],
+            maxEntries: 3);
+        check(cappedSnap.Entries.Count == 3 && cappedSnap.FilesTruncated, "snapshot entry cap sets FilesTruncated = true");
+
+        // 5d. Symlink / junction cycle in external scripts directory terminates cleanly without infinite recursion
+        var loopDir = Path.Combine(projADir, "scripts", "CycleLoop");
+        var cycleCreated = TryCreateDirectoryCycleLink(loopDir, Path.Combine(projADir, "scripts"));
+        if (cycleCreated)
+        {
+            try
+            {
+                var swCycle = Stopwatch.StartNew();
+                var cycleSnap = SsisSolutionSearchEngine.BuildSnapshot(
+                    "cycle-check",
+                    [new SsisSearchProjectSource("proj-a", "ProjAlpha", tempRoot, projAPath)]);
+                swCycle.Stop();
+                var scriptHits = SsisSolutionSearchEngine.Search(cycleSnap, new SsisSolutionSearchQuery("UNIQUE_SCRIPT_TOKEN_7C", Categories: ["scripts"]));
+                check(swCycle.ElapsedMilliseconds < 5_000 && scriptHits.Matches.Count == 1, $"directory cycle in scripts/ terminates cleanly without duplicating matches ({swCycle.ElapsedMilliseconds} ms)");
+            }
+            finally
+            {
+                try { Directory.Delete(loopDir, recursive: false); } catch { /* best-effort cleanup */ }
+            }
+        }
 
         // 6. Semantic Find All References: Connection Manager (DW_Conn — matches GUID bindings too!)
         var connRefsArgs = JsonSerializer.SerializeToElement(new SsisStudioFindReferencesArgs(sessionId, "DW_Conn", "connection", targets), json);
@@ -536,5 +597,37 @@ internal static class SsisSolutionSearchChecks
         check(snapLocked.LockedProjectsSkipped.Contains("ProjEnc"), "encrypted project without password is skipped gracefully and reported");
 
         await Task.CompletedTask;
+    }
+
+    private static bool TryCreateDirectoryCycleLink(string linkPath, string targetDir)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetDir);
+            return true;
+        }
+        catch
+        {
+            // On Windows without Developer Mode / elevation, symlinks may throw; fall back to an NTFS directory junction.
+            if (!OperatingSystem.IsWindows()) return false;
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDir}\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                proc?.WaitForExit(5_000);
+                return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 }

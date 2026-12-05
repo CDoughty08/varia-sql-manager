@@ -22,7 +22,7 @@ import UnlockModal from './UnlockModal'
 import VariablesDock from './VariablesDock'
 import SsisSearchDock from './SsisSearchDock'
 import { getSsisCanvasController } from './canvas/canvas-registry'
-import type { PackageSubTab } from './canvas/PackageDesignerTab'
+import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
@@ -608,12 +608,13 @@ function SsisSearchPanel(_props: IDockviewPanelProps) {
   />
 }
 
-function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab }>) {
+function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab; readonly navigationRequest?: SsisPackageNavigationRequest }>) {
   return <PackageDesignerTab
     packageId={params.packageId}
     packageName={params.packageName}
     projectId={params.projectId}
     initialSubTab={params.initialSubTab}
+    navigationRequest={params.navigationRequest}
   />
 }
 
@@ -1087,7 +1088,12 @@ export default function SsisStudioShell({
 
     if (target.surface === 'connections') {
       if (target.projectId) {
-        ssisStudio.selectNode(`conn:${target.projectId}:${target.nodeId ?? ''}`)
+        const proj = ws.projects.find(p => p.id === target.projectId)
+        const symbolNorm = (match?.symbolName ?? '').replace(/\.conmgr$/i, '').toLowerCase()
+        const matchedConn = symbolNorm
+          ? proj?.connectionManagers.find(c => c.name.replace(/\.conmgr$/i, '').toLowerCase() === symbolNorm)
+          : undefined
+        ssisStudio.selectNode(matchedConn ? `conn:${target.projectId}:${matchedConn.id}` : `project:${target.projectId}:connections`)
       }
       ssisStudio.openConnectionsTab()
       api?.getPanel('ssis-start')?.api.setActive()
@@ -1126,12 +1132,18 @@ export default function SsisStudioShell({
         : target.surface === 'eventHandlers'
           ? 'eventHandlers'
           : 'controlFlow'
+      const navigationRequest: SsisPackageNavigationRequest = {
+        seq: nav.seq,
+        subTab: desiredSubTab,
+        ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
+        ...(target.nodeId ? { nodeId: target.nodeId } : {})
+      }
       ssisStudio.openPackage({ id: pkg.id, name: pkg.name, ...(ownerProject ? { projectId: ownerProject.id } : {}) })
       if (api) {
         const panelId = `ssis-pkg-${pkg.id}`
         const existing = api.getPanel(panelId)
         if (existing) {
-          existing.api.updateParameters({ packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab })
+          existing.api.updateParameters({ packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab, navigationRequest })
           existing.api.setActive()
         } else {
           const ref = api.getPanel('ssis-start')
@@ -1141,14 +1153,17 @@ export default function SsisStudioShell({
             component: 'ssisPackage',
             tabComponent: 'ssisPackageTab',
             renderer: 'always',
-            params: { packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab },
+            params: { packageId: pkg.id, packageName: pkg.name, projectId: ownerProject?.id, initialSubTab: desiredSubTab, navigationRequest },
             ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
           })
           syncSinglePanelHeaders(api)
         }
       }
       if (target.surface === 'eventHandlers') {
-        getSsisCanvasController(pkg.id)?.openEventHandlers(target.nodeId)
+        const ctrl = getSsisCanvasController(pkg.id)
+        if (ctrl?.packageId === pkg.id) {
+          ctrl.openEventHandlers(target.nodeId)
+        }
       }
     }
   }, [openPackageVariables, openProjectParams, ssisStudio, studioState.pendingNavigationTarget])

@@ -17,6 +17,7 @@ public static class SsisSearchLimits
     public const int MaxPatternChars = 256;
     public const int MaxScriptFileBytes = 2 * 1024 * 1024;
     public const int MaxEntriesPerSnapshot = 50_000;
+    public const int MaxDirectoriesPerProject = 4_000;
     public const int MaxTargetsPerRequest = 128;
     public const int MaxMatchesPerEntry = 50;
     public static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
@@ -273,6 +274,28 @@ public static class SsisSolutionSearchEngine
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant,
         SsisSearchLimits.RegexTimeout);
 
+    private static readonly Regex InlineConnectionSecretRegex = new(
+        @"(?<key>\b(?:Password|Pwd|AccountKey|Account\s+Key|AccessToken|Access\s+Token|SharedAccessSignature|Shared\s+Access\s+Signature|SharedAccessKey|Shared\s+Access\s+Key|ClientSecret|Client\s+Secret|UserSecret|User\s+Secret|ApiKey|Api\s+Key|API_KEY|Token)\s*=\s*)(?<val>[^;""\r\n]+)",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant,
+        SsisSearchLimits.RegexTimeout);
+
+    /// <summary>
+    /// Redacts inline secret connection-string key/value pairs inside SSIS expression text (such as
+    /// <c>PropertyExpression[ConnectionString]</c>) while preserving SSIS variable/parameter reference syntax.
+    /// </summary>
+    public static string RedactInlineConnectionSecrets(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        try
+        {
+            return InlineConnectionSecretRegex.Replace(text, "${key}[REDACTED]");
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[REDACTED]";
+        }
+    }
+
     /// <summary>
     /// Strips all secret credential key/value pairs from a semicolon-delimited connection string.
     /// Covers Password, Pwd, AccountKey, AccessToken, SharedAccessSignature, SharedAccessKey, ClientSecret, ApiKey, Token, and space variants.
@@ -341,11 +364,27 @@ public static class SsisSolutionSearchEngine
         IReadOnlyList<SsisSearchProjectSource> projects,
         SsisSearchStandaloneSource? standalone = null,
         ISsisPasswordCrypto? crypto = null,
-        CancellationToken token = default)
+        CancellationToken token = default,
+        int? maxEntries = null) =>
+        BuildSnapshotCore(
+            cacheKey,
+            projects,
+            standalone,
+            crypto,
+            Math.Clamp(maxEntries ?? SsisSearchLimits.MaxEntriesPerSnapshot, 1, SsisSearchLimits.MaxEntriesPerSnapshot),
+            token);
+
+    internal static SsisSolutionSearchSnapshot BuildSnapshotCore(
+        string cacheKey,
+        IReadOnlyList<SsisSearchProjectSource> projects,
+        SsisSearchStandaloneSource? standalone,
+        ISsisPasswordCrypto? crypto,
+        int maxEntries,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(projects);
         var activeCrypto = crypto ?? SsisPasswordCrypto.Default;
-        var builder = new SnapshotBuilder(activeCrypto, token);
+        var builder = new SnapshotBuilder(activeCrypto, Math.Max(1, maxEntries), token);
 
         foreach (var project in projects.Take(SsisSearchLimits.MaxTargetsPerRequest))
         {
@@ -576,10 +615,11 @@ public static class SsisSolutionSearchEngine
         var target = ParseReferenceTarget(rawSymbol, kind);
         var maxMatches = Math.Clamp(query.MaxMatches ?? SsisSearchLimits.MaxMatches, 1, SsisSearchLimits.MaxMatches);
 
-        // If searching for a connection by name (or auto), collect matching connection manager DTSIDs too so
-        // references stored as GUIDs (e.g. SQLTask:Connection="{GUID}") match cleanly!
+        // If searching for a connection by name or GUID (or auto), collect matching connection manager DTSIDs/names.
         var matchingConnectionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var matchingConnectionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? resolvedDisplayName = null;
+        string? resolvedSymbolKind = null;
         if (target.Kind is SsisSymbolKinds.Auto or SsisSymbolKinds.Connection)
         {
             foreach (var entry in snapshot.Entries)
@@ -590,12 +630,43 @@ public static class SsisSolutionSearchEngine
                     if (!string.IsNullOrWhiteSpace(entry.DeclarationId))
                         matchingConnectionIds.Add(NormalizeGuid(entry.DeclarationId));
                     if (!string.IsNullOrWhiteSpace(entry.DeclarationName))
+                    {
                         matchingConnectionNames.Add(entry.DeclarationName);
+                        resolvedDisplayName ??= entry.DeclarationName;
+                        resolvedSymbolKind ??= SsisSymbolKinds.Connection;
+                    }
                 }
             }
             if (LooksLikeGuid(target.Name))
             {
                 matchingConnectionIds.Add(NormalizeGuid(target.Name));
+            }
+        }
+
+        // If searching for a Control Flow task or Data Flow component by raw DTSID GUID or RefId (e.g. canvas right-click),
+        // resolve matching Component declarations by DeclarationId as well as DeclarationName.
+        var matchingComponentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchingComponentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (target.Kind is SsisSymbolKinds.Auto or SsisSymbolKinds.Component)
+        {
+            foreach (var entry in snapshot.Entries)
+            {
+                if (entry.DeclarationKind != SsisSymbolKinds.Component) continue;
+                if (MatchesComponentIdentity(entry, target))
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.DeclarationId))
+                    {
+                        matchingComponentIds.Add(entry.DeclarationId);
+                        if (LooksLikeGuid(entry.DeclarationId))
+                            matchingComponentIds.Add(NormalizeGuid(entry.DeclarationId));
+                    }
+                    if (!string.IsNullOrWhiteSpace(entry.DeclarationName))
+                    {
+                        matchingComponentNames.Add(entry.DeclarationName);
+                        resolvedDisplayName ??= entry.DeclarationName;
+                        resolvedSymbolKind ??= SsisSymbolKinds.Component;
+                    }
+                }
             }
         }
 
@@ -613,14 +684,18 @@ public static class SsisSolutionSearchEngine
             }
 
             // 1. Check declaration match
-            if (IsDeclarationMatch(entry, target, matchingConnectionIds, matchingConnectionNames))
+            if (IsDeclarationMatch(entry, target, matchingConnectionIds, matchingConnectionNames, matchingComponentIds, matchingComponentNames))
             {
                 if (matches.Count >= maxMatches)
                 {
                     truncated = true;
                     break;
                 }
-                var (idx, len) = FindHighlightSpan(entry.SearchableText, target.Name);
+                var highlightNeedle = !string.IsNullOrEmpty(entry.DeclarationName)
+                    && entry.SearchableText.Contains(entry.DeclarationName, StringComparison.OrdinalIgnoreCase)
+                    ? entry.DeclarationName
+                    : target.Name;
+                var (idx, len) = FindHighlightSpan(entry.SearchableText, highlightNeedle);
                 var match = CreateMatch(entry, idx, len, SsisReferenceKinds.Declaration);
                 var dedupKey = MatchDedupKey(match);
                 if (seenKeys.Add(dedupKey))
@@ -633,7 +708,7 @@ public static class SsisSolutionSearchEngine
             foreach (var symRef in entry.SymbolRefs)
             {
                 token.ThrowIfCancellationRequested();
-                if (!IsSymbolRefMatch(symRef, target, matchingConnectionIds, matchingConnectionNames))
+                if (!IsSymbolRefMatch(symRef, target, matchingConnectionIds, matchingConnectionNames, matchingComponentIds, matchingComponentNames))
                     continue;
 
                 if (matches.Count >= maxMatches)
@@ -663,7 +738,7 @@ public static class SsisSolutionSearchEngine
             if (entry.Category == SsisSearchCategories.Sql
                 && target.Kind is SsisSymbolKinds.Table or SsisSymbolKinds.Auto
                 && !string.IsNullOrEmpty(target.BareName)
-                && entry.SymbolRefs.All(r => !IsSymbolRefMatch(r, target, matchingConnectionIds, matchingConnectionNames)))
+                && entry.SymbolRefs.All(r => !IsSymbolRefMatch(r, target, matchingConnectionIds, matchingConnectionNames, matchingComponentIds, matchingComponentNames)))
             {
                 var sqlIdx = FindWholeIdentifier(entry.SearchableText, target.BareName);
                 if (sqlIdx >= 0)
@@ -710,8 +785,8 @@ public static class SsisSolutionSearchEngine
             fromCache,
             snapshot.LockedProjectsSkipped,
             sw.ElapsedMilliseconds,
-            NormalizedSymbol: target.NormalizedDisplay,
-            SymbolKind: target.Kind);
+            NormalizedSymbol: resolvedDisplayName ?? target.NormalizedDisplay,
+            SymbolKind: resolvedSymbolKind ?? target.Kind);
     }
 
     private sealed record ReferenceTarget(
@@ -792,11 +867,33 @@ public static class SsisSolutionSearchEngine
         return false;
     }
 
+    private static bool MatchesComponentIdentity(SsisIndexedEntry entry, ReferenceTarget target)
+    {
+        if (!string.IsNullOrEmpty(entry.DeclarationName)
+            && entry.DeclarationName.Equals(target.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrEmpty(entry.DeclarationId))
+        {
+            if (entry.DeclarationId.Equals(target.Name, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (LooksLikeGuid(entry.DeclarationId) && LooksLikeGuid(target.Name)
+                && NormalizeGuid(entry.DeclarationId).Equals(NormalizeGuid(target.Name), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static bool IsDeclarationMatch(
         SsisIndexedEntry entry,
         ReferenceTarget target,
         HashSet<string> connIds,
-        HashSet<string> connNames)
+        HashSet<string> connNames,
+        HashSet<string> compIds,
+        HashSet<string> compNames)
     {
         if (string.IsNullOrEmpty(entry.DeclarationKind)) return false;
 
@@ -820,6 +917,13 @@ public static class SsisSolutionSearchEngine
                 || (!string.IsNullOrEmpty(entry.DeclarationName) && connNames.Contains(entry.DeclarationName));
         }
 
+        if (entry.DeclarationKind == SsisSymbolKinds.Component)
+        {
+            return MatchesComponentIdentity(entry, target)
+                || (!string.IsNullOrEmpty(entry.DeclarationId) && (compIds.Contains(entry.DeclarationId) || (LooksLikeGuid(entry.DeclarationId) && compIds.Contains(NormalizeGuid(entry.DeclarationId)))))
+                || (!string.IsNullOrEmpty(entry.DeclarationName) && compNames.Contains(entry.DeclarationName));
+        }
+
         if (string.IsNullOrEmpty(entry.DeclarationName)) return false;
         if (!entry.DeclarationName.Equals(target.Name, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.IsNullOrEmpty(target.Namespace) && !string.IsNullOrEmpty(entry.DeclarationNamespace))
@@ -833,7 +937,9 @@ public static class SsisSolutionSearchEngine
         SsisSemanticSymbolRef symRef,
         ReferenceTarget target,
         HashSet<string> connIds,
-        HashSet<string> connNames)
+        HashSet<string> connNames,
+        HashSet<string> compIds,
+        HashSet<string> compNames)
     {
         if (symRef.Kind == SsisSymbolKinds.Connection)
         {
@@ -880,7 +986,10 @@ public static class SsisSolutionSearchEngine
         if (symRef.Kind == SsisSymbolKinds.Component)
         {
             if (target.Kind is not (SsisSymbolKinds.Auto or SsisSymbolKinds.Component)) return false;
-            return symRef.Name.Equals(target.Name, StringComparison.OrdinalIgnoreCase);
+            return symRef.Name.Equals(target.Name, StringComparison.OrdinalIgnoreCase)
+                || compIds.Contains(symRef.Name)
+                || (LooksLikeGuid(symRef.Name) && compIds.Contains(NormalizeGuid(symRef.Name)))
+                || compNames.Contains(symRef.Name);
         }
 
         return false;
@@ -1088,7 +1197,7 @@ public static class SsisSolutionSearchEngine
         return segments;
     }
 
-    private sealed class SnapshotBuilder(ISsisPasswordCrypto crypto, CancellationToken token)
+    private sealed class SnapshotBuilder(ISsisPasswordCrypto crypto, int maxEntries, CancellationToken token)
     {
         private readonly List<SsisIndexedEntry> entries = [];
         private readonly List<string> lockedProjects = [];
@@ -1117,7 +1226,11 @@ public static class SsisSolutionSearchEngine
 
         private void AddEntry(SsisIndexedEntry entry)
         {
-            if (entries.Count >= SsisSearchLimits.MaxEntriesPerSnapshot) return;
+            if (entries.Count >= maxEntries)
+            {
+                filesTruncated = true;
+                return;
+            }
             entries.Add(entry);
         }
 
@@ -1570,7 +1683,8 @@ public static class SsisSolutionSearchEngine
                     DeclarationId: v.DtsId,
                     SymbolRefs: []));
 
-                if (!string.IsNullOrWhiteSpace(v.Expression))
+                // Never index plaintext literals from Sensitive="1" variable expressions.
+                if (!isSensitive && !string.IsNullOrWhiteSpace(v.Expression))
                 {
                     IndexExpressionEntry(
                         v.Expression,
@@ -2187,10 +2301,14 @@ public static class SsisSolutionSearchEngine
         {
             if (string.IsNullOrWhiteSpace(expression)) return;
 
+            // Redact any inline secret connection-string key/value pairs (e.g. PropertyExpression[ConnectionString])
+            // before parsing or storing SearchableText so variable/parameter offsets stay exact while secrets never enter the index.
+            var safeExpression = RedactInlineConnectionSecrets(expression);
+
             var refs = new List<SsisSemanticSymbolRef>();
             try
             {
-                var parsed = SsisExpressionParser.Parse(expression);
+                var parsed = SsisExpressionParser.Parse(safeExpression);
                 foreach (var r in parsed.References)
                 {
                     if (r.IsColumn) continue;
@@ -2222,7 +2340,7 @@ public static class SsisSolutionSearchEngine
                 ScriptRelativePath: null,
                 SymbolName: symbolName,
                 LocationLabel: locationLabel,
-                SearchableText: expression,
+                SearchableText: safeExpression,
                 DeclarationKind: null,
                 DeclarationNamespace: null,
                 DeclarationName: null,
@@ -2237,6 +2355,11 @@ public static class SsisSolutionSearchEngine
             {
                 return;
             }
+
+            var pathComparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+            var visitedDirs = new HashSet<string>(pathComparer);
+            var canonicalStart = ResolveCanonicalDirectory(scriptsDir);
+            visitedDirs.Add(canonicalStart);
 
             var pending = new Queue<string>();
             pending.Enqueue(scriptsDir);
@@ -2262,28 +2385,10 @@ public static class SsisSolutionSearchEngine
                     if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, file, out var safeFile, out _))
                         continue;
 
-                    FileInfo info;
-                    try
-                    {
-                        info = new FileInfo(safeFile);
-                        if (!info.Exists || info.Length > SsisSearchLimits.MaxScriptFileBytes) continue;
-                    }
-                    catch
-                    {
+                    if (!TryReadBoundedUtf8File(safeFile, SsisSearchLimits.MaxScriptFileBytes, out var content))
                         continue;
-                    }
 
                     if (!TryConsumeFileBudget()) return;
-
-                    string content;
-                    try
-                    {
-                        content = File.ReadAllText(safeFile, Encoding.UTF8);
-                    }
-                    catch
-                    {
-                        continue;
-                    }
 
                     var rel = Path.GetRelativePath(canonicalProjectDir, safeFile).Replace('\\', '/');
                     var parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -2331,11 +2436,72 @@ public static class SsisSolutionSearchEngine
                     {
                         continue;
                     }
-                    if (SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, sub, out var safeSub, out _))
+                    if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, sub, out var safeSub, out _))
+                        continue;
+
+                    var canonicalSub = ResolveCanonicalDirectory(safeSub);
+                    if (!visitedDirs.Add(canonicalSub))
+                        continue;
+
+                    if (visitedDirs.Count > SsisSearchLimits.MaxDirectoriesPerProject)
                     {
-                        pending.Enqueue(safeSub);
+                        filesTruncated = true;
+                        return;
                     }
+
+                    pending.Enqueue(safeSub);
                 }
+            }
+        }
+
+        private static string ResolveCanonicalDirectory(string path)
+        {
+            try
+            {
+                var info = new DirectoryInfo(path);
+                var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                return Path.GetFullPath(target?.FullName ?? path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
+        private static bool TryReadBoundedUtf8File(string path, int maxBytes, out string content)
+        {
+            content = string.Empty;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (stream.CanSeek && stream.Length > maxBytes)
+                    return false;
+
+                using var ms = new MemoryStream(stream.CanSeek ? (int)Math.Min(stream.Length, maxBytes) : 4096);
+                var buffer = new byte[16_384];
+                var totalRead = 0;
+                while (true)
+                {
+                    var remaining = (maxBytes + 1) - totalRead;
+                    var toRead = Math.Min(buffer.Length, remaining);
+                    var n = stream.Read(buffer, 0, toRead);
+                    if (n <= 0) break;
+                    totalRead += n;
+                    if (totalRead > maxBytes)
+                        return false;
+                    ms.Write(buffer, 0, n);
+                }
+
+                content = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                if (content.Length > 0 && content[0] == '\uFEFF')
+                {
+                    content = content[1..];
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 

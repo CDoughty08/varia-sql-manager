@@ -65,11 +65,19 @@ import { resolveExecutableEditorRoute } from '../editors/editor-router'
 
 export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
+export interface SsisPackageNavigationRequest {
+  readonly seq: number
+  readonly subTab: PackageSubTab
+  readonly dataFlowTaskId?: string
+  readonly nodeId?: string
+}
+
 export interface PackageDesignerTabProps {
   readonly packageId: string
   readonly packageName: string
   readonly projectId?: string
   readonly initialSubTab?: PackageSubTab
+  readonly navigationRequest?: SsisPackageNavigationRequest
 }
 
 const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
@@ -131,7 +139,8 @@ export default function PackageDesignerTab({
   packageId,
   packageName,
   projectId,
-  initialSubTab = 'controlFlow'
+  initialSubTab = 'controlFlow',
+  navigationRequest
 }: PackageDesignerTabProps) {
   const { platform, ssisStudio } = useWorkbench()
   const studioState = useServiceSnapshot(ssisStudio)
@@ -164,6 +173,21 @@ export default function PackageDesignerTab({
   // Event Handlers tab state
   const [ehTargetId, setEhTargetId] = useState('__package__')
   const [ehEventName, setEhEventName] = useState('OnError')
+
+  const lastNavSeqRef = useRef(0)
+  useEffect(() => {
+    if (!navigationRequest || navigationRequest.seq === lastNavSeqRef.current) return
+    lastNavSeqRef.current = navigationRequest.seq
+    setSubTab(navigationRequest.subTab)
+    if (navigationRequest.subTab === 'dataFlow' && navigationRequest.dataFlowTaskId) {
+      setActiveDataFlowId(navigationRequest.dataFlowTaskId)
+    } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
+      setSelectedNodes(new Set([navigationRequest.nodeId]))
+    } else if (navigationRequest.subTab === 'eventHandlers') {
+      if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
+      setEhEventName('OnError')
+    }
+  }, [navigationRequest])
 
   // Inline rename input state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null)
