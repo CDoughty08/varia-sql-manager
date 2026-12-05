@@ -99,11 +99,11 @@ internal static class ConnectionFailures
     private static readonly SemaphoreSlim UnpooledOpenGate = new(MaxConcurrentUnpooledOpens, MaxConcurrentUnpooledOpens);
     private static readonly ConditionalWeakTable<SqlConnection, Task> AbandonedOpens = new();
 
-    /// <summary>True while an abandoned synchronous unpooled open is still executing on its LongRunning thread.
+    /// <summary>True while an abandoned synchronous unpooled open (or its abandon-continuation disposal) is still in flight.
     /// Callers must skip synchronous Dispose()/Close() on the non-thread-safe SqlConnection and let the abandon
     /// continuation be the sole disposer once Open() returns.</summary>
     internal static bool HasPendingAbandonedOpen(SqlConnection connection) =>
-        AbandonedOpens.TryGetValue(connection, out var pending) && !pending.IsCompleted;
+        AbandonedOpens.TryGetValue(connection, out _);
 
     /// <summary>True when the connection explicitly disables pooling and would otherwise enter SqlClient's
     /// ProcessorCount-sized s_pendingOpenNonPooled queue under OpenAsync.</summary>
