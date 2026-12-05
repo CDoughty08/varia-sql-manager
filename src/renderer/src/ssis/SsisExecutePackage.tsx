@@ -342,10 +342,12 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   const crumbs: Crumb[] = [state.serverLabel, 'Integration Services Catalogs', catalogDatabase, state.folder, state.project]
     .map(label => ({ label: displayText(label), title: label }))
 
-  const verbs: Verb[] = [
-    { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: state.executing ? 'Starting…' : 'Execute', emphasis: 'primary' },
-    { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
-  ]
+  const verbs: Verb[] = state.executing
+    ? [{ command: 'ssis.stopExecutePackage', args: { tabId: documentId }, label: 'Stop', emphasis: 'danger' }]
+    : [
+        { command: 'ssis.runExecutePackage', args: { tabId: documentId }, label: 'Execute', emphasis: 'primary' },
+        { command: 'ssis.refreshExecutePackage', args: { tabId: documentId }, label: 'Refresh' }
+      ]
 
   const headerState = state.executing ? <StatusPill tone="running" label="Starting" />
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
@@ -371,6 +373,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
       context={`Reading Execute Package details for ${state.package} on ${state.serverLabel}`}
       actions={state.gone ? [closeAction] : state.error.retryable && !state.disconnected ? [retryAction] : []} />}
     {state.executeError && <InlineError message={state.executeError.message} code={state.executeError.code} details={state.executeError.details}
+      role={state.executeError.code === 'CANCELLED' ? 'status' : 'alert'}
       context={`Executing ${state.package} on ${state.serverLabel}`} />}
     {state.disconnected && !state.gone && <p className="ssis-properties-note" role="status">{state.serverLabel} is not connected. Reconnect to execute this package.</p>}
     {model && model.auth === 'sql' && !model.cloud && <div className="ssis-notice" role="status">

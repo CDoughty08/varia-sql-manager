@@ -264,6 +264,43 @@ describe('Integration Services Operations documents', () => {
     service.dispose()
     expect(api.cancelSsis).toHaveBeenCalledWith([requestId])
   })
+  it('cancels an in-flight Stop Operation request per operation id and surfaces CANCELLED as an info notice', async () => {
+    const fixture = operations({ 'integrationServices.confirmStop': false })
+    const { operations: service, api } = fixture
+    const id = service.open('c1', 'active')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
+    await settled()
+
+    let resolveStop!: (value: Awaited<ReturnType<typeof api.executeSsis>>) => void
+    api.executeSsis.mockReturnValueOnce(new Promise(resolve => { resolveStop = resolve }))
+    await service.requestStop(id)
+    expect(service.get(id)?.stopping).toEqual([42])
+    expect(service.canCancelStop(id, 42)).toBe(true)
+    expect(service.canCancelStop(id, 99)).toBe(false)
+
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    // Avoid mounting LiveGridPane under renderToStaticMarkup (its grid needs a browser); StoppingBar renders above the grid.
+    fixture.handle().set({ status: 'live', probes: { 'ssis.operations.list': { state: 'unavailable', intervalMs: 2000, effectiveIntervalMs: 2000, reason: 'NOT_SUPPORTED', note: 'n/a' } } })
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(SsisOperations, { documentId: id }) }))
+    expect(markup).toContain(operationsText.stoppingOperation(42))
+    expect(markup).toContain('aria-label="Cancel stopping operation 42"')
+    fixture.handle().set({ status: 'live', probes: {} })
+
+    const requestId = api.executeSsis.mock.calls[0][0].requestId
+    service.cancelStop(id, 42)
+    expect(api.cancelSsis).toHaveBeenCalledWith([requestId])
+
+    const cancelMessage = 'The action was stopped at "Stop the operation"; SQL Server cancelled that statement. SQL Server rolled back the stop, but the SSIS Catalog may list the Stop operation it had recorded as Running until SQL Server restarts.'
+    resolveStop({ ok: true, value: { steps: [{ title: 'Stop the operation', status: 'cancelled' }], elapsedMs: 50, error: { code: 'CANCELLED', message: cancelMessage, retryable: true } } })
+    await settled()
+    expect(service.get(id)?.stopping).toEqual([])
+    expect(service.canCancelStop(id, 42)).toBe(false)
+    expect(service.get(id)?.notice).toEqual({ tone: 'info', text: cancelMessage, code: 'CANCELLED' })
+    expect(stopNotice({ id: 42, name: 'Daily.dtsx' }, { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }))
+      .toEqual({ tone: 'info', text: 'The operation was cancelled.', code: 'CANCELLED' })
+  })
   it('says when the server has no catalog, offering neither Refresh nor Pause, and opens again once there may be one', async () => {
     const { operations: service, handle, context, commands } = operations()
     const id = service.open('c1', 'operations')
