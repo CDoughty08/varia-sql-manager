@@ -904,19 +904,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (options.NonInteractive) background.CancelAfter(EntraConnectScope.BackgroundLimit);
         token = background.Token;
         using var providerScope = new EntraConnectScope(token);
-        // Use the login's default database to discover choices, even if the typed database is stale.
-        var builder = ConnectionSettings.Build(options with { Database = "", Advanced = (options.Advanced ?? new()) with { AttachDbFilename = "" } });
-        if (options.NonInteractive) builder.ConnectTimeout = builder.ConnectTimeout == 0 ? 15 : Math.Min(builder.ConnectTimeout, 15);
-        builder.Pooling = false;
+        static string BuildDiscoveryString(ConnectOptions source)
+        {
+            var builder = ConnectionSettings.Build(source);
+            if (source.NonInteractive) builder.ConnectTimeout = builder.ConnectTimeout == 0 ? 15 : Math.Min(builder.ConnectTimeout, 15);
+            builder.Pooling = false;
+            return builder.ConnectionString;
+        }
+        // Use the login's default database first to discover choices even if the typed database is stale.
+        // FailoverPartner requires a non-empty Initial Catalog in SqlClient, so clear it alongside AttachDbFilename here.
+        var advanced = options.Advanced ?? new();
+        var blankString = BuildDiscoveryString(options with { Database = "", Advanced = advanced with { AttachDbFilename = "", FailoverPartner = "", FailoverPartnerSpn = "" } });
         entra.Refuse(options);
         // One budget for the opens and the read; an MFA sign-in in the browser between two opens has its own 3 minutes.
         var budget = new OpenBudget(DiscoveryLimit);
-        var (opened, _, _) = await OpenForUserAsync(builder.ConnectionString, options, budget, token);
+        SqlConnection opened;
+        try
+        {
+            (opened, _, _) = await OpenForUserAsync(blankString, options, budget, token);
+        }
+        catch (RequestException error) when (ShouldRetryDiscoverWithDatabase(error, options, token, budget))
+        {
+            // Contained database users and logins with an unavailable default database cannot sign in without Database Name;
+            // keep FailoverPartner on this retry since Initial Catalog is present.
+            var databaseString = BuildDiscoveryString(options with { Advanced = advanced with { AttachDbFilename = "" } });
+            (opened, _, _) = await OpenForUserAsync(databaseString, options, budget, token);
+        }
         await using var connection = opened;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(budget.Remaining);
         return await ReadDatabasesAsync(connection, deadline.Token);
     }
+
+    private static bool ShouldRetryDiscoverWithDatabase(RequestException error, ConnectOptions options, CancellationToken token, OpenBudget budget) =>
+        !token.IsCancellationRequested
+        && !string.IsNullOrWhiteSpace(options.Database)
+        && budget.Remaining > TimeSpan.Zero
+        && error is { Code: "SQL_ERROR", Details.Number: 18456 or 4060 or 4064 or 916 };
     /// <summary>Load databases' deadline (30 seconds), not counting a browser sign-in; the checks shorten it.</summary>
     internal TimeSpan DiscoveryLimit { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -974,7 +998,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal static async Task<SqlConnection> OpenAbandonableAsync(SqlConnection connection, CancellationToken token, Func<SqlConnection, CancellationToken, Task>? open = null)
     {
         Task opening;
-        try { opening = open is null ? connection.OpenAsync(token) : open(connection, token); }
+        try
+        {
+            opening = open is not null ? open(connection, token)
+                : ConnectionFailures.IsUnpooled(connection) ? await ConnectionFailures.AcquireAndStartUnpooledOpenAsync(connection, token)
+                : connection.OpenAsync(token);
+        }
         catch { await connection.DisposeAsync(); throw; }
         try
         {
@@ -983,11 +1012,17 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested && !opening.IsCompleted)
         {
-            _ = opening.ContinueWith(static (task, state) => { _ = task.Exception; ((SqlConnection)state!).Dispose(); }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            _ = opening.ContinueWith(static (task, state) =>
+            {
+                _ = task.Exception;
+                try { ((SqlConnection)state!).Dispose(); }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+            }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             throw;
         }
         catch
         {
+            if (opening.IsFaulted) _ = opening.Exception;
             await connection.DisposeAsync();
             throw;
         }

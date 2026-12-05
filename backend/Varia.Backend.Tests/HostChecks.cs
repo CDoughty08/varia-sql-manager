@@ -121,6 +121,33 @@ internal static class HostChecks
             check(host.Dispatcher.Completed == deadlines.Count && stray is null, "the late result of a timed-out request is discarded: exactly one RESPONSE per id (completed "
                 + host.Dispatcher.Completed + " of " + deadlines.Count + (stray is { } late ? ", a RESPONSE for " + late.Header.Id + " " + (ErrorCode(late) ?? "ok") : "") + ")");
 
+            // Header-deadline expiry must always answer TIMEOUT (never CANCELLED), even when the handler awaits
+            // WaitAsync(token) or Task.Delay(..., token) whose inline continuation runs synchronously when the token cancels.
+            var inlineCodes = new List<string?>();
+            for (var i = 0u; i < 8; i++)
+            {
+                host.Request(80 + i, "test.waitAsync", new { }, deadline: 25);
+                var resp = host.Next(FrameKind.Response);
+                inlineCodes.Add(resp is { } f && f.Header.Id == 80 + i ? ErrorCode(f) : "missing");
+            }
+            for (var i = 0u; i < 8; i++)
+            {
+                host.Request(100 + i, "test.wait", new { }, deadline: 25);
+                var resp = host.Next(FrameKind.Response);
+                inlineCodes.Add(resp is { } f && f.Header.Id == 100 + i ? ErrorCode(f) : "missing");
+            }
+            // Stream requests also settle from the handler's catch when their header deadline expires.
+            host.Request(120, "test.waitAsync", new { }, deadline: 25, credit: 64 * 1024);
+            var streamExpired = host.Next(FrameKind.Response);
+            inlineCodes.Add(streamExpired is { } sf && sf.Header.Id == 120 ? ErrorCode(sf) : "missing");
+            check(inlineCodes.All(code => code == "TIMEOUT"),
+                "a header deadline expiring while a handler awaits WaitAsync or Task.Delay always answers TIMEOUT, never CANCELLED: " + string.Join(", ", inlineCodes));
+
+            // uint.MaxValue deadline must not throw ArgumentOutOfRangeException from Timer.
+            using (var hugeDeadline = new RequestContext(999, "test.echo", RequestLane.Control, uint.MaxValue))
+                check(hugeDeadline.DeadlineMs == uint.MaxValue && hugeDeadline.Reason == CancelReason.None,
+                    "RequestContext accepts a uint.MaxValue header deadline without throwing");
+
             host.Send(FrameKind.Request, 4, 0, new byte[ProtocolLimits.RequestBody + 1]);
             host.Request(5, "test.echo", new { b = true });
             var tooLarge = host.Next(FrameKind.Response);
@@ -552,7 +579,7 @@ internal sealed class StubDispatcher : IRequestDispatcher
     public TaskCompletionSource Release { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Disposed;
     public bool Created;
-    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "test.settle", "test.settleSsis", "test.secret", "test.blockingStop"];
+    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.waitAsync", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "test.settle", "test.settleSsis", "test.secret", "test.blockingStop"];
     public RequestLane LaneOf(string method) => method switch { "test.slow" or "test.hold" => RequestLane.Metadata, "test.stream" => RequestLane.Results, "test.settle" => RequestLane.Actions, "test.settleSsis" => RequestLane.Ssis, "test.blockingStop" => RequestLane.Query, _ => RequestLane.Control };
     public bool AnswersStop(string method) => method is "test.settle" or "test.settleSsis";
     public readonly ConcurrentQueue<string> AskedSensitive = new();
@@ -579,6 +606,9 @@ internal sealed class StubDispatcher : IRequestDispatcher
                 return new { Done = true };
             case "test.wait":
                 await Task.Delay(Timeout.Infinite, context!.Token);
+                return new { };
+            case "test.waitAsync":
+                await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(context!.Token);
                 return new { };
             case "test.settle" or "test.settleSsis":
                 // As ActionService does on Stop: SQL Server ends the statement a moment after the attention, then it answers.
