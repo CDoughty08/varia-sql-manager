@@ -99,6 +99,63 @@ describe('ScriptBuildRunner', () => {
     expect(result.code).toBe('BUILD_FAILED')
     expect(result.error).toContain('escapes')
     expect(spawned).toBe(0)
+
+    // Regression #2: missing staged file must fail closed (never fall back to lexical resolve).
+    const missingResult = await runner.runTierABuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      projectFilePath: join(stagingDir, 'DoesNotExist.csproj'),
+      nuGetConfigPath
+    })
+    expect(missingResult.ok).toBe(false)
+    expect(missingResult.code).toBe('BUILD_FAILED')
+    expect(spawned).toBe(0)
+
+    // Regression #2: directory passed as projectFilePath must fail closed.
+    const dirResult = await runner.runTierABuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      projectFilePath: stagingDir,
+      nuGetConfigPath
+    })
+    expect(dirResult.ok).toBe(false)
+    expect(dirResult.code).toBe('BUILD_FAILED')
+    expect(spawned).toBe(0)
+  })
+
+  it('refuses spawning when killAll(true) races during async workspace-trust check', async () => {
+    const { workspaceRoot, stagingDir, projectFilePath, nuGetConfigPath } = makeTempStage()
+    let releaseTrust!: () => void
+    let spawned = 0
+    const runner = new ScriptBuildRunner({
+      isWorkspaceTrusted: () => new Promise<boolean>(resolveTrust => {
+        releaseTrust = () => resolveTrust(true)
+      }),
+      resolveSpawn: () => {
+        spawned++
+        return { command: process.execPath, args: ['-e', 'process.exit(0)'] }
+      }
+    })
+
+    const buildPromise = runner.runTierABuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      projectFilePath,
+      nuGetConfigPath
+    })
+
+    await vi.waitFor(() => expect(releaseTrust).toBeDefined(), { timeout: 5000 })
+    await runner.killAll(true)
+    releaseTrust()
+
+    const result = await buildPromise
+    expect(result.ok).toBe(false)
+    expect(result.code).toBe('BUILD_CANCELLED')
+    expect(spawned).toBe(0)
+    expect(runner.activeCount).toBe(0)
   })
 
   it('scrubs secrets and injection variables while forcing safe dotnet/MSBuild env flags', () => {

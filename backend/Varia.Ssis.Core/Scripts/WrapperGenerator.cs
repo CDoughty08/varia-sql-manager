@@ -375,18 +375,20 @@ public static class WrapperGenerator
         sb.Append("        public Variables Variables { get; private set; }\n");
 
         var usedClassNames = new HashSet<string>(StringComparer.Ordinal);
+        var usedMethodPrefixes = new HashSet<string>(StringComparer.Ordinal);
         var inputSpecs = new List<(DtsxComponentInput Input, string BufferClass, string MethodPrefix, int InputIndex, List<DtsxComponentOutput> SyncOutputs)>();
         for (var i = 0; i < component.Inputs.Count; i++)
         {
             var input = component.Inputs[i];
             var baseName = SanitizeIdentifier(input.Name, $"Input{i}");
             var bufferClass = MakeUniqueIdentifier(baseName + "Buffer", usedClassNames);
+            var methodPrefix = MakeUniqueIdentifier(baseName, usedMethodPrefixes);
             var syncOutputs = component.Outputs
                 .Where(o => !string.IsNullOrWhiteSpace(o.SynchronousInputId)
                     && (o.SynchronousInputId.Equals(input.Id, StringComparison.OrdinalIgnoreCase)
                         || o.SynchronousInputId.Equals(input.RefId, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
-            inputSpecs.Add((input, bufferClass, baseName, i, syncOutputs));
+            inputSpecs.Add((input, bufferClass, methodPrefix, i, syncOutputs));
         }
 
         var asyncOutputs = new List<(DtsxComponentOutput Output, string BufferClass, int OutputIndex)>();
@@ -505,16 +507,24 @@ public static class WrapperGenerator
                 sb.Append("                }\n");
             }
             sb.Append("            }\n");
-            sb.Append("            CreateNewOutputRows();\n");
-            foreach (var (_, bufferClass, _) in asyncOutputs)
+            if (inputSpecs.Count == 0)
             {
-                sb.Append("            ").Append(bufferClass).Append("?.SetEndOfRowset();\n");
+                // Script Source: populate outputs inside PrimeOutput and signal EndOfRowset once complete.
+                // Asynchronous transforms (inputSpecs.Count > 0) populate async output buffers during ProcessInput instead.
+                sb.Append("            CreateNewOutputRows();\n");
+                foreach (var (_, bufferClass, _) in asyncOutputs)
+                {
+                    sb.Append("            ").Append(bufferClass).Append("?.SetEndOfRowset();\n");
+                }
             }
             sb.Append("        }\n\n");
 
-            sb.Append("        public virtual void CreateNewOutputRows()\n");
-            sb.Append("        {\n");
-            sb.Append("        }\n");
+            if (inputSpecs.Count == 0)
+            {
+                sb.Append("        public virtual void CreateNewOutputRows()\n");
+                sb.Append("        {\n");
+                sb.Append("        }\n");
+            }
         }
 
         sb.Append("    }\n");
@@ -528,13 +538,14 @@ public static class WrapperGenerator
 
     private static Dictionary<string, DtsxVariable> BuildVariableLookup(IEnumerable<DtsxVariable> variables)
     {
+        // Input order is [outer..., inner...], so later entries overwrite earlier ones (inner scopes shadow outer).
         var map = new Dictionary<string, DtsxVariable>(StringComparer.OrdinalIgnoreCase);
         foreach (var v in variables)
         {
             var ns = string.IsNullOrWhiteSpace(v.Namespace) ? "User" : v.Namespace.Trim();
             var qualified = $"{ns}::{v.ObjectName}";
-            map.TryAdd(qualified, v);
-            map.TryAdd(v.ObjectName, v);
+            map[qualified] = v;
+            map[v.ObjectName] = v;
         }
         return map;
     }

@@ -115,9 +115,9 @@ public static class SsisReferenceAssemblyLocator
 
     /// <summary>
     /// Discovers installed SSIS reference assemblies for <paramref name="targetVersion"/> and writes
-    /// metadata-only reference stubs (all method IL bodies zeroed, preserving public metadata and assembly identity)
-    /// into <paramref name="cacheRoot"/>/<c>{band}</c> along with <c>refs-manifest.json</c>.
-    /// Never writes into a git repository.
+    /// metadata-only reference stubs (zeroing every <c>MethodDef</c> RVA and clearing <c>CorFlags.StrongNameSigned</c>
+    /// while preserving public metadata and compile-time assembly identity) into <paramref name="cacheRoot"/>/<c>{band}</c>
+    /// along with <c>refs-manifest.json</c>. Never writes into a git repository.
     /// </summary>
     public static SsisReferenceDiscoveryResult ExtractMetadataRefStubs(
         SsisTargetServerVersion targetVersion,
@@ -247,52 +247,78 @@ public static class SsisReferenceAssemblyLocator
         ArgumentNullException.ThrowIfNull(sourcePeBytes);
         var copy = (byte[])sourcePeBytes.Clone();
 
-        using var ms = new MemoryStream(copy, writable: false);
-        using var pe = new PEReader(ms);
-        if (!pe.HasMetadata)
+        try
+        {
+            using var ms = new MemoryStream(copy, writable: false);
+            using var pe = new PEReader(ms);
+            if (!pe.HasMetadata)
+            {
+                return copy;
+            }
+
+            // Locate the metadata root and MethodDef table inside the raw PE buffer.
+            var corHeader = pe.PEHeaders.CorHeader;
+            if (corHeader is null)
+            {
+                return copy;
+            }
+
+            // Clear CorFlags.StrongNameSigned (0x00000008) because modifying metadata invalidates the runtime Authenticode/strong-name signature
+            // while keeping the assembly PublicKey blob intact for compile-time reference identity.
+            var corHeaderStart = pe.PEHeaders.CorHeaderStartOffset;
+            if (corHeaderStart >= 0 && corHeaderStart + 20 <= copy.Length)
+            {
+                var flagsOffset = corHeaderStart + 16;
+                var flags = BitConverter.ToUInt32(copy, flagsOffset);
+                flags &= ~0x00000008u; // CorFlags.StrongNameSigned
+                BitConverter.TryWriteBytes(copy.AsSpan(flagsOffset, 4), flags);
+            }
+
+            var metadataOffset = pe.PEHeaders.GetContainingSectionIndex(corHeader.MetadataDirectory.RelativeVirtualAddress);
+            if (metadataOffset < 0)
+            {
+                return copy;
+            }
+
+            var section = pe.PEHeaders.SectionHeaders[metadataOffset];
+            var metaFileStartLong = (long)section.PointerToRawData + ((long)corHeader.MetadataDirectory.RelativeVirtualAddress - section.VirtualAddress);
+            var metaSize = corHeader.MetadataDirectory.Size;
+            if (metaFileStartLong < 0 || metaSize <= 0 || metaFileStartLong + metaSize > copy.Length)
+            {
+                return copy;
+            }
+
+            ZeroMethodDefRvasInMetadata(copy, (int)metaFileStartLong, metaSize);
+            return copy;
+        }
+        catch (Exception error) when (error is BadImageFormatException or InvalidOperationException)
         {
             return copy;
         }
-
-        // Locate the metadata root and MethodDef table inside the raw PE buffer.
-        var corHeader = pe.PEHeaders.CorHeader;
-        if (corHeader is null)
-        {
-            return copy;
-        }
-
-        var metadataOffset = pe.PEHeaders.GetContainingSectionIndex(corHeader.MetadataDirectory.RelativeVirtualAddress);
-        if (metadataOffset < 0)
-        {
-            return copy;
-        }
-
-        var section = pe.PEHeaders.SectionHeaders[metadataOffset];
-        var metaFileStart = section.PointerToRawData + (corHeader.MetadataDirectory.RelativeVirtualAddress - section.VirtualAddress);
-        var metaSize = corHeader.MetadataDirectory.Size;
-        if (metaFileStart < 0 || metaFileStart + metaSize > copy.Length)
-        {
-            return copy;
-        }
-
-        ZeroMethodDefRvasInMetadata(copy, metaFileStart, metaSize);
-        return copy;
     }
 
     private static void ZeroMethodDefRvasInMetadata(byte[] peBytes, int metaStart, int metaSize)
     {
+        if (metaStart < 0 || metaSize < 24 || (long)metaStart + metaSize > peBytes.Length)
+        {
+            return;
+        }
+
+        var metaEnd = metaStart + metaSize;
+
         // ECMA-335 II.24.2.1 Metadata root signature = 0x424A5342 ("BSJB").
-        if (metaSize < 24 || BitConverter.ToUInt32(peBytes, metaStart) != 0x424A5342u)
+        if (BitConverter.ToUInt32(peBytes, metaStart) != 0x424A5342u)
         {
             return;
         }
 
         var versionLen = BitConverter.ToInt32(peBytes, metaStart + 12);
-        var cursor = metaStart + 16 + versionLen;
-        if (cursor + 4 > metaStart + metaSize)
+        if (versionLen < 0 || (long)metaStart + 16 + versionLen + 4 > metaEnd)
         {
             return;
         }
+
+        var cursor = metaStart + 16 + versionLen;
         cursor += 2; // Flags
         var streamCount = BitConverter.ToUInt16(peBytes, cursor);
         cursor += 2;
@@ -300,37 +326,46 @@ public static class SsisReferenceAssemblyLocator
         var tableStreamOffset = -1;
         var tableStreamSize = 0;
 
-        for (var i = 0; i < streamCount && cursor + 8 <= metaStart + metaSize; i++)
+        for (var i = 0; i < streamCount && cursor + 8 <= metaEnd; i++)
         {
             var relOffset = BitConverter.ToInt32(peBytes, cursor);
             var size = BitConverter.ToInt32(peBytes, cursor + 4);
             cursor += 8;
 
             var nameStart = cursor;
-            while (cursor < metaStart + metaSize && peBytes[cursor] != 0)
+            while (cursor < metaEnd && peBytes[cursor] != 0)
             {
                 cursor++;
             }
+            if (cursor >= metaEnd)
+            {
+                return;
+            }
             var streamName = Encoding.ASCII.GetString(peBytes, nameStart, cursor - nameStart);
             cursor++; // NUL
-            while (((cursor - metaStart) & 3) != 0 && cursor < metaStart + metaSize)
+            while (((cursor - metaStart) & 3) != 0 && cursor < metaEnd)
             {
                 cursor++;
             }
 
             if (streamName is "#~" or "#-")
             {
+                if (relOffset < 0 || size < 24 || (long)metaStart + relOffset + size > peBytes.Length)
+                {
+                    return;
+                }
                 tableStreamOffset = metaStart + relOffset;
                 tableStreamSize = size;
                 break;
             }
         }
 
-        if (tableStreamOffset < 0 || tableStreamOffset + 24 > peBytes.Length || tableStreamSize < 24)
+        if (tableStreamOffset < 0 || tableStreamSize < 24)
         {
             return;
         }
 
+        var tableStreamEnd = tableStreamOffset + tableStreamSize;
         var heapSizes = peBytes[tableStreamOffset + 6];
         var stringIdxSize = (heapSizes & 0x01) != 0 ? 4 : 2;
         var guidIdxSize = (heapSizes & 0x02) != 0 ? 4 : 2;
@@ -338,15 +373,24 @@ public static class SsisReferenceAssemblyLocator
         var validMask = BitConverter.ToUInt64(peBytes, tableStreamOffset + 8);
 
         var rowCounts = new int[64];
-        var pos = tableStreamOffset + 24;
+        long pos = tableStreamOffset + 24L;
         for (var t = 0; t < 64; t++)
         {
             if (((validMask >> t) & 1UL) != 0)
             {
-                if (pos + 4 > peBytes.Length) return;
-                rowCounts[t] = BitConverter.ToInt32(peBytes, pos);
+                if (pos + 4 > tableStreamEnd) return;
+                var count = BitConverter.ToInt32(peBytes, (int)pos);
+                if (count < 0) return;
+                rowCounts[t] = count;
                 pos += 4;
             }
+        }
+
+        // Uncompressed #- metadata streams with ExtraData bit (0x40) carry an extra 4-byte field after row counts.
+        if ((heapSizes & 0x40) != 0)
+        {
+            pos += 4;
+            if (pos > tableStreamEnd) return;
         }
 
         // MethodDef is table index 0x06. Skip tables 0x00..0x05 by computing exact row sizes per ECMA-335 II.22.
@@ -361,34 +405,44 @@ public static class SsisReferenceAssemblyLocator
             return max >= (1 << (16 - tagBits)) ? 4 : 2;
         }
 
-        // 0x00 Module: Generation(2) + Name(str) + Mvid(guid) + EncId(guid) + EncBaseId(guid)
-        pos += rowCounts[0x00] * (2 + stringIdxSize + 3 * guidIdxSize);
-        // 0x01 TypeRef: ResolutionScope(2b: 0,0x1A,0x23,0x01) + Name(str) + Namespace(str)
-        pos += rowCounts[0x01] * (CodedIdx(2, 0x00, 0x1A, 0x23, 0x01) + 2 * stringIdxSize);
-        // 0x02 TypeDef: Flags(4) + Name(str) + Namespace(str) + Extends(2b: 0x02,0x01,0x1B) + FieldList(0x04) + MethodList(0x06)
-        pos += rowCounts[0x02] * (4 + 2 * stringIdxSize + CodedIdx(2, 0x02, 0x01, 0x1B) + Idx(0x04) + Idx(0x06));
-        // 0x03 FieldPtr: Field(0x04)
-        pos += rowCounts[0x03] * Idx(0x04);
-        // 0x04 Field: Flags(2) + Name(str) + Signature(blob)
-        pos += rowCounts[0x04] * (2 + stringIdxSize + blobIdxSize);
-        // 0x05 MethodPtr: Method(0x06)
-        pos += rowCounts[0x05] * Idx(0x06);
-
-        // 0x06 MethodDef: RVA(4) + ImplFlags(2) + Flags(2) + Name(str) + Signature(blob) + ParamList(0x08)
-        var methodDefRowSize = 4 + 2 + 2 + stringIdxSize + blobIdxSize + Idx(0x08);
-        var methodCount = rowCounts[0x06];
-        for (var m = 0; m < methodCount; m++)
+        try
         {
-            var rowOffset = pos + m * methodDefRowSize;
-            if (rowOffset + 4 > peBytes.Length)
+            checked
             {
-                break;
+                // 0x00 Module
+                pos += (long)rowCounts[0x00] * (2 + stringIdxSize + 3 * guidIdxSize);
+                // 0x01 TypeRef
+                pos += (long)rowCounts[0x01] * (CodedIdx(2, 0x00, 0x1A, 0x23, 0x01) + 2 * stringIdxSize);
+                // 0x02 TypeDef
+                pos += (long)rowCounts[0x02] * (4 + 2 * stringIdxSize + CodedIdx(2, 0x02, 0x01, 0x1B) + Idx(0x04) + Idx(0x06));
+                // 0x03 FieldPtr
+                pos += (long)rowCounts[0x03] * Idx(0x04);
+                // 0x04 Field
+                pos += (long)rowCounts[0x04] * (2 + stringIdxSize + blobIdxSize);
+                // 0x05 MethodPtr
+                pos += (long)rowCounts[0x05] * Idx(0x06);
+
+                // 0x06 MethodDef: RVA(4) + ImplFlags(2) + Flags(2) + Name(str) + Signature(blob) + ParamList(0x08)
+                long methodDefRowSize = 4 + 2 + 2 + stringIdxSize + blobIdxSize + Idx(0x08);
+                var methodCount = rowCounts[0x06];
+                for (var m = 0; m < methodCount; m++)
+                {
+                    var rowOffset = pos + m * methodDefRowSize;
+                    if (rowOffset < tableStreamOffset || rowOffset + 4 > tableStreamEnd || rowOffset + 4 > peBytes.Length)
+                    {
+                        break;
+                    }
+                    // Zero the 4-byte RVA field so no IL body is referenced.
+                    peBytes[rowOffset] = 0;
+                    peBytes[rowOffset + 1] = 0;
+                    peBytes[rowOffset + 2] = 0;
+                    peBytes[rowOffset + 3] = 0;
+                }
             }
-            // Zero the 4-byte RVA field so no IL body is referenced.
-            peBytes[rowOffset] = 0;
-            peBytes[rowOffset + 1] = 0;
-            peBytes[rowOffset + 2] = 0;
-            peBytes[rowOffset + 3] = 0;
+        }
+        catch (OverflowException)
+        {
+            // Malformed PE table counts; leave remaining bytes untouched without crashing.
         }
     }
 
@@ -413,10 +467,12 @@ public static class SsisReferenceAssemblyLocator
             return new SsisReferenceDiscoveryResult(band, sourceKind, [], [.. CoreReferenceAssemblies], false);
         }
 
-        var bandSubdir = Path.Combine(canonical, band);
-        var searchDirs = Directory.Exists(bandSubdir)
-            ? new[] { bandSubdir, canonical }
-            : new[] { canonical };
+        var searchDirs = new List<string>();
+        if (SsisPathGuard.TryResolveContainedPath(canonical, band, out var safeBandSubdir, out _) && Directory.Exists(safeBandSubdir))
+        {
+            searchDirs.Add(safeBandSubdir);
+        }
+        searchDirs.Add(canonical);
 
         var resolved = new Dictionary<string, SsisReferenceAssemblyInfo>(StringComparer.OrdinalIgnoreCase);
         var wanted = CoreReferenceAssemblies.Concat(OptionalReferenceAssemblies).ToArray();
@@ -433,8 +489,12 @@ public static class SsisReferenceAssemblyLocator
                 continue;
             }
 
-            foreach (var dll in dlls)
+            foreach (var rawDll in dlls)
             {
+                if (!SsisPathGuard.TryResolveContainedPath(canonical, rawDll, out var dll, out _))
+                {
+                    continue;
+                }
                 var stem = Path.GetFileNameWithoutExtension(dll);
                 var match = wanted.FirstOrDefault(w => w.Equals(stem, StringComparison.OrdinalIgnoreCase));
                 if (match is null || resolved.ContainsKey(match))
@@ -495,11 +555,23 @@ public static class SsisReferenceAssemblyLocator
             {
                 foreach (var asm in CoreReferenceAssemblies.Concat(OptionalReferenceAssemblies))
                 {
-                    var folder = Path.Combine(gacRoot, gacSub, asm, $"v4.0_{band}.0.0__{MicrosoftSsisPublicKeyToken}");
-                    if (Directory.Exists(folder))
+                    var asmDir = Path.Combine(gacRoot, gacSub, asm);
+                    if (!Directory.Exists(asmDir))
                     {
-                        candidateDirs.Add(folder);
+                        continue;
                     }
+                    // Match both RTM (v4.0_17.0.0.0__...) and CU/servicing GAC builds (v4.0_17.0.*__...).
+                    IEnumerable<string> versionFolders;
+                    try
+                    {
+                        versionFolders = Directory.EnumerateDirectories(asmDir, $"v4.0_{band}.*__{MicrosoftSsisPublicKeyToken}")
+                            .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
+                    candidateDirs.AddRange(versionFolders);
                 }
             }
         }

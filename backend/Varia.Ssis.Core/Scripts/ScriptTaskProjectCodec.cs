@@ -40,10 +40,7 @@ public static class ScriptTaskProjectCodec
                 ?? throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Expected a <ScriptProject> element.");
 
         var name = scriptProjectEl.Attribute("Name")?.Value;
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "<ScriptProject> is missing required Name attribute.");
-        }
+        SsisScriptManifestSerializer.ValidateVstaProjectName(name);
 
         var major = TryParseInt(scriptProjectEl.Attribute("VSTAMajorVersion")?.Value) ?? 17;
         var minor = TryParseInt(scriptProjectEl.Attribute("VSTAMinorVersion")?.Value) ?? 0;
@@ -52,7 +49,7 @@ public static class ScriptTaskProjectCodec
 
         var project = new ScriptTaskProject
         {
-            ProjectName = name,
+            ProjectName = name!,
             VstaMajorVersion = major,
             VstaMinorVersion = minor,
             Language = string.IsNullOrWhiteSpace(language) ? "CSharp" : language,
@@ -146,10 +143,7 @@ public static class ScriptTaskProjectCodec
     public static XElement ToElement(ScriptTaskProject project, bool includeBinaries = true)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (string.IsNullOrWhiteSpace(project.ProjectName))
-        {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "ScriptTaskProject.ProjectName is required.");
-        }
+        SsisScriptManifestSerializer.ValidateVstaProjectName(project.ProjectName);
 
         var el = new XElement(
             "ScriptProject",

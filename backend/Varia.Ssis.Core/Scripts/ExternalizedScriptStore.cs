@@ -30,7 +30,12 @@ public sealed record SsisScriptExtractResult(
 /// </summary>
 public static class ExternalizedScriptStore
 {
+    public const int MaxDirectoryDepth = 32;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    internal static bool IsLegacySsdtWrapperFile(string normalizedRelativePath) =>
+        normalizedRelativePath.Equals("BufferWrapper.cs", StringComparison.OrdinalIgnoreCase)
+        || normalizedRelativePath.Equals("ComponentWrapper.cs", StringComparison.OrdinalIgnoreCase);
 
     public static string GetDefaultSourcePath(string packageName, string taskOrComponentName)
     {
@@ -113,6 +118,12 @@ public static class ExternalizedScriptStore
             foreach (var item in scProject.SourceItems)
             {
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(item.RelativePath);
+                // Omit legacy SSDT-generated BufferWrapper.cs / ComponentWrapper.cs because Varia generates
+                // BufferWrapper.g.cs / ComponentWrapper.g.cs, avoiding CS0101 duplicate type definitions.
+                if (IsLegacySsdtWrapperFile(rel))
+                {
+                    continue;
+                }
                 var full = SsisPathGuard.ResolveContainedPath(scriptDir, rel);
                 WriteUtf8Atomic(full, item.Content.Replace("\r\n", "\n"));
                 written.Add(rel);
@@ -257,7 +268,7 @@ public static class ExternalizedScriptStore
         var sources = new List<SsisScriptSourceItem>();
         long totalChars = 0;
 
-        foreach (var file in EnumerateSafeSourceFiles(scriptDir, scriptDir))
+        foreach (var file in EnumerateSafeSourceFiles(scriptDir, scriptDir, depth: 0))
         {
             if (sources.Count >= SsisScriptLimits.MaxSourceItems)
             {
@@ -512,6 +523,11 @@ public static class ExternalizedScriptStore
         var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
         if (File.Exists(manifestPath))
         {
+            var info = new FileInfo(manifestPath);
+            if (info.Length > SsisScriptLimits.MaxManifestBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Existing script manifest exceeds maximum size.");
+            }
             var existing = SsisScriptManifestSerializer.Parse(File.ReadAllText(manifestPath, Encoding.UTF8));
             existing.ReadOnlyVariables.Clear();
             existing.ReadOnlyVariables.AddRange(readOnlyVariables);
@@ -537,8 +553,13 @@ public static class ExternalizedScriptStore
         return created;
     }
 
-    private static IEnumerable<string> EnumerateSafeSourceFiles(string rootDir, string currentDir)
+    private static IEnumerable<string> EnumerateSafeSourceFiles(string rootDir, string currentDir, int depth)
     {
+        if (depth > MaxDirectoryDepth)
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, $"Script directory nesting exceeds maximum depth of {MaxDirectoryDepth}.");
+        }
+
         foreach (var entry in Directory.EnumerateFileSystemEntries(currentDir))
         {
             var name = Path.GetFileName(entry);
@@ -553,7 +574,7 @@ public static class ExternalizedScriptStore
             var attrs = File.GetAttributes(resolved);
             if ((attrs & FileAttributes.Directory) != 0)
             {
-                foreach (var nested in EnumerateSafeSourceFiles(rootDir, resolved))
+                foreach (var nested in EnumerateSafeSourceFiles(rootDir, resolved, depth + 1))
                 {
                     yield return nested;
                 }

@@ -46,10 +46,7 @@ public static class ScriptComponentCodec
         }
 
         var vstaProjectName = FindProperty(component, VstaProjectNamePropertyName)?.Value?.Trim();
-        if (string.IsNullOrWhiteSpace(vstaProjectName))
-        {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script Component '{component.Name}' is missing VSTAProjectName.");
-        }
+        SsisScriptManifestSerializer.ValidateVstaProjectName(vstaProjectName);
 
         var language = FindProperty(component, ScriptLanguagePropertyName)?.Value?.Trim();
         var userType = FindProperty(component, UserComponentTypeNamePropertyName)?.Value?.Trim();
@@ -57,7 +54,7 @@ public static class ScriptComponentCodec
 
         var project = new ScriptComponentProject
         {
-            VstaProjectName = vstaProjectName,
+            VstaProjectName = vstaProjectName!,
             Language = string.IsNullOrWhiteSpace(language) ? "CSharp" : language,
             UserComponentTypeName = string.IsNullOrWhiteSpace(userType) ? "Microsoft.ScriptComponentHost" : userType,
             MetadataChecksum140 = checksum,
@@ -143,10 +140,7 @@ public static class ScriptComponentCodec
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentNullException.ThrowIfNull(project);
-        if (string.IsNullOrWhiteSpace(project.VstaProjectName))
-        {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "ScriptComponentProject.VstaProjectName is required.");
-        }
+        SsisScriptManifestSerializer.ValidateVstaProjectName(project.VstaProjectName);
 
         // Build alternating [relativePath, content] entries for SourceCode (using SSDT backslash paths).
         var sourceEntries = new List<string>(project.SourceItems.Count * 2);

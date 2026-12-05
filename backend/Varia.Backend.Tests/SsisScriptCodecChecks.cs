@@ -295,13 +295,66 @@ static class SsisScriptCodecChecks
             && bufFile.Content.Contains("public new void AddRow()", StringComparison.Ordinal),
             "WrapperGenerator emits BufferWrapper.g.cs with readOnly/readWrite columns, DirectRow helpers, and async AddRow");
 
+        // Async Transform (inputs > 0 AND async outputs > 0): PrimeOutput MUST NOT call CreateNewOutputRows or SetEndOfRowset!
         check(compFile.Content.Contains("BufferManager.FindColumnByLineageID(bufferType, lineageIds[i])", StringComparison.Ordinal)
             && compFile.Content.Contains("public override void ProcessInput(int InputID, PipelineBuffer Buffer)", StringComparison.Ordinal)
             && compFile.Content.Contains("public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers)", StringComparison.Ordinal)
-            && compFile.Content.Contains("public virtual void CreateNewOutputRows()", StringComparison.Ordinal)
+            && !compFile.Content.Contains("CreateNewOutputRows()", StringComparison.Ordinal)
+            && !compFile.Content.Contains("SetEndOfRowset()", StringComparison.Ordinal)
             && compFile.Content.Contains("LockOneForRead(\"User::BatchId\"", StringComparison.Ordinal)
             && compFile.Content.Contains("LockOneForWrite(\"User::Order Count\"", StringComparison.Ordinal),
-            "WrapperGenerator emits ComponentWrapper.g.cs bound via BufferManager.FindColumnByLineageID with typed Variables");
+            "WrapperGenerator emits async-transform ComponentWrapper.g.cs without premature SetEndOfRowset in PrimeOutput");
+
+        // Script Source (inputs == 0 AND async outputs > 0): PrimeOutput MUST emit CreateNewOutputRows and SetEndOfRowset!
+        var sourceComp = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+            Name = "SourceScript",
+            Outputs =
+            {
+                new DtsxComponentOutput
+                {
+                    Id = "30",
+                    RefId = "Output 0",
+                    Name = "Output 0",
+                    SynchronousInputId = "0",
+                    OutputColumns = { new DtsxPipelineColumn { Name = "RowId", DataType = "i4", LineageId = "301" } }
+                }
+            }
+        };
+        var sourceWrappers = WrapperGenerator.GenerateScriptComponentWrappers(sourceComp, variables, scProj);
+        var sourceCompCode = sourceWrappers.First(w => w.RelativePath == "ComponentWrapper.g.cs").Content;
+        check(sourceCompCode.Contains("CreateNewOutputRows();", StringComparison.Ordinal)
+            && sourceCompCode.Contains("Output_0Buffer?.SetEndOfRowset();", StringComparison.Ordinal),
+            "WrapperGenerator emits CreateNewOutputRows and SetEndOfRowset in PrimeOutput for Script Sources");
+
+        // Duplicate sanitized input names ("Input 1" vs "Input_1") must deduplicate method prefixes (no CS0111),
+        // AND inner-scope variables must shadow outer package variables!
+        var dupInputComp = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+            Name = "MultiInput",
+            Inputs =
+            {
+                new DtsxComponentInput { Id = "1", Name = "Input 1" },
+                new DtsxComponentInput { Id = "2", Name = "Input_1" },
+            }
+        };
+        var dupCompCode = WrapperGenerator.GenerateScriptComponentWrappers(dupInputComp, variables, scProj)
+            .First(w => w.RelativePath == "ComponentWrapper.g.cs").Content;
+        check(dupCompCode.Contains("Input_1_ProcessInput(", StringComparison.Ordinal)
+            && dupCompCode.Contains("Input_12_ProcessInput(", StringComparison.Ordinal),
+            "WrapperGenerator deduplicates colliding sanitized input method prefixes");
+
+        var shadowedVars = new List<DtsxVariable>
+        {
+            new() { ObjectName = "ScopedVal", Namespace = "User", DataType = 8 }, // outer string
+            new() { ObjectName = "ScopedVal", Namespace = "User", DataType = 3 }, // inner int shadows outer string
+        };
+        var shadowedFile = WrapperGenerator.GenerateDtsVariables(shadowedVars, ["User::ScopedVal"], [], "ST_Shadow");
+        check(shadowedFile.Content.Contains("public int ScopedVal", StringComparison.Ordinal)
+            && !shadowedFile.Content.Contains("public string ScopedVal", StringComparison.Ordinal),
+            "WrapperGenerator lets inner-scope variables shadow outer package variables");
     }
 
     private static void CheckExternalizedScriptsAndSourcePathIndirection(Action<bool, string> check)
@@ -342,14 +395,17 @@ static class SsisScriptCodecChecks
                 explicitSourcePath: "shared-scripts/NormalizeCustomer",
                 stripSourceBinaries: true);
 
+            // Legacy SSDT BufferWrapper.cs / ComponentWrapper.cs MUST be omitted so *.g.cs never hits CS0101!
             check(compRes.SourcePath == "shared-scripts/NormalizeCustomer"
                 && compRes.StrippedSourceBinary
                 && compRes.WrittenFiles.Contains("main.cs")
                 && compRes.WrittenFiles.Contains("BufferWrapper.g.cs")
                 && compRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
+                && !compRes.WrittenFiles.Contains("BufferWrapper.cs")
+                && !compRes.WrittenFiles.Contains("ComponentWrapper.cs")
                 && compRes.WrittenFiles.Contains("DtsVariables.g.cs")
                 && compRes.WrittenFiles.Contains("varia.script.json"),
-                "ExternalizedScriptStore supports Phase-6-ready shared-scripts/<Name>/ sourcePath indirection without schema migration");
+                "ExternalizedScriptStore supports Phase-6 shared-scripts/<Name>/ indirection and skips legacy SSDT wrapper .cs files");
 
             // Verify .varia/<Package>.dtsx.varia.json persisted both sourcePath pointers.
             var sidecar = VariaLayoutSerializer.LoadOrSeedFile(tempRoot, pkgRel, pkg);
@@ -450,6 +506,12 @@ static class SsisScriptCodecChecks
                     stubPath, out var name, out _, out _, out var isPure, out var isMetaOnly);
                 check(ok && name == "Varia.Ssis.Core" && isPure && isMetaOnly,
                     "StripMethodBodiesToMetadataOnlyStub produces a valid pure-managed metadata-only PE with zero MethodDef RVAs");
+
+                // Malformed PE metadata bounds check: corrupted versionLen / table counts / truncated buffers must not throw.
+                var truncatedPe = strippedBytes[..Math.Min(128, strippedBytes.Length)];
+                var truncatedResult = SsisReferenceAssemblyLocator.StripMethodBodiesToMetadataOnlyStub(truncatedPe);
+                check(truncatedResult.Length == truncatedPe.Length,
+                    "StripMethodBodiesToMetadataOnlyStub handles truncated/malformed PE bytes safely without throwing");
             }
 
             // On Windows machines with local SQL Server 170 GAC, verify real SSIS discovery & cache extraction!
@@ -585,23 +647,88 @@ static class SsisScriptCodecChecks
                 && mainCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>", StringComparison.Ordinal)
                 && mainCsproj.Contains("<UseSharedCompilation>false</UseSharedCompilation>", StringComparison.Ordinal)
                 && mainCsproj.Contains("VariaEmbedManagedDependencies", StringComparison.Ordinal)
+                && mainCsproj.Contains("'%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == ''", StringComparison.Ordinal)
+                && mainCsproj.Contains("SQLite.Interop", StringComparison.Ordinal)
                 && mainCsproj.Contains("Varia.EmbeddedDeps.%(ReferenceCopyLocalPaths.Filename).dll", StringComparison.Ordinal)
                 && mainCsproj.Contains("ProjectReference", StringComparison.Ordinal)
                 && mainCsproj.Contains("Microsoft.NETFramework.ReferenceAssemblies.net472", StringComparison.Ordinal),
-                "TierAProjectStager generates MSBuild-hardened net472 .csproj with embedded-resource AssemblyResolve target and shared ProjectReferences");
+                "TierAProjectStager generates MSBuild-hardened net472 .csproj with satellite-safe embedded-resource target and shared ProjectReferences");
 
             check(bootstrapperCode.Contains("[ModuleInitializer]", StringComparison.Ordinal)
                 && bootstrapperCode.Contains("AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve", StringComparison.Ordinal)
+                && bootstrapperCode.Contains("BuildResourceMap", StringComparison.Ordinal)
+                && bootstrapperCode.Contains("Lazy<Assembly>", StringComparison.Ordinal)
                 && bootstrapperCode.Contains("Varia.EmbeddedDeps.", StringComparison.Ordinal),
-                "TierAProjectStager emits zero-dependency embedded-resource AssemblyResolve bootstrapper with ModuleInitializer");
+                "TierAProjectStager emits case-insensitive Lazy<Assembly> embedded-resource bootstrapper with ModuleInitializer");
 
             var stagedCommonCsproj = File.ReadAllText(staged.SharedLibraries[0].StagedProjectPath, Encoding.UTF8);
             check(!stagedCommonCsproj.Contains("MaliciousTarget", StringComparison.Ordinal)
                 && !stagedCommonCsproj.Contains("SHOULD_NEVER_RUN", StringComparison.Ordinal)
                 && stagedCommonCsproj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>", StringComparison.Ordinal)
                 && stagedCommonCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>", StringComparison.Ordinal)
-                && stagedCommonCsproj.Contains("Newtonsoft.Json", StringComparison.Ordinal),
-                "TierAProjectStager strips untrusted user MSBuild targets/Exec from staged shared library .csproj");
+                && stagedCommonCsproj.Contains("Newtonsoft.Json", StringComparison.Ordinal)
+                && staged.Warnings.Any(w => w.Contains("<Target>", StringComparison.Ordinal)),
+                "TierAProjectStager strips untrusted user MSBuild targets/Exec from staged shared library .csproj and emits warning");
+
+            // Regression #1 & #10: MSBuild property/command injection refused in VstaProjectName, RootNamespace, ILRepack path, NuGet sources, and manifest bounds!
+            check(ThrowsCoreCode(() => SsisScriptManifestSerializer.ValidateVstaProjectName("$([System.Diagnostics.Process]::Start('calc'))"), SsisErrorCodes.ScriptFormatError)
+                && ThrowsCoreCode(() => SsisScriptManifestSerializer.Validate(new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_ok", Language = "PowerShell" }), SsisErrorCodes.ScriptFormatError)
+                && ThrowsCoreCode(() => SsisScriptManifestSerializer.Validate(new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_ok", EntryPoint = "$(Evil)" }), SsisErrorCodes.ScriptFormatError),
+                "Manifest & VstaProjectName validation rejects MSBuild property-function injection and invalid language/entryPoint");
+
+            var tooManyVars = new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_ok" };
+            for (var v = 0; v <= SsisScriptLimits.MaxVariables; v++) tooManyVars.ReadOnlyVariables.Add($"User::V{v}");
+            check(ThrowsCoreCode(() => SsisScriptManifestSerializer.Validate(tooManyVars), SsisErrorCodes.ScriptFormatError),
+                "Manifest validation enforces SsisScriptLimits.MaxVariables");
+
+            check(!TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\tools\%COMSPEC%\ILRepack.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\tools\ILRepack^x.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\Windows\System32\cmd.exe")
+                && TierAProjectStager.IsSafeILRepackExecutablePath(OperatingSystem.IsWindows() ? @"C:\tools\ILRepack.exe" : "/usr/local/bin/ilrepack"),
+                "IsSafeILRepackExecutablePath blocks cmd.exe metacharacters and non-ILRepack executables");
+
+            check(ThrowsCoreCode(() => TierAProjectStager.ValidateNuGetSource("file:///etc/passwd"), SsisErrorCodes.PathViolation)
+                && ThrowsCoreCode(() => TierAProjectStager.ValidateNuGetSource("https://example.com/$(Secret)"), SsisErrorCodes.ScriptFormatError),
+                "ValidateNuGetSource blocks file:// URIs and MSBuild interpolation characters");
+
+            // Regression #4: Staging a ScriptComponent folder that still has legacy BufferWrapper.cs/ComponentWrapper.cs skips them!
+            var compStageDir = Path.Combine(solutionRoot, "scripts", "SalesPkg", "LegacyComp");
+            Directory.CreateDirectory(compStageDir);
+            File.WriteAllText(Path.Combine(compStageDir, "main.cs"), "public class ScriptMain : UserComponent {}\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(compStageDir, "BufferWrapper.cs"), "// legacy\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(compStageDir, "ComponentWrapper.cs"), "// legacy\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(compStageDir, "BufferWrapper.g.cs"), "// varia\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(compStageDir, "ComponentWrapper.g.cs"), "// varia\n", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(compStageDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+            {
+                Kind = "scriptComponent",
+                VstaProjectName = "SC_abcdef0123456789abcdef0123456789",
+            }), Encoding.UTF8);
+            var compStaged = TierAProjectStager.Stage(new TierAStagingRequest(
+                solutionRoot, stagingRoot, "scripts/SalesPkg/LegacyComp", SsisTargetServerVersion.SqlServer2022,
+                ReferenceOptions: new SsisReferenceDiscoveryOptions(ConfiguredRefDir: Path.Combine(tempRoot, "refs"), AllowSyntheticStubs: true, SearchLocalWindowsSql: false)));
+            var compStagedXml = File.ReadAllText(compStaged.ProjectFilePath, Encoding.UTF8);
+            check(compStagedXml.Contains("BufferWrapper.g.cs", StringComparison.Ordinal)
+                && !compStagedXml.Contains("BufferWrapper.cs\"", StringComparison.Ordinal)
+                && !compStagedXml.Contains("ComponentWrapper.cs\"", StringComparison.Ordinal),
+                "TierAProjectStager skips legacy SSDT BufferWrapper.cs/ComponentWrapper.cs when staging Script Components");
+
+            // Regression #11: Directory nesting > MaxDirectoryDepth is refused with SSIS_PATH_VIOLATION.
+            var deepDir = Path.Combine(solutionRoot, "scripts", "DeepScript");
+            Directory.CreateDirectory(deepDir);
+            File.WriteAllText(Path.Combine(deepDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_Deep",
+            }), Encoding.UTF8);
+            var cur = deepDir;
+            for (var d = 0; d <= ExternalizedScriptStore.MaxDirectoryDepth + 1; d++)
+            {
+                cur = Path.Combine(cur, "d");
+                Directory.CreateDirectory(cur);
+            }
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.ReadExternalFolder(solutionRoot, "scripts/DeepScript"), SsisErrorCodes.PathViolation),
+                "ExternalizedScriptStore refuses directory nesting exceeding MaxDirectoryDepth");
 
             // Refuse net8.0-only shared library with SSIS_SCRIPT_UNSUPPORTED_TFM.
             var net8Dir = Path.Combine(solutionRoot, "SharedLibs", "Net8Only");
@@ -796,6 +923,7 @@ static class SsisScriptCodecChecks
                 "ssisStudio.scripts.finalizeTierA",
                 JsonSerializer.SerializeToElement(new SsisStudioScriptsFinalizeTierAArgs(
                     solRoot,
+                    stagingRoot,
                     stageRes.OutputDir,
                     "shared-scripts/FormatPayload",
                     stageRes.VstaProjectName,
@@ -810,6 +938,52 @@ static class SsisScriptCodecChecks
                 && finalizeRes.Warnings.Any(w => w.AssemblyName == "e_sqlite3")
                 && File.Exists(Path.Combine(solRoot, "bin", "ScriptGoldenSample.dtsx")),
                 "ssisStudio.scripts.finalizeTierA inspects output via PEReader, reports native DLL warning, and injects binary into bin/*.dtsx");
+
+            // Regression #3: outputDir outside stagingRoot is refused with SSIS_PATH_VIOLATION!
+            var outputEscaped = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.scripts.finalizeTierA",
+                    JsonSerializer.SerializeToElement(new SsisStudioScriptsFinalizeTierAArgs(
+                        solRoot,
+                        stagingRoot,
+                        solRoot,
+                        "shared-scripts/FormatPayload",
+                        stageRes.VstaProjectName), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException error) when (error.Code == SsisErrorCodes.PathViolation)
+            {
+                outputEscaped = true;
+            }
+            check(outputEscaped, "ssisStudio.scripts.finalizeTierA refuses outputDir outside stagingRoot with SSIS_PATH_VIOLATION");
+
+            // Regression #3: writing back an encrypted package (ProtectionLevel != DontSaveSensitive) fails closed!
+            var encryptedPkgPath = Path.Combine(solRoot, "EncryptedPkg.dtsx");
+            var encXml = File.ReadAllText(LocateGoldenFixture(), Encoding.UTF8)
+                .Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"2\"", StringComparison.Ordinal);
+            File.WriteAllText(encryptedPkgPath, encXml, Encoding.UTF8);
+            var encRefused = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.scripts.extract",
+                    JsonSerializer.SerializeToElement(new SsisStudioScriptsExtractArgs(
+                        solRoot,
+                        "EncryptedPkg.dtsx",
+                        "{20000001-0000-0000-0000-000000000001}",
+                        StripSourceBinaries: true,
+                        WriteUpdatedPackage: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException error) when (error.Code == SsisErrorCodes.UnsupportedProtectionLevel)
+            {
+                encRefused = true;
+            }
+            check(encRefused, "ssisStudio.scripts.extract fails closed when asked to rewrite an encrypted .dtsx package");
 
             // Source .dtsx remains binary-free while bin/*.dtsx holds the injected binary!
             var sourcePkgAfter = DtsxSerializer.LoadFile(solRoot, pkgRel);

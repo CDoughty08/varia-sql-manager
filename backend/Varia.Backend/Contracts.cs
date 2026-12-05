@@ -1577,6 +1577,7 @@ internal sealed record SsisStudioScriptsStageTierAResult(
 
 internal sealed record SsisStudioScriptsFinalizeTierAArgs(
     string RootPath,
+    string StagingRoot,
     string OutputDir,
     string SourcePath,
     string VstaProjectName,

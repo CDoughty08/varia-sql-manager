@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { realpath as fsRealpath } from 'node:fs/promises'
-import { resolve, sep } from 'node:path'
+import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { sep } from 'node:path'
 import {
   ssisScriptBuildLimits,
   ssisScriptBuildRequestSchema,
@@ -195,6 +195,7 @@ interface ActiveBuild {
   cancelled: boolean
   timedOut: boolean
   killPromise?: Promise<void>
+  forceSettle?: () => void
 }
 
 interface PhaseOutcome {
@@ -207,14 +208,20 @@ interface PhaseOutcome {
 
 async function isContainedWithinStaging(stagingDir: string, candidatePath: string, platform: NodeJS.Platform): Promise<boolean> {
   const compare = (p: string): string => platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p
+  // Fail closed: require realpath on BOTH stagingDir and candidatePath (refusing missing files,
+  // dangling symlinks, or symlinks escaping stagingDir) and verify the target is a regular file.
   let canonicalStage: string
   let canonicalCandidate: string
   try {
     canonicalStage = await fsRealpath(stagingDir)
     canonicalCandidate = await fsRealpath(candidatePath)
+    const stageStats = await fsStat(canonicalStage)
+    const candidateStats = await fsStat(canonicalCandidate)
+    if (!stageStats.isDirectory() || !candidateStats.isFile()) {
+      return false
+    }
   } catch {
-    canonicalStage = resolve(stagingDir)
-    canonicalCandidate = resolve(candidatePath)
+    return false
   }
   const normStage = compare(canonicalStage.endsWith(sep) ? canonicalStage : canonicalStage + sep)
   const normCand = compare(canonicalCandidate)
@@ -390,6 +397,22 @@ export class ScriptBuildRunner {
       }
     }
 
+    // Re-check disposed AFTER async trust/realpath awaits so a concurrent killAll(true) never leaks a newly spawned build.
+    if (this.disposed) {
+      return {
+        ok: false,
+        buildId: request.buildId,
+        code: 'BUILD_CANCELLED',
+        error: 'Script build runner is shutting down.',
+        cancelled: true,
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+        outputTruncated: false,
+        diagnostics: []
+      }
+    }
+
     if (this.active.has(request.buildId)) {
       return {
         ok: false,
@@ -553,8 +576,12 @@ export class ScriptBuildRunner {
     if (!entry) return false
     entry.cancelled = true
     if (entry.child) {
-      entry.killPromise ??= killProcessTree(entry.child, this.platform, this.posixKillGraceMs)
+      const child = entry.child
+      entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
       await entry.killPromise
+      try { child.stdout?.destroy() } catch { /* ignore */ }
+      try { child.stderr?.destroy() } catch { /* ignore */ }
+      entry.forceSettle?.()
     }
     return true
   }
@@ -568,8 +595,12 @@ export class ScriptBuildRunner {
     await Promise.allSettled(entries.map(async entry => {
       entry.cancelled = true
       if (entry.child) {
-        entry.killPromise ??= killProcessTree(entry.child, this.platform, this.posixKillGraceMs)
+        const child = entry.child
+        entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
         await entry.killPromise
+        try { child.stdout?.destroy() } catch { /* ignore */ }
+        try { child.stderr?.destroy() } catch { /* ignore */ }
+        entry.forceSettle?.()
       }
     }))
   }
@@ -632,10 +663,20 @@ export class ScriptBuildRunner {
       child.stdout?.on('data', (chunk: Buffer) => appendChunk(outBufs, chunk))
       child.stderr?.on('data', (chunk: Buffer) => appendChunk(errBufs, chunk))
 
+      const terminateAndForceSettle = (): void => {
+        entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
+        void entry.killPromise.finally(() => {
+          // If a killed child tree left stdio descriptors open, destroy them and force finish so executePhase never hangs.
+          try { child.stdout?.destroy() } catch { /* ignore */ }
+          try { child.stderr?.destroy() } catch { /* ignore */ }
+          finish(child.exitCode)
+        })
+      }
+
       const timer = setTimeout(() => {
         if (settled) return
         entry.timedOut = true
-        entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
+        terminateAndForceSettle()
       }, Math.max(10, timeoutMs))
       timer.unref()
 
@@ -645,6 +686,7 @@ export class ScriptBuildRunner {
         clearTimeout(timer)
         if (entry.child === child) {
           entry.child = null
+          entry.forceSettle = undefined
         }
         resolveOutcome({
           exitCode,
@@ -655,13 +697,15 @@ export class ScriptBuildRunner {
         })
       }
 
+      entry.forceSettle = () => finish(child.exitCode)
+
       child.once('error', error => finish(null, error.message))
       child.once('close', code => finish(code))
 
       // Handle a cancel/killAll that raced before spawn returned.
       if (entry.cancelled || this.disposed) {
         entry.cancelled = true
-        entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
+        terminateAndForceSettle()
       }
     })
   }

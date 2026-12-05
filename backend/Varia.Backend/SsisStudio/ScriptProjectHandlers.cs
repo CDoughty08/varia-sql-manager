@@ -93,7 +93,8 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
 
         if (result.StrippedSourceBinary && (args.WriteUpdatedPackage ?? false))
         {
-            var saveMode = args.CleanGitMode ?? true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+            RequireUnencryptedPackageForWrite(package, "write updated package after extracting script");
+            var saveMode = ResolveSaveMode(package, args.CleanGitMode);
             var updatedXml = DtsxSerializer.Write(package, saveMode);
             WriteAtomicUtf8(resolvedPkg, updatedXml);
         }
@@ -103,6 +104,26 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
             result.VstaProjectName,
             [.. result.WrittenFiles],
             result.StrippedSourceBinary));
+    }
+
+    internal static void RequireUnencryptedPackageForWrite(DtsxPackage package, string operation)
+    {
+        if (package.ProtectionLevel != SsisProtectionLevel.DontSaveSensitive)
+        {
+            throw new RequestException(
+                SsisErrorCodes.UnsupportedProtectionLevel,
+                $"Cannot {operation} for package with ProtectionLevel '{package.ProtectionLevel}' without re-encryption support. Switch to DontSaveSensitive or save through an encrypted project build.");
+        }
+    }
+
+    internal static DtsxSaveMode ResolveSaveMode(DtsxPackage package, bool? cleanGitMode)
+    {
+        if (cleanGitMode.HasValue)
+        {
+            return cleanGitMode.Value ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        }
+        // Preserve existing <DTS:DesignTimeProperties> in Mixed-Team packages unless Clean Git Mode is explicitly requested.
+        return package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
     }
 
     internal static void WriteAtomicUtf8(string path, string content)
@@ -214,15 +235,19 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsFinalizeTierAArgs>(parameters, json);
         SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.StagingRoot, "stagingRoot", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.OutputDir, "outputDir", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.VstaProjectName, "vstaProjectName", 128);
+        SsisScriptManifestSerializer.ValidateVstaProjectName(args.VstaProjectName);
         if (args.PackagePath is not null) SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
         if (args.OutputPackagePath is not null) SsisStudioLimits.RequireBounded(args.OutputPackagePath, "outputPackagePath", SsisStudioLimits.MaxPathChars);
         if (args.TargetId is not null) SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
-        var inspection = TierAProjectStager.InspectBuildOutput(args.OutputDir, args.VstaProjectName);
+        var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(args.StagingRoot);
+        var containedOutputDir = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, args.OutputDir);
+        var inspection = TierAProjectStager.InspectBuildOutput(containedOutputDir, args.VstaProjectName);
 
         var injected = false;
         string? writtenPackagePath = null;
@@ -230,6 +255,7 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
         {
             var resolvedSourcePkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
             var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedSourcePkg);
+            ExtractScriptHandler.RequireUnencryptedPackageForWrite(package, "inject compiled script binary");
             var (_, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
             ExternalizedScriptStore.InjectCompiledScript(package, args.TargetId, sources, inspection.AssemblyBytes, inspection.AssemblyName);
 
@@ -242,7 +268,7 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
                 var safeDir = SsisPathGuard.ResolveContainedPath(canonicalRoot, destDir);
                 Directory.CreateDirectory(safeDir);
             }
-            var saveMode = args.CleanGitMode ?? true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+            var saveMode = ExtractScriptHandler.ResolveSaveMode(package, args.CleanGitMode);
             ExtractScriptHandler.WriteAtomicUtf8(destPkg, DtsxSerializer.Write(package, saveMode));
             injected = true;
             writtenPackagePath = destPkg;

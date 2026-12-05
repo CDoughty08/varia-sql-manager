@@ -90,6 +90,7 @@ public static class TierAProjectStager
         var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(request.StagingRoot);
 
         var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalSolutionRoot, request.SourcePath);
+        SsisScriptManifestSerializer.ValidateVstaProjectName(manifest.VstaProjectName);
 
         // Discover SSIS reference assemblies (or configured ref-stub directory / synthetic stubs).
         var refs = SsisReferenceAssemblyLocator.Discover(request.TargetServerVersion, request.ReferenceOptions);
@@ -111,10 +112,19 @@ public static class TierAProjectStager
         var scriptSrcDir = SsisPathGuard.ResolveContainedPath(stagingDir, "src");
         Directory.CreateDirectory(scriptSrcDir);
 
+        var willGenerateComponentWrappers = manifest.Kind == "scriptComponent"
+            || sources.Any(s => s.RelativePath.Equals("BufferWrapper.g.cs", StringComparison.OrdinalIgnoreCase)
+                || s.RelativePath.Equals("ComponentWrapper.g.cs", StringComparison.OrdinalIgnoreCase));
+
         var compileRelativePaths = new List<string>();
         foreach (var source in sources)
         {
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(source.RelativePath);
+            // Skip legacy SSDT BufferWrapper.cs / ComponentWrapper.cs when Varia generates *.g.cs wrappers (avoids CS0101).
+            if (willGenerateComponentWrappers && ExternalizedScriptStore.IsLegacySsdtWrapperFile(rel))
+            {
+                continue;
+            }
             var dest = SsisPathGuard.ResolveContainedPath(scriptSrcDir, rel);
             var parent = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(parent))
@@ -155,7 +165,7 @@ public static class TierAProjectStager
         for (var i = 0; i < manifest.SharedLibraries.Count; i++)
         {
             var libRef = manifest.SharedLibraries[i];
-            var staged = StageSharedLibrary(canonicalSolutionRoot, sharedRootDir, libRef, i);
+            var staged = StageSharedLibrary(canonicalSolutionRoot, sharedRootDir, libRef, i, warnings);
             stagedSharedLibs.Add(staged);
         }
 
@@ -165,7 +175,7 @@ public static class TierAProjectStager
         if (manifest.UseILRepackIfCached)
         {
             if (!string.IsNullOrWhiteSpace(request.PreCachedILRepackExePath)
-                && IsSafeExecutablePath(request.PreCachedILRepackExePath)
+                && IsSafeILRepackExecutablePath(request.PreCachedILRepackExePath)
                 && File.Exists(request.PreCachedILRepackExePath))
             {
                 useILRepack = true;
@@ -173,7 +183,7 @@ public static class TierAProjectStager
             }
             else
             {
-                warnings.Add("ILRepack was requested in varia.script.json but is not pre-cached locally; falling back to built-in embedded-resource AssemblyResolve bundling.");
+                warnings.Add("ILRepack was requested in varia.script.json but no valid pre-cached ILRepack binary was found; falling back to built-in embedded-resource AssemblyResolve bundling.");
             }
         }
 
@@ -252,7 +262,7 @@ public static class TierAProjectStager
         var canonicalOut = SsisPathGuard.CanonicalizeRoot(outputDir);
         var warnings = new List<SsisScriptBuildWarning>();
 
-        foreach (var file in EnumerateContainedFiles(canonicalOut, canonicalOut, skipBuildFolders: false))
+        foreach (var file in EnumerateContainedFiles(canonicalOut, canonicalOut, depth: 0, skipBuildFolders: false))
         {
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(Path.GetRelativePath(canonicalOut, file));
             var fileName = Path.GetFileName(file);
@@ -350,9 +360,11 @@ public static class TierAProjectStager
             #nullable disable
             using System;
             using System.Collections.Concurrent;
+            using System.Collections.Generic;
             using System.IO;
             using System.Reflection;
             using System.Runtime.CompilerServices;
+            using System.Threading;
 
             namespace System.Runtime.CompilerServices
             {
@@ -367,17 +379,38 @@ public static class TierAProjectStager
                 internal static class VariaAssemblyResolveBootstrapper
                 {
                     private const string ResourcePrefix = "{{EmbeddedResourcePrefix}}";
-                    private static readonly ConcurrentDictionary<string, Assembly> Cache =
-                        new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+                    private static readonly ConcurrentDictionary<string, Lazy<Assembly>> Cache =
+                        new ConcurrentDictionary<string, Lazy<Assembly>>(StringComparer.OrdinalIgnoreCase);
+                    private static readonly Lazy<Dictionary<string, string>> ResourceMap =
+                        new Lazy<Dictionary<string, string>>(BuildResourceMap, LazyThreadSafetyMode.ExecutionAndPublication);
                     private static int _installed;
 
                     [ModuleInitializer]
                     internal static void EnsureInstalled()
                     {
-                        if (System.Threading.Interlocked.Exchange(ref _installed, 1) == 0)
+                        if (Interlocked.Exchange(ref _installed, 1) == 0)
                         {
                             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
                         }
+                    }
+
+                    private static Dictionary<string, string> BuildResourceMap()
+                    {
+                        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        var hostAssembly = typeof(VariaAssemblyResolveBootstrapper).Assembly;
+                        foreach (var name in hostAssembly.GetManifestResourceNames())
+                        {
+                            if (name.StartsWith(ResourcePrefix, StringComparison.OrdinalIgnoreCase)
+                                && name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var simpleName = name.Substring(ResourcePrefix.Length, name.Length - ResourcePrefix.Length - 4);
+                                if (!string.IsNullOrEmpty(simpleName) && !map.ContainsKey(simpleName))
+                                {
+                                    map[simpleName] = name;
+                                }
+                            }
+                        }
+                        return map;
                     }
 
                     private static Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
@@ -387,20 +420,31 @@ public static class TierAProjectStager
                             return null;
                         }
 
-                        var simpleName = new AssemblyName(args.Name).Name;
-                        if (string.IsNullOrEmpty(simpleName))
+                        string simpleName;
+                        try
+                        {
+                            simpleName = new AssemblyName(args.Name).Name;
+                        }
+                        catch (Exception)
                         {
                             return null;
                         }
 
-                        if (Cache.TryGetValue(simpleName, out var cached))
+                        if (string.IsNullOrEmpty(simpleName) || !ResourceMap.Value.TryGetValue(simpleName, out var exactResourceName))
                         {
-                            return cached;
+                            return null;
                         }
 
+                        var lazy = Cache.GetOrAdd(
+                            simpleName,
+                            _ => new Lazy<Assembly>(() => LoadEmbeddedAssembly(exactResourceName), LazyThreadSafetyMode.ExecutionAndPublication));
+                        return lazy.Value;
+                    }
+
+                    private static Assembly LoadEmbeddedAssembly(string exactResourceName)
+                    {
                         var hostAssembly = typeof(VariaAssemblyResolveBootstrapper).Assembly;
-                        var resourceName = ResourcePrefix + simpleName + ".dll";
-                        using (var stream = hostAssembly.GetManifestResourceStream(resourceName))
+                        using (var stream = hostAssembly.GetManifestResourceStream(exactResourceName))
                         {
                             if (stream == null)
                             {
@@ -410,8 +454,7 @@ public static class TierAProjectStager
                             using (var buffer = new MemoryStream())
                             {
                                 stream.CopyTo(buffer);
-                                var loaded = Assembly.Load(buffer.ToArray());
-                                return Cache.GetOrAdd(simpleName, loaded);
+                                return Assembly.Load(buffer.ToArray());
                             }
                         }
                     }
@@ -426,7 +469,8 @@ public static class TierAProjectStager
         string canonicalSolutionRoot,
         string sharedRootDir,
         ScriptSharedLibraryRef libRef,
-        int index)
+        int index,
+        List<string> warnings)
     {
         // Strictly validate the shared library path inside the trusted solution root via SsisPathGuard!
         var normalizedRel = SsisPathGuard.NormalizeRelativeSsisPath(libRef.Path);
@@ -473,17 +517,36 @@ public static class TierAProjectStager
 
         var fallbackAsmName = Path.GetFileNameWithoutExtension(csprojPath);
         var assemblyName = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "AssemblyName")?.Value?.Trim();
-        if (string.IsNullOrWhiteSpace(assemblyName) || assemblyName.Contains('$', StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(assemblyName) || assemblyName.IndexOfAny(['$', '@', '%']) >= 0)
         {
             assemblyName = fallbackAsmName;
         }
         var safeAsmName = WrapperGenerator.SanitizeIdentifier(assemblyName, $"SharedLib{index}");
 
-        var rootNamespace = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "RootNamespace")?.Value?.Trim();
-        if (!string.IsNullOrWhiteSpace(rootNamespace) && rootNamespace.Contains('$', StringComparison.Ordinal))
+        var rawRootNamespace = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "RootNamespace")?.Value?.Trim();
+        string? rootNamespace = null;
+        if (!string.IsNullOrWhiteSpace(rawRootNamespace))
         {
-            rootNamespace = null;
+            if (rawRootNamespace.IndexOfAny(['$', '@', '%', '(', ')', ';', '"', '\'', '\r', '\n', '\0']) >= 0)
+            {
+                warnings.Add($"Shared library '{normalizedRel}' contained an unsafe <RootNamespace> expression; ignored for MSBuild hardening.");
+            }
+            else
+            {
+                rootNamespace = WrapperGenerator.SanitizeNamespace(rawRootNamespace);
+            }
         }
+
+        // Report stripped/ignored user MSBuild elements so users are informed transparently.
+        var strippedKinds = new List<string>();
+        if (root.Descendants().Any(e => e.Name.LocalName == "Target")) strippedKinds.Add("<Target>");
+        if (root.Descendants().Any(e => e.Name.LocalName == "Import")) strippedKinds.Add("<Import>");
+        if (root.Descendants().Any(e => e.Name.LocalName == "ProjectReference")) strippedKinds.Add("<ProjectReference>");
+        if (strippedKinds.Count > 0)
+        {
+            warnings.Add($"Shared library '{normalizedRel}' contained {string.Join(", ", strippedKinds)} elements that were stripped by Tier A MSBuild hardening.");
+        }
+
         var pkgRefs = ExtractPackageReferences(root);
 
         // Collect all safe .cs files inside canonicalLibDir (excluding bin/obj/.git and validating every file via SsisPathGuard).
@@ -496,7 +559,7 @@ public static class TierAProjectStager
         var compileItems = new List<string>();
         long totalChars = 0;
 
-        foreach (var csFile in EnumerateContainedFiles(canonicalSolutionRoot, canonicalLibDir)
+        foreach (var csFile in EnumerateContainedFiles(canonicalSolutionRoot, canonicalLibDir, depth: 0)
             .Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f, StringComparer.Ordinal))
         {
@@ -621,7 +684,7 @@ public static class TierAProjectStager
         {
             for (var i = 0; i < sources.Count; i++)
             {
-                var src = sources[i].Trim();
+                var src = ValidateNuGetSource(sources[i]);
                 if (src.Length == 0) continue;
                 sourcesEl.Add(new XElement("add", new XAttribute("key", $"varia-source-{i + 1}"), new XAttribute("value", src)));
             }
@@ -634,6 +697,51 @@ public static class TierAProjectStager
             new XElement("disabledPackageSources", new XElement("clear")));
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(config));
+    }
+
+    public static string ValidateNuGetSource(string rawSource)
+    {
+        var trimmed = rawSource.Trim();
+        if (trimmed.Length == 0)
+        {
+            return string.Empty;
+        }
+        if (trimmed.Length > SsisPathGuard.MaxPathLength)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "NuGet package source exceeds maximum length.");
+        }
+        foreach (var ch in trimmed)
+        {
+            if (ch == '\0' || ch < 0x20 || ch == 0x7F)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "NuGet package source contains forbidden control characters.");
+            }
+        }
+        if (trimmed.IndexOfAny(['$', '%', '"', '\'']) >= 0)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "NuGet package source contains forbidden interpolation or quote characters.");
+        }
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+                || uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+            if (uri.Scheme.Equals("file", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "NuGet file:// URIs are prohibited; specify a validated local directory path instead.");
+            }
+        }
+
+        if (Path.IsPathFullyQualified(trimmed))
+        {
+            // Canonicalize local NuGet feed directory (refuses UNC shares, NT device paths, traversal, and symlinks to unsafe targets).
+            return SsisPathGuard.CanonicalizeRoot(trimmed);
+        }
+
+        throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported NuGet package source '{trimmed}'. Only https/http URLs and existing local directories are allowed.");
     }
 
     private static string GenerateHardenedSharedLibCsproj(
@@ -793,7 +901,7 @@ public static class TierAProjectStager
                     new XElement(
                         "EmbeddedResource",
                         new XAttribute("Include", "@(ReferenceCopyLocalPaths)"),
-                        new XAttribute("Condition", "'%(ReferenceCopyLocalPaths.Extension)' == '.dll' and !$([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').StartsWith('Microsoft.SqlServer.')) and !$([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').EndsWith('.SNI')) and '%(ReferenceCopyLocalPaths.Filename)' != 'e_sqlite3'"),
+                        new XAttribute("Condition", "'%(ReferenceCopyLocalPaths.Extension)' == '.dll' and '%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == '' and !$([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').StartsWith('Microsoft.SqlServer.')) and !$([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').EndsWith('.SNI')) and '%(ReferenceCopyLocalPaths.Filename)' != 'e_sqlite3' and '%(ReferenceCopyLocalPaths.Filename)' != 'SQLite.Interop'"),
                         new XElement("LogicalName", EmbeddedResourcePrefix + "%(ReferenceCopyLocalPaths.Filename).dll"))));
             root.Add(embedTarget);
         }
@@ -851,21 +959,29 @@ public static class TierAProjectStager
         return deps;
     }
 
-    private static bool IsSafeExecutablePath(string path)
+    public static bool IsSafeILRepackExecutablePath(string path)
     {
         if (path.Length == 0 || path.Length > SsisPathGuard.MaxPathLength || !Path.IsPathFullyQualified(path))
         {
             return false;
         }
-        if (path.IndexOfAny(['"', '\'', '&', '|', ';', '$', '`', '<', '>', '\r', '\n', '\0']) >= 0)
+        // Block POSIX shell, MSBuild, and Windows cmd.exe metacharacters (% ^ ! ( ) etc.).
+        if (path.IndexOfAny(['"', '\'', '&', '|', ';', '$', '`', '<', '>', '%', '^', '!', '(', ')', '@', '\r', '\n', '\0']) >= 0)
         {
             return false;
         }
-        return true;
+        var fileName = Path.GetFileName(path);
+        return fileName.Equals("ILRepack.exe", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("ilrepack", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static IEnumerable<string> EnumerateContainedFiles(string canonicalRoot, string currentDir, bool skipBuildFolders = true)
+    private static IEnumerable<string> EnumerateContainedFiles(string canonicalRoot, string currentDir, int depth, bool skipBuildFolders = true)
     {
+        if (depth > ExternalizedScriptStore.MaxDirectoryDepth)
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, $"Directory nesting exceeds maximum depth of {ExternalizedScriptStore.MaxDirectoryDepth}.");
+        }
+
         foreach (var entry in Directory.EnumerateFileSystemEntries(currentDir))
         {
             var name = Path.GetFileName(entry);
@@ -881,7 +997,7 @@ public static class TierAProjectStager
             var attrs = File.GetAttributes(resolved);
             if ((attrs & FileAttributes.Directory) != 0)
             {
-                foreach (var nested in EnumerateContainedFiles(canonicalRoot, resolved, skipBuildFolders))
+                foreach (var nested in EnumerateContainedFiles(canonicalRoot, resolved, depth + 1, skipBuildFolders))
                 {
                     yield return nested;
                 }

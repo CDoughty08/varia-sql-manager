@@ -138,6 +138,7 @@ export interface SsisStudioScriptMainMethods {
   'ssisStudio.scripts.finalizeTierA': {
     params: {
       readonly rootPath: string
+      readonly stagingRoot: string
       readonly outputDir: string
       readonly sourcePath: string
       readonly vstaProjectName: string

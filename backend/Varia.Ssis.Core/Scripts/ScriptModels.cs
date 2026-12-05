@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Varia.Ssis.Core.Scripts;
@@ -98,8 +99,17 @@ public sealed class SsisScriptManifest
     public bool UseILRepackIfCached { get; set; }
 }
 
-public static class SsisScriptManifestSerializer
+public static partial class SsisScriptManifestSerializer
 {
+    private static readonly Regex SafeVstaProjectNameRegex = CreateSafeVstaProjectNameRegex();
+    private static readonly Regex SafeEntryPointRegex = CreateSafeEntryPointRegex();
+
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$", RegexOptions.CultureInvariant)]
+    private static partial Regex CreateSafeVstaProjectNameRegex();
+
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant)]
+    private static partial Regex CreateSafeEntryPointRegex();
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -140,19 +150,47 @@ public static class SsisScriptManifestSerializer
         return normalized.EndsWith('\n') ? normalized : normalized + "\n";
     }
 
+    public static void ValidateVstaProjectName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || !SafeVstaProjectNameRegex.IsMatch(name))
+        {
+            throw new SsisCoreException(
+                SsisErrorCodes.ScriptFormatError,
+                "VstaProjectName must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$ (no MSBuild expressions or path characters).");
+        }
+    }
+
     public static void Validate(SsisScriptManifest manifest)
     {
         if (manifest.Kind is not ("scriptTask" or "scriptComponent"))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script manifest kind '{manifest.Kind}'.");
         }
-        if (string.IsNullOrWhiteSpace(manifest.VstaProjectName) || manifest.VstaProjectName.Length > 128)
+        ValidateVstaProjectName(manifest.VstaProjectName);
+        if (manifest.Language is not ("CSharp" or "VisualBasic"))
         {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "VstaProjectName is required and must be at most 128 characters.");
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script language '{manifest.Language}'.");
+        }
+        if (string.IsNullOrWhiteSpace(manifest.EntryPoint) || !SafeEntryPointRegex.IsMatch(manifest.EntryPoint))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script EntryPoint must be a valid C# identifier (1-128 chars).");
         }
         if (manifest.Tier is not ("tierA" or "tierB"))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script tier '{manifest.Tier}'.");
+        }
+        if (manifest.ReadOnlyVariables.Count > SsisScriptLimits.MaxVariables
+            || manifest.ReadWriteVariables.Count > SsisScriptLimits.MaxVariables
+            || manifest.ReadOnlyVariables.Count + manifest.ReadWriteVariables.Count > SsisScriptLimits.MaxVariables)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script manifest exceeds maximum of {SsisScriptLimits.MaxVariables} variable bindings.");
+        }
+        foreach (var v in manifest.ReadOnlyVariables.Concat(manifest.ReadWriteVariables))
+        {
+            if (string.IsNullOrWhiteSpace(v) || v.Length > 256 || v.Contains('\0'))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script variable binding name is invalid or exceeds 256 characters.");
+            }
         }
         if (manifest.Packages.Count > SsisScriptLimits.MaxPackageReferences)
         {
