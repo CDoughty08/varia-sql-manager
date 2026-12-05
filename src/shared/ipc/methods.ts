@@ -274,6 +274,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.loadDataFlow': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.saveDataFlow': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.refreshMetadata': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.planSchemaPropagation': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.applySchemaPropagation': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.buildIspac': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000, sensitive: true },
   'ssisStudio.diffDeploy': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000 },
   'ssisStudio.deployProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0 },
@@ -299,6 +301,7 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.loadPackageGraph', 'ssisStudio.savePackageGraph', 'ssisStudio.savePackageLayout',
   'ssisStudio.readPackageXml', 'ssisStudio.applyPackageXml',
   'ssisStudio.loadDataFlow', 'ssisStudio.saveDataFlow', 'ssisStudio.refreshMetadata',
+  'ssisStudio.planSchemaPropagation', 'ssisStudio.applySchemaPropagation',
   'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject',
   'ssisStudio.search.query', 'ssisStudio.search.references'] as const satisfies readonly BackendMethod[]
 

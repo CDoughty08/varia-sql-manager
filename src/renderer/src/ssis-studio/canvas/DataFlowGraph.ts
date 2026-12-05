@@ -9,6 +9,7 @@ import {
   type SsisDataFlowComponentEditDto,
   type SsisDataFlowComponentKind,
   type SsisDataFlowDiagnosticDto,
+  type SsisDataFlowGraphDto,
   type SsisDataFlowPathDto,
   type SsisDataFlowPathEditDto,
   type SsisDataFlowRole
@@ -91,6 +92,8 @@ export interface DataFlowModelState {
   readonly components: readonly SsisDataFlowComponentDto[]
   readonly paths: readonly SsisDataFlowPathDto[]
   readonly layout: SsisCanvasLayoutDto
+  readonly tracesByLineageId?: Readonly<Record<string, SsisColumnTraceDto>>
+  readonly diagnostics?: readonly SsisDataFlowDiagnosticDto[]
 }
 
 function estimatePillWidth(text: string): number {
@@ -909,6 +912,24 @@ export function replaceDataFlowComponent(
   return {
     ...state,
     components: state.components.map(c => c.id === updated.id ? safeUpdated : c)
+  }
+}
+
+/**
+ * Builds the next in-memory `DataFlowModelState` after applying downstream schema propagation (PR 7A),
+ * preserving current canvas geometry (`layout`) while updating components, paths, traces, and diagnostics
+ * so `DataFlowHistory.pushLogical` records a single atomic Undo/Redo snapshot.
+ */
+export function applyPropagationSnapshotToModel(
+  state: DataFlowModelState,
+  propagated: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>
+): DataFlowModelState {
+  return {
+    components: propagated.components,
+    paths: propagated.paths,
+    layout: state.layout,
+    tracesByLineageId: propagated.tracesByLineageId,
+    diagnostics: propagated.diagnostics
   }
 }
 

@@ -639,6 +639,8 @@ describe('IPC validation', () => {
       'ssisStudio.loadDataFlow',
       'ssisStudio.saveDataFlow',
       'ssisStudio.refreshMetadata',
+      'ssisStudio.planSchemaPropagation',
+      'ssisStudio.applySchemaPropagation',
       'ssisStudio.search.query',
       'ssisStudio.search.references'
     ] as const

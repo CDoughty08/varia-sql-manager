@@ -5,7 +5,8 @@ import type {
   SsisColumnTraceDto,
   SsisDataFlowComponentDto,
   SsisDataFlowDiagnosticDto,
-  SsisLineageHopDto
+  SsisLineageHopDto,
+  SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
 import Icon from '../../Icon'
 
@@ -17,6 +18,9 @@ export interface ColumnLineagePanelProps {
   readonly selectedComponentId: string | null
   readonly onSelectLineage: (lineageId: string | null) => void
   readonly onFocusComponent: (componentId: string) => void
+  readonly propagationPlan?: SsisSchemaPropagationPlanDto | null
+  readonly onOpenPropagationDrawer?: () => void
+  readonly onDismissPropagationBanner?: () => void
 }
 
 function hopBadgeLabel(hopKind: SsisLineageHopDto['hopKind']): string {
@@ -50,7 +54,10 @@ export default function ColumnLineagePanel({
   activeLineageId,
   selectedComponentId,
   onSelectLineage,
-  onFocusComponent
+  onFocusComponent,
+  propagationPlan,
+  onOpenPropagationDrawer,
+  onDismissPropagationBanner
 }: ColumnLineagePanelProps) {
   const [filter, setFilter] = useState('')
   const [panelTab, setPanelTab] = useState<'lineage' | 'diagnostics'>('lineage')
@@ -119,6 +126,43 @@ export default function ColumnLineagePanel({
         </button>
       </div>
     </div>
+
+    {propagationPlan && propagationPlan.totalCount > 0 && <div
+      className={`ssis-prop-banner${propagationPlan.breakingCount > 0 ? ' is-breaking' : propagationPlan.warningCount > 0 ? ' is-warn' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="ssis-prop-banner-top">
+        <span className="ssis-prop-banner-title">
+          <Icon name={propagationPlan.breakingCount > 0 ? 'error' : propagationPlan.warningCount > 0 ? 'warning' : 'sync'} />
+          <span>
+            {propagationPlan.totalCount} downstream schema {propagationPlan.totalCount === 1 ? 'change' : 'changes'} detected
+          </span>
+        </span>
+        {onDismissPropagationBanner && <button
+          type="button"
+          className="ui-button icon-button"
+          title="Dismiss schema propagation notice"
+          aria-label="Dismiss schema propagation notice"
+          onClick={onDismissPropagationBanner}
+        >
+          <Icon name="close" />
+        </button>}
+      </div>
+      <div className="ssis-prop-banner-meta">
+        <span className="ssis-pill ok">{propagationPlan.safeCount} safe</span>
+        {propagationPlan.warningCount > 0 && <span className="ssis-pill warn">{propagationPlan.warningCount} {propagationPlan.warningCount === 1 ? 'warning' : 'warnings'}</span>}
+        {propagationPlan.breakingCount > 0 && <span className="ssis-pill err">{propagationPlan.breakingCount} breaking</span>}
+      </div>
+      {onOpenPropagationDrawer && <button
+        type="button"
+        className="ui-button primary ssis-prop-banner-cta"
+        onClick={onOpenPropagationDrawer}
+      >
+        <Icon name="sync" />
+        <span>Review &amp; Propagate</span>
+      </button>}
+    </div>}
 
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}

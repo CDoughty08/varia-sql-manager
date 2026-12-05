@@ -56,6 +56,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
         "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml",
         "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata",
+        "ssisStudio.planSchemaPropagation", "ssisStudio.applySchemaPropagation",
         "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
         "ssisStudio.search.query", "ssisStudio.search.references"
     ];
@@ -582,6 +583,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
             or "ssisStudio.readPackageXml" or "ssisStudio.applyPackageXml"
             or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"
+            or "ssisStudio.planSchemaPropagation" or "ssisStudio.applySchemaPropagation"
             or "ssisStudio.buildIspac" or "ssisStudio.diffDeploy" or "ssisStudio.deployProject" or "ssisStudio.importProject"
             or "ssisStudio.search.query" or "ssisStudio.search.references" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
