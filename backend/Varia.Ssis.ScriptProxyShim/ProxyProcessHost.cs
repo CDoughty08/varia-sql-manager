@@ -9,11 +9,14 @@ namespace Varia.Ssis.ScriptProxyShim
 {
     public sealed class ProxyStartOptions
     {
-        /// <summary>Executable to launch (defaults to <c>dotnet</c>).</summary>
+        /// <summary>Executable to launch for framework-dependent workers (defaults to <c>dotnet</c>).</summary>
         public string HostExecutable { get; set; } = "dotnet";
 
-        /// <summary>Full path to the Tier B worker <c>.dll</c> (or explicit arguments when <see cref="CustomArguments"/> is set).</summary>
+        /// <summary>Full path to the Tier B worker <c>.dll</c> or self-contained <c>.exe</c> (or explicit arguments when <see cref="CustomArguments"/> is set).</summary>
         public string? WorkerAssemblyPath { get; set; }
+
+        /// <summary>When true (or when <see cref="WorkerAssemblyPath"/> ends with <c>.exe</c>), launches the self-contained worker executable directly with <c>--varia-proxy</c> instead of <c>dotnet &lt;dll&gt;</c>.</summary>
+        public bool IsSelfContained { get; set; }
 
         /// <summary>Optional custom arguments (for test harnesses). Pipe name is NEVER placed in CLI arguments.</summary>
         public string? CustomArguments { get; set; }
@@ -59,6 +62,7 @@ namespace Varia.Ssis.ScriptProxyShim
     {
         public const string PipeNameEnvVar = "VARIA_SSIS_PROXY_PIPE";
         public const string ParentPidEnvVar = "VARIA_SSIS_PROXY_PARENT_PID";
+        public const string DirectProxyArg = "--varia-proxy";
         public const string WaitForDebuggerArg = "--wait-for-debugger";
 
         private readonly SecuredProxyPipeServer _pipe;
@@ -99,16 +103,59 @@ namespace Varia.Ssis.ScriptProxyShim
         }
 
         /// <summary>
-        /// Spawns the Tier B proxy worker, assigns it to a <see cref="WindowsJobObject"/>, and waits for its
-        /// Named Pipe connection racing against both <see cref="ProxyStartOptions.ConnectTimeoutMs"/> and child exit.
+        /// Resolves the process <c>FileName</c> and <c>Arguments</c> for launching the Tier B proxy worker.
+        /// Self-contained <c>.exe</c> workers launch directly (<c>FileName = workerExePath</c>,
+        /// <c>Arguments = "--varia-proxy"</c>) with zero host <c>.NET</c> runtime dependency;
+        /// framework-dependent <c>.dll</c> workers launch via <c>dotnet &lt;dll&gt;</c>.
         /// </summary>
-        public static ProxyProcessHost StartAndConnect(ProxyStartOptions options, CancellationToken cancellationToken = default)
+        public static (string FileName, string Arguments) BuildLaunchCommand(ProxyStartOptions options)
         {
             if (options == null) throw new ArgumentNullException(nameof(options));
             if (string.IsNullOrWhiteSpace(options.CustomArguments) && string.IsNullOrWhiteSpace(options.WorkerAssemblyPath))
             {
                 throw new ArgumentException("Either WorkerAssemblyPath or CustomArguments must be specified.", nameof(options));
             }
+
+            string fileName;
+            string args;
+            if (!string.IsNullOrWhiteSpace(options.CustomArguments))
+            {
+                fileName = options.HostExecutable;
+                args = options.CustomArguments!;
+            }
+            else
+            {
+                var workerPath = options.WorkerAssemblyPath!.Trim();
+                var launchDirectExe = options.IsSelfContained
+                    || workerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                if (launchDirectExe)
+                {
+                    fileName = workerPath;
+                    args = DirectProxyArg;
+                }
+                else
+                {
+                    fileName = options.HostExecutable;
+                    args = QuoteArg(workerPath);
+                }
+            }
+
+            if (options.WaitForDebugger && args.IndexOf(WaitForDebuggerArg, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                args = string.IsNullOrEmpty(args) ? WaitForDebuggerArg : args + " " + WaitForDebuggerArg;
+            }
+
+            return (fileName, args);
+        }
+
+        /// <summary>
+        /// Spawns the Tier B proxy worker, assigns it to a <see cref="WindowsJobObject"/>, and waits for its
+        /// Named Pipe connection racing against both <see cref="ProxyStartOptions.ConnectTimeoutMs"/> and child exit.
+        /// </summary>
+        public static ProxyProcessHost StartAndConnect(ProxyStartOptions options, CancellationToken cancellationToken = default)
+        {
+            if (options == null) throw new ArgumentNullException(nameof(options));
+            var (launchFileName, args) = BuildLaunchCommand(options);
 
             var pipe = SecuredProxyPipeServer.Create();
             WindowsJobObject? job = null;
@@ -121,14 +168,6 @@ namespace Varia.Ssis.ScriptProxyShim
             {
                 job = new WindowsJobObject();
 
-                var args = !string.IsNullOrWhiteSpace(options.CustomArguments)
-                    ? options.CustomArguments!
-                    : QuoteArg(options.WorkerAssemblyPath!);
-                if (options.WaitForDebugger && args.IndexOf(WaitForDebuggerArg, StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    args = args + " " + WaitForDebuggerArg;
-                }
-
                 // Invariant: NEVER pass the CSPRNG pipe name in command-line arguments.
                 if (args.IndexOf(pipe.PipeName, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -137,7 +176,7 @@ namespace Varia.Ssis.ScriptProxyShim
 
                 var psi = new ProcessStartInfo
                 {
-                    FileName = options.HostExecutable,
+                    FileName = launchFileName,
                     Arguments = args,
                     WorkingDirectory = string.IsNullOrWhiteSpace(options.WorkingDirectory)
                         ? (string.IsNullOrWhiteSpace(options.WorkerAssemblyPath) ? Environment.CurrentDirectory : Path.GetDirectoryName(options.WorkerAssemblyPath!) ?? Environment.CurrentDirectory)
@@ -192,14 +231,14 @@ namespace Varia.Ssis.ScriptProxyShim
                 {
                     if (!process.Start())
                     {
-                        throw new ProxyStartupException("PROXY_SPAWN_FAILED", $"Failed to start Tier B proxy host '{options.HostExecutable}'.");
+                        throw new ProxyStartupException("PROXY_SPAWN_FAILED", $"Failed to start Tier B proxy host '{launchFileName}'.");
                     }
                 }
                 catch (Exception ex) when (!(ex is ProxyStartupException))
                 {
                     throw new ProxyStartupException(
                         "PROXY_SPAWN_FAILED",
-                        $"Could not start Tier B proxy host '{options.HostExecutable}': {ex.Message}");
+                        $"Could not start Tier B proxy host '{launchFileName}': {ex.Message}");
                 }
 
                 job.AssignProcess(process);

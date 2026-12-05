@@ -20,6 +20,7 @@ internal static class SsisScriptProxyWindowsChecks
         CheckSecuredPipeDaclAndSingleInstance(check);
         CheckJobObjectKillsOrphanChild(check);
         CheckConnectTimeoutVsExitRace(check);
+        CheckSelfContainedAndFrameworkDependentLaunchCommands(check);
         CheckDeliveryModesDaclAndSha256(check, checkThrowsAny);
         Check10kRowBatchOverSecuredNamedPipe(check);
     }
@@ -165,6 +166,42 @@ internal static class SsisScriptProxyWindowsChecks
         }
     }
 
+    private static void CheckSelfContainedAndFrameworkDependentLaunchCommands(Action<bool, string> check)
+    {
+        // 1. Self-contained .exe worker launches directly with --varia-proxy (NEVER via dotnet <dll>).
+        var exePath = @"C:\SSIS\Proxies\Retail Task\MyTask.Worker.exe";
+        var (scFile, scArgs) = ProxyProcessHost.BuildLaunchCommand(new ProxyStartOptions
+        {
+            WorkerAssemblyPath = exePath,
+            IsSelfContained = true,
+        });
+        check(string.Equals(scFile, exePath, StringComparison.Ordinal)
+            && string.Equals(scArgs, ProxyProcessHost.DirectProxyArg, StringComparison.Ordinal)
+            && !scFile.Equals("dotnet", StringComparison.OrdinalIgnoreCase),
+            $"Self-contained worker launches directly (FileName='{scFile}', Arguments='{scArgs}')");
+
+        // Auto-detects .exe extension even when IsSelfContained flag is omitted.
+        var (autoExeFile, autoExeArgs) = ProxyProcessHost.BuildLaunchCommand(new ProxyStartOptions
+        {
+            WorkerAssemblyPath = exePath,
+            WaitForDebugger = true,
+        });
+        check(string.Equals(autoExeFile, exePath, StringComparison.Ordinal)
+            && string.Equals(autoExeArgs, ProxyProcessHost.DirectProxyArg + " " + ProxyProcessHost.WaitForDebuggerArg, StringComparison.Ordinal),
+            "Self-contained .exe auto-detects direct launch and appends --wait-for-debugger cleanly");
+
+        // 2. Framework-dependent .dll worker continues launching via dotnet "<dll>".
+        var dllPath = @"C:\SSIS\Proxies\Retail Task\MyTask.Worker.dll";
+        var (fdFile, fdArgs) = ProxyProcessHost.BuildLaunchCommand(new ProxyStartOptions
+        {
+            WorkerAssemblyPath = dllPath,
+            IsSelfContained = false,
+        });
+        check(string.Equals(fdFile, "dotnet", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(fdArgs, "\"" + dllPath + "\"", StringComparison.Ordinal),
+            $"Framework-dependent worker launches via dotnet <dll> (FileName='{fdFile}', Arguments='{fdArgs}')");
+    }
+
     private static void CheckDeliveryModesDaclAndSha256(Action<bool, string> check, Action<Action, string> checkThrowsAny)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "varia-proxy-delivery-" + Guid.NewGuid().ToString("N"));
@@ -271,6 +308,32 @@ internal static class SsisScriptProxyWindowsChecks
             // Wrong embedded payload digest is refused BEFORE touching cache.
             checkThrowsAny(() => ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, new string('f', 64), cacheRoot),
                 "Wrong embedded payload SHA-256 is refused before extraction");
+
+            // Self-contained .exe payload SHA-256 verification works seamlessly in both ProxyPath and VerifiedCache modes.
+            var exeBytes = Encoding.UTF8.GetBytes("MZ-simulated-self-contained-win-x64-single-file-worker-exe");
+            var exeSha = ProxyDeliveryResolver.ComputeSha256Hex(exeBytes);
+            File.WriteAllBytes(Path.Combine(preDeployed, "MyTask.Worker.exe"), exeBytes);
+            var exeProxyMode = ProxyDeliveryResolver.ResolveFromProxyPath(preDeployed, "MyTask.Worker.exe", exeSha);
+            check(exeProxyMode.Mode == ProxyDeliveryMode.ProxyPath
+                && exeProxyMode.WorkerAssemblyPath.EndsWith("MyTask.Worker.exe", StringComparison.OrdinalIgnoreCase)
+                && exeProxyMode.Sha256Hex == exeSha,
+                "$Project::ProxyPath resolves and SHA-256 verifies self-contained .exe worker");
+            checkThrowsAny(() => ProxyDeliveryResolver.ResolveFromProxyPath(preDeployed, "MyTask.Worker.exe", new string('a', 64)),
+                "$Project::ProxyPath rejects SHA-256 mismatch for self-contained .exe worker");
+
+            var exePayload = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MyTask.Worker.exe"] = exeBytes,
+            };
+            var exeCached = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.exe", exePayload, exeSha, cacheRoot);
+            var exeHit = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.exe", exePayload, exeSha, cacheRoot);
+            check(!exeCached.FromCache && exeHit.FromCache && exeHit.Sha256Hex == exeSha
+                && exeHit.WorkerAssemblyPath.EndsWith("MyTask.Worker.exe", StringComparison.OrdinalIgnoreCase),
+                "Verified cache extracts and caches self-contained .exe worker with SHA-256 verification");
+            File.WriteAllBytes(exeCached.WorkerAssemblyPath, Encoding.UTF8.GetBytes("TAMPERED-EXE"));
+            var exeRepaired = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.exe", exePayload, exeSha, cacheRoot);
+            check(!exeRepaired.FromCache && ProxyDeliveryResolver.ComputeFileSha256Hex(exeRepaired.WorkerAssemblyPath) == exeSha,
+                "Tampered cached self-contained .exe is rejected and atomically repaired");
         }
         finally
         {

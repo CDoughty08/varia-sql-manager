@@ -4,6 +4,7 @@ import { scriptLangLimits, type ScriptLangCompletionItem, type ScriptLangDiagnos
 import type { SsisTargetServerVersion } from './contracts'
 import type {
   SsisProxyDeliveryMode,
+  SsisRuntimeDeploymentMode,
   SsisScriptBuildDiagnostic,
   SsisScriptBuildWarning,
   SsisScriptKind,
@@ -36,6 +37,7 @@ export interface SsisScriptEditorSession {
   readonly kind: SsisScriptKind
   readonly tier: SsisScriptTier
   readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode
   readonly targetFramework?: string
   readonly batchSize?: number
   readonly targetServerVersion: SsisTargetServerVersion
@@ -107,6 +109,7 @@ export interface SsisScriptTierABuildOutcome {
   readonly tier?: SsisScriptTier
   readonly workerSha256Hex?: string
   readonly deliveryMode?: SsisProxyDeliveryMode
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode
   readonly shimCompiled?: boolean
   readonly companionFileCount?: number
 }
@@ -172,13 +175,15 @@ export type SsisScriptBuildTierAInput = z.infer<typeof ssisScriptBuildTierASchem
 export const ssisScriptBuildTierBSchema = z.object({
   sessionId: safeIdSchema,
   buildId: z.uuid().optional(),
-  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional()
+  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional(),
+  runtimeDeployment: z.enum(['frameworkDependent', 'selfContained']).optional()
 }).strict()
 export type SsisScriptBuildTierBInput = z.infer<typeof ssisScriptBuildTierBSchema>
 
 export const ssisScriptSetTierSchema = z.object({
   sessionId: safeIdSchema,
   tier: z.enum(['tierA', 'tierB']),
-  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional()
+  proxyDeliveryMode: z.enum(['proxyPath', 'verifiedCache']).optional(),
+  runtimeDeployment: z.enum(['frameworkDependent', 'selfContained']).optional()
 }).strict()
 export type SsisScriptSetTierInput = z.infer<typeof ssisScriptSetTierSchema>

@@ -6,6 +6,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  findCatalogProjectInFolder,
+  findCrossFolderProjectDuplicates,
   ssisBuildIspacSchema,
   ssisDeployProjectSchema,
   ssisDiffDeploySchema,
@@ -721,5 +723,173 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
       await Promise.resolve()
     })
     expect(host.textContent).toContain('/SSISDB/LiveFolder/FreshProj')
+  })
+
+  it('finds cross-folder duplicate projects case-insensitively and renders DeployModal pickers, + Create new folder, Browse Catalog, and one-click Switch', async () => {
+    const folders = [
+      {
+        folderId: 1,
+        name: 'Staging',
+        projects: [
+          { projectId: 11, name: 'MarketingEtl', objectVersionLsn: 7, packageCount: 3 },
+          { projectId: 12, name: 'InventorySync', objectVersionLsn: 12, packageCount: 2 }
+        ]
+      },
+      {
+        folderId: 2,
+        name: 'Legacy',
+        projects: [
+          { projectId: 21, name: 'RetailDW', objectVersionLsn: 19, packageCount: 5 }
+        ]
+      },
+      {
+        folderId: 3,
+        name: 'Archive',
+        projects: [
+          { projectId: 31, name: 'retaildw', objectVersionLsn: 4, packageCount: 1 }
+        ]
+      }
+    ]
+
+    // Pure helper unit assertions
+    const dups = findCrossFolderProjectDuplicates(folders, 'Staging', 'RETAILDW')
+    expect(dups.map(d => [d.folderName, d.objectVersionLsn])).toEqual([
+      ['Archive', 4],
+      ['Legacy', 19]
+    ])
+    expect(findCrossFolderProjectDuplicates(folders, 'Legacy', 'RetailDW').map(d => d.folderName)).toEqual(['Archive'])
+    expect(findCrossFolderProjectDuplicates(folders, 'Staging', '   ')).toEqual([])
+    expect(findCatalogProjectInFolder(folders, 'legacy', 'retaildw')?.objectVersionLsn).toBe(19)
+    expect(findCatalogProjectInFolder(folders, 'Staging', 'RetailDW')).toBeUndefined()
+
+    const onListCatalog = vi.fn().mockResolvedValue({
+      catalogAvailable: true,
+      authMode: 'integrated',
+      engineEdition: 3,
+      windowsAuthBlocked: false,
+      folders,
+      diff: null,
+      warnings: []
+    } satisfies SsisDiffDeployView)
+
+    const host = mount(createElement(DeployModal, {
+      projects: [sampleProject],
+      connections: [winAuthConnection],
+      onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+      onBuild: vi.fn(),
+      onListCatalog,
+      onDiff: vi.fn(),
+      onDeploy: vi.fn(),
+      onCancelRequest: vi.fn().mockResolvedValue(undefined),
+      onClose: vi.fn()
+    }))
+
+    await act(async () => { await Promise.resolve() })
+
+    // Folder picker defaults to Staging (2 projects), project defaults to local RetailDW -> New project badge + Cross-Folder Duplicate Warning!
+    const folderSelect = host.querySelector('#ssis-deploy-folder') as HTMLSelectElement
+    expect(folderSelect.tagName).toBe('SELECT')
+    expect(folderSelect.textContent).toContain('Staging (2 projects)')
+    expect(folderSelect.textContent).toContain('Legacy (1 project)')
+    expect(folderSelect.textContent).toContain('+ Create new folder')
+    expect(host.textContent).toContain('New project')
+    expect(host.textContent).toContain('Project Already Exists in Another SSISDB Folder')
+    expect(host.textContent).toContain('/SSISDB/Legacy')
+    expect(host.textContent).toContain('LSN 19')
+
+    // One-click Switch to /SSISDB/Legacy updates folder & project, switches badge to Updates LSN 19, and removes Legacy from warning!
+    const switchLegacyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Switch to /SSISDB/Legacy')) as HTMLButtonElement
+    expect(switchLegacyBtn).toBeDefined()
+    await act(async () => { switchLegacyBtn.click() })
+    expect((host.querySelector('#ssis-deploy-folder') as HTMLSelectElement).value).toBe('Legacy')
+    expect((host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement).value).toBe('RetailDW')
+    expect(host.textContent).toContain('Updates LSN 19')
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Switch to /SSISDB/Legacy'))).toBe(false)
+
+    // Expand Browse Catalog, filter by "Inventory", and click InventorySync -> selects Staging / InventorySync & clears duplicate warning!
+    const browseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Browse Catalog')) as HTMLButtonElement
+    await act(async () => { browseBtn.click() })
+    const filterInput = host.querySelector('input[aria-label="Filter SSISDB folders and projects"]') as HTMLInputElement
+    expect(filterInput).toBeTruthy()
+    await act(async () => {
+      filterInput.value = 'Inventory'
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const invOption = [...host.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('InventorySync')) as HTMLButtonElement
+    expect(invOption).toBeDefined()
+    await act(async () => { invOption.click() })
+    expect((host.querySelector('#ssis-deploy-folder') as HTMLSelectElement).value).toBe('Staging')
+    expect((host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement).value).toBe('InventorySync')
+    expect(host.textContent).toContain('Updates LSN 12')
+    expect(host.textContent).not.toContain('Project Already Exists in Another SSISDB Folder')
+
+    // Uncheck createFolderIfMissing, then choose + Create new folder... -> reveals new-folder input AND re-checks createFolderIfMissing!
+    const createFolderCheckbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement
+    await act(async () => { createFolderCheckbox.click() })
+    expect(createFolderCheckbox.checked).toBe(false)
+    await act(async () => {
+      folderSelect.value = '__varia_create_new_folder__'
+      folderSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.querySelector('#ssis-deploy-new-folder')).toBeTruthy()
+    expect(createFolderCheckbox.checked).toBe(true)
+  })
+
+  it('clears Tier B runtime prerequisite warning when all Tier B scripts are Self-Contained (win-x64) while preserving ProxyPath notice', async () => {
+    const onBuild = vi.fn()
+      .mockResolvedValueOnce({
+        mode: 'ispac',
+        projectId: sampleProject.id,
+        projectName: 'RetailDW',
+        artifactId: 'art-sc-1',
+        displayOutput: 'RetailDW/bin/Development/RetailDW.ispac',
+        sizeBytes: 32768,
+        sha256Hex: '1234567890abcdef',
+        protectionLevel: 'DontSaveSensitive',
+        targetServerVersion: 'SQLServer2022',
+        packageNames: ['DailyLoad.dtsx'],
+        connectionManagerNames: [],
+        projectParameterCount: 2,
+        injectedScriptCount: 1,
+        tierBScripts: [{
+          packageName: 'DailyLoad.dtsx',
+          scriptName: 'FetchPartnerCsv',
+          sourcePath: 'scripts/DailyLoad/FetchPartnerCsv',
+          targetFramework: defaultTierBTargetFramework,
+          deliveryMode: 'proxyPath',
+          proxyPathParameter: '$Project::ProxyPath',
+          runtimeDeployment: 'selfContained'
+        }],
+        hasProxyPathParameter: false,
+        warnings: ['One or more Tier B scripts use ProxyPath delivery mode, but $Project::ProxyPath is not defined in Project.params.']
+      } satisfies SsisBuildIspacView)
+
+    const host = mount(createElement(DeployModal, {
+      projects: [sampleProject],
+      connections: [winAuthConnection],
+      onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+      onBuild,
+      onListCatalog: vi.fn().mockResolvedValue({
+        catalogAvailable: true,
+        authMode: 'integrated',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        folders: [{ folderId: 1, name: 'Finance', projects: [] }],
+        diff: null,
+        warnings: []
+      } satisfies SsisDiffDeployView),
+      onDiff: vi.fn(),
+      onDeploy: vi.fn(),
+      onCancelRequest: vi.fn().mockResolvedValue(undefined),
+      onClose: vi.fn()
+    }))
+
+    await act(async () => { await Promise.resolve() })
+    const buildBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Build .ispac')) as HTMLButtonElement
+    await act(async () => { buildBtn.click() })
+
+    expect(host.textContent).not.toContain('Tier B .NET Script Runtime Prerequisite')
+    expect(host.textContent).toContain('Tier B Self-Contained (win-x64) — no .NET runtime required on the target SQL Server host')
+    expect(host.textContent).toContain('$Project::ProxyPath is not defined in Project.params')
   })
 })

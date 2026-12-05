@@ -355,6 +355,7 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
         if (args.LocalRefCacheRoot is not null) SsisStudioLimits.RequireBounded(args.LocalRefCacheRoot, "localRefCacheRoot", SsisStudioLimits.MaxPathChars);
         if (args.TargetFramework is not null) SsisStudioLimits.RequireBounded(args.TargetFramework, "targetFramework", 32);
         if (args.ProxyDeliveryMode is not null) SsisStudioLimits.RequireBounded(args.ProxyDeliveryMode, "proxyDeliveryMode", 32);
+        if (args.RuntimeDeployment is not null) SsisStudioLimits.RequireBounded(args.RuntimeDeployment, "runtimeDeployment", 32);
 
         if (args.NuGetPackageSources is { Count: > 16 })
         {
@@ -390,6 +391,10 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
             AllowSyntheticStubs: false,
             SearchLocalWindowsSql: true);
 
+        RuntimeDeploymentMode? requestedRuntimeDeployment = args.RuntimeDeployment is not null
+            ? SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(args.RuntimeDeployment)
+            : null;
+
         var staged = TierBProjectStager.Stage(new TierBStagingRequest(
             SolutionRoot: canonicalRoot,
             StagingRoot: args.StagingRoot,
@@ -403,7 +408,8 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
             NuGetPackageSources: args.NuGetPackageSources,
             TargetFramework: args.TargetFramework,
             ProxyDeliveryMode: args.ProxyDeliveryMode,
-            BatchSize: args.BatchSize ?? TierBProjectStager.DefaultBatchSize));
+            BatchSize: args.BatchSize ?? TierBProjectStager.DefaultBatchSize,
+            RuntimeDeployment: requestedRuntimeDeployment));
 
         return Task.FromResult<object>(new SsisStudioScriptsStageTierBResult(
             staged.StagingDir,
@@ -424,7 +430,8 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
                 l.AssemblyName,
                 l.TargetFramework,
                 l.SourceFileCount)).ToList(),
-            [.. staged.Warnings]));
+            [.. staged.Warnings],
+            SsisScriptManifestSerializer.FormatRuntimeDeploymentMode(staged.RuntimeDeployment)));
     }
 }
 
@@ -441,6 +448,7 @@ internal sealed class FinalizeTierBScriptHandler : ISsisStudioHandler
         SsisStudioLimits.RequireBounded(args.VstaProjectName, "vstaProjectName", 128);
         SsisScriptManifestSerializer.ValidateVstaProjectName(args.VstaProjectName);
         if (args.ShimOutputDir is not null) SsisStudioLimits.RequireBounded(args.ShimOutputDir, "shimOutputDir", SsisStudioLimits.MaxPathChars);
+        if (args.RuntimeDeployment is not null) SsisStudioLimits.RequireBounded(args.RuntimeDeployment, "runtimeDeployment", 32);
 
         var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(args.StagingRoot);
         var containedWorkerOut = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, args.WorkerOutputDir);
@@ -450,7 +458,8 @@ internal sealed class FinalizeTierBScriptHandler : ISsisStudioHandler
             containedShimOut = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, args.ShimOutputDir);
         }
 
-        var inspection = TierBProjectStager.InspectBuildOutput(containedWorkerOut, args.VstaProjectName, containedShimOut);
+        var runtimeDeployment = SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(args.RuntimeDeployment);
+        var inspection = TierBProjectStager.InspectBuildOutput(containedWorkerOut, args.VstaProjectName, containedShimOut, runtimeDeployment);
 
         return Task.FromResult<object>(new SsisStudioScriptsFinalizeTierBResult(
             inspection.WorkerAssemblyName,
@@ -464,6 +473,7 @@ internal sealed class FinalizeTierBScriptHandler : ISsisStudioHandler
                 w.Kind,
                 w.AssemblyName,
                 w.RelativePath,
-                w.Message)).ToList()));
+                w.Message)).ToList(),
+            SsisScriptManifestSerializer.FormatRuntimeDeploymentMode(runtimeDeployment)));
     }
 }

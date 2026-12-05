@@ -97,7 +97,8 @@ public sealed record IspacTierBDiagnostic(
     string SourcePath,
     string TargetFramework,
     string DeliveryMode,
-    string ProxyPathParameter);
+    string ProxyPathParameter,
+    RuntimeDeploymentMode RuntimeDeployment = RuntimeDeploymentMode.FrameworkDependent);
 
 public sealed record IspacBuildResult(
     string ProjectName,

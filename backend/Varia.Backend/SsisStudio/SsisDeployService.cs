@@ -8,6 +8,7 @@ using Varia.Backend.Ssis;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Packaging;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -127,7 +128,13 @@ internal sealed class SsisDeployService
                 ProjectParameterCount: exported.ProjectParameterCount,
                 InjectedScriptCount: exported.InjectedScriptCount,
                 TierBScripts: exported.TierBScripts.Select(s => new SsisStudioTierBDiagnosticDto(
-                    s.PackageName, s.ScriptName, s.SourcePath, s.TargetFramework, s.DeliveryMode, s.ProxyPathParameter)).ToList(),
+                    s.PackageName,
+                    s.ScriptName,
+                    s.SourcePath,
+                    s.TargetFramework,
+                    s.DeliveryMode,
+                    s.ProxyPathParameter,
+                    SsisScriptManifestSerializer.FormatRuntimeDeploymentMode(s.RuntimeDeployment))).ToList(),
                 HasProxyPathParameter: exported.HasProxyPathParameter,
                 Warnings: exported.Warnings.ToList()));
         }
@@ -167,7 +174,13 @@ internal sealed class SsisDeployService
             ProjectParameterCount: built.ProjectParameterCount,
             InjectedScriptCount: built.InjectedScriptCount,
             TierBScripts: built.TierBScripts.Select(t => new SsisStudioTierBDiagnosticDto(
-                t.PackageName, t.ScriptName, t.SourcePath, t.TargetFramework, t.DeliveryMode, t.ProxyPathParameter)).ToList(),
+                t.PackageName,
+                t.ScriptName,
+                t.SourcePath,
+                t.TargetFramework,
+                t.DeliveryMode,
+                t.ProxyPathParameter,
+                SsisScriptManifestSerializer.FormatRuntimeDeploymentMode(t.RuntimeDeployment))).ToList(),
             HasProxyPathParameter: built.HasProxyPathParameter,
             Warnings: built.Warnings.ToList()));
     }

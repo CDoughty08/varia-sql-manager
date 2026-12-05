@@ -4,6 +4,7 @@
 // Erasable TypeScript where imported by Node scripts.
 import { z } from 'zod'
 import { ssisProtectionLevels, type SsisProtectionLevel, type SsisWorkspaceSnapshot } from './contracts.ts'
+import type { SsisRuntimeDeploymentMode } from './scripts.ts'
 
 export const ssisDeployLimits = {
   maxFolderNameChars: 128,
@@ -30,7 +31,10 @@ export interface SsisTierBDiagnosticView {
   readonly targetFramework: string
   readonly deliveryMode: string
   readonly proxyPathParameter: string
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode
 }
+
+export type TierBScriptSummary = SsisTierBDiagnosticView
 
 export interface SsisBuildIspacInput {
   readonly projectId: string
@@ -79,6 +83,63 @@ export interface SsisCatalogFolderView {
   readonly name: string
   readonly description?: string | null
   readonly projects: readonly SsisCatalogProjectView[]
+}
+
+export interface SsisCrossFolderProjectMatch {
+  readonly folderId: number
+  readonly folderName: string
+  readonly projectId: number
+  readonly projectName: string
+  readonly objectVersionLsn: number
+  readonly packageCount: number
+  readonly lastDeployedTime?: string | null
+}
+
+/**
+ * Finds projects with the same name (case-insensitive) already deployed in a different SSISDB
+ * folder on the same server so DeployModal can warn the user before creating a duplicate copy.
+ */
+export function findCrossFolderProjectDuplicates(
+  folders: readonly SsisCatalogFolderView[],
+  selectedFolderName: string,
+  targetProjectName: string
+): SsisCrossFolderProjectMatch[] {
+  const normalizedProject = targetProjectName.trim().toLowerCase()
+  if (!normalizedProject) return []
+  const normalizedFolder = selectedFolderName.trim().toLowerCase()
+  const matches: SsisCrossFolderProjectMatch[] = []
+  for (const folder of folders) {
+    if (folder.name.trim().toLowerCase() === normalizedFolder) continue
+    for (const project of folder.projects) {
+      if (project.name.trim().toLowerCase() === normalizedProject) {
+        matches.push({
+          folderId: folder.folderId,
+          folderName: folder.name,
+          projectId: project.projectId,
+          projectName: project.name,
+          objectVersionLsn: project.objectVersionLsn,
+          packageCount: project.packageCount,
+          lastDeployedTime: project.lastDeployedTime ?? null
+        })
+      }
+    }
+  }
+  matches.sort((a, b) => a.folderName.localeCompare(b.folderName, 'en', { sensitivity: 'base' }))
+  return matches
+}
+
+/** Finds an existing catalog project matching `targetProjectName` inside `selectedFolderName` (case-insensitive). */
+export function findCatalogProjectInFolder(
+  folders: readonly SsisCatalogFolderView[],
+  selectedFolderName: string,
+  targetProjectName: string
+): SsisCatalogProjectView | undefined {
+  const normalizedFolder = selectedFolderName.trim().toLowerCase()
+  const normalizedProject = targetProjectName.trim().toLowerCase()
+  if (!normalizedFolder || !normalizedProject) return undefined
+  const folder = folders.find(f => f.name.trim().toLowerCase() === normalizedFolder)
+  if (!folder) return undefined
+  return folder.projects.find(p => p.name.trim().toLowerCase() === normalizedProject)
 }
 
 export interface SsisIspacDiffItemView {

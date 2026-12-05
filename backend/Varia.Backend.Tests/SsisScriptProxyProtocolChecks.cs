@@ -522,6 +522,115 @@ static class SsisScriptProxyProtocolChecks
             check(!stagedSharedProj.Contains("EvilBeforeBuild") && !stagedSharedProj.Contains("evil.targets"),
                 "Staged shared library .csproj contains zero user MSBuild targets/imports");
 
+            // Self-Contained (win-x64) Tier B staging: emits win-x64 + SelfContained + PublishSingleFile + IncludeNativeLibrariesForSelfExtract
+            // while preserving MSBuild hardening, and generates .exe direct-launch shim glue.
+            var selfContainedScriptDir = Path.Combine(solRoot, "scripts", "PkgA", "SelfContainedTask");
+            Directory.CreateDirectory(selfContainedScriptDir);
+            var scManifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_SelfContainedTask",
+                Tier = "tierB",
+                TargetFramework = defaultTfm,
+                ProxyDeliveryMode = "verifiedCache",
+                RuntimeDeployment = "selfContained",
+            };
+            var scManifestJson = SsisScriptManifestSerializer.Write(scManifest);
+            var parsedScManifest = SsisScriptManifestSerializer.Parse(scManifestJson);
+            check(parsedScManifest.RuntimeDeployment == "selfContained"
+                && SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(parsedScManifest.RuntimeDeployment) == RuntimeDeploymentMode.SelfContained,
+                "SsisScriptManifestSerializer round-trips runtimeDeployment='selfContained'");
+
+            var invalidRuntimeRejected = false;
+            try
+            {
+                _ = SsisScriptManifestSerializer.Parse(scManifestJson.Replace("\"selfContained\"", "\"nativeAot\""));
+            }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.ScriptFormatError)
+            {
+                invalidRuntimeRejected = true;
+            }
+            check(invalidRuntimeRejected, "SsisScriptManifestSerializer rejects unsupported runtimeDeployment values");
+
+            File.WriteAllText(Path.Combine(selfContainedScriptDir, SsisScriptManifest.FileName), scManifestJson);
+            File.WriteAllText(Path.Combine(selfContainedScriptDir, "ScriptMain.cs"), """
+                using Varia.Ssis.ScriptSdk;
+                public sealed class ScTask : VariaScriptTask
+                {
+                    public override ScriptTaskResult Execute(SsisTaskContext context) => ScriptTaskResult.Success;
+                }
+                """);
+
+            var scStaged = TierBProjectStager.Stage(new TierBStagingRequest(
+                SolutionRoot: solRoot,
+                StagingRoot: stageRoot,
+                SourcePath: "scripts/PkgA/SelfContainedTask",
+                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                BundledSdkDir: sdkDir));
+            check(scStaged.RuntimeDeployment == RuntimeDeploymentMode.SelfContained,
+                "TierBProjectStager reads runtimeDeployment='selfContained' from varia.script.json");
+
+            var scWorkerCsproj = File.ReadAllText(scStaged.WorkerProjectFilePath);
+            check(scWorkerCsproj.Contains("<RuntimeIdentifier>win-x64</RuntimeIdentifier>")
+                && scWorkerCsproj.Contains("<SelfContained>true</SelfContained>")
+                && scWorkerCsproj.Contains("<PublishSingleFile>true</PublishSingleFile>")
+                && scWorkerCsproj.Contains("<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>")
+                && scWorkerCsproj.Contains("<PublishDir>")
+                && scWorkerCsproj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>")
+                && scWorkerCsproj.Contains("<ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>")
+                && scWorkerCsproj.Contains("<ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>")
+                && scWorkerCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>"),
+                "Self-Contained Tier B worker .csproj emits win-x64 single-file publish props while preserving all MSBuild hardening flags");
+
+            var scTaskGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(scStaged.ShimProjectFilePath)!, "src", "ScriptMain.g.cs"));
+            check(scTaskGlue.Contains("WorkerAssemblyFileName = \"ST_SelfContainedTask.Worker.exe\"")
+                && scTaskGlue.Contains("SelfContainedWorker = true")
+                && scTaskGlue.Contains("IsSelfContained = SelfContainedWorker"),
+                "Self-Contained Script Task glue targets .Worker.exe with IsSelfContained=true");
+
+            var scCompStaged = TierBProjectStager.Stage(new TierBStagingRequest(
+                SolutionRoot: solRoot,
+                StagingRoot: stageRoot,
+                SourcePath: "scripts/PkgA/TransformNet11",
+                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                BundledSdkDir: sdkDir,
+                RuntimeDeployment: RuntimeDeploymentMode.SelfContained));
+            var scCompGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(scCompStaged.ShimProjectFilePath)!, "src", "ComponentProxy.g.cs"));
+            check(scCompStaged.RuntimeDeployment == RuntimeDeploymentMode.SelfContained
+                && scCompGlue.Contains("WorkerAssemblyFileName = \"SC_TransformNet11.Worker.exe\"")
+                && scCompGlue.Contains("SelfContainedWorker = true")
+                && scCompGlue.Contains("IsSelfContained = SelfContainedWorker"),
+                "Self-Contained Script Component glue targets .Worker.exe with IsSelfContained=true");
+
+            // InspectBuildOutput verifies valid PE executable .exe for SelfContained mode and rejects DLLs/corrupt payloads.
+            var scOutDir = Path.Combine(stageRoot, "sc-inspect-out");
+            Directory.CreateDirectory(scOutDir);
+            var hostExe = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(hostExe) && File.Exists(hostExe) && hostExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var fakeWorkerExe = Path.Combine(scOutDir, "ST_SelfContainedTask.Worker.exe");
+                File.Copy(hostExe, fakeWorkerExe, overwrite: true);
+                var inspectedExe = TierBProjectStager.InspectBuildOutput(scOutDir, "ST_SelfContainedTask", null, RuntimeDeploymentMode.SelfContained);
+                check(inspectedExe.WorkerAssemblyPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    && inspectedExe.WorkerSha256Hex.Length == 64
+                    && inspectedExe.WorkerAssemblyBytes.Length > 0,
+                    "TierBProjectStager.InspectBuildOutput verifies self-contained PE .exe and computes SHA-256");
+
+                // Passing a managed .dll renamed to .exe must be rejected by VerifyExecutablePeHeader (IsDll == true).
+                var dllBytes = File.ReadAllBytes(typeof(VariaScriptTask).Assembly.Location);
+                File.WriteAllBytes(fakeWorkerExe, dllBytes);
+                var rejectedDllAsExe = false;
+                try
+                {
+                    _ = TierBProjectStager.InspectBuildOutput(scOutDir, "ST_SelfContainedTask", null, RuntimeDeploymentMode.SelfContained);
+                }
+                catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.ScriptFormatError)
+                {
+                    rejectedDllAsExe = true;
+                }
+                check(rejectedDllAsExe, "TierBProjectStager.InspectBuildOutput rejects a DLL-flagged PE when expecting a self-contained .exe");
+            }
+
             // Refuse out-of-root shared library path traversal via SsisPathGuard.
             var evilManifest = new SsisScriptManifest
             {

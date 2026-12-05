@@ -9,6 +9,7 @@ import {
   buildHardenedMsBuildFlags,
   buildRestoreArgs,
   buildScrubbedBuildEnv,
+  buildSelfContainedPublishArgs,
   parseMsBuildDiagnostics
 } from '../src/main/ssis-studio/script-build-runner'
 import { runWillQuitShutdown } from '../src/main/ssis-host/shutdown'
@@ -551,5 +552,65 @@ describe('ScriptBuildRunner', () => {
       expect(entry.args).toContain('/p:ImportDirectoryPackagesProps=false')
       expect(entry.args).toContain('/p:RunAnalyzers=false')
     }
+  })
+
+  it('runs hardened dotnet publish for Self-Contained (win-x64) Tier B worker while keeping net472 shim on standard build', async () => {
+    const { workspaceRoot, stagingDir, nuGetConfigPath } = makeTempStage()
+    const workerProj = join(stagingDir, 'worker.csproj')
+    const shimProj = join(stagingDir, 'shim.csproj')
+    writeFileSync(workerProj, '<Project />')
+    writeFileSync(shimProj, '<Project />')
+
+    const recorded: Array<{ phase: string; args: readonly string[] }> = []
+    const runner = new ScriptBuildRunner({
+      isWorkspaceTrusted: async () => true,
+      resolveSpawn: (phase, spec) => {
+        recorded.push({ phase, args: [...spec.args] })
+        return { command: process.execPath, args: ['-e', 'process.stdout.write("Published.\\n")'] }
+      }
+    })
+
+    const res = await runner.runTierBBuild({
+      buildId: randomUUID(),
+      workspaceRoot,
+      stagingDir,
+      workerProjectFilePath: workerProj,
+      shimProjectFilePath: shimProj,
+      nuGetConfigPath,
+      buildShim: true,
+      runtimeDeployment: 'selfContained'
+    })
+
+    expect(res.ok).toBe(true)
+    expect(recorded.map(r => r.phase)).toEqual(['restore', 'publish', 'restore', 'build'])
+
+    // Worker restore targets win-x64 and keeps all MSBuild hardening flags.
+    const workerRestore = recorded[0]!.args
+    expect(workerRestore).toEqual(buildRestoreArgs(workerProj, nuGetConfigPath, false, 'win-x64'))
+    expect(workerRestore).toContain('--runtime')
+    expect(workerRestore).toContain('win-x64')
+    expect(workerRestore).toContain('/p:ImportDirectoryBuildProps=false')
+    expect(workerRestore).toContain('/p:ImportDirectoryBuildTargets=false')
+    expect(workerRestore).toContain('/p:ImportDirectoryPackagesProps=false')
+    expect(workerRestore).toContain('/p:RunAnalyzers=false')
+
+    // Worker publish uses single-file win-x64 self-contained flags + full MSBuild hardening.
+    const workerPublish = recorded[1]!.args
+    expect(workerPublish).toEqual(buildSelfContainedPublishArgs(workerProj, false))
+    expect(workerPublish[0]).toBe('publish')
+    expect(workerPublish).toContain('--runtime')
+    expect(workerPublish).toContain('win-x64')
+    expect(workerPublish).toContain('--self-contained')
+    expect(workerPublish).toContain('true')
+    expect(workerPublish).toContain('/p:PublishSingleFile=true')
+    expect(workerPublish).toContain('/p:IncludeNativeLibrariesForSelfExtract=true')
+    expect(workerPublish).toContain('/p:ImportDirectoryBuildProps=false')
+    expect(workerPublish).toContain('/p:ImportDirectoryBuildTargets=false')
+    expect(workerPublish).toContain('/p:ImportDirectoryPackagesProps=false')
+    expect(workerPublish).toContain('/p:RunAnalyzers=false')
+
+    // Shim project stays on standard net472 restore + build (NOT publish --runtime win-x64).
+    expect(recorded[2]!.args).toEqual(buildRestoreArgs(shimProj, nuGetConfigPath, false))
+    expect(recorded[3]!.args).toEqual(buildCompileArgs(shimProj, false))
   })
 })

@@ -70,7 +70,9 @@ internal static class SsisDeployChecks
         bool includeScriptTask = false,
         bool includeScriptComponent = false,
         bool includeTierBManifest = false,
-        bool includeProxyPathParam = false)
+        bool includeProxyPathParam = false,
+        string? tierBRuntimeDeployment = null,
+        string? tierBDeliveryMode = null)
     {
         var projDir = Path.Combine(root, name);
         Directory.CreateDirectory(projDir);
@@ -150,8 +152,9 @@ internal static class SsisDeployChecks
             var manifest = SsisScriptManifestSerializer.Parse(File.ReadAllText(manifestPath));
             manifest.Tier = "tierB";
             manifest.TargetFramework = TierBProjectStager.DefaultWorkerTargetFramework;
-            manifest.ProxyDeliveryMode = "proxyPath";
+            manifest.ProxyDeliveryMode = tierBDeliveryMode ?? "proxyPath";
             manifest.ProxyPathParameter = "$Project::ProxyPath";
+            manifest.RuntimeDeployment = tierBRuntimeDeployment;
             File.WriteAllText(manifestPath, SsisScriptManifestSerializer.Write(manifest), new UTF8Encoding(false));
         }
 
@@ -367,9 +370,40 @@ internal static class SsisDeployChecks
         var (_, dtprojWithProxy, _) = ScaffoldSampleProject(root, "TierBWithProxy", includeScriptTask: true, includeTierBManifest: true, includeProxyPathParam: true);
         var builtWithProxy = IspacBuilder.Build(new IspacBuildRequest(root, dtprojWithProxy));
         check(builtWithProxy.TierBScripts.Count == 1
+            && builtWithProxy.TierBScripts[0].RuntimeDeployment == RuntimeDeploymentMode.FrameworkDependent
             && builtWithProxy.HasProxyPathParameter
             && !builtWithProxy.Warnings.Any(w => w.Contains("not defined in Project.params", StringComparison.OrdinalIgnoreCase)),
             "Build clears missing $Project::ProxyPath warning once ProxyPath is declared in Project.params");
+
+        // Self-Contained Tier B scripts clear the missing .NET runtime warning completely while still checking ProxyPath.
+        var (_, dtprojSelfContainedNoProxy, _) = ScaffoldSampleProject(
+            root,
+            "TierBSelfContainedNoProxy",
+            includeScriptTask: true,
+            includeTierBManifest: true,
+            includeProxyPathParam: false,
+            tierBRuntimeDeployment: "selfContained",
+            tierBDeliveryMode: "proxyPath");
+        var builtScNoProxy = IspacBuilder.Build(new IspacBuildRequest(root, dtprojSelfContainedNoProxy));
+        check(builtScNoProxy.TierBScripts.Count == 1
+            && builtScNoProxy.TierBScripts[0].RuntimeDeployment == RuntimeDeploymentMode.SelfContained
+            && !builtScNoProxy.Warnings.Any(w => w.Contains(".NET runtime", StringComparison.OrdinalIgnoreCase))
+            && builtScNoProxy.Warnings.Any(w => w.Contains("$Project::ProxyPath", StringComparison.Ordinal)),
+            "Self-contained Tier B build clears .NET runtime warning while preserving missing $Project::ProxyPath notice");
+
+        var (_, dtprojSelfContainedClean, _) = ScaffoldSampleProject(
+            root,
+            "TierBSelfContainedClean",
+            includeScriptTask: true,
+            includeTierBManifest: true,
+            includeProxyPathParam: true,
+            tierBRuntimeDeployment: "selfContained",
+            tierBDeliveryMode: "verifiedCache");
+        var builtScClean = IspacBuilder.Build(new IspacBuildRequest(root, dtprojSelfContainedClean));
+        check(builtScClean.TierBScripts.Count == 1
+            && builtScClean.TierBScripts[0].RuntimeDeployment == RuntimeDeploymentMode.SelfContained
+            && builtScClean.Warnings.Count == 0,
+            "Self-contained Tier B build with verifiedCache produces zero runtime/ProxyPath warnings");
     }
 
     private static void TestPreDeployDiffAndRedaction(Action<bool, string> check, string root)

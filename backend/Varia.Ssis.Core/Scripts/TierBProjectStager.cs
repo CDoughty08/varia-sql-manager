@@ -26,7 +26,8 @@ public sealed record TierBStagingRequest(
     IReadOnlyList<string>? NuGetPackageSources = null,
     string? TargetFramework = null,
     string? ProxyDeliveryMode = null,
-    int BatchSize = 10_000);
+    int BatchSize = 10_000,
+    RuntimeDeploymentMode? RuntimeDeployment = null);
 
 public sealed record TierBStagingResult(
     string StagingDir,
@@ -43,7 +44,8 @@ public sealed record TierBStagingResult(
     string ReferenceSourceKind,
     IReadOnlyList<string> MissingReferences,
     IReadOnlyList<TierBSharedLibraryInfo> SharedLibraries,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    RuntimeDeploymentMode RuntimeDeployment = RuntimeDeploymentMode.FrameworkDependent);
 
 public sealed record TierBBuildInspectionResult(
     string WorkerAssemblyPath,
@@ -74,6 +76,7 @@ public static class TierBProjectStager
     public const string SdkPackageVersion = "1.0.0";
     public const string SdkPackageFileName = "Varia.Ssis.ScriptSdk.nupkg";
     public const string ProxyShimFileName = "Varia.Ssis.ScriptProxyShim.dll";
+    public const string SelfContainedRuntimeIdentifier = "win-x64";
     public const int DefaultBatchSize = 10_000;
 
     /// <summary>
@@ -122,6 +125,8 @@ public static class TierBProjectStager
 
         var workerTfm = ResolveWorkerTfm(request.TargetFramework ?? manifest.TargetFramework);
         var deliveryMode = ResolveDeliveryMode(request.ProxyDeliveryMode ?? manifest.ProxyDeliveryMode);
+        var runtimeDeployment = request.RuntimeDeployment ?? SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(manifest.RuntimeDeployment);
+        var isSelfContained = runtimeDeployment == RuntimeDeploymentMode.SelfContained;
         var proxyPathParam = string.IsNullOrWhiteSpace(manifest.ProxyPathParameter) ? "$Project::ProxyPath" : manifest.ProxyPathParameter!.Trim();
         var batchSize = Math.Clamp(manifest.BatchSize ?? request.BatchSize, 1, 100_000);
 
@@ -207,7 +212,8 @@ public static class TierBProjectStager
             manifest,
             workerCompilePaths.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.Ordinal).ToList(),
             stagedSharedLibs,
-            workerOutputDir);
+            workerOutputDir,
+            runtimeDeployment);
         WriteUtf8(workerProjectPath, workerCsproj);
 
         // 2. Stage thin net472 SSIS shim glue (ScriptMain.g.cs or ComponentProxy.g.cs) referencing ScriptProxyShim.dll.
@@ -216,9 +222,10 @@ public static class TierBProjectStager
         var shimSrcDir = SsisPathGuard.ResolveContainedPath(shimDir, "src");
         Directory.CreateDirectory(shimSrcDir);
 
+        var workerEntryFileName = workerAssemblyName + (isSelfContained ? ".exe" : ".dll");
         var glueFile = manifest.Kind == "scriptComponent"
-            ? GenerateComponentProxyGlue(manifest, safeName, workerAssemblyName + ".dll", deliveryMode, proxyPathParam, batchSize)
-            : GenerateScriptTaskGlue(manifest, safeName, workerAssemblyName + ".dll", deliveryMode, proxyPathParam);
+            ? GenerateComponentProxyGlue(manifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, batchSize, runtimeDeployment)
+            : GenerateScriptTaskGlue(manifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, runtimeDeployment);
         WriteUtf8(SsisPathGuard.ResolveContainedPath(shimSrcDir, glueFile.RelativePath), glueFile.Content);
 
         var shimOutputDir = SsisPathGuard.ResolveContainedPath(stagingDir, "out-shim");
@@ -246,7 +253,8 @@ public static class TierBProjectStager
             refs.SourceKind,
             refs.Missing,
             stagedSharedLibs,
-            warnings);
+            warnings,
+            runtimeDeployment);
     }
 
     /// <summary>
@@ -255,7 +263,8 @@ public static class TierBProjectStager
     public static TierBBuildInspectionResult InspectBuildOutput(
         string workerOutputDir,
         string vstaProjectName,
-        string? shimOutputDir = null)
+        string? shimOutputDir = null,
+        RuntimeDeploymentMode runtimeDeployment = RuntimeDeploymentMode.FrameworkDependent)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerOutputDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(vstaProjectName);
@@ -263,20 +272,30 @@ public static class TierBProjectStager
         var safeName = WrapperGenerator.SanitizeIdentifier(vstaProjectName, "Script");
         var canonicalWorkerOut = SsisPathGuard.CanonicalizeRoot(workerOutputDir);
         var workerAsmName = safeName + ".Worker";
-        var workerDllPath = SsisPathGuard.ResolveContainedPath(canonicalWorkerOut, workerAsmName + ".dll");
-        if (!File.Exists(workerDllPath))
+        var isSelfContained = runtimeDeployment == RuntimeDeploymentMode.SelfContained;
+        var workerEntryFileName = workerAsmName + (isSelfContained ? ".exe" : ".dll");
+        var workerEntryPath = SsisPathGuard.ResolveContainedPath(canonicalWorkerOut, workerEntryFileName);
+        if (!File.Exists(workerEntryPath))
         {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Expected compiled Tier B worker assembly '{workerAsmName}.dll' was not produced.");
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Expected compiled Tier B worker {(isSelfContained ? "executable" : "assembly")} '{workerEntryFileName}' was not produced.");
         }
 
-        var info = new FileInfo(workerDllPath);
-        if (info.Length > SsisScriptLimits.MaxBinaryBytes)
+        var maxBytes = isSelfContained ? SsisScriptLimits.MaxSelfContainedBinaryBytes : SsisScriptLimits.MaxBinaryBytes;
+        var info = new FileInfo(workerEntryPath);
+        if (info.Length > maxBytes)
         {
-            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Compiled Tier B worker assembly exceeds maximum size of {SsisScriptLimits.MaxBinaryBytes} bytes.");
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Compiled Tier B worker {(isSelfContained ? "executable" : "assembly")} exceeds maximum size of {maxBytes} bytes.");
         }
 
-        var workerBytes = File.ReadAllBytes(workerDllPath);
-        VerifyManagedPeHeader(workerBytes, workerAsmName + ".dll");
+        var workerBytes = File.ReadAllBytes(workerEntryPath);
+        if (isSelfContained)
+        {
+            VerifyExecutablePeHeader(workerBytes, workerEntryFileName);
+        }
+        else
+        {
+            VerifyManagedPeHeader(workerBytes, workerEntryFileName);
+        }
         var sha256Hex = Convert.ToHexString(SHA256.HashData(workerBytes)).ToLowerInvariant();
         var companionCount = Directory.EnumerateFiles(canonicalWorkerOut, "*", SearchOption.TopDirectoryOnly).Count() - 1;
 
@@ -299,7 +318,7 @@ public static class TierBProjectStager
         }
 
         return new TierBBuildInspectionResult(
-            workerDllPath,
+            workerEntryPath,
             workerAsmName,
             workerBytes,
             sha256Hex,
@@ -315,12 +334,15 @@ public static class TierBProjectStager
         string safeNamespace,
         string workerAssemblyFileName,
         string deliveryMode,
-        string proxyPathParameter)
+        string proxyPathParameter,
+        RuntimeDeploymentMode runtimeDeployment = RuntimeDeploymentMode.FrameworkDependent)
     {
         var ns = WrapperGenerator.SanitizeNamespace(safeNamespace);
         var escapedParam = EscapeCSharpString(proxyPathParameter);
         var escapedWorker = EscapeCSharpString(workerAssemblyFileName);
         var useProxyPath = deliveryMode == "proxyPath";
+        var isSelfContained = runtimeDeployment == RuntimeDeploymentMode.SelfContained
+            || workerAssemblyFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
 
         var code = $$"""
             // <auto-generated by Varia SSIS Studio — Tier B thin net472 Script Task proxy glue />
@@ -337,6 +359,7 @@ public static class TierBProjectStager
                     private const string WorkerAssemblyFileName = "{{escapedWorker}}";
                     private const string ProxyPathParameterName = "{{escapedParam}}";
                     private const bool PreferProxyPathDelivery = {{(useProxyPath ? "true" : "false")}};
+                    private const bool SelfContainedWorker = {{(isSelfContained ? "true" : "false")}};
 
                     public void Main()
                     {
@@ -351,6 +374,7 @@ public static class TierBProjectStager
                         {
                             WorkerAssemblyPath = delivery.WorkerAssemblyPath,
                             WorkingDirectory = delivery.WorkerDirectory,
+                            IsSelfContained = SelfContainedWorker,
                             ConnectTimeoutMs = 15000,
                             WaitForDebugger = waitForDebugger,
                         }))
@@ -403,12 +427,15 @@ public static class TierBProjectStager
         string workerAssemblyFileName,
         string deliveryMode,
         string proxyPathParameter,
-        int batchSize)
+        int batchSize,
+        RuntimeDeploymentMode runtimeDeployment = RuntimeDeploymentMode.FrameworkDependent)
     {
         var ns = WrapperGenerator.SanitizeNamespace(safeNamespace);
         var escapedParam = EscapeCSharpString(proxyPathParameter);
         var escapedWorker = EscapeCSharpString(workerAssemblyFileName);
         var useProxyPath = deliveryMode == "proxyPath";
+        var isSelfContained = runtimeDeployment == RuntimeDeploymentMode.SelfContained
+            || workerAssemblyFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
 
         var code = $$"""
             // <auto-generated by Varia SSIS Studio — Tier B thin net472 Script Component 10k-row batch proxy glue />
@@ -425,6 +452,7 @@ public static class TierBProjectStager
                     public const string ProxyPathParameterName = "{{escapedParam}}";
                     public const int BatchSize = {{batchSize}};
                     public const bool PreferProxyPathDelivery = {{(useProxyPath ? "true" : "false")}};
+                    public const bool SelfContainedWorker = {{(isSelfContained ? "true" : "false")}};
 
                     private ProxyProcessHost _host;
                     private bool _preExecuted;
@@ -442,6 +470,7 @@ public static class TierBProjectStager
                         {
                             WorkerAssemblyPath = delivery.WorkerAssemblyPath,
                             WorkingDirectory = delivery.WorkerDirectory,
+                            IsSelfContained = SelfContainedWorker,
                             ConnectTimeoutMs = 15000,
                             WaitForDebugger = waitForDebugger,
                         });
@@ -781,7 +810,8 @@ public static class TierBProjectStager
         SsisScriptManifest manifest,
         IReadOnlyList<string> compileItems,
         IReadOnlyList<TierBSharedLibraryInfo> sharedLibs,
-        string outputDir)
+        string outputDir,
+        RuntimeDeploymentMode runtimeDeployment)
     {
         var propGroup = new XElement(
             "PropertyGroup",
@@ -803,6 +833,16 @@ public static class TierBProjectStager
             new XElement("UseSharedCompilation", "false"),
             new XElement("AppendTargetFrameworkToOutputPath", "false"),
             new XElement("OutputPath", outputDir + Path.DirectorySeparatorChar));
+
+        if (runtimeDeployment == RuntimeDeploymentMode.SelfContained)
+        {
+            propGroup.Add(
+                new XElement("RuntimeIdentifier", SelfContainedRuntimeIdentifier),
+                new XElement("SelfContained", "true"),
+                new XElement("PublishSingleFile", "true"),
+                new XElement("IncludeNativeLibrariesForSelfExtract", "true"),
+                new XElement("PublishDir", outputDir + Path.DirectorySeparatorChar));
+        }
 
         var root = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"), propGroup);
 
@@ -957,6 +997,23 @@ public static class TierBProjectStager
         catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Compiled Tier B output '{label}' has an invalid PE header.", ex);
+        }
+    }
+
+    private static void VerifyExecutablePeHeader(byte[] bytes, string label)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes, writable: false);
+            using var pe = new PEReader(ms);
+            if (pe.PEHeaders.PEHeader is null || pe.PEHeaders.IsDll)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Published self-contained Tier B output '{label}' is not a valid PE executable.");
+            }
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Published self-contained Tier B output '{label}' has an invalid PE header.", ex);
         }
     }
 
