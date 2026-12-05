@@ -1,0 +1,240 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+
+namespace Varia.Backend.SsisStudio;
+
+/// <summary>
+/// Reads a package's logical XML for in-memory Windows WinForms IDtsTaskUI/IDtsComponentUI editing,
+/// failing closed on UserKey (DPAPI) or locked password-protected packages so secrets can never be
+/// downgraded or exposed.
+/// </summary>
+internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public const int MaxXmlChars = 14 * 1024 * 1024;
+
+    public string MethodName => "ssisStudio.readPackageXml";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioReadPackageXmlArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
+        var rawProt = doc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+        var hasDeclaredProt = SsisEnumParsing.TryParseProtectionLevel(rawProt, out var declaredProt);
+
+        // Fail closed on UserKey (DPAPI) packages so WinForms editing can never strip DPAPI protection.
+        if (hasDeclaredProt && declaredProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge without risking encryption downgrade.");
+        }
+
+        var xml = SsisXml.WriteCanonical(doc);
+        if (SsisProjectInspector.HasEncryptedXml(doc) || (hasDeclaredProt && SsisProjectInspector.RequiresPassword(declaredProt)))
+        {
+            if (string.IsNullOrWhiteSpace(args.SolutionSessionId)
+                || string.IsNullOrWhiteSpace(args.ProjectKey)
+                || !state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cachedPassword))
+            {
+                throw new SsisCoreException(
+                    SsisErrorCodes.InvalidPassword,
+                    "Encrypted package requires an unlocked project session before opening in the native WinForms editor.");
+            }
+            if (SsisProjectInspector.HasEncryptedXml(doc))
+                xml = state.PasswordCrypto.DecryptPackageXml(xml, cachedPassword.AsSpan());
+        }
+
+        var parsed = DtsxSerializer.Parse(xml);
+        if (parsed.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge.");
+        }
+
+        if (xml.Length > MaxXmlChars)
+            throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the WinForms in-memory transfer limit.");
+
+        var hasDesignTime = doc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties") is not null;
+        var result = new SsisStudioReadPackageXmlResult(
+            PackageName: parsed.ObjectName,
+            ProtectionLevel: parsed.ProtectionLevel.ToString(),
+            CleanGitMode: !hasDesignTime,
+            PackageXml: xml);
+        return Task.FromResult<object>(result);
+    }
+}
+
+/// <summary>
+/// Receives modified package XML returned in memory from Windows Varia.SsisHost WinForms editing,
+/// re-parses and canonically serializes it via Varia.Ssis.Core (preserving Clean Git Mode), and enforces
+/// strict fail-closed encryption rules so UserKey or password-protected packages can never lose encryption
+/// or be written in plaintext. Request frames are marked sensitive and zeroed on both sides.
+/// </summary>
+internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public const int MaxDecompressedBytes = 32 * 1024 * 1024;
+    public const int MaxGzipBase64Chars = 5_000_000;
+
+    public string MethodName => "ssisStudio.applyPackageXml";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioApplyPackageXmlArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var hasPlain = !string.IsNullOrEmpty(args.PackageXml);
+        var hasGzip = !string.IsNullOrEmpty(args.PackageXmlGzipBase64);
+        if (hasPlain == hasGzip)
+            throw new RequestException("INVALID_PARAMS", "Provide exactly one of 'packageXml' or 'packageXmlGzipBase64'.");
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        // 1. Inspect existing on-disk package to enforce fail-closed encryption invariants BEFORE accepting edits.
+        var existingDoc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
+        var existingProtRaw = existingDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+        var hasExistingProt = SsisEnumParsing.TryParseProtectionLevel(existingProtRaw, out var existingProt);
+
+        if (hasExistingProt && existingProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) encrypted packages cannot be overwritten in plaintext.");
+        }
+
+        string? effectivePassword = null;
+        var existingEncryptedOnDisk = SsisProjectInspector.HasEncryptedXml(existingDoc);
+        var existingRequiresPassword = existingEncryptedOnDisk || (hasExistingProt && SsisProjectInspector.RequiresPassword(existingProt));
+        if (existingRequiresPassword)
+        {
+            if (string.IsNullOrWhiteSpace(args.SolutionSessionId)
+                || string.IsNullOrWhiteSpace(args.ProjectKey)
+                || !state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cached))
+            {
+                throw new SsisCoreException(
+                    SsisErrorCodes.InvalidPassword,
+                    "Password-protected package requires an unlocked project session before saving WinForms changes.");
+            }
+            effectivePassword = cached;
+            if (!hasExistingProt && existingEncryptedOnDisk)
+            {
+                // Decrypt existing header to learn the exact ProtectionLevel (EncryptSensitiveWithPassword vs EncryptAllWithPassword).
+                var existingPlain = state.PasswordCrypto.DecryptPackageXml(SsisXml.WriteCanonical(existingDoc), cached.AsSpan());
+                var existingParsed = DtsxSerializer.Parse(existingPlain);
+                existingProt = existingParsed.ProtectionLevel;
+                hasExistingProt = true;
+                if (existingProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+                {
+                    throw new SsisCoreException(
+                        SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                        "UserKey (DPAPI) encrypted packages cannot be overwritten in plaintext.");
+                }
+            }
+        }
+
+        // 2. Decode modified XML safely (bounded decompression cap against zip bombs).
+        var incomingXml = hasPlain
+            ? args.PackageXml!
+            : DecodeBoundedGzipBase64(args.PackageXmlGzipBase64!);
+
+        if (Encoding.UTF8.GetByteCount(incomingXml) > MaxDecompressedBytes)
+            throw new RequestException("TOO_LARGE", "Modified package XML exceeds the 32 MiB limit.");
+
+        // 3. Re-parse through Varia.Ssis.Core (DtdProcessing.Prohibit, XmlResolver=null) for canonical round-trip.
+        var parsed = DtsxSerializer.Parse(incomingXml);
+
+        if (parsed.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "Cannot save a package with UserKey (DPAPI) protection level through Varia.Ssis.Core.");
+        }
+
+        // Never allow WinForms edit to downgrade an encrypted password-protected package to plaintext!
+        var effectiveProtectionLevel = (hasExistingProt && SsisProjectInspector.RequiresPassword(existingProt))
+            ? existingProt
+            : parsed.ProtectionLevel;
+        if (SsisProjectInspector.RequiresPassword(effectiveProtectionLevel) && string.IsNullOrEmpty(effectivePassword))
+        {
+            throw new SsisCoreException(
+                SsisErrorCodes.InvalidPassword,
+                "Password-protected package requires an unlocked project session before saving.");
+        }
+        parsed.ProtectionLevel = effectiveProtectionLevel;
+
+        var existingHasDesignTime = existingDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties") is not null;
+        var cleanGit = args.CleanGitMode ?? !existingHasDesignTime;
+        var saveMode = cleanGit ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+
+        var canonicalXml = DtsxSerializer.Write(parsed, saveMode);
+        if (SsisProjectInspector.RequiresPassword(effectiveProtectionLevel))
+        {
+            canonicalXml = state.PasswordCrypto.EncryptPackageXml(canonicalXml, effectivePassword!.AsSpan(), effectiveProtectionLevel);
+        }
+
+        PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, canonicalXml);
+
+        return Task.FromResult<object>(new SsisStudioApplyPackageXmlResult(
+            Saved: true,
+            ExecutableCount: parsed.Executables.Count,
+            ProtectionLevel: effectiveProtectionLevel.ToString()));
+    }
+
+    private static string DecodeBoundedGzipBase64(string base64)
+    {
+        if (base64.Length > MaxGzipBase64Chars)
+            throw new RequestException("TOO_LARGE", "Compressed package XML exceeds the allowed request size.");
+        byte[] compressed;
+        try { compressed = Convert.FromBase64String(base64); }
+        catch (FormatException)
+        {
+            throw new RequestException("INVALID_PARAMS", "Parameter 'packageXmlGzipBase64' is not valid base64.");
+        }
+        try
+        {
+            using var input = new MemoryStream(compressed, writable: false);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            using var output = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            var total = 0;
+            int read;
+            while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxDecompressedBytes)
+                    throw new RequestException("TOO_LARGE", "Decompressed package XML exceeds the 32 MiB limit.");
+                output.Write(buffer, 0, read);
+            }
+            return Encoding.UTF8.GetString(output.ToArray());
+        }
+        catch (InvalidDataException)
+        {
+            throw new RequestException("INVALID_PARAMS", "Parameter 'packageXmlGzipBase64' is not valid gzip data.");
+        }
+    }
+}

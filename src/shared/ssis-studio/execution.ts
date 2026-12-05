@@ -1,0 +1,393 @@
+// Shared DTOs and strict zod schemas for PR 5B local SSIS package execution, partial subset runs,
+// live IDTSEvents / row count streaming, and Pause-at-Start debugger attach gate.
+// Erasable TypeScript so Node type stripping can import it directly in tests.
+import { z } from 'zod'
+import type { SsisHostTargetBand } from '../ssis-host/methods.ts'
+
+export const ssisExecutionScopes = ['package', 'container', 'subset'] as const
+export type SsisExecutionScope = typeof ssisExecutionScopes[number]
+
+export const ssisExecutionStatuses = ['idle', 'starting', 'paused', 'running', 'succeeded', 'failed', 'cancelled'] as const
+export type SsisExecutionStatus = typeof ssisExecutionStatuses[number]
+
+export const ssisNodeExecutionStatuses = ['pending', 'running', 'succeeded', 'failed', 'skipped', 'cancelled'] as const
+export type SsisNodeExecutionStatus = typeof ssisNodeExecutionStatuses[number]
+
+export const ssisExecutionLogLevels = ['error', 'warning', 'info', 'progress', 'rows'] as const
+export type SsisExecutionLogLevel = typeof ssisExecutionLogLevels[number]
+
+export const ssisExecutionLimits = {
+  maxSelectedExecutables: 512,
+  maxIdChars: 1024,
+  maxRunIdChars: 64,
+  maxLogEntries: 2000,
+  maxMessageChars: 2048,
+  maxSourceChars: 260
+} as const
+
+export const ssisDataViewerActions = ['pause', 'resume', 'stepBuffer', 'detach'] as const
+export type SsisDataViewerAction = typeof ssisDataViewerActions[number]
+
+export const ssisDataViewerStates = ['idle', 'streaming', 'paused', 'stepping', 'detached', 'completed'] as const
+export type SsisDataViewerState = typeof ssisDataViewerStates[number]
+
+export const ssisDataViewerExportFormats = ['csv', 'tsv', 'json'] as const
+export type SsisDataViewerExportFormat = typeof ssisDataViewerExportFormats[number]
+
+export const ssisDataViewerLimits = {
+  maxViewersPerRun: 16,
+  maxViewerIdChars: 64,
+  maxRowsPerViewer: 50_000,
+  maxColumns: 512,
+  maxCellChars: 4_000,
+  maxColumnNameChars: 128,
+  maxBufferBytes: 32 * 1024 * 1024,
+  maxBatchWireBytes: 192 * 1024,
+  maxSuggestedNameChars: 128
+} as const
+
+/**
+ * Derives a deterministic, collision-resistant `viewerId` (`<= 64` chars, `[A-Za-z0-9_-]`)
+ * for a `(taskId, canonicalPathId)` pair so long GUID / `Package\<Task>.Paths[...]` prefixes
+ * never truncate away the distinguishing path tail.
+ */
+export function buildDataViewerId(taskId: string, pathId: string): string {
+  const key = `${taskId}\0${pathId}`
+  let h1 = 0x811c9dc5
+  let h2 = 0x050c5d1f
+  for (let i = 0; i < key.length; i++) {
+    const ch = key.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ ((ch + i) & 0xffff), 0x01000193) >>> 0
+  }
+  const hash16 = `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`
+  const tail = pathId.includes('[')
+    ? pathId.slice(pathId.lastIndexOf('[') + 1)
+    : pathId.includes('\\')
+      ? pathId.slice(pathId.lastIndexOf('\\') + 1)
+      : pathId
+  const slug = tail
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'path'
+  return `dv_${slug}_${hash16}`.slice(0, ssisDataViewerLimits.maxViewerIdChars)
+}
+
+export interface SsisDataViewerAttachSpec {
+  readonly viewerId: string
+  readonly taskId: string
+  readonly pathId: string
+  readonly pathName: string
+  readonly startId?: string
+  readonly endId?: string
+  readonly startPaused?: boolean
+}
+
+export interface SsisDataViewerColumn {
+  readonly name: string
+  readonly lineageId: string
+  readonly dataType: string
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+}
+
+export interface SsisDataViewerControlInput {
+  readonly runId: string
+  readonly viewerId: string
+  readonly action: SsisDataViewerAction
+}
+
+export interface SsisDataViewerControlResult {
+  readonly runId: string
+  readonly viewerId: string
+  readonly action: SsisDataViewerAction
+  readonly applied: boolean
+  readonly found: boolean
+  readonly state: string
+}
+
+export interface SsisDataViewerScrubInput {
+  readonly runId?: string
+  readonly viewerId?: string
+  readonly packageId?: string
+}
+
+export interface SsisDataViewerExportInput {
+  readonly runId: string
+  readonly viewerId: string
+  readonly format?: SsisDataViewerExportFormat
+  readonly includeHeaders?: boolean
+  readonly nullText?: 'empty' | 'NULL'
+  readonly transposed?: boolean
+  readonly headerColumn?: number
+  readonly suggestedName?: string
+  /** Optional display row order (indices into the Main-held buffer) matching active sort/filter. */
+  readonly rowOrder?: readonly number[]
+}
+
+export interface SsisDataViewerExportResult {
+  readonly fileName: string
+  readonly format: SsisDataViewerExportFormat
+  readonly rows: number
+  readonly bytes: number
+  readonly transposed: boolean
+  readonly capped: number
+}
+
+export interface SsisStartExecutionInput {
+  readonly packageId: string
+  readonly scope: SsisExecutionScope
+  readonly targetExecutableId?: string
+  readonly selectedExecutableIds?: readonly string[]
+  readonly pauseAtStart?: boolean
+  readonly dataViewers?: readonly SsisDataViewerAttachSpec[]
+}
+
+export interface SsisResumeExecutionInput {
+  readonly runId: string
+}
+
+export interface SsisStopExecutionInput {
+  readonly runId: string
+}
+
+export interface SsisExecutionLogEntry {
+  readonly seq: number
+  readonly timestamp: string
+  readonly level: SsisExecutionLogLevel
+  readonly source: string
+  readonly message: string
+  readonly code?: number
+  readonly rows?: number
+}
+
+export interface SsisNodeExecutionUpdate {
+  readonly executableId?: string
+  readonly refId?: string
+  readonly name?: string
+  readonly status: SsisNodeExecutionStatus
+  readonly durationMs?: number
+}
+
+export interface SsisPathRowCountUpdate {
+  readonly pathId?: string
+  readonly pathName?: string
+  readonly sourceName?: string
+  readonly destName?: string
+  readonly rows: number
+  readonly active: boolean
+}
+
+export type SsisExecutionEvent =
+  | {
+      readonly type: 'started'
+      readonly runId: string
+      readonly packageId: string
+      readonly packageName: string
+      readonly scope: SsisExecutionScope
+      readonly targetBand: SsisHostTargetBand
+      readonly ssisHostPid: number
+      readonly skippedExecutableIds: readonly string[]
+    }
+  | {
+      readonly type: 'paused'
+      readonly runId: string
+      readonly packageId: string
+      readonly ssisHostPid: number
+      readonly scriptProxyPid?: number
+      readonly targetBand: SsisHostTargetBand
+      readonly scope: SsisExecutionScope
+      readonly message: string
+    }
+  | {
+      readonly type: 'resumed'
+      readonly runId: string
+      readonly packageId: string
+      readonly ssisHostPid: number
+    }
+  | {
+      readonly type: 'scriptProxy'
+      readonly runId: string
+      readonly packageId: string
+      readonly ssisHostPid: number
+      readonly scriptProxyPid: number
+    }
+  | {
+      readonly type: 'nodeStatus'
+      readonly runId: string
+      readonly packageId: string
+      readonly updates: readonly SsisNodeExecutionUpdate[]
+    }
+  | {
+      readonly type: 'rowCounts'
+      readonly runId: string
+      readonly packageId: string
+      readonly updates: readonly SsisPathRowCountUpdate[]
+    }
+  | {
+      readonly type: 'log'
+      readonly runId: string
+      readonly packageId: string
+      readonly entries: readonly SsisExecutionLogEntry[]
+      readonly droppedCount?: number
+    }
+  | {
+      readonly type: 'viewerMeta'
+      readonly runId: string
+      readonly packageId: string
+      readonly viewerId: string
+      readonly taskId: string
+      readonly pathId: string
+      readonly pathName: string
+      readonly iterationIndex: number
+      readonly columns: readonly SsisDataViewerColumn[]
+      readonly optimizedOutCount: number
+      readonly columnsTruncated: boolean
+      readonly paused: boolean
+    }
+  | {
+      readonly type: 'viewerBatch'
+      readonly runId: string
+      readonly packageId: string
+      readonly viewerId: string
+      readonly seq: number
+      readonly iterationIndex: number
+      readonly bufferIndex: number
+      readonly rows: readonly (readonly (string | null)[])[]
+      readonly totalRowsSeen: number
+      readonly rowsSampled: number
+      readonly truncatedCells: number
+      readonly rowsCapped: boolean
+      readonly bytesCapped: boolean
+      readonly paused: boolean
+      readonly endOfRowset: boolean
+    }
+  | {
+      readonly type: 'viewerStatus'
+      readonly runId: string
+      readonly packageId: string
+      readonly viewerId: string
+      readonly state: string
+      readonly iterationIndex: number
+      readonly totalRowsSeen: number
+      readonly rowsSampled: number
+    }
+  | {
+      readonly type: 'completed'
+      readonly runId: string
+      readonly packageId: string
+      readonly status: 'succeeded' | 'failed' | 'cancelled'
+      readonly elapsedMs: number
+      readonly ssisHostPid?: number
+      readonly scriptProxyPid?: number
+      readonly errorCount: number
+      readonly warningCount: number
+      readonly droppedEvents: number
+      readonly message: string
+      readonly code?: string
+    }
+
+export type SsisStartExecutionResult =
+  | {
+      readonly supported: true
+      readonly runId: string
+      readonly packageId: string
+      readonly packageName: string
+      readonly scope: SsisExecutionScope
+      readonly targetBand: SsisHostTargetBand
+      readonly pauseAtStart: boolean
+    }
+  | {
+      readonly supported: false
+      readonly reason: 'windows-only' | 'runtime-missing' | 'host-unavailable'
+      readonly message: string
+    }
+
+export interface SsisResumeExecutionResult {
+  readonly runId: string
+  readonly resumed: boolean
+  readonly found: boolean
+}
+
+export interface SsisStopExecutionResult {
+  readonly runId: string
+  readonly stopped: boolean
+  readonly found: boolean
+  readonly forced?: boolean
+}
+
+export interface SsisActiveExecutionSnapshot {
+  readonly runId: string
+  readonly packageId: string
+  readonly packageName: string
+  readonly scope: SsisExecutionScope
+  readonly status: SsisExecutionStatus
+  readonly targetBand: SsisHostTargetBand
+  readonly startedAt: string
+  readonly ssisHostPid?: number
+  readonly scriptProxyPid?: number
+  readonly pauseMessage?: string
+}
+
+export const ssisDataViewerAttachSpecSchema = z.object({
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  taskId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  pathId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  pathName: z.string().min(1).max(ssisExecutionLimits.maxSourceChars),
+  startId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  endId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  startPaused: z.boolean().optional()
+}).strict()
+
+export const ssisStartExecutionSchema = z.object({
+  packageId: z.string().min(1).max(256),
+  scope: z.enum(ssisExecutionScopes),
+  targetExecutableId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+  selectedExecutableIds: z.array(z.string().min(1).max(ssisExecutionLimits.maxIdChars)).max(ssisExecutionLimits.maxSelectedExecutables).optional(),
+  pauseAtStart: z.boolean().optional(),
+  dataViewers: z.array(ssisDataViewerAttachSpecSchema).max(ssisDataViewerLimits.maxViewersPerRun).optional()
+}).strict().superRefine((val, ctx) => {
+  if (val.scope === 'container' && !val.targetExecutableId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Single-container execution requires targetExecutableId.', path: ['targetExecutableId'] })
+  }
+  if (val.scope === 'subset' && (!val.selectedExecutableIds || val.selectedExecutableIds.length === 0)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Partial subset execution requires at least one selected executable.', path: ['selectedExecutableIds'] })
+  }
+})
+
+export const ssisResumeExecutionSchema = z.object({
+  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars)
+}).strict()
+
+export const ssisStopExecutionSchema = z.object({
+  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars)
+}).strict()
+
+export const ssisDataViewerControlSchema = z.object({
+  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  action: z.enum(ssisDataViewerActions)
+}).strict()
+
+export const ssisDataViewerScrubSchema = z.object({
+  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars).optional(),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars).optional(),
+  packageId: z.string().min(1).max(256).optional()
+}).strict()
+
+export const ssisDataViewerExportSchema = z.object({
+  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  format: z.enum(ssisDataViewerExportFormats).optional(),
+  includeHeaders: z.boolean().optional(),
+  nullText: z.enum(['empty', 'NULL']).optional(),
+  transposed: z.boolean().optional(),
+  headerColumn: z.number().int().min(0).max(ssisDataViewerLimits.maxColumns - 1).optional(),
+  suggestedName: z.string().min(1).max(ssisDataViewerLimits.maxSuggestedNameChars).optional(),
+  rowOrder: z.array(z.number().int().min(0).max(ssisDataViewerLimits.maxRowsPerViewer - 1)).max(ssisDataViewerLimits.maxRowsPerViewer).optional()
+}).strict().superRefine((val, ctx) => {
+  if (val.headerColumn !== undefined && val.transposed !== true) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'headerColumn requires transposed: true.', path: ['headerColumn'] })
+  }
+})

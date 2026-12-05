@@ -5,6 +5,7 @@ import type { PlanStatement } from '../../../shared/plans'
 import { svgIcons, iconStroke } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../core/pixi-lifecycle'
 import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
 import { uiFontFamily } from '../fonts'
 import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
@@ -53,6 +54,7 @@ export class PlanCanvas {
   private ready = false
   private disposed = false
   private visible = true
+  private workspaceHidden = false
   private width = 1
   private height = 1
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
@@ -62,6 +64,7 @@ export class PlanCanvas {
   private hoverExit?: ReturnType<typeof setTimeout>
   private readonly size: Disposable
   private readonly visibility: Disposable
+  private readonly workspaceSurface: PixiSurfaceHandle
   private readonly adoption: Disposable
   private owner: Window
   private ownerDocument: Document
@@ -85,7 +88,7 @@ export class PlanCanvas {
     this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
     this.adoption = windows.onDidAdopt(() => {
       const document = options.root.ownerDocument
-      if (this.ownerDocument === document) return
+      if (this.ownerDocument === document) { this.workspaceSurface.sync(); return }
       this.cancelFrame()
       this.dismissHover()
       this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
@@ -93,13 +96,19 @@ export class PlanCanvas {
       this.ownerDocument = document
       document.addEventListener('visibilitychange', this.visibilityChanged)
       this.watchPixelRatio()
-      this.resize()
+      this.workspaceSurface.sync()
+      if (!this.workspaceHidden) this.resize()
     })
-    this.size = observeResize(options.root, () => this.resize())
+    this.size = observeResize(options.root, () => { if (!this.workspaceHidden) this.resize() })
     this.visibility = observeIntersection(options.root, entries => {
       this.visible = entries.some(entry => entry.isIntersecting)
-      if (this.visible) this.resize()
+      if (this.visible && !this.workspaceHidden) this.resize()
       else { this.dismissHover(); this.cancelFrame() }
+    })
+    this.workspaceHidden = isSurfaceWorkspaceHidden(options.root)
+    this.workspaceSurface = registerPixiSurface(options.root, {
+      pause: () => { this.workspaceHidden = true; this.dismissHover(); this.cancelFrame(); if (this.ready) this.app.ticker?.stop() },
+      resume: () => { this.workspaceHidden = false; if (this.visible) this.resize() }
     })
     options.root.addEventListener('wheel', this.wheel, { passive: false })
     options.root.addEventListener('pointerdown', this.down)
@@ -138,7 +147,7 @@ export class PlanCanvas {
   private contextLost = (event: Event) => { event.preventDefault(); this.dismissHover(); this.cancelFrame(); this.options.failed() }
   private visibilityChanged = () => {
     if (this.ownerDocument.hidden) { this.dismissHover(); this.cancelFrame() }
-    else this.resize()
+    else if (!this.workspaceHidden) this.resize()
   }
   private watchPixelRatio(): void {
     this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
@@ -148,7 +157,7 @@ export class PlanCanvas {
   private pixelRatioChanged = () => {
     if (this.disposed) return
     this.watchPixelRatio()
-    this.resize()
+    if (!this.workspaceHidden) this.resize()
   }
   private resize(): void {
     if (this.disposed || !this.ready) return
@@ -172,7 +181,7 @@ export class PlanCanvas {
   private backed(gl: WebGLRenderingContext): boolean { return gl.drawingBufferWidth === Math.max(1, this.app.canvas.width) && gl.drawingBufferHeight === Math.max(1, this.app.canvas.height) }
   private cancelFrame(): void { if (this.frame) this.owner.cancelAnimationFrame(this.frame); this.frame = 0 }
   private invalidate(): void {
-    if (!this.frame && this.ready && !this.disposed && this.visible && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
+    if (!this.frame && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
   }
   /** Public camera hook for linked viewers. Values are copied and invalid cameras are ignored. */
   setCamera(camera: Camera, notify = true): void { if (this.moveCamera(camera, notify)) this.cameraRequested = true }
@@ -422,7 +431,7 @@ export class PlanCanvas {
     if (cache) for (const key in cache) if (cache[key] === null) delete cache[key]
   }
   dispose(): void {
-    this.disposed = true; this.dismissHover(); this.cancelFrame(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
+    this.disposed = true; this.dismissHover(); this.cancelFrame(); this.workspaceSurface.dispose(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancelDrag); root.removeEventListener('lostpointercapture', this.cancelDrag)

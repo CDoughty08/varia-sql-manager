@@ -10,6 +10,9 @@ import type { ActionProgress } from '../shared/actions/schema'
 import type { ObjectIndexProgress } from '../shared/explorer/search'
 import type { SettingsState } from '../shared/settings/schema'
 import type { UpdateState } from '../shared/updates'
+import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studio/contracts.ts'
+import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.ts'
+import type { SsisExecutionEvent } from '../shared/ssis-studio/execution.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -235,6 +238,7 @@ const api: VariaApi = {
   clipboardWrites: () => clipboardWrites,
   raisePopout: name => ipcRenderer.invoke('varia:popout-raise', name),
   closePopout: name => ipcRenderer.invoke('varia:popout-close', name),
+  toggleDialogMaximize: name => ipcRenderer.invoke('varia:dialog-toggle-maximize', name),
   windowRects: () => ipcRenderer.invoke('varia:window-rects'),
   zoomFactor: () => webFrame.getZoomFactor(),
   confirmClose: name => ipcRenderer.invoke('varia:confirm-close', name),
@@ -287,6 +291,116 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, hidden: unknown) => callback(hidden === true)
     ipcRenderer.on('varia:window-hidden', listener)
     return () => { ipcRenderer.removeListener('varia:window-hidden', listener) }
+  },
+  ssisStudio: {
+    getWorkspace: () => ipcRenderer.invoke('varia:ssis-studio-get-workspace'),
+    openSolutionDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-solution-dialog'),
+    openStandaloneDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-standalone-dialog'),
+    pickProjectFolder: () => ipcRenderer.invoke('varia:ssis-studio-pick-folder'),
+    createProject: input => ipcRenderer.invoke('varia:ssis-studio-create-project', input),
+    closeSolution: () => ipcRenderer.invoke('varia:ssis-studio-close-solution'),
+    loadProject: projectId => ipcRenderer.invoke('varia:ssis-studio-load-project', { projectId }),
+    unloadProject: projectId => ipcRenderer.invoke('varia:ssis-studio-unload-project', { projectId }),
+    unlockProject: input => ipcRenderer.invoke('varia:ssis-studio-unlock-project', input),
+    setStartupProject: projectId => ipcRenderer.invoke('varia:ssis-studio-set-startup-project', { projectId }),
+    trustWorkspace: projectId => ipcRenderer.invoke('varia:ssis-studio-trust-workspace', projectId ? { projectId } : {}),
+    revokeTrust: projectId => ipcRenderer.invoke('varia:ssis-studio-revoke-trust', projectId ? { projectId } : {}),
+    listVault: () => ipcRenderer.invoke('varia:ssis-studio-list-vault'),
+    forgetProjectPassword: entryId => ipcRenderer.invoke('varia:ssis-studio-forget-project-password', { entryId }),
+    clearVault: () => ipcRenderer.invoke('varia:ssis-studio-clear-vault'),
+    listRecent: () => ipcRenderer.invoke('varia:ssis-studio-list-recent'),
+    openRecent: id => ipcRenderer.invoke('varia:ssis-studio-open-recent', { id }),
+    pinRecent: (id, pinned) => ipcRenderer.invoke('varia:ssis-studio-pin-recent', { id, pinned }),
+    removeRecent: id => ipcRenderer.invoke('varia:ssis-studio-remove-recent', { id }),
+    probeHost: () => ipcRenderer.invoke('varia:ssis-studio-probe-host'),
+    setSecret: input => ipcRenderer.invoke('varia:ssis-studio-set-secret', input),
+    getProjectParams: projectId => ipcRenderer.invoke('varia:ssis-studio-get-project-params', { projectId }),
+    saveProjectParams: input => ipcRenderer.invoke('varia:ssis-studio-save-project-params', input),
+    getPackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-get-package-variables', input),
+    savePackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-save-package-variables', input),
+    evaluateExpression: input => ipcRenderer.invoke('varia:ssis-studio-evaluate-expression', input),
+    listConnections: projectId => ipcRenderer.invoke('varia:ssis-studio-list-connections', { projectId }),
+    saveConnection: input => ipcRenderer.invoke('varia:ssis-studio-save-connection', input),
+    deleteConnection: input => ipcRenderer.invoke('varia:ssis-studio-delete-connection', input),
+    moveConnectionScope: input => ipcRenderer.invoke('varia:ssis-studio-move-connection-scope', input),
+    testConnection: input => ipcRenderer.invoke('varia:ssis-studio-test-connection', input),
+    openInSqlWorkbench: input => ipcRenderer.invoke('varia:ssis-studio-open-in-sql-workbench', input),
+    loadPackageGraph: packageId => ipcRenderer.invoke('varia:ssis-studio-load-package-graph', { packageId }),
+    savePackageGraph: input => ipcRenderer.invoke('varia:ssis-studio-save-package-graph', input),
+    savePackageLayout: input => ipcRenderer.invoke('varia:ssis-studio-save-package-layout', input),
+    getWinFormsState: () => ipcRenderer.invoke('varia:ssis-studio-winforms-state'),
+    openWinFormsEditor: input => ipcRenderer.invoke('varia:ssis-studio-winforms-open', input),
+    bringWinFormsToFront: () => ipcRenderer.invoke('varia:ssis-studio-winforms-bring-to-front'),
+    forceCloseWinFormsHost: () => ipcRenderer.invoke('varia:ssis-studio-winforms-force-close'),
+    loadDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-load-data-flow', input),
+    saveDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-save-data-flow', input),
+    refreshMetadata: input => ipcRenderer.invoke('varia:ssis-studio-refresh-metadata', input),
+    planSchemaPropagation: input => ipcRenderer.invoke('varia:ssis-studio-plan-schema-propagation', input),
+    applySchemaPropagation: input => ipcRenderer.invoke('varia:ssis-studio-apply-schema-propagation', input),
+    getExecutionState: () => ipcRenderer.invoke('varia:ssis-studio-exec-state'),
+    startExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-start', input),
+    resumeExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-resume', input),
+    stopExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-stop', input),
+    controlDataViewer: input => ipcRenderer.invoke('varia:ssis-studio-viewer-control', input),
+    scrubDataViewers: input => ipcRenderer.invoke('varia:ssis-studio-viewer-scrub', input ?? {}),
+    exportDataViewer: input => ipcRenderer.invoke('varia:ssis-studio-viewer-export', input),
+    buildIspac: input => ipcRenderer.invoke('varia:ssis-studio-build-ispac', input),
+    listCatalog: input => ipcRenderer.invoke('varia:ssis-studio-list-catalog', input),
+    diffDeploy: input => ipcRenderer.invoke('varia:ssis-studio-diff-deploy', input),
+    deployProject: input => ipcRenderer.invoke('varia:ssis-studio-deploy-project', input),
+    pickIspacFile: () => ipcRenderer.invoke('varia:ssis-studio-pick-ispac-file'),
+    importProject: input => ipcRenderer.invoke('varia:ssis-studio-import-project', input),
+    listExtensions: input => ipcRenderer.invoke('varia:ssis-studio-list-extensions', input),
+    lintPackage: input => ipcRenderer.invoke('varia:ssis-studio-lint-package', input),
+    validatePackage: input => ipcRenderer.invoke('varia:ssis-studio-validate-package', input),
+    searchSolution: input => ipcRenderer.invoke('varia:ssis-studio-search', input),
+    findAllReferences: input => ipcRenderer.invoke('varia:ssis-studio-find-references', input),
+    loadEnvMatrix: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-load', input),
+    generateEnvSyncScript: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-generate-sync', input),
+    applyEnvSync: input => ipcRenderer.invoke('varia:ssis-studio-env-matrix-apply-sync', input),
+    listBlueprints: () => ipcRenderer.invoke('varia:ssis-studio-blueprints-list'),
+    getBlueprint: name => ipcRenderer.invoke('varia:ssis-studio-blueprints-get', { name }),
+    saveBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-save', input),
+    instantiateBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-instantiate', input),
+    deleteBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-delete', input),
+    insertSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-insert-shared-script', input),
+    cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
+    onWorkspaceChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
+      ipcRenderer.on('varia:ssis-studio-workspace-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-workspace-changed', listener) }
+    },
+    onRecentChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, items: readonly SsisRecentView[]) => callback(items)
+      ipcRenderer.on('varia:ssis-studio-recent-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-recent-changed', listener) }
+    },
+    onWinFormsChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, session: SsisWinFormsActiveSession | null) => callback(session)
+      ipcRenderer.on('varia:ssis-studio-winforms-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-winforms-changed', listener) }
+    },
+    onExecutionEvent: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, event: SsisExecutionEvent) => callback(event)
+      ipcRenderer.on('varia:ssis-studio-exec-event', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-exec-event', listener) }
+    },
+    scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
+    openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),
+    updateScriptDocument: input => ipcRenderer.invoke('varia:ssis-studio-script-update', input),
+    saveScriptFile: input => ipcRenderer.invoke('varia:ssis-studio-script-save', input),
+    scriptDiagnostics: input => ipcRenderer.invoke('varia:ssis-studio-script-diagnostics', input),
+    scriptComplete: input => ipcRenderer.invoke('varia:ssis-studio-script-complete', input),
+    scriptHover: input => ipcRenderer.invoke('varia:ssis-studio-script-hover', input),
+    scriptDefinition: input => ipcRenderer.invoke('varia:ssis-studio-script-definition', input),
+    closeScriptSession: input => ipcRenderer.invoke('varia:ssis-studio-script-close', input),
+    buildScriptTierA: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tiera', input),
+    buildScriptTierB: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tierb', input),
+    setScriptTier: input => ipcRenderer.invoke('varia:ssis-studio-script-set-tier', input),
+    listSharedScripts: () => ipcRenderer.invoke('varia:ssis-studio-scripts-index-shared'),
+    scanScriptContract: input => ipcRenderer.invoke('varia:ssis-studio-scripts-scan-contract', input),
+    updateScriptBindings: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-bindings', input),
+    detachSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-detach', input)
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

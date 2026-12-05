@@ -231,7 +231,7 @@ describe('schema lint', () => {
     expect(records, 'z.record without boundedRecord').toEqual([])
     expect(patterns).toEqual([])
     expect([...reviewed].sort(), 'reviewed patterns no longer in source').toEqual(Object.keys(reviewedPatterns).sort())
-  }, 60_000) // loads every module outside the renderer afresh
+  }, 120_000) // loads every module outside the renderer afresh
 
   it('wraps every record in source in boundedRecord, main\'s entry point and the renderer included', () => {
     const found = sources.flatMap(file => readFileSync(file, 'utf8').split('\n').flatMap((line, index) => {

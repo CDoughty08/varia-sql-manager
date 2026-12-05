@@ -10,6 +10,7 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, reducedMotionClass, typeScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
+import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../core/pixi-lifecycle'
 import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
 import { uiFontFamily } from '../fonts'
 import { pressButton } from '../grid/selection'
@@ -116,6 +117,7 @@ export class FlowCanvas {
   private ready = false
   private disposed = false
   private visible = true
+  private workspaceHidden = false
   private frame = 0
   /** The pulse's animation frame and the current step's box it rings (none while no step runs or motion is reduced). */
   private pulseFrame = 0
@@ -134,6 +136,7 @@ export class FlowCanvas {
   private backingLimit = Infinity
   private readonly size: Disposable
   private readonly visibility: Disposable
+  private readonly workspaceSurface: PixiSurfaceHandle
   private readonly adoption: Disposable
 
   constructor(private readonly options: FlowCanvasOptions) {
@@ -143,20 +146,26 @@ export class FlowCanvas {
     this.watchPixelRatio()
     this.adoption = windows.onDidAdopt(() => {
       const document = options.root.ownerDocument
-      if (this.ownerDocument === document) return
+      if (this.ownerDocument === document) { this.workspaceSurface.sync(); return }
       this.cancelFrame()
       this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
       this.owner = windowOf(options.root)
       this.ownerDocument = document
       document.addEventListener('visibilitychange', this.visibilityChanged)
       this.watchPixelRatio()
-      this.resize()
+      this.workspaceSurface.sync()
+      if (!this.workspaceHidden) this.resize()
     })
-    this.size = observeResize(options.root, () => this.resize())
+    this.size = observeResize(options.root, () => { if (!this.workspaceHidden) this.resize() })
     this.visibility = observeIntersection(options.root, entries => {
       this.visible = entries.some(entry => entry.isIntersecting)
-      if (this.visible) this.resize()
+      if (this.visible && !this.workspaceHidden) this.resize()
       else this.cancelFrame()
+    })
+    this.workspaceHidden = isSurfaceWorkspaceHidden(options.root)
+    this.workspaceSurface = registerPixiSurface(options.root, {
+      pause: () => { this.workspaceHidden = true; this.cancelFrame(); if (this.ready) this.app.ticker?.stop() },
+      resume: () => { this.workspaceHidden = false; if (this.visible) this.resize() }
     })
     options.root.addEventListener('wheel', this.wheel, { passive: false })
     options.root.addEventListener('pointerdown', this.down)
@@ -191,7 +200,7 @@ export class FlowCanvas {
     }
   }
   private contextLost = (event: Event) => { event.preventDefault(); this.cancelFrame(); this.options.failed() }
-  private visibilityChanged = () => { if (this.ownerDocument.hidden) this.cancelFrame(); else this.resize() }
+  private visibilityChanged = () => { if (this.ownerDocument.hidden) this.cancelFrame(); else if (!this.workspaceHidden) this.resize() }
   // As the plan canvas: a new display scale (another monitor, a changed OS scale) draws again at it, so text stays sharp.
   private watchPixelRatio(): void {
     this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
@@ -201,7 +210,7 @@ export class FlowCanvas {
   private pixelRatioChanged = () => {
     if (this.disposed) return
     this.watchPixelRatio()
-    this.resize()
+    if (!this.workspaceHidden) this.resize()
   }
   private get gl(): WebGLRenderingContext | undefined { return (this.app.renderer as { gl?: WebGLRenderingContext }).gl }
   // A collapsed root at a low zoom factor rounds to a 0-pixel canvas, which still has a 1-pixel drawing buffer.
@@ -237,7 +246,7 @@ export class FlowCanvas {
   private cancelFrame(): void { if (this.frame) this.owner.cancelAnimationFrame(this.frame); this.frame = 0; this.stopPulse() }
   /** The pulse animates only while the canvas shows and the workbench does not reduce motion (Environment › General). */
   private get pulsing(): boolean {
-    return !!this.pulseBox && this.ready && !this.disposed && this.visible && !this.ownerDocument.hidden && !this.ownerDocument.documentElement.classList.contains(reducedMotionClass)
+    return !!this.pulseBox && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden && !this.ownerDocument.documentElement.classList.contains(reducedMotionClass)
   }
   private stopPulse(): void { if (this.pulseFrame) this.owner.cancelAnimationFrame(this.pulseFrame); this.pulseFrame = 0 }
   private startPulse(): void { if (!this.pulseFrame && this.pulsing) this.pulseFrame = this.owner.requestAnimationFrame(this.pulseTick) }
@@ -253,7 +262,7 @@ export class FlowCanvas {
     this.startPulse()
   }
   private invalidate(): void {
-    if (!this.frame && this.ready && !this.disposed && this.visible && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
+    if (!this.frame && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
   }
   /** The least zoom: 25 %, or less where Fit needs it to show the whole graph (a 50-step job). */
   private minScale(): number { return Math.min(0.25, fit(this.bounds(), this.width, this.height).scale) }
@@ -684,7 +693,7 @@ export class FlowCanvas {
     if (cache) for (const key in cache) if (cache[key] === null) delete cache[key]
   }
   dispose(): void {
-    this.disposed = true; this.cancelFrame(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
+    this.disposed = true; this.cancelFrame(); this.workspaceSurface.dispose(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancel); root.removeEventListener('lostpointercapture', this.cancel)

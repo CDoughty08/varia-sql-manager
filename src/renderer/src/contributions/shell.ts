@@ -6,6 +6,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
 import type { PaneLocation } from '../services/panes'
+import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import { serverItems } from './query'
 
 /** What the shell commands need from the React app: the dock workspace, the Connect dialog, and Object Explorer. */
@@ -68,6 +69,14 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
       if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
       return
     }
+    if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"]')) {
+      const ssisCanvas = getSsisCanvasController()
+      if (ssisCanvas) {
+        if (command === 'undo') ssisCanvas.undo()
+        else ssisCanvas.redo()
+        return
+      }
+    }
   }
   // A table designer has no text to undo: its fields undo their own text above.
   const targetId = args?.target?.kind === 'editor' ? args.target.tabId : documents.getSnapshot().activeId
@@ -87,7 +96,7 @@ const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { con
  * main's exit flow (which waits for that subscription) always finds a `window.close` handler. The panel commands act on
  * the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisStudio'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -137,7 +146,7 @@ export function shellContribution({ commands, documents, files, quickInput, conn
       try {
         // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
         await startupReconnect.whenActiveSettled()
-        await files.closeWindow(async () => { await host.flushLayout().catch(() => {}) }, () => longRuns.closeRefusal())
+        await files.closeWindow(async () => { await host.flushLayout().catch(() => {}) }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard)
       } finally {
         // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
         if (!files.exiting) { paused.dispose(); host.layoutCloseCancelled() }

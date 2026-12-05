@@ -9,6 +9,9 @@ files:
 extraResources:
   - from: artifacts/release-backend
     to: backend
+  - from: artifacts/ssis-sdk
+    to: ssis-sdk
+    filter: ['Varia.Ssis.ScriptSdk.nupkg', 'Varia.Ssis.ScriptProxyShim.dll']
 artifactName: Varia-SQL-Manager-${version}-${os}-${arch}.${ext}
 win:
   # zip: the application as an archive, which an installed copy unpacks beside itself to update (docs/updates.md).
@@ -18,6 +21,10 @@ win:
     - from: artifacts/updater
       to: updater
       filter: ['Varia.Updater.exe']
+    # The isolated Windows .NET Framework 4.8 x64 SSIS sidecar (backend/Varia.SsisHost).
+    - from: artifacts/ssis-host
+      to: ssis-host
+      filter: ['Varia.SsisHost.exe', 'Varia.SsisHost.exe.config']
 nsis:
   oneClick: false
   perMachine: false

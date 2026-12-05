@@ -1,13 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>$(VariaNetTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Varia.Backend/Varia.Backend.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
+    <ProjectReference Include="../Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
+    <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
     <!-- The Windows update helper's file work, which is the same on every platform. -->
     <ProjectReference Include="../Varia.Updater/Varia.Updater.csproj" />
   </ItemGroup>
@@ -19,6 +22,6 @@
   <!-- Only for the page compression benchmark (docs/page-compression-findings.md): LZ4 to compare with the runtime's
        Zstandard. The backend itself does not reference it. -->
   <ItemGroup>
-    <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
+    <PackageReference Include="K4os.Compression.LZ4" />
   </ItemGroup>
 </Project>

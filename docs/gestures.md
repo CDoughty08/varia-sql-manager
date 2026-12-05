@@ -8,7 +8,7 @@ matches; a gesture matches when all of its modifiers are held. "Modifier" gestur
 pointing; "Command" gestures run a command that the keyboard also reaches; "Fixed" gestures belong to the platform,
 Chromium, or a library and cannot be remapped. "Choices" are the modifiers the Shortcuts page will offer.
 
-## Gestures (28)
+## Gestures (29)
 
 ### Global
 
@@ -76,6 +76,7 @@ Chromium, or a library and cannot be remapped. "Choices" are the modifiers the S
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go Back | `ssis.mouseBack` | Goes back to the place an Integration Services document showed before: the list, a package or a run. | Fixed | Back button an Integration Services document | Back button an Integration Services document | Back button an Integration Services document | Locked: The mouse's back button walks the document's history, as a browser's does; Go Back's keys also work. | Go Back (`ssis.goBack`) |
 | Go Forward | `ssis.mouseForward` | Goes forward again to the place an Integration Services document went back from. | Fixed | Forward button an Integration Services document | Forward button an Integration Services document | Forward button an Integration Services document | Locked: The mouse's forward button walks the document's history, as a browser's does; Go Forward's keys also work. | Go Forward (`ssis.goForward`) |
+| Insert Shared Script as Copy | `ssisLibrary.insertCopy` | Holding the modifier while dragging a shared script from the Solution Library inserts a detached local copy instead of a linked reference. | Modifier | Shift+Drag a Solution Library shared script | Shift+Drag a Solution Library shared script | ⇧ Drag a Solution Library shared script | Choose: Shift / ⇧, Alt / ⌘, Off | — |
 
 ### Connect Dialog
 

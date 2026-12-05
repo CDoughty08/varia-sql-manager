@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace Varia.Backend.Protocol;
 
 /// <summary>The only writer of stdout, on its own thread. Two lanes: control (HELLO, RESPONSE, EVENT, PONG, GOAWAY) is
@@ -6,7 +8,7 @@ namespace Varia.Backend.Protocol;
 /// frame is queued as its header plus the stored page array, which is written as is, never copied.</summary>
 internal sealed class Outbound
 {
-    private readonly record struct Outgoing(byte[] Head, byte[]? Body)
+    private readonly record struct Outgoing(byte[] Head, byte[]? Body, bool Sensitive = false)
     {
         public long Length => Head.Length + (Body?.Length ?? 0);
     }
@@ -39,32 +41,45 @@ internal sealed class Outbound
     /// <summary>Queues a control frame. A droppable frame (a query event) is refused once the lane holds more than
     /// 1,000 frames or 8 MiB, for example while main is blocked; RESPONSE, PONG and GOAWAY are never dropped, and the
     /// queue never makes the backend exit, because that would destroy every session.</summary>
-    public bool Control(byte[] frame, bool droppable = false)
+    public bool Control(byte[] frame, bool droppable = false, bool sensitive = false)
     {
         lock (gate)
         {
-            if (completing) return false;
+            if (completing)
+            {
+                if (sensitive) CryptographicOperations.ZeroMemory(frame);
+                return false;
+            }
             if (droppable && (control.Count >= MaxDroppableFrames || controlBytes + frame.Length > MaxDroppableBytes))
             {
+                if (sensitive) CryptographicOperations.ZeroMemory(frame);
                 dropped++;
                 return false;
             }
-            control.Enqueue(new Outgoing(frame, null));
+            control.Enqueue(new Outgoing(frame, null, sensitive));
             controlBytes += frame.Length;
             Monitor.Pulse(gate);
         }
         return true;
     }
 
-    public void Bulk(byte[] frame) => Bulk(frame, null);
+    public void Bulk(byte[] frame, bool sensitive = false) => Bulk(frame, null, sensitive);
 
     /// <summary>Queues a frame given as its header and body; the body array is written as is.</summary>
-    public void Bulk(byte[] head, byte[]? body)
+    public void Bulk(byte[] head, byte[]? body, bool sensitive = false)
     {
         lock (gate)
         {
-            if (completing) return;
-            bulk.Enqueue(new Outgoing(head, body));
+            if (completing)
+            {
+                if (sensitive)
+                {
+                    CryptographicOperations.ZeroMemory(head);
+                    if (body is not null) CryptographicOperations.ZeroMemory(body);
+                }
+                return;
+            }
+            bulk.Enqueue(new Outgoing(head, body, sensitive));
             Monitor.Pulse(gate);
         }
     }
@@ -105,8 +120,19 @@ internal sealed class Outbound
                     dirty = false;
                     continue;
                 }
-                output.Write(frame.Head);
-                if (frame.Body is not null) output.Write(frame.Body);
+                try
+                {
+                    output.Write(frame.Head);
+                    if (frame.Body is not null) output.Write(frame.Body);
+                }
+                finally
+                {
+                    if (frame.Sensitive)
+                    {
+                        CryptographicOperations.ZeroMemory(frame.Head);
+                        if (frame.Body is not null) CryptographicOperations.ZeroMemory(frame.Body);
+                    }
+                }
                 dirty = true;
             }
         }
@@ -114,7 +140,26 @@ internal sealed class Outbound
         {
             // Nobody can read anything this process would still write. .NET's console stdout swallows broken-pipe errors,
             // so in the application main's exit is seen as stdin EOF instead; this covers other streams and failures.
-            lock (gate) completing = true;
+            lock (gate)
+            {
+                completing = true;
+                while (control.TryDequeue(out var leftover))
+                {
+                    if (leftover.Sensitive)
+                    {
+                        CryptographicOperations.ZeroMemory(leftover.Head);
+                        if (leftover.Body is not null) CryptographicOperations.ZeroMemory(leftover.Body);
+                    }
+                }
+                while (bulk.TryDequeue(out var leftover))
+                {
+                    if (leftover.Sensitive)
+                    {
+                        CryptographicOperations.ZeroMemory(leftover.Head);
+                        if (leftover.Body is not null) CryptographicOperations.ZeroMemory(leftover.Body);
+                    }
+                }
+            }
             stopped.Set();
             onBroken();
         }

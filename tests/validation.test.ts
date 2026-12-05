@@ -10,6 +10,9 @@ import { scriptCancelSchema } from '../src/shared/scripting/schema'
 import { actionCancelSchema, type ActionDescribeRequest } from '../src/shared/actions/schema'
 import { defaultScriptingOptions } from '../src/shared/scripting/options'
 import { limits } from '../src/shared/ipc/wire/protocol'
+import { ssisHostMethods, ssisHostSensitiveMethods, ssisHostSensitiveResponseMethods } from '../src/shared/ssis-host/methods'
+import { scriptLangMethods } from '../src/shared/ssis-lang-host/methods'
+import { readdirSync } from 'node:fs'
 
 describe('IPC validation', () => {
   it('rejects arbitrary or inherited backend method names', () => {
@@ -575,5 +578,163 @@ describe('IPC validation', () => {
       MaxPerMinute: languageHydrateLimits.maxPerMinute,
       MaxConcurrent: languageHydrateLimits.maxConcurrent
     })
+  })
+  it('keeps Varia.SsisHost sidecar methods out of Varia.Backend schemas/policies and mirrors SensitiveMethods in C#', () => {
+    expect(ssisHostMethods.length).toBeGreaterThan(0)
+    for (const method of ssisHostMethods) {
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(Object.hasOwn(methodPolicies, method), `methodPolicies.${method}`).toBe(false)
+      expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+    }
+    const dispatcherSource = readFileSync('backend/Varia.SsisHost/SsisHostDispatcher.cs', 'utf8')
+    const match = /SensitiveMethods\s*=\s*new\([^)]*\)\s*\{([^}]+)\}/.exec(dispatcherSource)
+    expect(match).not.toBeNull()
+    const csharpSensitive = [...match![1].matchAll(/"([^"]+)"/g)].map(item => item[1]).sort()
+    expect([...ssisHostSensitiveMethods].sort()).toEqual(csharpSensitive)
+    const handlerDir = 'backend/Varia.SsisHost/Handlers'
+    const csharpSensitiveResponses = readdirSync(handlerDir)
+      .filter(name => name.endsWith('.cs'))
+      .flatMap(name => {
+        const src = readFileSync(`${handlerDir}/${name}`, 'utf8')
+        return [...src.matchAll(/class\s+\w+\s*:\s*ISsisHostHandler[\s\S]*?MethodName\s*=\s*"([^"]+)"[\s\S]*?IsSensitiveResponse\s*=>\s*(true|false)/g)]
+          .filter(entry => entry[2] === 'true')
+          .map(entry => entry[1])
+      })
+      .sort()
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
+  })
+  it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
+    const ssisStudioMethods = [
+      'ssisStudio.openSolution',
+      'ssisStudio.openProject',
+      'ssisStudio.createProject',
+      'ssisStudio.closeSolution',
+      'ssisStudio.loadProject',
+      'ssisStudio.unloadProject',
+      'ssisStudio.unlockProject',
+      'ssisStudio.openStandalonePackage',
+      'ssisStudio.setSecret',
+      'ssisStudio.scripts.inspect',
+      'ssisStudio.scripts.extract',
+      'ssisStudio.scripts.stageTierA',
+      'ssisStudio.scripts.finalizeTierA',
+      'ssisStudio.scripts.stageTierB',
+      'ssisStudio.scripts.finalizeTierB',
+      'ssisStudio.scripts.discoverRefs',
+      'ssisStudio.scripts.indexShared',
+      'ssisStudio.scripts.scanContract',
+      'ssisStudio.scripts.updateBindings',
+      'ssisStudio.scripts.detach',
+      'ssisStudio.getProjectParams',
+      'ssisStudio.saveProjectParams',
+      'ssisStudio.getPackageVariables',
+      'ssisStudio.savePackageVariables',
+      'ssisStudio.evaluateExpression',
+      'ssisStudio.listConnections',
+      'ssisStudio.saveConnection',
+      'ssisStudio.deleteConnection',
+      'ssisStudio.moveConnectionScope',
+      'ssisStudio.testConnection',
+      'ssisStudio.loadPackageGraph',
+      'ssisStudio.savePackageGraph',
+      'ssisStudio.savePackageLayout',
+      'ssisStudio.readPackageXml',
+      'ssisStudio.applyPackageXml',
+      'ssisStudio.loadDataFlow',
+      'ssisStudio.saveDataFlow',
+      'ssisStudio.refreshMetadata',
+      'ssisStudio.planSchemaPropagation',
+      'ssisStudio.applySchemaPropagation',
+      'ssisStudio.diagnostics.lintPackage',
+      'ssisStudio.diagnostics.buildValidationProjectStream',
+      'ssisStudio.diagnostics.readValidationProjectStreamChunk',
+      'ssisStudio.search.query',
+      'ssisStudio.search.references',
+      'ssisStudio.envMatrix.load',
+      'ssisStudio.envMatrix.generateSyncScript',
+      'ssisStudio.envMatrix.applySync',
+      'ssisStudio.blueprints.list',
+      'ssisStudio.blueprints.get',
+      'ssisStudio.blueprints.save',
+      'ssisStudio.blueprints.instantiate',
+      'ssisStudio.blueprints.delete',
+      'ssisStudio.blueprints.insertSharedScript'
+    ] as const
+    for (const method of ssisStudioMethods) {
+      expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(() => validateRequest(method, {})).toThrow('Unsupported backend method')
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+      expect(methodPolicies[method].lane, `${method}.lane`).toBe('ssisStudio')
+      expect(methodProviders(method), `${method}.providers`).toEqual(['sqlserver'])
+    }
+    // Providers.cs SQL-Server-only parity for ssisStudio.testConnection when connectionId is supplied.
+    const lookup = (id: string) => id === 'bq-1' ? 'bigquery' as const : 'sqlserver' as const
+    expect(requestProvider('ssisStudio.testConnection', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.testConnection', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.testConnection', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.refreshMetadata', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.refreshMetadata', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.refreshMetadata', 'sqlserver')).toBe(true)
+    expect(methodPolicies['ssisStudio.createProject'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.openProject'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.readPackageXml'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.readPackageXml'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.buildValidationProjectStream'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.readValidationProjectStreamChunk'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitiveResponse).toBeUndefined()
+    expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.search.query'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.search.references'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.load'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.generateSyncScript'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.applySync'].sensitive).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.load', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.load', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.load', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.applySync', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'sqlserver')).toBe(true)
+    expect(methodPolicies['ssisStudio.blueprints.list'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.get'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.save'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.instantiate'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.delete'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.insertSharedScript'].sensitive).toBeUndefined()
+
+    // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
+    const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')
+    const respMatch = /SensitiveResponseMethods\s*=\s*\[([^\]]+)\]/.exec(sqlServiceSource)
+    expect(respMatch).not.toBeNull()
+    const csharpSensitiveResponses = [...respMatch![1].matchAll(/"([^"]+)"/g)].map(item => item[1]).sort()
+    const tsSensitiveResponses = Object.entries(methodPolicies)
+      .filter(([, policy]) => policy.sensitiveResponse === true)
+      .map(([name]) => name)
+      .sort()
+    expect(tsSensitiveResponses).toEqual(csharpSensitiveResponses)
+    expect(tsSensitiveResponses).toEqual([
+      'ssisStudio.diagnostics.buildValidationProjectStream',
+      'ssisStudio.diagnostics.readValidationProjectStreamChunk',
+      'ssisStudio.readPackageXml'
+    ])
+  })
+  it('keeps Varia.Ssis.ScriptLangHost sidecar methods isolated from Varia.Backend schemas and matching C# ScriptLangMethodNames', () => {
+    expect(scriptLangMethods.length).toBeGreaterThan(0)
+    for (const method of scriptLangMethods) {
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(Object.hasOwn(methodPolicies, method), `methodPolicies.${method}`).toBe(false)
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+    }
+    const contractsSource = readFileSync('backend/Varia.Ssis.ScriptLangHost/ScriptLangContracts.cs', 'utf8')
+    const csharpMethods = [...contractsSource.matchAll(/public const string \w+ = "(scriptLang\.[^"]+)"/g)].map(m => m[1]).sort()
+    expect([...scriptLangMethods].sort()).toEqual(csharpMethods)
   })
 })

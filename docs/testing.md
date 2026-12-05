@@ -252,8 +252,15 @@ from start to exit:
   (restored as `VariaScratch_…_ssisref`) against `manifest.json`, which `VARIA_UPDATE_SSIS_MANIFEST=1` rewrites (then
   regenerate `schema.sql` with `npx vitest run tests/ssisdb-fixtures.test.ts -u`). These never create, alter or drop
   `SSISDB`; only the opt-in `VARIA_TEST_SSIS_CREATE=1` creates and drops it, on a server whose owner allows it and only
-  when it has no `SSISDB`: it never drops a catalog it did not create. docs/integration-services.md records what is
-  verified.
+  when it has no `SSISDB`: it never drops a catalog it did not create. `VARIA_TEST_SSIS_MATRIX=1` (Windows only, opt-in
+  via `-- --live-suite SsisScriptMatrix`, `Varia.SsisHost.Tests`, or `node scripts/ssis-script-matrix-live.mjs`) runs the
+  12-cell cross-project script reuse live matrix (`SsisScriptMatrixLiveChecks` + `SsisScriptMatrixHostChecks`): a
+  temporary multi-project solution (`ProjectAlpha` + `ProjectBeta`) sharing a `netstandard2.0` C# class library and Linked
+  Shared Scripts across Tier A (`net472`), Tier B (`net11.0` framework-dependent), and Tier B (`net11.0` self-contained
+  `win-x64`) for both Script Tasks and Data Flow Script Components, verified end-to-end across `DTExec`, `Varia.SsisHost`,
+  and live `SSISDB` with full scratch folder and temp cleanup in `finally`. `SsisScriptMatrix` is registered in
+  `LiveGroups.Excluded` and skips cleanly with exit 0 when `VARIA_TEST_SSIS_MATRIX=1` is unset so CI live shards are
+  unaffected. docs/integration-services.md records what is verified.
 - **SQL Server Agent.** `VARIA_TEST_SQL_AGENT=1` (set by CI's live job and, for a container with Agent enabled, the
   session hook) runs the Agent live suites: they wait for Agent to come up (Agent XPs on and an Agent session; it starts
   after the container's health check), up to `agentLimits.agentUpWaitMs`, and fail if it never does; without the variable

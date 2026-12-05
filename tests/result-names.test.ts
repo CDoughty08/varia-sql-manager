@@ -47,7 +47,8 @@ describe('result names', () => {
     expect(callers(/(?<!readonly )\bresultNumber: /)).toEqual([
       'grid/LocalGrid.tsx: handle: source',
       'grid/ResultGrid.tsx: entry: key',
-      'live/LiveGridPane.tsx: entry: \'live\''
+      'live/LiveGridPane.tsx: entry: \'live\'',
+      'ssis-studio/DataViewerGrid.tsx: resultNumber: 1,'
     ])
   })
 })

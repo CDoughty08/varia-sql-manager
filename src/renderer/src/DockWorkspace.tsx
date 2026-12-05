@@ -109,9 +109,16 @@ export interface WorkspaceHandle {
   closeCancelled(): void
 }
 
-const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(function DockWorkspace(panes, ref) {
+export type DockWorkspaceProps = Record<PaneId, ReactNode> & {
+  /** True while this Dockview root is hidden behind another workspace (SSIS Studio): suppresses layout persistence and marks docked panes hidden while keeping popout windows active. */
+  readonly hidden?: boolean
+}
+
+const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function DockWorkspace({ hidden = false, ...panes }, ref) {
   const workbench = useWorkbench()
   const { theme, panes: shown, shellOptions } = workbench
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
   // Popout windows: a ref for the commands, state for rendering their frames.
   const popoutsRef = useRef<readonly PopoutRecord[]>([])
   const [popouts, setPopouts] = useState<readonly PopoutRecord[]>([])
@@ -407,10 +414,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
     // A panel that was closed mounts its content on a later frame.
     if (!attempt()) requestFrame(() => { attempt() })
   }
-  /** Showing as `publishVisibility` means it: its tab selected in a visible group, not behind another maximized group. */
+  /** Showing as `publishVisibility` means it: its tab selected in a visible group, not behind another maximized group.
+   *  Docked panes count as hidden while this workspace root is hidden behind SSIS Studio; popped-out windows stay visible. */
   function showing(api: DockviewApi, id: PaneId) {
     const record = recordOf(id)
     if (record) return record.active === id
+    if (hiddenRef.current) return false
     const panel = api.getPanel(id)
     return !!panel && panel.group.activePanel?.id === id && panel.group.api.isVisible && (!api.hasMaximizedGroup() || panel.group.api.isMaximized())
   }
@@ -482,12 +491,14 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
   }
   async function flush() {
     if (!ready.current || persistBlocked.current) return
+    const api = apiRef.current
+    if (!api || api.width <= 0 || api.height <= 0) return
     const next = { ...stateRef.current, current: snapshot() }
     update(next)
     await persist(next)
   }
   function changed() {
-    if (restoring.current || !ready.current || closing.current) return
+    if (restoring.current || !ready.current || closing.current || hiddenRef.current) return
     cancelTimer()
     timer.current = setTimeout(() => {
       void flush().catch(error => setError('Could not remember workspace layout: ' + message(error)))
@@ -570,6 +581,10 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
   }, [anyPopout])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => {
+    if (hidden) cancelTimer()
+    if (apiRef.current && ready.current) publishVisibility(apiRef.current)
+  }, [hidden])
+  useEffect(() => {
     if (!showManager) return
     return () => returnFocusTo(previousFocus.current)
   }, [showManager])
@@ -602,7 +617,10 @@ const DockWorkspace = forwardRef<WorkspaceHandle, Record<PaneId, ReactNode>>(fun
       if (loaded.state.current) { try { apply(loaded.state.current) } catch (error) { setError('Could not restore the saved workspace layout: ' + message(error)) } }
       if (loaded.warning) setError(loaded.warning)
       ready.current = true
-      const layout = api.onDidLayoutChange(() => { outputYield.check(api); syncHeaders(api); changed(); publishVisibility(api) }), maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))
+      const layout = api.onDidLayoutChange(() => {
+        if (hiddenRef.current) return
+        outputYield.check(api); syncHeaders(api); changed(); publishVisibility(api)
+      }), maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))
       const panels = [api.onDidAddPanel(() => syncHeaders(api)), api.onDidRemovePanel(() => syncHeaders(api)), api.onDidAddGroup(() => syncHeaders(api))]
       subscription.current = { dispose: () => { layout.dispose(); maximized.dispose(); panels.forEach(item => item.dispose()) } }
       syncHeaders(api)

@@ -55,6 +55,8 @@ const modelContexts = new WeakMap<object, PeekModelContext>()
 export const peekModelContext = (model: object): PeekModelContext | undefined => modelContexts.get(model)
 /** Serves `model` (a `varia-sql://` model of its own, such as a job step's command) under `context`, as a Peek model is served. */
 export const registerSqlModel = (model: object, context: PeekModelContext): void => { modelContexts.set(model, context) }
+/** Stops serving an external `varia-sql://` model when its live connection unbinds or disconnects. */
+export const unregisterSqlModel = (model: object): void => { modelContexts.delete(model) }
 
 /** The definition a Peek editor shows: `key` changes when the view shows another object or reads it again. */
 export interface PeekEditorText extends SqlModelContext { readonly key: string; readonly text: string }

@@ -1,0 +1,547 @@
+import { electron, expect } from './fixtures/smoke.mjs'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
+import { resizeContent } from './fixtures/window-resize.mjs'
+import {
+  backendReady,
+  clickToClose,
+  dialogClosed,
+  dialogWindow,
+  editorSurface,
+  editorText,
+  expectEditorShown
+} from './fixtures/ui.mjs'
+
+// Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend and
+// Varia.Ssis.ScriptLangHost sidecars with VARIA_TEST_SAFE_STORAGE=test:
+// 1. Empty Start Surface & lossless SQL Workbench <-> SSIS Studio switching.
+// 2. Multi-project .sln open (non-blocking locked encrypted project beside loaded Clean-Git project),
+//    Load/Unload, safeStorage Unlock & Vault (zero plaintext password on disk), and Workspace Trust toggle.
+// 3. Project.params (masked sensitive parameter), Scoped Package Variables, and live SSIS Expression Editor eval.
+// 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
+// 5. PixiJS Control Flow canvas, Data Flow canvas, and interactive Column Lineage highlight.
+// 6. Native Execute SQL Editor inside its resizable/maximizable OS DialogWindow (Monaco T-SQL & aligned controls).
+// 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
+// 8. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+
+await mkdir('artifacts', { recursive: true })
+const profile = await mkdtemp(resolve('artifacts', 'ssis-studio-profile-'))
+const workspaceDir = await mkdtemp(resolve('artifacts', 'ssis-studio-work-'))
+const fixturePassword = 'FixturePass!2026'
+
+async function scaffoldMultiProjectSolution(rootDir) {
+  const salesDir = join(rootDir, 'SalesEtl')
+  const encryptedDir = join(rootDir, 'EncryptedVault')
+  const scriptDir = join(salesDir, 'scripts', 'LoadSales', 'EnrichRates')
+  await mkdir(scriptDir, { recursive: true })
+  await mkdir(encryptedDir, { recursive: true })
+
+  // Copy real SSDT-verified AES-256 encrypted project fixture as Project 2 in the solution.
+  const encryptedFixture = resolve('tests', 'fixtures', 'ssis', 'encrypted', 'project-sensitive-aes256')
+  await cp(encryptedFixture, encryptedDir, { recursive: true })
+
+  const sln = [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    '# Visual Studio Version 17',
+    'Project("{C9674DCB-5085-4A16-B785-4C70DD1589BD}") = "SalesEtl", "SalesEtl\\SalesEtl.dtproj", "{A1111111-1111-4111-8111-111111111111}"',
+    'EndProject',
+    'Project("{C9674DCB-5085-4A16-B785-4C70DD1589BD}") = "project-sensitive-aes256", "EncryptedVault\\project-sensitive-aes256.dtproj", "{11223344-5566-7788-99AA-BBCCDDEEFF00}"',
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDevelopment|Default = Development|Default',
+    '\tEndGlobalSection',
+    'EndGlobal',
+    ''
+  ].join('\n')
+  await writeFile(join(rootDir, 'ContosoEtl.sln'), sln, 'utf8')
+
+  const dtproj = `<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <DeploymentModel>Project</DeploymentModel>
+  <ProductVersion>17.0.1000.7</ProductVersion>
+  <SchemaVersion>9.0.1.0</SchemaVersion>
+  <ProjectGuid>{A1111111-1111-4111-8111-111111111111}</ProjectGuid>
+  <Configurations>
+    <Configuration>
+      <Name>Development</Name>
+      <Options>
+        <TargetServerVersion>SQLServer2022</TargetServerVersion>
+        <ProtectionLevel>DontSaveSensitive</ProtectionLevel>
+      </Options>
+    </Configuration>
+  </Configurations>
+  <DeploymentModelSpecificContent>
+    <Manifest>
+      <SSIS:Project SSIS:ProtectionLevel="DontSaveSensitive" xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+        <SSIS:Properties>
+          <SSIS:Property SSIS:Name="ID">{A1111111-1111-4111-8111-111111111111}</SSIS:Property>
+          <SSIS:Property SSIS:Name="Name">SalesEtl</SSIS:Property>
+          <SSIS:Property SSIS:Name="TargetServerVersion">160</SSIS:Property>
+          <SSIS:Property SSIS:Name="FormatVersion">1</SSIS:Property>
+        </SSIS:Properties>
+        <SSIS:Packages>
+          <SSIS:Package SSIS:Name="LoadSales.dtsx" SSIS:EntryPoint="1" />
+        </SSIS:Packages>
+        <SSIS:ConnectionManagers>
+          <SSIS:ConnectionManager SSIS:Name="WarehouseSql.conmgr" />
+        </SSIS:ConnectionManagers>
+      </SSIS:Project>
+    </Manifest>
+  </DeploymentModelSpecificContent>
+</Project>
+`
+  await writeFile(join(salesDir, 'SalesEtl.dtproj'), dtproj, 'utf8')
+
+  const projectParams = `<?xml version="1.0"?>
+<SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+  <SSIS:Parameter SSIS:Name="BatchName">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name="ID">{B1111111-1111-4111-8111-111111111111}</SSIS:Property>
+      <SSIS:Property SSIS:Name="CreationName"></SSIS:Property>
+      <SSIS:Property SSIS:Name="Description">Nightly retail batch identifier</SSIS:Property>
+      <SSIS:Property SSIS:Name="IncludeInDebugDump">0</SSIS:Property>
+      <SSIS:Property SSIS:Name="Required">1</SSIS:Property>
+      <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+      <SSIS:Property SSIS:Name="Value">RETAIL_NIGHTLY</SSIS:Property>
+      <SSIS:Property SSIS:Name="DataType">18</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+  <SSIS:Parameter SSIS:Name="ApiToken">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name="ID">{B2222222-2222-4222-8222-222222222222}</SSIS:Property>
+      <SSIS:Property SSIS:Name="CreationName"></SSIS:Property>
+      <SSIS:Property SSIS:Name="Description">Partner API secret token</SSIS:Property>
+      <SSIS:Property SSIS:Name="IncludeInDebugDump">0</SSIS:Property>
+      <SSIS:Property SSIS:Name="Required">1</SSIS:Property>
+      <SSIS:Property SSIS:Name="Sensitive">1</SSIS:Property>
+      <SSIS:Property SSIS:Name="Value">SUPER_SECRET_NEVER_EXPOSE_98765</SSIS:Property>
+      <SSIS:Property SSIS:Name="DataType">18</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+</SSIS:Parameters>
+`
+  await writeFile(join(salesDir, 'Project.params'), projectParams, 'utf8')
+
+  const conmgr = `<?xml version="1.0"?>
+<DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:ObjectName="WarehouseSql"
+  DTS:DTSID="{C1111111-1111-4111-8111-111111111111}"
+  DTS:CreationName="OLEDB">
+  <DTS:ObjectData>
+    <DTS:ConnectionManager
+      DTS:ConnectionString="Data Source=dw-prod.example.invalid;Initial Catalog=RetailDW;Provider=MSOLEDBSQL.1;Integrated Security=SSPI;Auto Translate=False;" />
+  </DTS:ObjectData>
+</DTS:ConnectionManager>
+`
+  await writeFile(join(salesDir, 'WarehouseSql.conmgr'), conmgr, 'utf8')
+
+  const dtsx = `<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:DTSID="{D1111111-1111-4111-8111-111111111111}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:ObjectName="LoadSales"
+  DTS:PackageFormatVersion="8"
+  DTS:ProtectionLevel="0">
+  <DTS:Variables>
+    <DTS:Variable DTS:CreationName="" DTS:DTSID="{D2222222-2222-4222-8222-222222222222}" DTS:IncludeInDebugDump="2345" DTS:Namespace="User" DTS:ObjectName="BatchDate">
+      <DTS:VariableValue DTS:DataType="8">2026-12-05</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:CreationName="" DTS:DTSID="{D3333333-3333-4333-8333-333333333333}" DTS:IncludeInDebugDump="6789" DTS:Namespace="User" DTS:ObjectName="RowThreshold">
+      <DTS:VariableValue DTS:DataType="3">500</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\\Prepare Staging"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:DTSID="{E1111111-1111-4111-8111-111111111111}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:ObjectName="Prepare Staging">
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask"
+          SQLTask:Connection="{C1111111-1111-4111-8111-111111111111}"
+          SQLTask:SqlStatementSource="TRUNCATE TABLE staging.Sales;&#xA;SELECT COUNT(*) AS ReadyRows FROM staging.Sales;"
+          SQLTask:TimeOut="30" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\\Load Sales Data"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:DTSID="{E2222222-2222-4222-8222-222222222222}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:ObjectName="Load Sales Data">
+      <DTS:ObjectData>
+        <pipeline version="1">
+          <components>
+            <component id="1" refId="Package\\Load Sales Data\\Src Sales" name="Src Sales" componentClassID="Microsoft.OLEDBSource">
+              <outputs>
+                <output id="10" refId="Package\\Load Sales Data\\Src Sales.Outputs[OLE DB Source Output]" name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn id="101" name="OrderId" lineageId="1001" dataType="i4" />
+                    <outputColumn id="102" name="GrossAmount" lineageId="1002" dataType="numeric" precision="12" scale="2" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component id="2" refId="Package\\Load Sales Data\\Calc NetAmount" name="Calc NetAmount" componentClassID="Microsoft.DerivedColumn">
+              <inputs>
+                <input id="20" refId="Package\\Load Sales Data\\Calc NetAmount.Inputs[Derived Column Input]" name="Derived Column Input">
+                  <inputColumns>
+                    <inputColumn id="201" cachedName="OrderId" lineageId="1001" />
+                    <inputColumn id="202" cachedName="GrossAmount" lineageId="1002" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output id="21" refId="Package\\Load Sales Data\\Calc NetAmount.Outputs[Derived Column Output]" name="Derived Column Output" synchronousInputId="20">
+                  <outputColumns>
+                    <outputColumn id="211" name="NetAmount" lineageId="2001" dataType="numeric" precision="12" scale="2">
+                      <properties>
+                        <property name="FriendlyExpression">GrossAmount * 0.95</property>
+                        <property name="Expression">#{1002} * 0.95</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component id="3" refId="Package\\Load Sales Data\\Dst FactSales" name="Dst FactSales" componentClassID="Microsoft.OLEDBDestination">
+              <inputs>
+                <input id="30" refId="Package\\Load Sales Data\\Dst FactSales.Inputs[OLE DB Destination Input]" name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn id="301" cachedName="OrderId" lineageId="1001" />
+                    <inputColumn id="302" cachedName="NetAmount" lineageId="2001" />
+                  </inputColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path id="p1" name="Source to Derived" startId="10" endId="20" />
+            <path id="p2" name="Derived to Dest" startId="21" endId="30" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:DTSID="{F1111111-1111-4111-8111-111111111111}"
+      DTS:From="Package\\Prepare Staging"
+      DTS:To="Package\\Load Sales Data"
+      DTS:ObjectName="Constraint"
+      DTS:Value="0" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>
+`
+  await writeFile(join(salesDir, 'LoadSales.dtsx'), dtsx, 'utf8')
+
+  const scriptManifest = JSON.stringify({
+    version: 1,
+    kind: 'scriptTask',
+    vstaProjectName: 'ST_0123456789abcdef0123456789abcdef',
+    tier: 'tierA',
+    targetFramework: 'net472',
+    proxyDeliveryMode: 'proxyPath',
+    targetServerVersion: 'SQLServer2022'
+  }, null, 2) + '\n'
+  await writeFile(join(scriptDir, 'varia.script.json'), scriptManifest, 'utf8')
+
+  const scriptCs = `using System;
+
+namespace ST_0123456789abcdef0123456789abcdef
+{
+    public sealed class ScriptMain
+    {
+        public int ComputeBatchScore(int rows)
+        {
+            return rows > 0 ? rows * 2 : 0;
+        }
+    }
+}
+`
+  await writeFile(join(scriptDir, 'ScriptMain.cs'), scriptCs, 'utf8')
+
+  return {
+    slnPath: join(rootDir, 'ContosoEtl.sln'),
+    dtsxPath: join(salesDir, 'LoadSales.dtsx'),
+    ispacPath: join(salesDir, 'bin', 'Development', 'SalesEtl.ispac')
+  }
+}
+
+const env = {
+  ...process.env,
+  VARIA_SMOKE_TEST: '1',
+  VARIA_TEST_USER_DATA: profile,
+  VARIA_TEST_SAFE_STORAGE: 'test'
+}
+delete env.ELECTRON_RUN_AS_NODE
+const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
+
+let application
+let page
+const failures = []
+const watchdog = setTimeout(() => {
+  console.error('SSIS Studio smoke suite exceeded its time limit.')
+  application?.process()?.kill()
+  process.exitCode = 1
+}, 240000)
+
+try {
+  const fixture = await scaffoldMultiProjectSolution(workspaceDir)
+  const dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
+
+  application = await electron.launch(launchOptions)
+  page = await application.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+
+  await expect(backendReady(page)).toHaveText('Ready', { timeout: 30000 })
+  await resizeContent(application, page, 1440, 900)
+  await expectEditorShown(page)
+
+  // Mock Electron's native open dialog in main so opening our scaffolded multi-project .sln is deterministic.
+  await application.evaluate(({ dialog }, slnPath) => {
+    globalThis.__ssisOpenQueue = [slnPath]
+    dialog.showOpenDialog = async () => {
+      const next = globalThis.__ssisOpenQueue.shift()
+      return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] }
+    }
+  }, fixture.slnPath)
+
+  // 1. Lossless Workspace Switching (SQL Workbench <-> SSIS Studio) & Empty Start Surface.
+  await editorSurface(page).first().click()
+  await page.keyboard.insertText('SsisSwitchCheck')
+  await expect.poll(() => editorText(page)).toContain('SsisSwitchCheck')
+
+  const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
+  await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
+  const startPage = page.getByRole('main', { name: 'SSIS Studio Start Page' })
+  await expect(startPage).toBeVisible()
+  await expect(startPage.getByRole('button', { name: /Open Solution \/ Project/ })).toBeVisible()
+  await expect(startPage.getByRole('button', { name: /New SSIS Project/ })).toBeVisible()
+  await expect(startPage.getByRole('button', { name: /Import from SSISDB/ })).toBeVisible()
+  await expect(startPage.getByRole('button', { name: /Open Standalone \.dtsx/ })).toBeVisible()
+
+  // Switch back to SQL Workbench and verify the query text survived losslessly, then undo atomic insert so close exits cleanly.
+  await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
+  await expect.poll(() => editorText(page)).toContain('SsisSwitchCheck')
+  await editorSurface(page).first().click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => editorText(page)).not.toContain('SsisSwitchCheck')
+  await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
+  await expect(startPage).toBeVisible()
+  console.log('SSIS Studio smoke [1/8]: Empty Start Surface & lossless workspace switching verified.')
+
+  // 2. Open Multi-Project .sln, Load/Unload, safeStorage Unlock & Vault, and Workspace Trust toggle.
+  await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
+  const overview = page.getByRole('main', { name: 'SSIS Solution Overview' })
+  await expect(overview).toBeVisible({ timeout: 20_000 })
+  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
+  await expect(overview.getByText('Restricted Mode', { exact: true }).first()).toBeVisible()
+  const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
+  const encCard = overview.locator('article').filter({ hasText: 'project-sensitive-aes256' }).first()
+  await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
+  await expect(encCard.getByText('Locked', { exact: true })).toBeVisible()
+
+  // Load / Unload project toggle.
+  await salesCard.getByRole('button', { name: 'Unload', exact: true }).click()
+  await expect(salesCard.getByText('Unloaded', { exact: true })).toBeVisible()
+  await salesCard.getByRole('button', { name: 'Load Project', exact: true }).click()
+  await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
+
+  // Non-blocking safeStorage Unlock & Vault verification (VARIA_TEST_SAFE_STORAGE=test).
+  await encCard.getByRole('button', { name: /Unlock Project/ }).click()
+  const unlockWin = await dialogWindow(application, 'Unlock Encrypted SSIS Project')
+  const unlockDialog = unlockWin.getByRole('dialog', { name: 'Unlock Encrypted SSIS Project' })
+  await expect(unlockDialog).toBeVisible()
+  await unlockDialog.getByLabel('Project password', { exact: true }).fill(fixturePassword)
+  const rememberBox = unlockDialog.getByRole('checkbox', { name: /Remember in Varia encrypted storage/ })
+  await expect(rememberBox).toBeChecked()
+  await clickToClose(unlockDialog.getByRole('button', { name: 'Unlock Project', exact: true }))
+  await dialogClosed(unlockWin, 'Unlock Encrypted SSIS Project')
+  await expect(encCard.getByText('Vault', { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  // Verify Saved Passwords Vault OS DialogWindow lists the vaulted project and never wrote plaintext to disk.
+  await overview.getByRole('button', { name: 'Saved Passwords', exact: true }).click()
+  const vaultWin = await dialogWindow(application, 'Saved SSIS Project Passwords')
+  const vaultDialog = vaultWin.getByRole('dialog', { name: 'Saved SSIS Project Passwords' })
+  await expect(vaultDialog.getByRole('list', { name: 'Saved project passwords' })).toContainText('project-sensitive-aes256')
+  const vaultFileText = await readFile(join(profile, 'ssis-project-passwords.json'), 'utf8')
+  expect(vaultFileText).not.toContain(fixturePassword)
+  await clickToClose(vaultDialog.getByRole('button', { name: 'Close', exact: true }))
+  await dialogClosed(vaultWin, 'Saved SSIS Project Passwords')
+
+  // Workspace Trust toggle: Restricted Mode -> Trusted Workspace.
+  await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
+  await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
+  console.log('SSIS Studio smoke [2/8]: Multi-project .sln, Load/Unload, safeStorage Unlock/Vault & Workspace Trust verified.')
+
+  // 3. Project.params (masked sensitive param), Scoped Package Variables, and live SSIS Expression Editor eval.
+  await salesCard.getByRole('button', { name: 'Project.params', exact: true }).click()
+  const paramsGrid = page.getByRole('table', { name: 'Project Parameters grid' })
+  await expect(paramsGrid).toBeVisible()
+  await expect(paramsGrid.getByLabel('Parameter name BatchName')).toHaveValue('BatchName')
+  await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
+  await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
+  expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
+
+  // Return to the Solution Overview panel (Dockview tab titled "Start Page") and open Scoped Package Variables.
+  const startPageDockTab = page.locator('.dv-tab', { hasText: 'Start Page' }).first()
+  await startPageDockTab.click()
+  await expect(overview).toBeVisible()
+  await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
+  const varsGrid = page.getByRole('table', { name: 'Scoped package variables grid' })
+  await expect(varsGrid).toBeVisible()
+  await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
+  await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
+
+  // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.
+  await varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).click()
+  const exprWin = await dialogWindow(application, 'SSIS Expression Editor')
+  const exprDialog = exprWin.getByRole('dialog', { name: 'SSIS Expression Editor' })
+  await expect(exprDialog).toBeVisible()
+  const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
+  await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
+  await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
+  await clickToClose(exprDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(exprWin, 'SSIS Expression Editor')
+  console.log('SSIS Studio smoke [3/8]: Project.params masking, Scoped Variables & live Expression Editor verified.')
+
+  // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
+  const connTray = page.getByRole('region', { name: 'Connection Managers Tray' })
+  await expect(connTray).toBeVisible()
+  await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeVisible()
+  await connTray.getByRole('button', { name: 'WarehouseSql', exact: true }).click()
+  const cmWin = await dialogWindow(application, /Edit Connection Manager/)
+  const cmDialog = cmWin.getByRole('dialog', { name: /Edit Connection Manager/ })
+  await expect(cmDialog).toBeVisible()
+  await expect(cmDialog.getByLabel('Name', { exact: true })).toHaveValue('WarehouseSql')
+  await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
+  await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(cmWin, /Edit Connection Manager/)
+  console.log('SSIS Studio smoke [4/8]: Connection Managers Studio & OS DialogWindow verified.')
+
+  // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
+  await startPageDockTab.click()
+  await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
+  const cfCanvasHost = page.getByRole('application', { name: 'SSIS Control Flow Canvas' })
+  await expect(cfCanvasHost).toBeVisible()
+  await expect.poll(async () => {
+    const box = await cfCanvasHost.locator('canvas').first().boundingBox()
+    return !!box && box.width > 100 && box.height > 100
+  }, { timeout: 20_000 }).toBe(true)
+
+  // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
+  const designTabs = page.getByRole('tablist', { name: 'Package design surfaces' })
+  await designTabs.getByRole('tab', { name: /Data Flow/ }).click()
+  const lineageInspector = page.getByRole('complementary', { name: 'Column Lineage Inspector' })
+  await expect(lineageInspector).toBeVisible()
+  await expect(lineageInspector).toContainText('GrossAmount')
+  await lineageInspector.getByRole('button', { name: /GrossAmount/ }).first().click()
+  const activeTrace = lineageInspector.getByRole('region', { name: 'Active Column Lineage trace' })
+  await expect(activeTrace).toBeVisible()
+  await expect(activeTrace).toContainText('Src Sales')
+  await expect(activeTrace).toContainText('Calc NetAmount')
+  await expect(activeTrace).toContainText('Dst FactSales')
+  console.log('SSIS Studio smoke [5/8]: PixiJS Control Flow, Data Flow & Column Lineage highlight verified.')
+
+  // 6. Native Execute SQL Editor inside its OS DialogWindow (Monaco T-SQL & aligned form controls).
+  await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
+  await expect(cfCanvasHost).toBeVisible()
+  const toolbox = page.getByRole('complementary', { name: 'SSIS Toolbox' })
+  await toolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
+  const selectionBar = page.getByRole('region', { name: 'Selected item properties' })
+  await expect(selectionBar).toBeVisible()
+  await selectionBar.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const execSqlWin = await dialogWindow(application, /Execute SQL Task/)
+  const execSqlDialog = execSqlWin.getByRole('dialog', { name: /Execute SQL Task/ })
+  await expect(execSqlDialog).toBeVisible()
+  // Verify resizable/maximizable OS window titlebar controls, aligned form controls, and Monaco T-SQL field.
+  await expect(execSqlWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('Connection Manager', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('SQL Source Type', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('ResultSet Mode', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('Command Timeout Seconds', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByRole('group', { name: 'Execution options' })).toBeVisible()
+  await expect(execSqlDialog.locator('.monaco-editor').first()).toBeVisible()
+  await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(execSqlWin, /Execute SQL Task/)
+  // Undo the temporary inserted task so LoadSales.dtsx stays logically clean.
+  await page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ }).getByRole('button', { name: 'Undo', exact: true }).click()
+  console.log('SSIS Studio smoke [6/8]: Native Execute SQL Editor OS DialogWindow & Monaco T-SQL verified.')
+
+  // 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
+  const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
+  await scriptsFolder.click()
+  const scriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  await expect(scriptRow).toBeVisible()
+  await scriptRow.dblclick()
+
+  const scriptSection = page.getByRole('region', { name: /C# Script Editor:/ })
+  await expect(scriptSection).toBeVisible()
+  await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
+  // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
+  await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
+  // Switch to Tier B (modern .NET Proxy) and verify tier button pressed state & $Project::ProxyPath delivery pill.
+  const tierBBtn = scriptSection.getByRole('button', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
+  await tierBBtn.click()
+  await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
+  await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
+  console.log(`SSIS Studio smoke [7/8]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
+
+  // 8. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
+  await startPageDockTab.click()
+  await expect(overview).toBeVisible()
+  await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()
+  const deployWin = await dialogWindow(application, /Build & Deploy SalesEtl\.ispac/)
+  const deployDialog = deployWin.getByRole('dialog', { name: /Build & Deploy SalesEtl\.ispac/ })
+  await expect(deployDialog).toBeVisible()
+  await expect(deployWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
+  await deployDialog.getByRole('button', { name: 'Build .ispac', exact: true }).click()
+  const builtHeading = deployDialog.locator('strong', { hasText: /^Built .*SalesEtl\.ispac$/ })
+  await expect(builtHeading).toBeVisible({ timeout: 30000 })
+  const builtText = (await builtHeading.textContent()) ?? ''
+  const builtRelPath = builtText.replace(/^Built\s+/, '').trim()
+  const resolvedIspacPath = resolve(workspaceDir, builtRelPath)
+
+  const ispacBytes = await readFile(resolvedIspacPath)
+  expect(ispacBytes.length).toBeGreaterThan(200)
+  // OPC .ispac is a ZIP archive starting with PK\x03\x04.
+  expect(ispacBytes[0]).toBe(0x50)
+  expect(ispacBytes[1]).toBe(0x4b)
+  // Source LoadSales.dtsx must remain byte-for-byte untouched by .ispac build.
+  const dtsxAfterBuild = await readFile(fixture.dtsxPath, 'utf8')
+  expect(dtsxAfterBuild).toBe(dtsxBeforeBuild)
+
+  await clickToClose(deployDialog.getByRole('button', { name: 'Close', exact: true }))
+  await dialogClosed(deployWin, /Build & Deploy SalesEtl\.ispac/)
+
+  // Also verify ImportSsisdbModal opens cleanly in its own maximizable OS DialogWindow.
+  await overview.getByRole('button', { name: 'Close Solution', exact: true }).click()
+  await expect(startPage).toBeVisible()
+  await startPage.getByRole('button', { name: /Import from SSISDB/ }).click()
+  const importWin = await dialogWindow(application, /Import SSIS Project/)
+  const importDialog = importWin.getByRole('dialog', { name: /Import SSIS Project/ })
+  await expect(importDialog).toBeVisible()
+  await expect(importWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
+  await clickToClose(importDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(importWin, /Import SSIS Project/)
+  console.log('SSIS Studio smoke [8/8]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+
+  expect(failures).toEqual([])
+} finally {
+  clearTimeout(watchdog)
+  if (application) await application.close().catch(() => application.process()?.kill())
+  await rm(profile, { recursive: true, force: true }).catch(() => {})
+  await rm(workspaceDir, { recursive: true, force: true }).catch(() => {})
+}
