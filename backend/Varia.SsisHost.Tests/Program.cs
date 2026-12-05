@@ -36,6 +36,7 @@ public static class Program
         RunSuite("WinFormsHostHandler (IDtsTaskUI/IDtsComponentUI, TypeBuilder IServiceProvider, STA/MTA isolation, bringToFront)", () => WinFormsHostChecks.Run(Check));
         RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ExecutionHandler (in-memory subset disable, single container, Pause-at-Start PIDs, CANCEL, bounded burst queue)", () => ExecutionHandlerChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
+        RunSuite("ExecutionPerfSpan (sub-50ms coalesced timestamps, loop aggregation, 2,000-span cap, rowsPerSec, BuildOutcome)", () => ExecutionPerfSpanChecks.Run(Check));
         RunSuite("DataViewerTap (XML/.ispac splice, IsSorted, dynamic PipelineComponent, FindColumnByLineageID, <100ms backpressure, 192 KiB sensitive wire chunks)", () => DataViewerTapChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("ValidateHandler (package & project OpenProject(Read), UserKey fail-closed, Trust gate, non-droppable collector, cancel)", () => ValidateHandlerChecks.Run(Check));
         RunSuite("ExtensionDiscoveryHandler (TaskInfos, PipelineComponentInfos, ConnectionInfos, filtering, bounds, ManagedDTS Package.LoadFromXML)", () => ExtensionDiscoveryChecks.Run(Check));

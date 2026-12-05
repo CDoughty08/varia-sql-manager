@@ -142,7 +142,10 @@ export default function DataFlowView({
   packageGraph,
   dataFlowTasks,
   activeTaskId,
-  onSelectTask
+  onSelectTask,
+  heatMapMetrics: heatMapMetricsProp,
+  focusComponentId,
+  focusComponentSeq
 }: SsisDataFlowSlotProps) {
   const { platform, gestures, ssisStudio, connections } = useWorkbench()
   const studioState = useServiceSnapshot(ssisStudio)
@@ -166,6 +169,9 @@ export default function DataFlowView({
   const workspaceTrusted = studioState.workspace.trusted
   const pathRowCounts = studioState.executionsByPackage[packageGraph.packageId]?.pathRowCounts
   const attachedViewers = studioState.attachedViewersByPackage[packageGraph.packageId] ?? []
+  const perfSnapshot = studioState.perfByPackage[packageGraph.packageId] ?? null
+  const heatMapEnabled = studioState.heatMapEnabledByPackage[packageGraph.packageId] === true
+  const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined)
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -1270,6 +1276,7 @@ export default function DataFlowView({
     activeLineageId,
     pathRowCounts,
     attachedViewerPathIds,
+    heatMapMetrics,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1288,6 +1295,7 @@ export default function DataFlowView({
     activeLineageId,
     pathRowCounts,
     attachedViewerPathIds,
+    heatMapMetrics,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1372,6 +1380,7 @@ export default function DataFlowView({
           selectedLineageId: cur.activeLineageId,
           pathRowCounts: cur.pathRowCounts,
           attachedViewerPathIds: cur.attachedViewerPathIds,
+          heatMapMetrics: cur.heatMapMetrics,
           resolveComponentIcon: cur.resolveComponentIcon,
           onSelectComponents: ids => {
             setSelectedComponents(ids)
@@ -1432,9 +1441,35 @@ export default function DataFlowView({
       interactionMode,
       pathRowCounts,
       resolveComponentIcon,
-      attachedViewerPathIds
+      attachedViewerPathIds,
+      undefined,
+      heatMapMetrics
     )
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics])
+
+  useEffect(() => {
+    if (!focusComponentId || !focusComponentSeq) return
+    const target = focusComponentId.toLowerCase()
+    const comp = scene.components.find(c =>
+      c.id.toLowerCase() === target
+      || c.component.refId?.toLowerCase() === target
+      || c.component.name.toLowerCase() === target
+    )
+    if (!comp) return
+    setSelectedComponents(new Set([comp.id]))
+    setSelectedPaths(new Set())
+    const eng = engineRef.current
+    if (!eng) return
+    const cam = eng.getCamera()
+    const vp = eng.getViewportSize()
+    const cx = comp.x + comp.width / 2
+    const cy = comp.y + comp.height / 2
+    eng.setCamera({
+      x: Math.round(vp.width / 2 - cx * cam.scale),
+      y: Math.round(vp.height / 2 - cy * cam.scale),
+      scale: cam.scale
+    }, true)
+  }, [focusComponentId, focusComponentSeq, scene])
 
   useEffect(() => {
     engineRef.current?.colors(palette)

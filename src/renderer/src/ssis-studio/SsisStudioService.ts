@@ -156,6 +156,16 @@ import type {
   SsisPrDiffResolution,
   SsisSemanticDiffResultDto
 } from '../../../shared/ssis-studio/diff'
+import type {
+  SsisPerfListRunsInput,
+  SsisPerfListRunsView,
+  SsisPerfLoadRunInput,
+  SsisPerfSnapshot
+} from '../../../shared/ssis-studio/perf'
+import {
+  buildLocalPerfSnapshot,
+  buildSsisDbPerfSnapshot
+} from '../../../shared/ssis-studio/perf'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -248,6 +258,8 @@ export interface SsisStudioSnapshot {
   readonly blueprints: readonly SsisBlueprintSummaryView[]
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
+  readonly perfByPackage: Readonly<Record<string, SsisPerfSnapshot>>
+  readonly heatMapEnabledByPackage: Readonly<Record<string, boolean>>
   readonly attachedViewersByPackage: Readonly<Record<string, readonly SsisDataViewerAttachSpec[]>>
   readonly liveViewersByPackage: Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
@@ -392,6 +404,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       blueprints: [],
       winFormsSession: null,
       executionsByPackage: {},
+      perfByPackage: {},
+      heatMapEnabledByPackage: {},
       attachedViewersByPackage: {},
       liveViewersByPackage: {},
       diagnosticsByPackage: {},
@@ -569,6 +583,37 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (diagnosticsChanged) nextDiagnostics = prunedDiag
       }
     }
+    let nextPerf = current.perfByPackage
+    let perfChanged = false
+    let nextHeatMap = current.heatMapEnabledByPackage
+    let heatMapChanged = false
+    if (workspaceCleared) {
+      if (Object.keys(current.perfByPackage).length > 0) {
+        nextPerf = {}
+        perfChanged = true
+      }
+      if (Object.keys(current.heatMapEnabledByPackage).length > 0) {
+        nextHeatMap = {}
+        heatMapChanged = true
+      }
+    } else {
+      if (Object.keys(current.perfByPackage).length > 0) {
+        const prunedPerf: Record<string, SsisPerfSnapshot> = {}
+        for (const [pkgId, snap] of Object.entries(current.perfByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedPerf[pkgId] = snap
+          else perfChanged = true
+        }
+        if (perfChanged) nextPerf = prunedPerf
+      }
+      if (Object.keys(current.heatMapEnabledByPackage).length > 0) {
+        const prunedHeat: Record<string, boolean> = {}
+        for (const [pkgId, enabled] of Object.entries(current.heatMapEnabledByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedHeat[pkgId] = enabled
+          else heatMapChanged = true
+        }
+        if (heatMapChanged) nextHeatMap = prunedHeat
+      }
+    }
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
@@ -578,6 +623,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: nextScriptDiagnostics,
       activeScriptBuildOutcome: nextScriptBuildOutcome,
       ...(executionsChanged ? { executionsByPackage: nextExecutions } : {}),
+      ...(perfChanged ? { perfByPackage: nextPerf } : {}),
+      ...(heatMapChanged ? { heatMapEnabledByPackage: nextHeatMap } : {}),
       ...(nextAttachedViewers !== current.attachedViewersByPackage ? { attachedViewersByPackage: nextAttachedViewers } : {}),
       ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
@@ -1135,7 +1182,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.dirtyMap.clear()
       this.syncDirtyList()
       this.applyWorkspace(next)
-      this.patch({ filter: '', selectedNodeKey: null, activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
+      this.patch({
+        filter: '',
+        selectedNodeKey: null,
+        activeScriptSession: null,
+        activeScriptDiagnostics: [],
+        activeScriptBuildOutcome: null,
+        perfByPackage: {},
+        heatMapEnabledByPackage: {}
+      })
     })
   }
 
@@ -1807,7 +1862,36 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           droppedCount: Math.max(base.droppedCount, event.droppedEvents),
           summary: event.message
         }
-        break
+        const hasPerf = (event.spans && event.spans.length > 0) || (event.nodeStats && event.nodeStats.length > 0)
+        const nextPerfSnapshot = hasPerf
+          ? buildLocalPerfSnapshot({
+              packageId: event.packageId,
+              packageName: base.packageName,
+              runId: event.runId,
+              status: event.status,
+              elapsedMs: event.elapsedMs,
+              spans: event.spans ?? [],
+              nodeStats: event.nodeStats ?? [],
+              spansTruncated: event.spansTruncated === true,
+              totalSpanCount: event.totalSpanCount ?? (event.spans?.length ?? 0),
+              pathRowCounts: settledRowCounts
+            })
+          : undefined
+        this.patch({
+          executionsByPackage: {
+            ...curMap,
+            [event.packageId]: next
+          },
+          ...(nextPerfSnapshot
+            ? {
+                perfByPackage: {
+                  ...this.getSnapshot().perfByPackage,
+                  [event.packageId]: nextPerfSnapshot
+                }
+              }
+            : {})
+        })
+        return
       }
     }
 
@@ -2407,6 +2491,70 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const fn = this.api.ssisStudio?.computeSemanticDiff
     if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
     return unwrap(await fn(input))
+  }
+
+  async listPerfRuns(input: SsisPerfListRunsInput): Promise<SsisPerfListRunsView> {
+    const fn = this.api.ssisStudio?.listPerfRuns
+    if (!fn) throw new Error('SSISDB Performance History bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async loadPerfRun(
+    input: SsisPerfLoadRunInput,
+    meta?: { readonly serverLabel?: string }
+  ): Promise<SsisPerfSnapshot> {
+    const fn = this.api.ssisStudio?.loadPerfRun
+    if (!fn) throw new Error('SSISDB Performance History bridge is unavailable.')
+    const loaded = unwrap(await fn(input))
+    if (!loaded.catalogAvailable) {
+      throw new Error(loaded.error || 'Could not load SSISDB execution telemetry.')
+    }
+    const snapshot = buildSsisDbPerfSnapshot(input.packageId, loaded, {
+      connectionId: input.connectionId,
+      ...(meta?.serverLabel ? { serverLabel: meta.serverLabel } : {})
+    })
+    if (!this.disposed) {
+      const cur = this.getSnapshot()
+      this.patch({
+        perfByPackage: {
+          ...cur.perfByPackage,
+          [input.packageId]: snapshot
+        },
+        heatMapEnabledByPackage: {
+          ...cur.heatMapEnabledByPackage,
+          [input.packageId]: true
+        }
+      })
+    }
+    return snapshot
+  }
+
+  setHeatMapEnabled(packageId: string, enabled: boolean): void {
+    const cur = this.getSnapshot()
+    if (cur.heatMapEnabledByPackage[packageId] === enabled) return
+    this.patch({
+      heatMapEnabledByPackage: {
+        ...cur.heatMapEnabledByPackage,
+        [packageId]: enabled
+      }
+    })
+  }
+
+  setPerfSnapshot(packageId: string, snapshot: SsisPerfSnapshot | null, enableHeatMap?: boolean): void {
+    const cur = this.getSnapshot()
+    const nextPerf = { ...cur.perfByPackage }
+    const nextHeat = { ...cur.heatMapEnabledByPackage }
+    if (snapshot) {
+      nextPerf[packageId] = snapshot
+      if (enableHeatMap !== undefined) nextHeat[packageId] = enableHeatMap
+    } else {
+      delete nextPerf[packageId]
+      nextHeat[packageId] = false
+    }
+    this.patch({
+      perfByPackage: nextPerf,
+      heatMapEnabledByPackage: nextHeat
+    })
   }
 
   private async refreshSideLists(): Promise<void> {

@@ -7026,8 +7026,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-spacer { flex: 1; }
 
 /* PR 5B Local Execution Bar, Attach-Debugger Banner & Build & Execution Output Dock */
-.ssis-run-bar { flex: none; height: 34px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); }
-.ssis-run-btn { height: 24px; padding: 0 8px; font-size: var(--varia-size-xs); gap: 5px; }
+.ssis-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
+.ssis-run-bar::-webkit-scrollbar { display: none; }
+.ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
+@media (max-width: 1440px) {
+  .ssis-run-compactable > .ssis-run-compact-label,
+  .ssis-run-source-badge { display: none; }
+}
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-run-status-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; font-size: var(--varia-size-xs); font-weight: 600; }
 .ssis-run-timer { display: inline-flex; align-items: center; gap: 4px; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }
@@ -7046,6 +7051,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-attach-action-btn { height: 22px; padding: 0 9px; font-size: var(--varia-size-xs); }
 
 .ssis-exec-output-dock { flex: none; height: 196px; display: flex; flex-direction: column; background: var(--varia-sideBar-background); border-top: 1px solid var(--varia-panel-border); }
+.ssis-exec-output-dock.is-timeline { height: 224px; }
 .ssis-exec-output-bar { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-exec-output-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; }
 .ssis-exec-output-pkg { font-weight: 400; color: var(--varia-descriptionForeground); }
@@ -8929,4 +8935,459 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
   text-align: center;
+}
+
+/* PR 7F — Execution Performance Heat Map & Parallel Container Gantt Timeline (Calm Pro Dark & Light tokens) */
+.ssis-heatmap-pill.is-heat-active {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  border-color: var(--varia-warningForeground);
+}
+.ssis-exec-output-dock.is-timeline {
+  height: 256px;
+}
+.ssis-gantt-dock {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--varia-editor-background);
+  color: var(--varia-foreground);
+  overflow: hidden;
+}
+.ssis-gantt-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-gantt-empty-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ssis-gantt-empty-copy > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-gantt-empty-copy strong {
+  color: var(--varia-settings-headerForeground);
+  font-size: var(--varia-size-sm);
+}
+.ssis-gantt-summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  padding: 4px 10px;
+  background: var(--varia-sideBar-background);
+  border-bottom: 1px solid var(--varia-panel-border);
+  font-size: var(--varia-size-xs);
+}
+.ssis-gantt-source-badge {
+  font-weight: 600;
+}
+.ssis-gantt-kpi {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--varia-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ssis-gantt-kpi strong {
+  color: var(--varia-settings-headerForeground);
+  font-family: var(--varia-font-mono);
+}
+.ssis-gantt-kpi.is-critical {
+  color: var(--varia-errorForeground);
+}
+.ssis-gantt-kpi.is-critical strong {
+  color: var(--varia-errorForeground);
+}
+.ssis-gantt-warning-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--varia-banner-warningBackground);
+  color: var(--varia-banner-warningForeground);
+  border-bottom: 1px solid var(--varia-panel-border);
+  font-size: var(--varia-size-xs);
+}
+.ssis-gantt-ruler-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  background: var(--varia-sideBar-background);
+  border-bottom: 1px solid var(--varia-panel-border);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-gantt-ruler-title {
+  padding: 0 8px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssis-gantt-label-col {
+  flex: 0 0 250px;
+  min-width: 180px;
+  max-width: 300px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border-right: 1px solid var(--varia-panel-border);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.ssis-gantt-track-col {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 180px;
+  height: 100%;
+  cursor: pointer;
+}
+.ssis-gantt-ruler-track {
+  cursor: default;
+  overflow: hidden;
+}
+.ssis-gantt-tick {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-2px);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-left: 4px;
+  border-left: 1px solid var(--varia-panel-border);
+}
+.ssis-gantt-tick.is-end {
+  transform: translateX(-100%);
+  border-left: 0;
+  border-right: 1px solid var(--varia-panel-border);
+  padding-left: 0;
+  padding-right: 4px;
+}
+.ssis-gantt-meta-col {
+  flex: 0 0 185px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 0 8px;
+  border-left: 1px solid var(--varia-panel-border);
+  box-sizing: border-box;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ssis-gantt-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.ssis-gantt-row {
+  display: flex;
+  align-items: stretch;
+  height: 28px;
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-editor-background);
+}
+.ssis-gantt-row.is-container {
+  background: var(--varia-sideBar-background);
+}
+.ssis-gantt-row:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-gantt-row.is-selected {
+  background: var(--varia-list-inactiveSelectionBackground);
+}
+.ssis-gantt-twist {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  cursor: pointer;
+  padding: 0;
+}
+.ssis-gantt-twist:hover {
+  color: var(--varia-foreground);
+}
+.ssis-gantt-twist-spacer {
+  width: 18px;
+  flex: none;
+}
+.ssis-gantt-node-btn {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+  text-align: left;
+  cursor: pointer;
+  padding: 0 6px 0 2px;
+}
+.ssis-gantt-row.is-container .ssis-gantt-node-btn {
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-gantt-node-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssis-gantt-iter-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+}
+.ssis-gantt-gridlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ssis-gantt-gridline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--varia-sideBarSectionHeader-border);
+}
+.ssis-gantt-bar {
+  position: absolute;
+  top: 6px;
+  height: 15px;
+  min-width: 4px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-charts-green);
+  background: var(--varia-statusPill-successBackground);
+  cursor: pointer;
+  padding: 0;
+  box-sizing: border-box;
+}
+.ssis-gantt-bar.tier-cool {
+  background: var(--varia-statusPill-successBackground);
+  border-color: var(--varia-charts-green);
+}
+.ssis-gantt-bar.tier-warm {
+  background: var(--varia-statusPill-infoBackground);
+  border-color: var(--varia-charts-blue);
+}
+.ssis-gantt-bar.tier-hot {
+  background: var(--varia-statusPill-warningBackground);
+  border-color: var(--varia-charts-orange);
+}
+.ssis-gantt-bar.tier-critical {
+  background: var(--varia-statusPill-criticalBackground);
+  border-color: var(--varia-errorForeground);
+}
+.ssis-gantt-bar.is-container-bar {
+  top: 9px;
+  height: 9px;
+  border-radius: var(--varia-radius-sm);
+}
+.ssis-gantt-bar.is-critical {
+  border-width: 2px;
+  border-color: var(--varia-errorForeground);
+}
+.ssis-gantt-bar.is-failed {
+  background: var(--varia-banner-errorBackground);
+  border-color: var(--varia-errorForeground);
+}
+.ssis-gantt-dur {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-settings-headerForeground);
+  font-weight: 600;
+}
+.ssis-gantt-delta {
+  padding: 0 5px;
+  border-radius: var(--varia-radius-pill);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+}
+.ssis-gantt-delta.is-regression {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-gantt-delta.is-slower {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+}
+.ssis-gantt-delta.is-faster {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-gantt-delta.is-normal {
+  background: var(--varia-statusPill-neutralBackground);
+  color: var(--varia-statusPill-neutralForeground);
+}
+.ssis-gantt-rps {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-gantt-crit-tag {
+  padding: 0 5px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
+}
+
+/* PR 7F — Import SSISDB Run Modal */
+.ssis-perf-import-modal {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+}
+.ssis-perf-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssis-perf-empty-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-perf-empty-state > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ssis-perf-empty-state strong {
+  color: var(--varia-settings-headerForeground);
+  font-size: var(--varia-size-sm);
+}
+.ssis-perf-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.ssis-perf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-perf-field select,
+.ssis-perf-field input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-input-border);
+  background: var(--varia-input-background);
+  color: var(--varia-input-foreground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-perf-fetch-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ssis-perf-count-hint {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-perf-runs-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-editor-background);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ssis-perf-runs-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-perf-run-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: transparent;
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+  cursor: pointer;
+  text-align: left;
+}
+.ssis-perf-run-item:last-child {
+  border-bottom: 0;
+}
+.ssis-perf-run-item:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-perf-run-item.is-selected {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+}
+.ssis-perf-run-id {
+  font-family: var(--varia-font-mono);
+  font-weight: 700;
+  min-width: 64px;
+}
+.ssis-perf-run-time {
+  flex: 1;
+  color: var(--varia-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+.ssis-perf-run-item.is-selected .ssis-perf-run-time {
+  color: var(--varia-list-activeSelectionForeground);
+}
+.ssis-perf-run-dur {
+  font-family: var(--varia-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  min-width: 60px;
+  text-align: right;
+}
+.ssis-perf-run-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 60px;
+  justify-content: flex-end;
 }

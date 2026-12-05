@@ -41,6 +41,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.diff.stageChunk",
         "ssisStudio.diff.stageAbort",
         "ssisStudio.diff.semantic",
+        "ssisStudio.perf.listRuns",
+        "ssisStudio.perf.loadRun",
     };
 
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
@@ -55,7 +57,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         SsisDeployService? deployService = null,
         ISsisHost? ssisHost = null,
         SsisService? ssisService = null,
-        SsisEnvMatrixService? envMatrixService = null)
+        SsisEnvMatrixService? envMatrixService = null,
+        SsisPerfHistoryService? perfHistoryService = null)
     {
         State = state ?? new SsisStudioWorkspaceState();
         Register(new OpenSolutionHandler(State));
@@ -122,6 +125,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new SsisDiffStageChunkHandler(State));
         Register(new SsisDiffStageAbortHandler(State));
         Register(new SsisSemanticDiffHandler(State));
+        var effectivePerfHistory = perfHistoryService ?? new SsisPerfHistoryService(State, ssisService);
+        Register(new ListPerfRunsHandler(effectivePerfHistory));
+        Register(new LoadPerfRunHandler(effectivePerfHistory));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

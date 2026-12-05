@@ -9,6 +9,13 @@ import { dataFlowToolboxItemForKind, type SsisColumnTraceDto, type SsisDataFlowC
 import { ComponentIconTextureCache } from './component-icon-textures'
 import type { SsisNodeExecutionStatus, SsisPathRowCountUpdate } from '../../../../shared/ssis-studio/execution'
 import type { SsisDiffOverlayKind } from '../../../../shared/ssis-studio/diff'
+import {
+  formatDeltaPercent,
+  formatPerfDuration,
+  formatRowsPerSec,
+  type SsisNodeHeatMetric,
+  type SsisPerfHeatTier
+} from '../../../../shared/ssis-studio/perf'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
 import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../../core/pixi-lifecycle'
@@ -75,6 +82,7 @@ export interface SsisDataFlowEngineOptions {
   pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
   attachedViewerPathIds?: ReadonlySet<string>
   diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
+  heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
@@ -92,6 +100,7 @@ export interface SsisCanvasOptions {
   selectedConstraints: ReadonlySet<string>
   nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
+  heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   camera?: Camera
   interactionMode: 'select' | 'pan'
@@ -384,7 +393,8 @@ export class SsisCanvasEngine {
     interactionMode: 'select' | 'pan',
     nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>,
     resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined,
-    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
+    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
+    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
@@ -393,6 +403,7 @@ export class SsisCanvasEngine {
     this.options.nodeExecutionStatuses = nodeExecutionStatuses
     this.options.resolveTaskIcon = resolveTaskIcon
     this.options.diffOverlays = diffOverlays
+    this.options.heatMapMetrics = heatMapMetrics
     this.invalidate()
   }
 
@@ -406,7 +417,8 @@ export class SsisCanvasEngine {
     pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>,
     resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined,
     attachedViewerPathIds?: ReadonlySet<string>,
-    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
+    diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
+    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -418,6 +430,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.resolveComponentIcon = resolveComponentIcon
     this.options.dataFlow.attachedViewerPathIds = attachedViewerPathIds
     this.options.dataFlow.diffOverlays = diffOverlays
+    this.options.dataFlow.heatMapMetrics = heatMapMetrics
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -1415,6 +1428,71 @@ export class SsisCanvasEngine {
     return bx - 6
   }
 
+  private resolveHeatMetric(...keys: readonly (string | undefined)[]): SsisNodeHeatMetric | undefined {
+    const map = this.options.dataFlow?.heatMapMetrics ?? this.options.heatMapMetrics
+    if (!map) return undefined
+    for (const key of keys) {
+      if (!key) continue
+      const found = map[key] ?? map[key.toLowerCase()]
+      if (found) return found
+    }
+    return undefined
+  }
+
+  private heatTierColor(tier: SsisPerfHeatTier): string {
+    const c = this.options.colors
+    switch (tier) {
+      case 'critical': return c.error
+      case 'hot': return c.warning
+      case 'warm': return c.blue
+      default: return c.teal
+    }
+  }
+
+  private formatHeatPillText(metric: SsisNodeHeatMetric, preferThroughput: boolean): string {
+    const rps = formatRowsPerSec(metric.rowsPerSec)
+    if (preferThroughput && rps) {
+      return metric.durationMs > 0 ? `${rps} · ${formatPerfDuration(metric.durationMs)}` : rps
+    }
+    const dur = formatPerfDuration(metric.durationMs)
+    const delta = formatDeltaPercent(metric.deltaPercent, true)
+    if (delta) return `${dur} ${delta}`
+    if (rps) return `${dur} · ${rps}`
+    if (metric.executionCount > 1) return `${dur} (${metric.executionCount}x)`
+    return dur
+  }
+
+  private drawHeatBadge(
+    g: Graphics,
+    key: string,
+    metric: SsisNodeHeatMetric,
+    rightX: number,
+    centerY: number,
+    alpha: number,
+    preferThroughput: boolean,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): number {
+    const tone = this.heatTierColor(metric.heatTier)
+    const label = this.formatHeatPillText(metric, preferThroughput)
+    const style = this.styled(this.styles.badge, tone)
+    const critDotSpace = metric.isCriticalPath ? 10 : 0
+    const bw = Math.ceil(this.measure(label, style)) + 10 + critDotSpace
+    const bh = 16
+    const bx = rightX - bw
+    const by = Math.round(centerY - bh / 2)
+
+    g.roundRect(bx, by, bw, bh, 8)
+      .fill({ color: tone, alpha: (this.options.colors.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
+      .stroke({ color: tone, width: metric.isCriticalPath ? 1.4 : 1.1, alpha: 0.92 })
+
+    if (metric.isCriticalPath) {
+      g.circle(bx + 7, centerY, 2.6).fill({ color: tone, alpha: 1 })
+    }
+
+    putLabel(key, label, bx + critDotSpace + (bw - critDotSpace) / 2, by + 1.5, style, 0.5, 1)
+    return bx - 6
+  }
+
   private drawDataFlowCard(
     node: PlacedDataFlowComponent,
     selected: boolean,
@@ -1432,7 +1510,9 @@ export class SsisCanvasEngine {
     const spec = dataFlowToolboxItemForKind(comp.kind, comp.role)
     const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
-    const accent = diffTone ?? (comp.role === 'Source'
+    const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, comp.refId, comp.name)
+    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
+    const accent = diffTone ?? heatTone ?? (comp.role === 'Source'
       ? c.blue
       : comp.role === 'Destination'
         ? c.success
@@ -1440,45 +1520,62 @@ export class SsisCanvasEngine {
     const alpha = dimmed ? 0.24 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
-    // Selection, diff overlay halo, or active lineage halo
+    // Selection, diff overlay halo, critical heat halo, or active lineage halo
     if (selected || lit) {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
         .stroke({ color: selected ? c.accent : accent, width: 3, alpha: 0.28 })
     } else if (diffOverlay && !dimmed) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
+    } else if (heatMetric?.isCriticalPath && !dimmed) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: heatTone!, width: 2.5, alpha: c.isDark ? 0.36 : 0.28 })
     } else if (!dimmed) {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
 
-    // Card surface (subtle diff tint for added/modified/removed ghost nodes)
+    // Card surface (subtle diff or heat intensity tint)
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .fill({ color: selected ? c.selection : c.card, alpha })
     if (diffOverlay && !selected) {
       g.roundRect(node.x, node.y, node.width, node.height, r)
         .fill({ color: diffTone!, alpha: c.isDark ? 0.09 : 0.06 })
+    } else if (heatMetric && !selected && !dimmed) {
+      const heatAlpha = c.isDark ? 0.06 + heatMetric.intensity * 0.14 : 0.04 + heatMetric.intensity * 0.1
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: heatTone!, alpha: heatAlpha })
     }
 
-    // Top 3px role/diff accent stripe
+    // Top 3px role/diff/heat accent stripe
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
       .fill({ color: accent, alpha })
 
     // Card border (dashed ghost border when removed)
     const borderColor = diffTone
       ? diffTone
-      : node.errorCount > 0 && !dimmed
-        ? c.error
-        : selected || lit
-          ? c.accent
-          : hovered
+      : heatTone
+        ? heatTone
+        : node.errorCount > 0 && !dimmed
+          ? c.error
+          : selected || lit
             ? c.accent
-            : c.borderStrong
+            : hovered
+              ? c.accent
+              : c.borderStrong
     if (diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected ? 2.2 : 1.8, Math.max(0.75, alpha))
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: borderColor, width: selected || lit || diffOverlay ? 2 : 1.5, alpha })
+        .stroke({ color: borderColor, width: selected || lit || diffOverlay || heatMetric?.isCriticalPath ? 2 : heatMetric ? 1.75 : 1.5, alpha })
+    }
+
+    // Compact horizontal heat meter along header divider (non-overlapping with pills or badges)
+    if (heatMetric && !dimmed) {
+      const barMaxW = Math.max(12, node.width - 16)
+      const barW = Math.max(10, Math.round(barMaxW * Math.max(0.08, heatMetric.intensity)))
+      g.roundRect(node.x + 8, node.y + DF_CARD_HEADER_HEIGHT - 4, barW, 2.5, 1.25)
+        .fill({ color: heatTone!, alpha: 0.9 * alpha })
     }
 
     // 26x26 Icon box (renders registered component PNG sprite if available, else crisp Calm Pro vector fallback)
@@ -1530,15 +1627,19 @@ export class SsisCanvasEngine {
       rightLimit -= 5
     }
 
-    // Title & subtitle
+    // Title & subtitle (with non-overlapping bottom-right heat badge when heat map is active)
     if (this.camera.scale >= 0.25) {
       const textX = iconBoxX + 34
       const textMaxW = Math.max(40, rightLimit - textX)
       const titleStyle = this.styled(this.styles.title, c.textStrong)
       const subStyle = this.styled(this.styles.sub, c.muted)
       putLabel(`dft:${node.id}`, this.fitText(comp.name, textMaxW, titleStyle), textX, node.y + 13, titleStyle, 0, alpha)
+      let subRight = node.x + node.width - 10
+      if (heatMetric && !dimmed && this.camera.scale >= 0.35) {
+        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, node.y + 39, alpha, true, putLabel)
+      }
       const subText = comp.displayLabel + (comp.columns.length > 0 ? ` · ${comp.columns.length} cols` : '')
-      putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(40, node.x + node.width - 10 - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
+      putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(36, subRight - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
     }
 
     // Clickable column pills section
@@ -1627,7 +1728,9 @@ export class SsisCanvasEngine {
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
-    const accent = diffTone ?? this.accentColorFor(spec.accent)
+    const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
+    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
@@ -1638,6 +1741,9 @@ export class SsisCanvasEngine {
     } else if (diffOverlay) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.32 : 0.26 })
+    } else if (heatMetric?.isCriticalPath) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: heatTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.26 })
     }
 
     // Container body
@@ -1646,6 +1752,10 @@ export class SsisCanvasEngine {
     if (diffOverlay) {
       g.roundRect(node.x, node.y, node.width, node.height, r)
         .fill({ color: diffTone!, alpha: c.isDark ? 0.08 : 0.05 })
+    } else if (heatMetric) {
+      const heatAlpha = c.isDark ? 0.04 + heatMetric.intensity * 0.09 : 0.03 + heatMetric.intensity * 0.07
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: heatTone!, alpha: heatAlpha })
     }
 
     // Header band
@@ -1663,21 +1773,31 @@ export class SsisCanvasEngine {
         .stroke({ color: c.border, width: 1, alpha })
     }
 
+    // Container heat intensity bar under header
+    if (heatMetric) {
+      const barMaxW = Math.max(16, node.width - 16)
+      const barW = Math.max(12, Math.round(barMaxW * Math.max(0.08, heatMetric.intensity)))
+      g.roundRect(node.x + 8, node.y + hdrH - 3.5, barW, 2.5, 1.25)
+        .fill({ color: heatTone!, alpha: 0.92 * alpha })
+    }
+
     // Outer border (dashed when disabled, skipped, or diff-removed ghost)
     const strokeColor = diffTone
       ? diffTone
-      : execStatus === 'failed'
-        ? c.error
-        : execStatus === 'succeeded'
-          ? c.success
-          : execStatus === 'running' || selected || hovered
-            ? c.accent
-            : c.borderStrong
+      : heatTone
+        ? heatTone
+        : execStatus === 'failed'
+          ? c.error
+          : execStatus === 'succeeded'
+            ? c.success
+            : execStatus === 'running' || selected || hovered
+              ? c.accent
+              : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: strokeColor, width: selected || execStatus === 'running' || diffOverlay ? 2 : 1.5, alpha })
+        .stroke({ color: strokeColor, width: selected || execStatus === 'running' || diffOverlay || heatMetric?.isCriticalPath ? 2 : heatMetric ? 1.75 : 1.5, alpha })
     }
 
     // Header icon
@@ -1716,6 +1836,9 @@ export class SsisCanvasEngine {
     }
     if (execStatus) {
       rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    }
+    if (heatMetric && this.camera.scale >= 0.35) {
+      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0) {
       const fxW = 22
@@ -1770,50 +1893,69 @@ export class SsisCanvasEngine {
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
-    const accent = diffTone ?? this.accentColorFor(spec.accent)
+    const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
+    const heatTone = heatMetric ? this.heatTierColor(heatMetric.heatTier) : undefined
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
     const execStatus = this.resolveNodeExecStatus(node)
     const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
     const r = radii.lg.px
 
-    // Subtle elevation shadow & selection / running / diff ring
+    // Subtle elevation shadow & selection / running / diff / critical heat ring
     if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
         .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.4 : 0.3 })
     } else if (diffOverlay) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
+    } else if (heatMetric?.isCriticalPath) {
+      g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
+        .stroke({ color: heatTone!, width: 2.5, alpha: c.isDark ? 0.36 : 0.28 })
     } else {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
 
-    // Card background (with subtle diff tint)
+    // Card background (with subtle diff or heat tint)
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .fill({ color: selected ? c.selection : c.card, alpha })
     if (diffOverlay && !selected) {
       g.roundRect(node.x, node.y, node.width, node.height, r)
         .fill({ color: diffTone!, alpha: c.isDark ? 0.09 : 0.06 })
+    } else if (heatMetric && !selected) {
+      const heatAlpha = c.isDark ? 0.07 + heatMetric.intensity * 0.13 : 0.05 + heatMetric.intensity * 0.1
+      g.roundRect(node.x, node.y, node.width, node.height, r)
+        .fill({ color: heatTone!, alpha: heatAlpha })
     }
 
-    // Top 3px type/diff accent stripe
+    // Top 3px type/diff/heat accent stripe
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
-      .fill({ color: diffTone ?? (execStatus === 'succeeded' ? c.success : execStatus === 'failed' ? c.error : accent), alpha })
+      .fill({ color: diffTone ?? heatTone ?? (execStatus === 'succeeded' ? c.success : execStatus === 'failed' ? c.error : accent), alpha })
 
     // Border (dashed when disabled, skipped, or diff-removed ghost)
     const borderColor = diffTone
       ? diffTone
-      : execStatus === 'failed'
-        ? c.error
-        : execStatus === 'succeeded'
-          ? c.success
-          : execStatus === 'running' || selected || hovered
-            ? c.accent
-            : c.borderStrong
+      : heatTone
+        ? heatTone
+        : execStatus === 'failed'
+          ? c.error
+          : execStatus === 'succeeded'
+            ? c.success
+            : execStatus === 'running' || selected || hovered
+              ? c.accent
+              : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: borderColor, width: selected || execStatus === 'running' || diffOverlay ? 2 : 1.5, alpha })
+        .stroke({ color: borderColor, width: selected || execStatus === 'running' || diffOverlay || heatMetric?.isCriticalPath ? 2 : heatMetric ? 1.75 : 1.5, alpha })
+    }
+
+    // Bottom horizontal heat intensity meter inside task card
+    if (heatMetric) {
+      const barMaxW = Math.max(12, node.width - 16)
+      const barW = Math.max(10, Math.round(barMaxW * Math.max(0.08, heatMetric.intensity)))
+      g.roundRect(node.x + 8, node.y + node.height - 5, barW, 3, 1.5)
+        .fill({ color: heatTone!, alpha: 0.92 * alpha })
     }
 
     // Icon badge (26x26 rounded; renders registered component PNG sprite if available, else Calm Pro vector fallback)
@@ -1874,6 +2016,10 @@ export class SsisCanvasEngine {
         alpha
       )
 
+      let subRight = node.x + node.width - 10
+      if (heatMetric && this.camera.scale >= 0.35) {
+        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, node.y + 39, alpha, false, putLabel)
+      }
       const subText = node.executable.disabled
         ? `${spec.label} · Disabled`
         : node.executable.kind === 'DataFlow' && node.executable.dataFlowComponentCount > 0
@@ -1881,7 +2027,7 @@ export class SsisCanvasEngine {
           : (node.executable.description?.trim() || spec.label)
       putLabel(
         `s:${node.id}`,
-        this.fitText(subText, Math.max(40, node.x + node.width - 10 - textX), subStyle),
+        this.fitText(subText, Math.max(36, subRight - textX), subStyle),
         textX,
         node.y + 31,
         subStyle,

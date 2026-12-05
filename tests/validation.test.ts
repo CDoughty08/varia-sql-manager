@@ -660,7 +660,9 @@ describe('IPC validation', () => {
       'ssisStudio.blueprints.save',
       'ssisStudio.blueprints.instantiate',
       'ssisStudio.blueprints.delete',
-      'ssisStudio.blueprints.insertSharedScript'
+      'ssisStudio.blueprints.insertSharedScript',
+      'ssisStudio.perf.listRuns',
+      'ssisStudio.perf.loadRun'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -709,6 +711,14 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.blueprints.instantiate'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.delete'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.insertSharedScript'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.perf.listRuns'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.perf.loadRun'].sensitive).toBeUndefined()
+    expect(requestProvider('ssisStudio.perf.listRuns', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.perf.listRuns', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.perf.listRuns', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.perf.loadRun', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.perf.loadRun', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.perf.loadRun', 'sqlserver')).toBe(true)
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
     const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')

@@ -9,6 +9,172 @@ using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.Execution;
 
+internal sealed class ExecutionSpanRecord
+{
+    public ExecutionSpanRecord(
+        string spanId,
+        string nodeId,
+        string? parentNodeId,
+        string? executableId,
+        string executableName,
+        string? executablePath,
+        string kind,
+        string status,
+        long startedAtMs,
+        long endedAtMs,
+        long durationMs,
+        int iterationIndex,
+        long? rowsProcessed = null,
+        double? rowsPerSec = null)
+    {
+        SpanId = spanId;
+        NodeId = nodeId;
+        ParentNodeId = parentNodeId;
+        ExecutableId = executableId;
+        ExecutableName = executableName;
+        ExecutablePath = executablePath;
+        Kind = kind;
+        Status = status;
+        StartedAtMs = startedAtMs;
+        EndedAtMs = endedAtMs;
+        DurationMs = durationMs;
+        IterationIndex = iterationIndex;
+        RowsProcessed = rowsProcessed;
+        RowsPerSec = rowsPerSec;
+    }
+
+    public string SpanId { get; }
+    public string NodeId { get; }
+    public string? ParentNodeId { get; }
+    public string? ExecutableId { get; }
+    public string ExecutableName { get; }
+    public string? ExecutablePath { get; }
+    public string Kind { get; }
+    public string Status { get; }
+    public long StartedAtMs { get; }
+    public long EndedAtMs { get; }
+    public long DurationMs { get; }
+    public int IterationIndex { get; }
+    public long? RowsProcessed { get; }
+    public double? RowsPerSec { get; }
+
+    public Dictionary<string, object?> ToWire()
+    {
+        var map = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["spanId"] = SpanId,
+            ["nodeId"] = NodeId,
+            ["executableName"] = ExecutableName,
+            ["kind"] = Kind,
+            ["status"] = Status,
+            ["startedAtMs"] = StartedAtMs,
+            ["endedAtMs"] = EndedAtMs,
+            ["durationMs"] = DurationMs,
+            ["iterationIndex"] = (long)IterationIndex
+        };
+        if (!string.IsNullOrEmpty(ParentNodeId)) map["parentNodeId"] = ParentNodeId;
+        if (!string.IsNullOrEmpty(ExecutableId)) map["executableId"] = ExecutableId;
+        if (!string.IsNullOrEmpty(ExecutablePath)) map["executablePath"] = ExecutablePath;
+        if (RowsProcessed.HasValue) map["rowsProcessed"] = RowsProcessed.Value;
+        if (RowsPerSec.HasValue) map["rowsPerSec"] = RowsPerSec.Value;
+        return map;
+    }
+}
+
+internal sealed class NodePerfStatRecord
+{
+    public NodePerfStatRecord(
+        string nodeId,
+        string? parentNodeId,
+        string? executableId,
+        string executableName,
+        string? executablePath,
+        string kind,
+        string status,
+        long minStartMs,
+        long maxEndMs,
+        long totalDurationMs,
+        int executionCount,
+        long? rowsProcessed = null,
+        double? rowsPerSec = null)
+    {
+        NodeId = nodeId;
+        ParentNodeId = parentNodeId;
+        ExecutableId = executableId;
+        ExecutableName = executableName;
+        ExecutablePath = executablePath;
+        Kind = kind;
+        Status = status;
+        MinStartMs = minStartMs;
+        MaxEndMs = maxEndMs;
+        TotalDurationMs = totalDurationMs;
+        ExecutionCount = executionCount;
+        RowsProcessed = rowsProcessed;
+        RowsPerSec = rowsPerSec;
+    }
+
+    public string NodeId { get; }
+    public string? ParentNodeId { get; }
+    public string? ExecutableId { get; }
+    public string ExecutableName { get; }
+    public string? ExecutablePath { get; }
+    public string Kind { get; }
+    public string Status { get; }
+    public long MinStartMs { get; }
+    public long MaxEndMs { get; }
+    public long TotalDurationMs { get; }
+    public int ExecutionCount { get; }
+    public long? RowsProcessed { get; }
+    public double? RowsPerSec { get; }
+
+    public Dictionary<string, object?> ToWire()
+    {
+        var map = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["nodeId"] = NodeId,
+            ["executableName"] = ExecutableName,
+            ["kind"] = Kind,
+            ["status"] = Status,
+            ["minStartMs"] = MinStartMs,
+            ["maxEndMs"] = MaxEndMs,
+            ["totalDurationMs"] = TotalDurationMs,
+            ["executionCount"] = (long)ExecutionCount
+        };
+        if (!string.IsNullOrEmpty(ParentNodeId)) map["parentNodeId"] = ParentNodeId;
+        if (!string.IsNullOrEmpty(ExecutableId)) map["executableId"] = ExecutableId;
+        if (!string.IsNullOrEmpty(ExecutablePath)) map["executablePath"] = ExecutablePath;
+        if (RowsProcessed.HasValue) map["rowsProcessed"] = RowsProcessed.Value;
+        if (RowsPerSec.HasValue) map["rowsPerSec"] = RowsPerSec.Value;
+        return map;
+    }
+}
+
+internal sealed class ExecutionPerfOutcome
+{
+    public static readonly ExecutionPerfOutcome Empty = new(
+        Array.Empty<ExecutionSpanRecord>(),
+        Array.Empty<NodePerfStatRecord>(),
+        spansTruncated: false,
+        totalSpanCount: 0);
+
+    public ExecutionPerfOutcome(
+        IReadOnlyList<ExecutionSpanRecord> spans,
+        IReadOnlyList<NodePerfStatRecord> nodeStats,
+        bool spansTruncated,
+        long totalSpanCount)
+    {
+        Spans = spans;
+        NodeStats = nodeStats;
+        SpansTruncated = spansTruncated;
+        TotalSpanCount = totalSpanCount;
+    }
+
+    public IReadOnlyList<ExecutionSpanRecord> Spans { get; }
+    public IReadOnlyList<NodePerfStatRecord> NodeStats { get; }
+    public bool SpansTruncated { get; }
+    public long TotalSpanCount { get; }
+}
+
 /// <summary>
 /// Dynamic IDTSEvents bridge invoked by a Reflection.Emit.TypeBuilder proxy emitted against runtime-loaded ManagedDTS.
 /// Captures OnPreExecute, OnPostExecute, OnProgress, OnError, OnWarning, OnInformation, OnTaskFailed,
@@ -16,6 +182,9 @@ namespace Varia.SsisHost.Execution;
 /// </summary>
 internal sealed class DtsEventsBridge : IDynamicMethodBridge
 {
+    public const int MaxSpans = 2_000;
+    public const int MaxNodeStats = 2_000;
+
     private static readonly Regex WroteRowsRegex = new(
         @"(?:""(?<comp>[^""]+)""\s+wrote\s+(?<rows>[\d,]+)\s+rows?|(?<comp>[^""\r\n:]+?)\s+wrote\s+(?<rows>[\d,]+)\s+rows?)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -24,26 +193,91 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         @"""debuggerWait""[\s\S]*?""pid""\s*:\s*(?<pid>\d+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private sealed class ActiveSpanStart
+    {
+        public ActiveSpanStart(
+            long startTicks,
+            long startedAtMs,
+            string nodeId,
+            string? parentNodeId,
+            string? executableId,
+            string executableName,
+            string? executablePath,
+            string kind,
+            long baseTaskRows)
+        {
+            StartTicks = startTicks;
+            StartedAtMs = startedAtMs;
+            NodeId = nodeId;
+            ParentNodeId = parentNodeId;
+            ExecutableId = executableId;
+            ExecutableName = executableName;
+            ExecutablePath = executablePath;
+            Kind = kind;
+            BaseTaskRows = baseTaskRows;
+        }
+
+        public long StartTicks { get; }
+        public long StartedAtMs { get; }
+        public string NodeId { get; }
+        public string? ParentNodeId { get; }
+        public string? ExecutableId { get; }
+        public string ExecutableName { get; }
+        public string? ExecutablePath { get; }
+        public string Kind { get; }
+        public long BaseTaskRows { get; }
+    }
+
+    private sealed class MutableNodeStat
+    {
+        public string NodeId = string.Empty;
+        public string? ParentNodeId;
+        public string? ExecutableId;
+        public string ExecutableName = string.Empty;
+        public string? ExecutablePath;
+        public string Kind = "Task";
+        public string Status = "succeeded";
+        public long MinStartMs = long.MaxValue;
+        public long MaxEndMs;
+        public long TotalDurationMs;
+        public int ExecutionCount;
+        public long RowsProcessed;
+        public bool HasRows;
+    }
+
     private readonly ExecutionEventBatcher batcher;
     private readonly Func<bool> isCancelled;
     private readonly Action<int>? onScriptProxyPid;
-    private readonly ConcurrentDictionary<string, long> startTicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly long runStartTicks;
+    private readonly int maxSpans;
+    private readonly ConcurrentDictionary<string, ConcurrentStack<ActiveSpanStart>> activeSpans = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> failedNodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> cumulativePipelineRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> taskPathRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> suppressedTapComponents = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> suppressedUpstreamPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, InjectedTapRecord> downstreamPathAliases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object perfGate = new();
+    private readonly List<ExecutionSpanRecord> completedSpans = new();
+    private readonly Dictionary<string, MutableNodeStat> nodeStats = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> iterationCounters = new(StringComparer.OrdinalIgnoreCase);
+    private bool spansTruncated;
+    private long totalSpanCount;
     private int errorCount;
     private int warningCount;
 
     public DtsEventsBridge(
         ExecutionEventBatcher batcher,
         Func<bool> isCancelled,
-        Action<int>? onScriptProxyPid = null)
+        Action<int>? onScriptProxyPid = null,
+        long? runStartTicks = null,
+        int maxSpans = MaxSpans)
     {
         this.batcher = batcher ?? throw new ArgumentNullException(nameof(batcher));
         this.isCancelled = isCancelled ?? throw new ArgumentNullException(nameof(isCancelled));
         this.onScriptProxyPid = onScriptProxyPid;
+        this.runStartTicks = runStartTicks ?? Stopwatch.GetTimestamp();
+        this.maxSpans = Math.Max(1, Math.Min(MaxSpans, maxSpans));
     }
 
     /// <summary>
@@ -73,6 +307,150 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
     public int ErrorCount => Volatile.Read(ref errorCount);
     public int WarningCount => Volatile.Read(ref warningCount);
+
+    public ExecutionPerfOutcome GetPerformanceOutcome()
+    {
+        // Flush any still-open active spans (e.g. cancelled/aborted runs or OnTaskFailed without OnPostExecute)
+        // so aborted tasks are still represented in spans & nodeStats.
+        var flushTicks = Stopwatch.GetTimestamp();
+        var flushMs = ToElapsedMsSinceRunStart(flushTicks);
+        foreach (var kvp in activeSpans)
+        {
+            while (kvp.Value.TryPop(out var active))
+            {
+                var elapsedSec = (flushTicks - active.StartTicks) / (double)Stopwatch.Frequency;
+                var durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
+                var endedAtMs = Math.Max(flushMs, active.StartedAtMs + durationMs);
+                var isFailed = IsNodeFailed(active.ExecutableId, active.ExecutablePath, active.ExecutableName)
+                    || IsNodeFailed(active.NodeId, null, null);
+                var flushStatus = isFailed ? "failed" : "cancelled";
+                var currentRows = GetCurrentTaskRows(active.ExecutableId, active.ExecutablePath, active.ExecutableName);
+                long? spanRows = null;
+                if (currentRows > 0)
+                {
+                    var delta = currentRows - active.BaseTaskRows;
+                    if (delta > 0) spanRows = delta;
+                }
+                RecordCompletedSpan(
+                    nodeId: active.NodeId,
+                    parentNodeId: active.ParentNodeId,
+                    executableId: active.ExecutableId,
+                    executableName: active.ExecutableName,
+                    executablePath: active.ExecutablePath,
+                    kind: active.Kind,
+                    status: flushStatus,
+                    startedAtMs: active.StartedAtMs,
+                    endedAtMs: endedAtMs,
+                    durationMs: durationMs,
+                    rowsProcessed: spanRows,
+                    rowsPerSec: ComputeRowsPerSec(spanRows, durationMs));
+            }
+        }
+
+        lock (perfGate)
+        {
+            // Build an alias map (executablePath/refId, executableId, nodeId -> canonical nodeId)
+            // so parentNodeId values derived from parentRefId resolve to the parent's canonical GUID nodeId.
+            var aliasToNodeId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            void RegisterAlias(string? raw, string canonical)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var trimmed = raw!.Trim();
+                if (!aliasToNodeId.ContainsKey(trimmed)) aliasToNodeId[trimmed] = canonical;
+                var stripped = trimmed.Trim('\\');
+                if (stripped.Length > 0 && !aliasToNodeId.ContainsKey(stripped)) aliasToNodeId[stripped] = canonical;
+            }
+            foreach (var stat in nodeStats.Values)
+            {
+                RegisterAlias(stat.NodeId, stat.NodeId);
+                RegisterAlias(stat.ExecutableId, stat.NodeId);
+                RegisterAlias(stat.ExecutablePath, stat.NodeId);
+            }
+            foreach (var span in completedSpans)
+            {
+                RegisterAlias(span.NodeId, span.NodeId);
+                RegisterAlias(span.ExecutableId, span.NodeId);
+                RegisterAlias(span.ExecutablePath, span.NodeId);
+            }
+            string? ResolveParentNodeId(string? parentRaw, string selfNodeId)
+            {
+                if (string.IsNullOrWhiteSpace(parentRaw)) return null;
+                var trimmed = parentRaw!.Trim();
+                var stripped = trimmed.Trim('\\');
+                var resolved = aliasToNodeId.TryGetValue(trimmed, out var direct)
+                    ? direct
+                    : (stripped.Length > 0 && aliasToNodeId.TryGetValue(stripped, out var byPath))
+                        ? byPath
+                        : trimmed;
+                return string.Equals(resolved, selfNodeId, StringComparison.OrdinalIgnoreCase) ? null : resolved;
+            }
+
+            IReadOnlyList<ExecutionSpanRecord> spansCopy;
+            if (completedSpans.Count == 0)
+            {
+                spansCopy = Array.Empty<ExecutionSpanRecord>();
+            }
+            else
+            {
+                var resolvedSpans = new List<ExecutionSpanRecord>(completedSpans.Count);
+                foreach (var s in completedSpans)
+                {
+                    var resolvedParent = ResolveParentNodeId(s.ParentNodeId, s.NodeId);
+                    if (string.Equals(resolvedParent, s.ParentNodeId, StringComparison.Ordinal))
+                    {
+                        resolvedSpans.Add(s);
+                    }
+                    else
+                    {
+                        resolvedSpans.Add(new ExecutionSpanRecord(
+                            spanId: s.SpanId,
+                            nodeId: s.NodeId,
+                            parentNodeId: resolvedParent,
+                            executableId: s.ExecutableId,
+                            executableName: s.ExecutableName,
+                            executablePath: s.ExecutablePath,
+                            kind: s.Kind,
+                            status: s.Status,
+                            startedAtMs: s.StartedAtMs,
+                            endedAtMs: s.EndedAtMs,
+                            durationMs: s.DurationMs,
+                            iterationIndex: s.IterationIndex,
+                            rowsProcessed: s.RowsProcessed,
+                            rowsPerSec: s.RowsPerSec));
+                    }
+                }
+                spansCopy = resolvedSpans;
+            }
+
+            var statsList = new List<NodePerfStatRecord>(nodeStats.Count);
+            foreach (var stat in nodeStats.Values)
+            {
+                long? rows = stat.HasRows ? stat.RowsProcessed : null;
+                var rowsPerSec = ComputeRowsPerSec(rows, stat.TotalDurationMs);
+                statsList.Add(new NodePerfStatRecord(
+                    nodeId: stat.NodeId,
+                    parentNodeId: ResolveParentNodeId(stat.ParentNodeId, stat.NodeId),
+                    executableId: stat.ExecutableId,
+                    executableName: stat.ExecutableName,
+                    executablePath: stat.ExecutablePath,
+                    kind: stat.Kind,
+                    status: stat.Status,
+                    minStartMs: stat.MinStartMs == long.MaxValue ? 0L : stat.MinStartMs,
+                    maxEndMs: stat.MaxEndMs,
+                    totalDurationMs: stat.TotalDurationMs,
+                    executionCount: stat.ExecutionCount,
+                    rowsProcessed: rows,
+                    rowsPerSec: rowsPerSec));
+            }
+            statsList.Sort((a, b) =>
+            {
+                var cmp = a.MinStartMs.CompareTo(b.MinStartMs);
+                return cmp != 0 ? cmp : string.Compare(a.NodeId, b.NodeId, StringComparison.OrdinalIgnoreCase);
+            });
+
+            return new ExecutionPerfOutcome(spansCopy, statsList, spansTruncated, totalSpanCount);
+        }
+    }
 
     public object? Invoke(string methodName, object?[] args)
     {
@@ -132,12 +510,38 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         PreserveFireAgain(args);
         var exec = args.Length > 0 ? args[0] : null;
-        var (id, refId, name) = ExtractExecutableIdentity(exec);
+        var (id, refId, name, parentId, parentRefId, kind) = ExtractExecutableMetadata(exec);
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        startTicks[key!] = Stopwatch.GetTimestamp();
-        batcher.EnqueueNodeStatus(id, refId, name, "running");
+        var nowTicks = Stopwatch.GetTimestamp();
+        var startedAtMs = ToElapsedMsSinceRunStart(nowTicks);
+        // Clear any prior failure flag for this node so a subsequent succeeding loop iteration is not marked failed.
+        ClearFailed(id, refId, name);
+        var nodeId = Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
+        var parentNodeId = !string.IsNullOrWhiteSpace(parentId)
+            ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
+            : !string.IsNullOrWhiteSpace(parentRefId)
+                ? Clip(parentRefId!.Trim(), 1024)
+                : null;
+        var execName = Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
+        var execPath = string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 1024);
+        var baseRows = GetCurrentTaskRows(id, refId, name);
+
+        activeSpans
+            .GetOrAdd(key!, _ => new ConcurrentStack<ActiveSpanStart>())
+            .Push(new ActiveSpanStart(
+                startTicks: nowTicks,
+                startedAtMs: startedAtMs,
+                nodeId: nodeId,
+                parentNodeId: parentNodeId,
+                executableId: string.IsNullOrWhiteSpace(id) ? null : Clip(id!.Trim(), ExecutionEventBatcher.MaxSourceChars),
+                executableName: execName,
+                executablePath: execPath,
+                kind: kind,
+                baseTaskRows: baseRows));
+
+        batcher.EnqueueNodeStatus(id, refId, name, "running", startedAtMs: startedAtMs);
         batcher.EnqueueLog("info", name ?? key!, $"Started '{name ?? key}'.");
     }
 
@@ -145,15 +549,34 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         PreserveFireAgain(args);
         var exec = args.Length > 0 ? args[0] : null;
-        var (id, refId, name) = ExtractExecutableIdentity(exec);
+        var (id, refId, name, parentId, parentRefId, kind) = ExtractExecutableMetadata(exec);
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        long? durationMs = null;
-        if (startTicks.TryRemove(key!, out var started))
+        var endTicks = Stopwatch.GetTimestamp();
+        var rawEndedAtMs = ToElapsedMsSinceRunStart(endTicks);
+
+        ActiveSpanStart? activeStart = null;
+        if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPop(out var popped))
         {
-            var elapsedSec = (Stopwatch.GetTimestamp() - started) / (double)Stopwatch.Frequency;
+            activeStart = popped;
+        }
+
+        long startedAtMs;
+        long durationMs;
+        long endedAtMs;
+        if (activeStart is not null)
+        {
+            startedAtMs = activeStart.StartedAtMs;
+            var elapsedSec = (endTicks - activeStart.StartTicks) / (double)Stopwatch.Frequency;
             durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
+            endedAtMs = Math.Max(rawEndedAtMs, startedAtMs + durationMs);
+        }
+        else
+        {
+            startedAtMs = rawEndedAtMs;
+            durationMs = 0L;
+            endedAtMs = rawEndedAtMs;
         }
 
         var failed = (id is not null && failedNodes.ContainsKey(id))
@@ -166,13 +589,50 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 ? "failed"
                 : "succeeded";
 
-        batcher.EnqueueNodeStatus(id, refId, name, status, durationMs);
+        // Carry both startedAtMs and endedAtMs on terminal statuses so sub-50ms tasks whose
+        // 'running' status was coalesced by ExecutionEventBatcher never lose their start timestamp.
+        batcher.EnqueueNodeStatus(id, refId, name, status, durationMs, startedAtMs, endedAtMs);
         batcher.EnqueueLog(
             status == "failed" ? "error" : "info",
             name ?? key!,
-            durationMs.HasValue
-                ? $"Finished '{name ?? key}' ({status}, {durationMs.Value} ms)."
-                : $"Finished '{name ?? key}' ({status}).");
+            $"Finished '{name ?? key}' ({status}, {durationMs} ms).");
+
+        var nodeId = activeStart?.NodeId ?? Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
+        var effectiveParent = activeStart?.ParentNodeId
+            ?? (!string.IsNullOrWhiteSpace(parentId)
+                ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
+                : !string.IsNullOrWhiteSpace(parentRefId)
+                    ? Clip(parentRefId!.Trim(), 1024)
+                    : null);
+        var effectiveExecId = activeStart?.ExecutableId
+            ?? (string.IsNullOrWhiteSpace(id) ? null : Clip(id!.Trim(), ExecutionEventBatcher.MaxSourceChars));
+        var effectiveName = activeStart?.ExecutableName ?? Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
+        var effectivePath = activeStart?.ExecutablePath ?? (string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 1024));
+        var effectiveKind = activeStart?.Kind ?? kind;
+
+        var currentTaskRows = GetCurrentTaskRows(id, refId, name);
+        long? spanRows = null;
+        if (currentTaskRows > 0)
+        {
+            var baseRows = activeStart?.BaseTaskRows ?? 0L;
+            var delta = currentTaskRows - baseRows;
+            if (delta > 0) spanRows = delta;
+        }
+        var spanRowsPerSec = ComputeRowsPerSec(spanRows, durationMs);
+
+        RecordCompletedSpan(
+            nodeId: nodeId,
+            parentNodeId: effectiveParent,
+            executableId: effectiveExecId,
+            executableName: effectiveName,
+            executablePath: effectivePath,
+            kind: effectiveKind,
+            status: status,
+            startedAtMs: startedAtMs,
+            endedAtMs: endedAtMs,
+            durationMs: durationMs,
+            rowsProcessed: spanRows,
+            rowsPerSec: spanRowsPerSec);
     }
 
     private void HandleTaskFailed(object?[] args)
@@ -180,7 +640,30 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var taskHost = args.Length > 0 ? args[0] : null;
         var (id, refId, name) = ExtractExecutableIdentity(taskHost);
         MarkFailed(id, refId, name);
-        batcher.EnqueueNodeStatus(id, refId, name, "failed");
+        var key = id ?? refId ?? name;
+        long? startedAtMs = null;
+        long? endedAtMs = null;
+        long? durationMs = null;
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            var nowTicks = Stopwatch.GetTimestamp();
+            var nowMs = ToElapsedMsSinceRunStart(nowTicks);
+            endedAtMs = nowMs;
+            if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPeek(out var active))
+            {
+                startedAtMs = active.StartedAtMs;
+                var elapsedSec = (nowTicks - active.StartTicks) / (double)Stopwatch.Frequency;
+                durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
+                if (endedAtMs.Value < startedAtMs.Value + durationMs.Value)
+                    endedAtMs = startedAtMs.Value + durationMs.Value;
+            }
+            else
+            {
+                startedAtMs = nowMs;
+                durationMs = 0L;
+            }
+        }
+        batcher.EnqueueNodeStatus(id, refId, name, "failed", durationMs, startedAtMs, endedAtMs);
         batcher.EnqueueLog("error", name ?? id ?? "Task", $"Task '{name ?? id ?? "Task"}' failed.");
     }
 
@@ -278,6 +761,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 if (suppressedTapComponents.Contains(comp))
                     return;
                 parsedRows = rows;
+                var (srcId, srcRefId, srcTaskName) = ExtractExecutableIdentity(args.Length > 0 ? args[0] : null);
+                RecordTaskPathRows(srcId, srcRefId, srcTaskName, "info:" + comp, rows);
                 batcher.EnqueueRowCount(
                     pathId: null,
                     pathName: comp,
@@ -370,6 +855,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 bufferRows,
                 (_, existing) => checked(existing + bufferRows));
 
+            var (taskId, taskRefId, taskName) = ExtractExecutableIdentity(args.Length > 0 ? args[0] : null);
+            RecordTaskPathRows(taskId, taskRefId, taskName, pathKey, cumulativeRows);
+
             batcher.EnqueueRowCount(pathId, pathName, srcName, dstName, cumulativeRows, active: true);
             batcher.EnqueueLog(
                 "rows",
@@ -408,10 +896,165 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         if (!string.IsNullOrWhiteSpace(name)) failedNodes[name!.Trim()] = true;
     }
 
-    private static (string? Id, string? RefId, string? Name) ExtractExecutableIdentity(object? exec)
+    private void ClearFailed(string? id, string? refId, string? name)
     {
-        if (exec is null) return (null, null, null);
-        if (exec is string s) return (null, null, s);
+        if (!string.IsNullOrWhiteSpace(id)) failedNodes.TryRemove(id!.Trim(), out _);
+        if (!string.IsNullOrWhiteSpace(refId)) failedNodes.TryRemove(refId!.Trim(), out _);
+        if (!string.IsNullOrWhiteSpace(name)) failedNodes.TryRemove(name!.Trim(), out _);
+    }
+
+    private bool IsNodeFailed(string? id, string? refId, string? name)
+    {
+        return (!string.IsNullOrWhiteSpace(id) && failedNodes.ContainsKey(id!.Trim()))
+            || (!string.IsNullOrWhiteSpace(refId) && failedNodes.ContainsKey(refId!.Trim()))
+            || (!string.IsNullOrWhiteSpace(name) && failedNodes.ContainsKey(name!.Trim()));
+    }
+
+    private long ToElapsedMsSinceRunStart(long ticks)
+    {
+        var delta = ticks - runStartTicks;
+        if (delta <= 0) return 0L;
+        return (long)Math.Round(delta * 1000.0 / Stopwatch.Frequency);
+    }
+
+    internal static double? ComputeRowsPerSec(long? rowsProcessed, long durationMs)
+    {
+        if (!rowsProcessed.HasValue || rowsProcessed.Value <= 0 || durationMs <= 0) return null;
+        return Math.Round(rowsProcessed.Value * 1000.0 / durationMs, 2);
+    }
+
+    private void RecordTaskPathRows(string? taskId, string? taskRefId, string? taskName, string pathKey, long cumulativeRows)
+    {
+        if (cumulativeRows <= 0) return;
+        void Put(string? rawTaskKey)
+        {
+            if (string.IsNullOrWhiteSpace(rawTaskKey)) return;
+            var dict = taskPathRows.GetOrAdd(rawTaskKey!.Trim(), _ => new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase));
+            dict.AddOrUpdate(pathKey, cumulativeRows, (_, prev) => Math.Max(prev, cumulativeRows));
+        }
+        Put(taskId);
+        Put(taskRefId);
+        Put(taskName);
+    }
+
+    private long GetCurrentTaskRows(string? taskId, string? taskRefId, string? taskName)
+    {
+        long MaxFor(string? rawTaskKey)
+        {
+            if (string.IsNullOrWhiteSpace(rawTaskKey)) return 0L;
+            if (!taskPathRows.TryGetValue(rawTaskKey!.Trim(), out var dict) || dict.IsEmpty) return 0L;
+            var max = 0L;
+            foreach (var v in dict.Values)
+            {
+                if (v > max) max = v;
+            }
+            return max;
+        }
+        var m = MaxFor(taskId);
+        if (m > 0) return m;
+        m = MaxFor(taskRefId);
+        if (m > 0) return m;
+        return MaxFor(taskName);
+    }
+
+    private void RecordCompletedSpan(
+        string nodeId,
+        string? parentNodeId,
+        string? executableId,
+        string executableName,
+        string? executablePath,
+        string kind,
+        string status,
+        long startedAtMs,
+        long endedAtMs,
+        long durationMs,
+        long? rowsProcessed,
+        double? rowsPerSec)
+    {
+        lock (perfGate)
+        {
+            totalSpanCount++;
+            iterationCounters.TryGetValue(nodeId, out var prevIter);
+            var iteration = prevIter + 1;
+            iterationCounters[nodeId] = iteration;
+
+            if (completedSpans.Count < maxSpans)
+            {
+                completedSpans.Add(new ExecutionSpanRecord(
+                    spanId: $"{nodeId}#{iteration}",
+                    nodeId: nodeId,
+                    parentNodeId: parentNodeId,
+                    executableId: executableId,
+                    executableName: executableName,
+                    executablePath: executablePath,
+                    kind: kind,
+                    status: status,
+                    startedAtMs: startedAtMs,
+                    endedAtMs: endedAtMs,
+                    durationMs: durationMs,
+                    iterationIndex: iteration,
+                    rowsProcessed: rowsProcessed,
+                    rowsPerSec: rowsPerSec));
+            }
+            else
+            {
+                spansTruncated = true;
+            }
+
+            if (!nodeStats.TryGetValue(nodeId, out var agg))
+            {
+                if (nodeStats.Count >= MaxNodeStats) return;
+                agg = new MutableNodeStat
+                {
+                    NodeId = nodeId,
+                    ParentNodeId = parentNodeId,
+                    ExecutableId = executableId,
+                    ExecutableName = executableName,
+                    ExecutablePath = executablePath,
+                    Kind = kind,
+                    Status = status,
+                    MinStartMs = startedAtMs,
+                    MaxEndMs = endedAtMs,
+                    TotalDurationMs = durationMs,
+                    ExecutionCount = 1,
+                    RowsProcessed = rowsProcessed ?? 0L,
+                    HasRows = rowsProcessed.HasValue
+                };
+                nodeStats[nodeId] = agg;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(agg.ParentNodeId) && !string.IsNullOrEmpty(parentNodeId))
+                    agg.ParentNodeId = parentNodeId;
+                if (string.IsNullOrEmpty(agg.ExecutableId) && !string.IsNullOrEmpty(executableId))
+                    agg.ExecutableId = executableId;
+                if (string.IsNullOrEmpty(agg.ExecutablePath) && !string.IsNullOrEmpty(executablePath))
+                    agg.ExecutablePath = executablePath;
+                if (startedAtMs < agg.MinStartMs) agg.MinStartMs = startedAtMs;
+                if (endedAtMs > agg.MaxEndMs) agg.MaxEndMs = endedAtMs;
+                agg.TotalDurationMs = checked(agg.TotalDurationMs + durationMs);
+                agg.ExecutionCount++;
+                agg.Status = MergeStatus(agg.Status, status);
+                if (rowsProcessed.HasValue)
+                {
+                    agg.RowsProcessed = checked(agg.RowsProcessed + rowsProcessed.Value);
+                    agg.HasRows = true;
+                }
+            }
+        }
+    }
+
+    private static string MergeStatus(string current, string incoming)
+    {
+        if (current == "failed" || incoming == "failed") return "failed";
+        if (current == "cancelled" || incoming == "cancelled") return "cancelled";
+        return incoming;
+    }
+
+    private static (string? Id, string? RefId, string? Name, string? ParentId, string? ParentRefId, string Kind) ExtractExecutableMetadata(object? exec)
+    {
+        if (exec is null) return (null, null, null, null, null, "Task");
+        if (exec is string s) return (null, null, s, null, null, "Task");
         var t = exec.GetType();
         var id = t.GetProperty("ID")?.GetValue(exec)?.ToString()
             ?? t.GetProperty("DTSID")?.GetValue(exec)?.ToString();
@@ -419,6 +1062,67 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             ?? t.GetProperty("PackagePath")?.GetValue(exec)?.ToString();
         var name = t.GetProperty("Name")?.GetValue(exec)?.ToString()
             ?? t.GetProperty("ObjectName")?.GetValue(exec)?.ToString();
+        var creationName = t.GetProperty("CreationName")?.GetValue(exec)?.ToString();
+
+        string? parentId = null;
+        string? parentRefId = null;
+        var parentObj = t.GetProperty("Parent")?.GetValue(exec);
+        if (parentObj is not null)
+        {
+            var pt = parentObj.GetType();
+            parentId = pt.GetProperty("ID")?.GetValue(parentObj)?.ToString()
+                ?? pt.GetProperty("DTSID")?.GetValue(parentObj)?.ToString();
+            parentRefId = pt.GetProperty("RefId")?.GetValue(parentObj)?.ToString()
+                ?? pt.GetProperty("PackagePath")?.GetValue(parentObj)?.ToString();
+        }
+        if (string.IsNullOrWhiteSpace(parentRefId) && !string.IsNullOrWhiteSpace(refId))
+        {
+            var trimmedRef = refId!.Trim().TrimEnd('\\');
+            var lastSlash = trimmedRef.LastIndexOf('\\');
+            if (lastSlash > 0)
+            {
+                parentRefId = trimmedRef.Substring(0, lastSlash);
+            }
+        }
+
+        var kind = InferExecutableKind(creationName, t.Name);
+        return (id, refId, name, parentId, parentRefId, kind);
+    }
+
+    private static string InferExecutableKind(string? creationName, string typeName)
+    {
+        var probe = !string.IsNullOrWhiteSpace(creationName) ? creationName! : typeName;
+        if (probe.IndexOf("ForEachLoop", StringComparison.OrdinalIgnoreCase) >= 0
+            || probe.IndexOf("STOCK:FOREACHLOOP", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ForEachLoop";
+        if (probe.IndexOf("ForLoop", StringComparison.OrdinalIgnoreCase) >= 0
+            || probe.IndexOf("STOCK:FORLOOP", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ForLoop";
+        if (probe.IndexOf("Sequence", StringComparison.OrdinalIgnoreCase) >= 0
+            || probe.IndexOf("STOCK:SEQUENCE", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "Sequence";
+        if (probe.IndexOf("Pipeline", StringComparison.OrdinalIgnoreCase) >= 0
+            || probe.IndexOf("DataFlow", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "DataFlow";
+        if (probe.IndexOf("ExecuteSQL", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ExecuteSql";
+        if (probe.IndexOf("ScriptTask", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ScriptTask";
+        if (string.Equals(typeName, "Package", StringComparison.OrdinalIgnoreCase)
+            || probe.IndexOf("Microsoft.Package", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "Package";
+        return "Task";
+    }
+
+    private static string Clip(string value, int maxChars)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value.Length <= maxChars ? value : value.Substring(0, maxChars);
+    }
+
+    private static (string? Id, string? RefId, string? Name) ExtractExecutableIdentity(object? exec)
+    {
+        var (id, refId, name, _, _, _) = ExtractExecutableMetadata(exec);
         return (id, refId, name);
     }
 

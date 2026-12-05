@@ -1,6 +1,7 @@
 // Lightweight active canvas controller registry & PR 3B Data Flow extension slot (zero import cycles).
 import type { ReactNode } from 'react'
 import type { SsisConstraintValue, SsisExecutableDto, SsisPackageGraphDto } from '../../../../shared/ssis-studio/graph'
+import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
 
 export interface SsisCanvasCommandHandler {
   readonly packageId: string
@@ -73,6 +74,9 @@ export interface SsisDataFlowSlotProps {
   readonly dataFlowTasks: readonly SsisExecutableDto[]
   readonly activeTaskId: string | null
   readonly onSelectTask: (taskId: string) => void
+  readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+  readonly focusComponentId?: string | null
+  readonly focusComponentSeq?: number
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode

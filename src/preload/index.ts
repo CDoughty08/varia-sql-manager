@@ -369,6 +369,8 @@ const api: VariaApi = {
     loadPrDiff: input => ipcRenderer.invoke('varia:ssis-studio-diff-load-pr', input),
     pickDiffLocalFile: () => ipcRenderer.invoke('varia:ssis-studio-diff-pick-file'),
     computeSemanticDiff: input => ipcRenderer.invoke('varia:ssis-studio-diff-compare', input),
+    listPerfRuns: input => ipcRenderer.invoke('varia:ssis-studio-perf-list-runs', input),
+    loadPerfRun: input => ipcRenderer.invoke('varia:ssis-studio-perf-load-run', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

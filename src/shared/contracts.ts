@@ -100,6 +100,12 @@ import type {
   SsisSemanticDiffResultDto
 } from './ssis-studio/diff.ts'
 import type {
+  SsisPerfListRunsInput,
+  SsisPerfListRunsView,
+  SsisPerfLoadRunInput,
+  SsisPerfLoadRunView
+} from './ssis-studio/perf.ts'
+import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
@@ -1706,6 +1712,8 @@ export interface SsisStudioApi {
   loadPrDiff?(input: SsisDiffLoadPrInput): Promise<ApiResult<SsisPrDiffResolution>>
   pickDiffLocalFile?(): Promise<ApiResult<SsisDiffPickedFile | null>>
   computeSemanticDiff?(input: SsisDiffCompareInput): Promise<ApiResult<SsisSemanticDiffResultDto>>
+  listPerfRuns?(input: SsisPerfListRunsInput): Promise<ApiResult<SsisPerfListRunsView>>
+  loadPerfRun?(input: SsisPerfLoadRunInput): Promise<ApiResult<SsisPerfLoadRunView>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
