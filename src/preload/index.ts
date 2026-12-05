@@ -352,6 +352,12 @@ const api: VariaApi = {
     validatePackage: input => ipcRenderer.invoke('varia:ssis-studio-validate-package', input),
     searchSolution: input => ipcRenderer.invoke('varia:ssis-studio-search', input),
     findAllReferences: input => ipcRenderer.invoke('varia:ssis-studio-find-references', input),
+    listBlueprints: () => ipcRenderer.invoke('varia:ssis-studio-blueprints-list'),
+    getBlueprint: name => ipcRenderer.invoke('varia:ssis-studio-blueprints-get', { name }),
+    saveBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-save', input),
+    instantiateBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-instantiate', input),
+    deleteBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-delete', input),
+    insertSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-insert-shared-script', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

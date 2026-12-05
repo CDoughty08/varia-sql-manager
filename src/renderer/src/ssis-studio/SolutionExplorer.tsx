@@ -8,6 +8,8 @@ import type {
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../shared/ssis-studio/scripts'
+import type { SsisBlueprintSummaryView } from '../../../shared/ssis-studio/blueprints'
+import { getSsisCanvasController } from './canvas/canvas-registry'
 import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -43,6 +45,9 @@ export interface SolutionExplorerProps {
   readonly onDeploy?: (projectId?: string) => void
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
+  readonly blueprints?: readonly SsisBlueprintSummaryView[]
+  readonly onInsertBlueprint?: (blueprint: SsisBlueprintSummaryView) => void
+  readonly onDeleteBlueprint?: (name: string) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -104,6 +109,7 @@ function TreeIndent({ depth }: IndentProps) {
  * Vault badges for OS-vault-unlocked projects, Restricted Mode banner, and `MenuService` context menus.
  */
 const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
+const emptyBlueprints: readonly SsisBlueprintSummaryView[] = []
 const noopSubscribe = (): (() => void) => () => {}
 
 function isLinkedScriptPath(relativePath: string): boolean {
@@ -137,7 +143,10 @@ export default function SolutionExplorer({
   onOpenScript,
   onDeploy,
   sharedScripts: sharedScriptsProp,
-  onOpenSharedScript
+  onOpenSharedScript,
+  blueprints: blueprintsProp,
+  onInsertBlueprint,
+  onDeleteBlueprint
 }: SolutionExplorerProps) {
   const workbench = useOptionalWorkbench()
   const storeSharedScripts = useSyncExternalStore(
@@ -145,8 +154,17 @@ export default function SolutionExplorer({
     () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts,
     () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts
   )
+  const storeBlueprints = useSyncExternalStore(
+    workbench?.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    () => workbench?.ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints,
+    () => workbench?.ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints
+  )
   const sharedScripts = sharedScriptsProp ?? storeSharedScripts
-  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({ 'folder:shared-scripts': true })
+  const blueprints = blueprintsProp ?? storeBlueprints
+  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({
+    'folder:shared-scripts': true,
+    'folder:blueprints': true
+  })
   const query = filter.trim().toLowerCase()
   const hasWorkspace = workspace.kind !== 'none'
 
@@ -154,6 +172,28 @@ export default function SolutionExplorer({
     () => sharedScripts.filter(entry => matchesQuery(query, entry.name, entry.sourcePath, entry.usageSummary)),
     [sharedScripts, query]
   )
+
+  const filteredBlueprints = useMemo(
+    () => blueprints.filter(bp => matchesQuery(query, bp.name, bp.description, bp.kind, bp.version)),
+    [blueprints, query]
+  )
+
+  const handleInsertBlueprintEntry = (bp: SsisBlueprintSummaryView) => {
+    if (onInsertBlueprint) {
+      onInsertBlueprint(bp)
+      return
+    }
+    const ctrl = getSsisCanvasController()
+    ctrl?.insertBlueprint?.(bp.name)
+  }
+
+  const handleDeleteBlueprintEntry = (name: string) => {
+    if (onDeleteBlueprint) {
+      onDeleteBlueprint(name)
+      return
+    }
+    void workbench?.ssisStudio?.deleteBlueprint?.({ name }).catch(() => {})
+  }
 
   const handleOpenSharedEntry = (entry: SsisSharedScriptIndexEntry) => {
     if (onOpenSharedScript) {
@@ -430,6 +470,77 @@ export default function SolutionExplorer({
                     onClick={ev => { ev.stopPropagation(); handleOpenSharedEntry(entry) }}
                   >
                     <span>Edit</span>
+                  </button>
+                </span>
+              </div>
+            })}
+          </div>
+        })()}
+
+        {(filteredBlueprints.length > 0 || (!query && blueprints.length > 0)) && (() => {
+          const bpFolderKey = 'folder:blueprints'
+          const bpExpanded = query ? true : (expanded[bpFolderKey] ?? true)
+          return <div className="ssis-tree-group ssis-blueprints-group" role="group" aria-label="Blueprints">
+            <div
+              className={`ssis-tree-row ssis-blueprints-header${selectedNodeKey === bpFolderKey ? ' is-selected' : ''}`}
+              role="treeitem"
+              aria-expanded={bpExpanded}
+              aria-selected={selectedNodeKey === bpFolderKey}
+              data-ssis-node-kind="folder"
+              title="Cross-Project Control Flow & Data Flow Blueprints (blueprints/)"
+              onClick={() => { onSelectNode(bpFolderKey); toggleNode(bpFolderKey) }}
+            >
+              <span className="ssis-tree-tw" aria-hidden="true">
+                <Icon name={bpExpanded ? 'chevron-down' : 'chevron-right'} />
+              </span>
+              <span className="ssis-tree-ico is-blueprint-folder" aria-hidden="true">
+                <Icon name="layers" />
+              </span>
+              <span className="ssis-tree-lbl">Blueprints</span>
+              <span className="ssis-tree-meta">{filteredBlueprints.length}</span>
+            </div>
+            {bpExpanded && filteredBlueprints.map(bp => {
+              const key = `blueprint:${bp.name}`
+              const slotTotal = bp.slots.connections.length
+                + bp.slots.parameters.length
+                + bp.slots.variables.length
+                + bp.slots.inputColumns.length
+              return <div
+                key={key}
+                className={`ssis-tree-row ssis-blueprint-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+                role="treeitem"
+                aria-selected={selectedNodeKey === key}
+                data-ssis-node-kind="folder"
+                title={`${bp.name} (v${bp.version}) · ${bp.kind === 'controlFlow' ? 'Control Flow' : 'Data Flow'} · ${bp.nodeCount} ${bp.nodeCount === 1 ? 'node' : 'nodes'}${slotTotal > 0 ? ` · ${slotTotal} ${slotTotal === 1 ? 'slot' : 'slots'}` : ''}${bp.description ? ` — ${bp.description}` : ''}`}
+                onClick={() => onSelectNode(key)}
+                onDoubleClick={() => handleInsertBlueprintEntry(bp)}
+              >
+                <TreeIndent depth={1} />
+                <span className="ssis-tree-tw" aria-hidden="true" />
+                <span className="ssis-tree-ico is-blueprint-item" aria-hidden="true">
+                  <Icon name={bp.kind === 'controlFlow' ? 'ssis-controlflow' : 'ssis-dataflow'} />
+                </span>
+                <span className="ssis-tree-lbl">{bp.name}</span>
+                <span className="ssis-tree-badges">
+                  <span className={`ssis-tree-pill ${bp.kind === 'controlFlow' ? 'is-bp-cf' : 'is-bp-df'}`}>
+                    {bp.kind === 'controlFlow' ? 'CF' : 'DF'}
+                  </span>
+                  <button
+                    type="button"
+                    className="ssis-inline-pill is-hover-only"
+                    title={`Insert ${bp.name} into active canvas`}
+                    onClick={ev => { ev.stopPropagation(); handleInsertBlueprintEntry(bp) }}
+                  >
+                    <span>Insert</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-button icon-button is-hover-only ssis-bp-del-btn"
+                    aria-label={`Delete blueprint ${bp.name}`}
+                    title={`Delete blueprint ${bp.name}`}
+                    onClick={ev => { ev.stopPropagation(); handleDeleteBlueprintEntry(bp.name) }}
+                  >
+                    <Icon name="trash" />
                   </button>
                 </span>
               </div>

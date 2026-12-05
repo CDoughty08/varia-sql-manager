@@ -651,7 +651,13 @@ describe('IPC validation', () => {
       'ssisStudio.diagnostics.buildValidationProjectStream',
       'ssisStudio.diagnostics.readValidationProjectStreamChunk',
       'ssisStudio.search.query',
-      'ssisStudio.search.references'
+      'ssisStudio.search.references',
+      'ssisStudio.blueprints.list',
+      'ssisStudio.blueprints.get',
+      'ssisStudio.blueprints.save',
+      'ssisStudio.blueprints.instantiate',
+      'ssisStudio.blueprints.delete',
+      'ssisStudio.blueprints.insertSharedScript'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -685,6 +691,12 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.search.query'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.search.references'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.list'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.get'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.save'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.instantiate'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.delete'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.insertSharedScript'].sensitive).toBeUndefined()
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
     const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')

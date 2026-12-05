@@ -2091,6 +2091,29 @@ export const commandCatalog = {
     unavailableHint: 'Open an SSIS solution, project, or package to find references.',
     keybindings: [{ key: 'shift+f12' }],
     menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
+  },
+  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
+  'ssisCanvas.saveAsBlueprint': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
+    keywords: ['ssis', 'blueprint', 'template', 'reuse', 'export', 'library'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS package and select tasks or components to save as a blueprint.',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 1, title: 'Save as Blueprint…', mnemonic: 'p', when: "ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container'" }]
+  },
+  'ssisCanvas.insertBlueprint': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Insert SSIS Blueprint…', category: 'Integration Services', icon: 'insert',
+    keywords: ['ssis', 'blueprint', 'insert', 'template', 'library', 'reuse'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS package canvas to insert a blueprint.',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 2, title: 'Insert Blueprint…', mnemonic: 'u', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'container'" }]
+  },
+  'ssisCanvas.detachScriptToLocalCopy': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Detach Linked Script to Local Copy', category: 'Integration Services', icon: 'debug-disconnect', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 3, title: 'Detach to Local Copy', mnemonic: 'l', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

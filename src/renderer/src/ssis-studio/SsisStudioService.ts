@@ -117,6 +117,18 @@ import type {
   SsisSolutionSearchResult,
   SsisSymbolKind
 } from '../../../shared/ssis-studio/search'
+import type {
+  SsisBlueprintDeleteInput,
+  SsisBlueprintDeleteResult,
+  SsisBlueprintGetResult,
+  SsisBlueprintInstantiateInput,
+  SsisBlueprintInstantiateResult,
+  SsisBlueprintSaveInput,
+  SsisBlueprintSaveResult,
+  SsisBlueprintSummaryView,
+  SsisInsertSharedScriptInput,
+  SsisInsertSharedScriptResult
+} from '../../../shared/ssis-studio/blueprints'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -206,6 +218,7 @@ export interface SsisStudioSnapshot {
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
   readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
+  readonly blueprints: readonly SsisBlueprintSummaryView[]
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
@@ -336,6 +349,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: [],
       activeScriptBuildOutcome: null,
       sharedScripts: [],
+      blueprints: [],
       winFormsSession: null,
       executionsByPackage: {},
       diagnosticsByPackage: {},
@@ -499,6 +513,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         testingConnectionIds: [],
         connectionEditor: null,
         sharedScripts: [],
+        blueprints: [],
         searchDockOpen: false,
         searchLoading: false,
         searchError: '',
@@ -518,6 +533,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
     if (!workspaceCleared && this.api.ssisStudio?.listSharedScripts) {
       void this.refreshSharedScripts()
+    }
+    if (!workspaceCleared && this.api.ssisStudio?.listBlueprints) {
+      void this.refreshBlueprints()
     }
   }
 
@@ -1848,6 +1866,53 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const detached = unwrap(await ssis.detachSharedScript(input))
     void this.refreshSharedScripts()
     return detached
+  }
+
+  async refreshBlueprints(): Promise<readonly SsisBlueprintSummaryView[]> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listBlueprints || this.disposed) return []
+    const res = await ssis.listBlueprints().catch(() => null)
+    if (!res || !res.ok || this.disposed) return this.getSnapshot().blueprints
+    this.patch({ blueprints: res.value.blueprints })
+    return res.value.blueprints
+  }
+
+  async getBlueprint(name: string): Promise<SsisBlueprintGetResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.getBlueprint) throw new Error('Blueprint viewer is unavailable in this session.')
+    return unwrap(await ssis.getBlueprint(name))
+  }
+
+  async saveBlueprint(input: SsisBlueprintSaveInput): Promise<SsisBlueprintSaveResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.saveBlueprint) throw new Error('Save as Blueprint is unavailable in this session.')
+    const saved = unwrap(await ssis.saveBlueprint(input))
+    void this.refreshBlueprints()
+    return saved
+  }
+
+  async instantiateBlueprint(input: SsisBlueprintInstantiateInput): Promise<SsisBlueprintInstantiateResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.instantiateBlueprint) throw new Error('Blueprint instantiation is unavailable in this session.')
+    const result = unwrap(await ssis.instantiateBlueprint(input))
+    void this.refreshSharedScripts()
+    return result
+  }
+
+  async deleteBlueprint(input: SsisBlueprintDeleteInput): Promise<SsisBlueprintDeleteResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.deleteBlueprint) throw new Error('Delete Blueprint is unavailable in this session.')
+    const result = unwrap(await ssis.deleteBlueprint(input))
+    void this.refreshBlueprints()
+    return result
+  }
+
+  async insertSharedScript(input: SsisInsertSharedScriptInput): Promise<SsisInsertSharedScriptResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.insertSharedScript) throw new Error('Insert Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.insertSharedScript(input))
+    void this.refreshSharedScripts()
+    return result
   }
 
   private emptyDiagnosticsState(packageId: string): SsisPackageDiagnosticsState {

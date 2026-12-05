@@ -494,7 +494,7 @@ public static class DtsxSerializer
         return package;
     }
 
-    private static DtsxExecutable ParseExecutable(XElement el)
+    internal static DtsxExecutable ParseExecutable(XElement el)
     {
         var knownAttrs = new HashSet<XName>
         {
@@ -582,7 +582,7 @@ public static class DtsxSerializer
         return exec;
     }
 
-    private static XElement WriteExecutable(DtsxExecutable exec, bool stripSensitive)
+    internal static XElement WriteExecutable(DtsxExecutable exec, bool stripSensitive)
     {
         var el = new XElement(SsisNamespaces.Dts + "Executable");
         AddAttrIfPresent(el, SsisNamespaces.Dts + "refId", exec.RefId);
@@ -948,7 +948,7 @@ public static class DtsxSerializer
         return container;
     }
 
-    private static void ParsePrecedenceConstraints(XElement container, List<DtsxPrecedenceConstraint> destination)
+    internal static void ParsePrecedenceConstraints(XElement container, List<DtsxPrecedenceConstraint> destination)
     {
         var knownAttrs = new HashSet<XName>
         {
@@ -999,7 +999,7 @@ public static class DtsxSerializer
         }
     }
 
-    private static XElement WritePrecedenceConstraints(List<DtsxPrecedenceConstraint> constraints)
+    internal static XElement WritePrecedenceConstraints(List<DtsxPrecedenceConstraint> constraints)
     {
         var container = new XElement(SsisNamespaces.Dts + "PrecedenceConstraints");
         foreach (var pc in constraints)

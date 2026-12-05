@@ -1,0 +1,575 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  parseBlueprintDragPayload,
+  parseSharedScriptDragPayload,
+  ssisBlueprintInstantiateSchema,
+  ssisBlueprintSaveSchema,
+  ssisInsertSharedScriptSchema,
+  type SsisBlueprintSummaryView
+} from '../src/shared/ssis-studio/blueprints'
+import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
+import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import type { SsisSharedScriptIndexEntry } from '../src/shared/ssis-studio/scripts'
+import {
+  ControlFlowHistory,
+  addLibraryScriptTaskToScope,
+  mergeBlueprintIntoControlFlowScope,
+  type PackageDesignerModel
+} from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import {
+  DataFlowHistory,
+  addLibraryScriptComponentToDataFlow,
+  type DataFlowModelState
+} from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import Toolbox, {
+  SSIS_TOOLBOX_BLUEPRINT_MIME,
+  SSIS_TOOLBOX_SHARED_SCRIPT_MIME
+} from '../src/renderer/src/ssis-studio/canvas/Toolbox'
+import DataFlowToolbox, {
+  SSIS_DF_TOOLBOX_BLUEPRINT_MIME,
+  SSIS_DF_TOOLBOX_SHARED_SCRIPT_MIME
+} from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
+import SolutionExplorer from '../src/renderer/src/ssis-studio/SolutionExplorer'
+import SaveBlueprintModal, { validateBlueprintFolderName } from '../src/renderer/src/ssis-studio/SaveBlueprintModal'
+import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../src/renderer/src/ssis-studio/BlueprintInstantiateModal'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+function mount(element: ReturnType<typeof createElement>): HTMLElement {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  act(() => { root.render(element) })
+  cleanups.push(() => { act(() => { root.unmount() }) })
+  return host
+}
+
+const sampleCfBlueprint: SsisBlueprintSummaryView = {
+  name: 'AuditLogSequence',
+  relativePath: 'blueprints/AuditLogSequence',
+  description: 'Standard audit logging sequence container with OnError handler',
+  kind: 'controlFlow',
+  version: '1.1.0',
+  nodeCount: 3,
+  edgeCount: 2,
+  slots: {
+    connections: [{
+      name: 'AuditDb',
+      originalId: '{11111111-1111-1111-1111-111111111111}',
+      originalRefId: 'Project.ConnectionManagers[AuditDb]',
+      creationName: 'OLEDB',
+      required: true
+    }],
+    parameters: [{
+      name: 'BatchName',
+      originalRef: '$Project::BatchName',
+      required: true
+    }],
+    variables: [{
+      name: 'RunTag',
+      originalRef: 'User::RunTag',
+      required: false
+    }],
+    inputColumns: []
+  },
+  scripts: []
+}
+
+const sampleDfBlueprint: SsisBlueprintSummaryView = {
+  name: 'CleanseCustomerFlow',
+  relativePath: 'blueprints/CleanseCustomerFlow',
+  description: 'Normalizes customer email and hashes PII columns',
+  kind: 'dataFlow',
+  version: '2.0.0',
+  nodeCount: 2,
+  edgeCount: 1,
+  slots: {
+    connections: [],
+    parameters: [],
+    variables: [],
+    inputColumns: [{
+      name: 'Email',
+      originalLineageId: 'Package\\DFT\\Src.Outputs[Out].Columns[Email]',
+      dataType: 'wstr',
+      length: 200,
+      required: true
+    }]
+  },
+  scripts: [{
+    targetKey: 'Package\\DFT\\HashScript',
+    kind: 'scriptComponent',
+    sharedSourcePath: 'shared-scripts/PiiHasher',
+    tier: 'tierA'
+  }]
+}
+
+const sampleSharedTask: SsisSharedScriptIndexEntry = {
+  name: 'AuditLogger',
+  sourcePath: 'shared-scripts/AuditLogger',
+  kind: 'scriptTask',
+  tier: 'tierA',
+  manifestIsShared: true,
+  packageCount: 3,
+  projectCount: 2,
+  usageSummary: 'Used by 3 packages across 2 projects',
+  contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] },
+  usages: []
+}
+
+const sampleSharedComp: SsisSharedScriptIndexEntry = {
+  name: 'PiiHasher',
+  sourcePath: 'shared-scripts/PiiHasher',
+  kind: 'scriptComponent',
+  tier: 'tierB',
+  manifestIsShared: true,
+  packageCount: 2,
+  projectCount: 1,
+  usageSummary: 'Used by 2 packages across 1 project',
+  contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] },
+  usages: []
+}
+
+const sampleConnections: readonly SsisConnectionManagerView[] = [
+  {
+    id: 'conn-1',
+    dtsId: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}',
+    projectId: 'proj-1',
+    projectName: 'Analytics',
+    scope: 'project',
+    name: 'ProdAuditDb',
+    creationName: 'OLEDB',
+    kind: 'oledb',
+    delayValidation: false,
+    retainSameConnection: false,
+    sanitizedConnectionString: 'Data Source=sql01;Initial Catalog=Audit;',
+    hasPassword: false,
+    secretSlotOwnerId: 'conn-1',
+    parsedFields: { server: 'sql01', database: 'Audit' },
+    propertyExpressions: [],
+    isSqlServerTarget: true
+  }
+]
+
+describe('PR 6B Blueprint schemas, drag payloads & validation', () => {
+  it('validates save, instantiate, and insertSharedScript zod schemas strictly', () => {
+    expect(ssisBlueprintSaveSchema.safeParse({
+      packageId: 'pkg-1',
+      kind: 'controlFlow',
+      name: 'AuditSequence',
+      selectedIds: ['{11111111-1111-1111-1111-111111111111}']
+    }).success).toBe(true)
+
+    expect(ssisBlueprintSaveSchema.safeParse({
+      packageId: 'pkg-1',
+      kind: 'controlFlow',
+      name: 'AuditSequence',
+      selectedIds: []
+    }).success).toBe(false)
+
+    expect(ssisBlueprintInstantiateSchema.safeParse({
+      packageId: 'pkg-1',
+      blueprintName: 'AuditSequence',
+      dropX: 120,
+      dropY: 80,
+      connectionBindings: {
+        AuditDb: {
+          connectionManagerId: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}',
+          connectionManagerRefId: 'Project.ConnectionManagers[ProdAuditDb]'
+        }
+      },
+      parameterBindings: { BatchName: '$Project::ProdBatch' }
+    }).success).toBe(true)
+
+    expect(ssisInsertSharedScriptSchema.safeParse({
+      packageId: 'pkg-1',
+      kind: 'scriptTask',
+      sharedSourcePath: 'shared-scripts/AuditLogger',
+      mode: 'linked'
+    }).success).toBe(true)
+
+    expect(ssisInsertSharedScriptSchema.safeParse({
+      packageId: 'pkg-1',
+      kind: 'scriptTask',
+      sharedSourcePath: 'shared-scripts/AuditLogger',
+      mode: 'invalid'
+    }).success).toBe(false)
+  })
+
+  it('parses Solution Library drag payloads safely', () => {
+    const parsedScript = parseSharedScriptDragPayload(JSON.stringify({
+      name: 'AuditLogger',
+      sourcePath: 'shared-scripts/AuditLogger',
+      kind: 'scriptTask',
+      tier: 'tierA',
+      mode: 'copy'
+    }))
+    expect(parsedScript).toEqual({
+      name: 'AuditLogger',
+      sourcePath: 'shared-scripts/AuditLogger',
+      kind: 'scriptTask',
+      tier: 'tierA',
+      mode: 'copy'
+    })
+    expect(parseSharedScriptDragPayload('not-json')).toBeNull()
+
+    const parsedBp = parseBlueprintDragPayload(JSON.stringify({
+      name: 'AuditLogSequence',
+      kind: 'controlFlow',
+      version: '1.1.0'
+    }))
+    expect(parsedBp).toEqual({
+      name: 'AuditLogSequence',
+      kind: 'controlFlow',
+      version: '1.1.0'
+    })
+    expect(parseBlueprintDragPayload(JSON.stringify({ name: '', kind: 'controlFlow' }))).toBeNull()
+  })
+
+  it('refuses unsafe blueprint folder names in SaveBlueprintModal validator', () => {
+    expect(validateBlueprintFolderName('AuditSequence')).toBeNull()
+    expect(validateBlueprintFolderName('../escape')).toBeTruthy()
+    expect(validateBlueprintFolderName('a/b')).toBeTruthy()
+    expect(validateBlueprintFolderName('CON')).toBeTruthy()
+    expect(validateBlueprintFolderName('.git')).toBeTruthy()
+    expect(validateBlueprintFolderName('bad.')).toBeTruthy()
+  })
+})
+
+describe('PR 6B Single-step Undo/Redo graph helpers', () => {
+  it('merges Control Flow blueprint and shared script insertion as single undoable history steps', () => {
+    const initial: PackageDesignerModel = {
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: [],
+      layout: {
+        schemaVersion: 1,
+        packageName: 'Main',
+        seededFromDesignTime: false,
+        controlFlow: { nodes: {}, annotations: [] },
+        dataFlows: {},
+        eventHandlers: {}
+      }
+    }
+    const hist = new ControlFlowHistory(initial)
+
+    const merged = mergeBlueprintIntoControlFlowScope(
+      { executables: initial.executables, precedenceConstraints: initial.precedenceConstraints, layout: initial.layout.controlFlow },
+      [{
+        id: '{1}', refId: 'Package\\Step A', dtsId: '{1}', objectName: 'Step A',
+        creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql', isContainer: false,
+        disabled: false, delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0,
+        propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: []
+      }, {
+        id: '{2}', refId: 'Package\\Step B', dtsId: '{2}', objectName: 'Step B',
+        creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql', isContainer: false,
+        disabled: false, delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0,
+        propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: []
+      }],
+      [{
+        id: '{3}', refId: 'Package.PrecedenceConstraints[C1]', dtsId: '{3}', objectName: 'C1',
+        fromRefId: 'Package\\Step A', toRefId: 'Package\\Step B', value: 'Success',
+        evalOp: 'Constraint', logicalAnd: true, disabled: false
+      }],
+      { 'Package\\Step A': { x: 100, y: 100, width: 228, height: 64 } },
+      null
+    )
+    hist.pushLogical({
+      ...initial,
+      executables: merged.executables,
+      precedenceConstraints: merged.precedenceConstraints,
+      layout: { ...initial.layout, controlFlow: merged.layout }
+    })
+    expect(hist.current.executables).toHaveLength(2)
+    expect(hist.current.precedenceConstraints).toHaveLength(1)
+    expect(hist.isLogicalDirty).toBe(true)
+
+    const afterUndo = hist.undo()
+    expect(afterUndo?.executables).toHaveLength(0)
+    expect(hist.isLogicalDirty).toBe(false)
+
+    const scriptAdded = addLibraryScriptTaskToScope(
+      { executables: [], precedenceConstraints: [], layout: { nodes: {}, annotations: [] } },
+      { dtsId: '{9}', displayName: 'AuditLogger', objectDataXml: '<DTS:ObjectData />' },
+      { x: 120, y: 90 },
+      null
+    )
+    expect(scriptAdded.createdId).toBe('{9}')
+    expect(scriptAdded.state.executables[0]?.kind).toBe('ScriptTask')
+    expect(scriptAdded.state.layout.nodes['Package\\AuditLogger']).toBeDefined()
+  })
+
+  it('adds Data Flow shared script component as a single undoable DataFlowHistory step', () => {
+    const initial: DataFlowModelState = {
+      components: [],
+      paths: [],
+      layout: { nodes: {}, annotations: [] }
+    }
+    const hist = new DataFlowHistory(initial)
+    const { state, created } = addLibraryScriptComponentToDataFlow(
+      initial,
+      { displayName: 'PiiHasher', vstaProjectName: 'SC_1234567890abcdef1234567890abcdef' },
+      { x: 200, y: 140 },
+      'Package\\DFT'
+    )
+    hist.pushLogical(state)
+    expect(created.kind).toBe('ScriptComponent')
+    expect(hist.current.components).toHaveLength(1)
+    expect(hist.undo()?.components).toHaveLength(0)
+  })
+})
+
+describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints & Modals', () => {
+  it('renders Solution Library in Control Flow Toolbox with Link default, Shift-drag Copy, and mode popover', () => {
+    const onInsertSharedScript = vi.fn()
+    const onInsertBlueprint = vi.fn()
+
+    const host = mount(createElement(Toolbox, {
+      onInsert: vi.fn(),
+      onInsertSharedScript,
+      onInsertBlueprint,
+      sharedScripts: [sampleSharedTask, sampleSharedComp],
+      blueprints: [sampleCfBlueprint, sampleDfBlueprint]
+    }))
+
+    expect(host.textContent).toContain('Solution Library')
+    expect(host.textContent).toContain('AuditLogger')
+    expect(host.textContent).not.toContain('PiiHasher') // Data Flow script filtered out of Control Flow Toolbox
+    expect(host.textContent).toContain('AuditLogSequence')
+    expect(host.textContent).not.toContain('CleanseCustomerFlow')
+
+    // Drag defaults to Linked; Shift-drag switches to Copy!
+    const scriptRow = host.querySelector<HTMLElement>('[data-ssis-toolbox-shared-script="shared-scripts/AuditLogger"]')!
+    expect(scriptRow).not.toBeNull()
+
+    const dragData = new Map<string, string>()
+    const dt = {
+      setData: (k: string, v: string) => { dragData.set(k, v) },
+      effectAllowed: 'none'
+    }
+    act(() => {
+      const ev = new Event('dragstart', { bubbles: true }) as unknown as DragEvent
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      Object.defineProperty(ev, 'shiftKey', { value: false })
+      scriptRow.dispatchEvent(ev)
+    })
+    expect(parseSharedScriptDragPayload(dragData.get(SSIS_TOOLBOX_SHARED_SCRIPT_MIME) ?? '')?.mode).toBe('linked')
+
+    dragData.clear()
+    act(() => {
+      const ev = new Event('dragstart', { bubbles: true }) as unknown as DragEvent
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      Object.defineProperty(ev, 'shiftKey', { value: true })
+      scriptRow.dispatchEvent(ev)
+    })
+    expect(parseSharedScriptDragPayload(dragData.get(SSIS_TOOLBOX_SHARED_SCRIPT_MIME) ?? '')?.mode).toBe('copy')
+
+    // Quick mode popover offers Insert Linked and Insert as Copy (Template)
+    const modeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Insert mode for AuditLogger"]')!
+    act(() => { modeBtn.click() })
+    const copyOpt = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Insert as Copy (Template)'))!
+    expect(copyOpt).toBeTruthy()
+    act(() => { copyOpt.click() })
+    expect(onInsertSharedScript).toHaveBeenCalledWith(sampleSharedTask, 'copy')
+
+    // Blueprint drag sets SSIS_TOOLBOX_BLUEPRINT_MIME
+    const bpRow = host.querySelector<HTMLElement>('[data-ssis-toolbox-blueprint="AuditLogSequence"]')!
+    dragData.clear()
+    act(() => {
+      const ev = new Event('dragstart', { bubbles: true }) as unknown as DragEvent
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      bpRow.dispatchEvent(ev)
+    })
+    expect(parseBlueprintDragPayload(dragData.get(SSIS_TOOLBOX_BLUEPRINT_MIME) ?? '')?.name).toBe('AuditLogSequence')
+  })
+
+  it('renders Solution Library in Data Flow Toolbox with scriptComponent & dataFlow blueprints', () => {
+    const onInsertSharedScript = vi.fn()
+    const onInsertBlueprint = vi.fn()
+
+    const host = mount(createElement(DataFlowToolbox, {
+      onInsert: vi.fn(),
+      onInsertSharedScript,
+      onInsertBlueprint,
+      sharedScripts: [sampleSharedTask, sampleSharedComp],
+      blueprints: [sampleCfBlueprint, sampleDfBlueprint]
+    }))
+
+    expect(host.textContent).toContain('Solution Library')
+    expect(host.textContent).toContain('PiiHasher')
+    expect(host.textContent).not.toContain('AuditLogger')
+    expect(host.textContent).toContain('CleanseCustomerFlow')
+    expect(host.textContent).not.toContain('AuditLogSequence')
+
+    const dragData = new Map<string, string>()
+    const dt = { setData: (k: string, v: string) => { dragData.set(k, v) }, effectAllowed: 'none' }
+    const scriptRow = host.querySelector<HTMLElement>('[data-ssis-df-toolbox-shared-script="shared-scripts/PiiHasher"]')!
+    act(() => {
+      const ev = new Event('dragstart', { bubbles: true }) as unknown as DragEvent
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      Object.defineProperty(ev, 'shiftKey', { value: true })
+      scriptRow.dispatchEvent(ev)
+    })
+    expect(parseSharedScriptDragPayload(dragData.get(SSIS_DF_TOOLBOX_SHARED_SCRIPT_MIME) ?? '')?.mode).toBe('copy')
+
+    const bpRow = host.querySelector<HTMLElement>('[data-ssis-df-toolbox-blueprint="CleanseCustomerFlow"]')!
+    dragData.clear()
+    act(() => {
+      const ev = new Event('dragstart', { bubbles: true }) as unknown as DragEvent
+      Object.defineProperty(ev, 'dataTransfer', { value: dt })
+      bpRow.dispatchEvent(ev)
+    })
+    expect(parseBlueprintDragPayload(dragData.get(SSIS_DF_TOOLBOX_BLUEPRINT_MIME) ?? '')?.name).toBe('CleanseCustomerFlow')
+  })
+
+  it('renders top-level Blueprints section in SolutionExplorer with CF/DF pills and Insert action', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const onInsertBlueprint = vi.fn()
+    const workspace: SsisWorkspaceSnapshot = {
+      kind: 'solution',
+      solutionId: 'sol-1',
+      name: 'EnterpriseEtl.sln',
+      displayLocation: 'C:\\src\\EnterpriseEtl.sln',
+      trusted: true,
+      projects: [],
+      vaultAvailable: true,
+      hostState: { supported: true, status: 'standby' }
+    }
+
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench,
+      children: createElement(SolutionExplorer, {
+        platform: 'win32',
+        workspace,
+        recent: [],
+        vault: { available: true, entries: [] },
+        filter: '',
+        selectedNodeKey: null,
+        busy: false,
+        error: '',
+        onFilterChange: vi.fn(),
+        onSelectNode: vi.fn(),
+        onOpenSolution: vi.fn(),
+        onNewProject: vi.fn(),
+        onImportSsisdb: vi.fn(),
+        onOpenRecent: vi.fn(),
+        onCloseSolution: vi.fn(),
+        onLoadProject: vi.fn(),
+        onUnloadProject: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onManageVault: vi.fn(),
+        onDismissError: vi.fn(),
+        sharedScripts: [sampleSharedTask],
+        blueprints: [sampleCfBlueprint, sampleDfBlueprint],
+        onInsertBlueprint
+      })
+    }))
+
+    expect(host.textContent).toContain('Blueprints')
+    expect(host.textContent).toContain('AuditLogSequence')
+    expect(host.textContent).toContain('CleanseCustomerFlow')
+    expect(host.textContent).toContain('CF')
+    expect(host.textContent).toContain('DF')
+
+    const insertBtn = [...host.querySelectorAll('button')].find(b => b.title.includes('Insert AuditLogSequence'))!
+    expect(insertBtn).toBeTruthy()
+    act(() => { insertBtn.click() })
+    expect(onInsertBlueprint).toHaveBeenCalledWith(sampleCfBlueprint)
+  })
+
+  it('binds Control Flow & Data Flow blueprint slots cleanly in BlueprintInstantiateModal', async () => {
+    const onInstantiateCf = vi.fn().mockResolvedValue(undefined)
+    const cfHost = mount(createElement(BlueprintInstantiateModal, {
+      blueprint: sampleCfBlueprint,
+      connections: sampleConnections,
+      availableParameters: ['$Project::ProdBatch'],
+      availableVariables: ['User::RunTag'],
+      onInstantiate: onInstantiateCf,
+      onClose: vi.fn()
+    }))
+
+    expect(cfHost.textContent).toContain('AuditLogSequence')
+    expect(cfHost.textContent).toContain('Connection Managers (1)')
+    expect(cfHost.textContent).toContain('Parameters (1)')
+
+    const form = cfHost.querySelector('form')!
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onInstantiateCf).toHaveBeenCalledTimes(1)
+    expect(onInstantiateCf.mock.calls[0]?.[0]?.connectionBindings?.AuditDb).toEqual({
+      connectionManagerId: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}',
+      connectionManagerRefId: 'Project.ConnectionManagers[ProdAuditDb]'
+    })
+
+    const upstreamCols: readonly UpstreamColumnOption[] = [{
+      key: 'src::out::lid-email',
+      componentId: 'src',
+      componentName: 'CustomerSource',
+      outputId: 'Package\\DFT\\CustomerSource.Outputs[Out]',
+      outputName: 'Out',
+      lineageId: 'Package\\DFT\\CustomerSource.Outputs[Out].Columns[Email]',
+      columnName: 'Email',
+      dataType: 'wstr',
+      length: 200
+    }]
+    const onInstantiateDf = vi.fn().mockResolvedValue(undefined)
+    const dfHost = mount(createElement(BlueprintInstantiateModal, {
+      blueprint: sampleDfBlueprint,
+      connections: sampleConnections,
+      upstreamColumns: upstreamCols,
+      onInstantiate: onInstantiateDf,
+      onClose: vi.fn()
+    }))
+
+    expect(dfHost.textContent).toContain('Input Columns (1)')
+    expect(dfHost.textContent).toContain('CustomerSource.Email')
+    const dfForm = dfHost.querySelector('form')!
+    await act(async () => {
+      dfForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onInstantiateDf).toHaveBeenCalledTimes(1)
+    expect(onInstantiateDf.mock.calls[0]?.[0]?.inputColumnBindings?.Email?.lineageId).toBe(
+      'Package\\DFT\\CustomerSource.Outputs[Out].Columns[Email]'
+    )
+  })
+
+  it('submits valid blueprint metadata from SaveBlueprintModal and shows secret-stripping note', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const host = mount(createElement(SaveBlueprintModal, {
+      kind: 'controlFlow',
+      selectedLabels: ['Audit Sequence', 'Log Start'],
+      defaultName: 'AuditSequence',
+      onSave,
+      onClose: vi.fn()
+    }))
+
+    expect(host.textContent).toContain('Sensitive="1"')
+    expect(host.textContent).toContain('<EncryptedData>')
+
+    const form = host.querySelector('form')!
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onSave).toHaveBeenCalledWith({
+      name: 'AuditSequence',
+      version: '1.0.0',
+      description: ''
+    })
+  })
+})

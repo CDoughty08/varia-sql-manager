@@ -32,6 +32,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.diagnostics.lintPackage",
         "ssisStudio.diagnostics.buildValidationProjectStream",
         "ssisStudio.diagnostics.readValidationProjectStreamChunk",
+        "ssisStudio.blueprints.list",
+        "ssisStudio.blueprints.get",
     };
 
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
@@ -96,6 +98,12 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new ReadValidationProjectStreamChunkHandler(validationStreamStore));
         Register(new SsisSearchQueryHandler(State));
         Register(new SsisFindReferencesHandler(State));
+        Register(new ListBlueprintsHandler());
+        Register(new GetBlueprintHandler());
+        Register(new SaveBlueprintHandler(State));
+        Register(new InstantiateBlueprintHandler(State));
+        Register(new DeleteBlueprintHandler());
+        Register(new InsertSharedScriptHandler(State));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

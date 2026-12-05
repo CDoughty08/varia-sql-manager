@@ -21,6 +21,10 @@ export interface SsisCanvasCommandHandler {
   openEventHandlers(targetNodeId?: string): void
   editSelected?(targetNodeId?: string, targetConstraintId?: string): void
   openWinFormsEditor?(nodeId?: string): void
+  saveAsBlueprint?(targetNodeId?: string): void
+  insertBlueprint?(blueprintName?: string): void
+  canDetachScript?(targetNodeId?: string): boolean
+  detachScriptToLocalCopy?(targetNodeId?: string): void
 }
 
 let activeController: SsisCanvasCommandHandler | undefined

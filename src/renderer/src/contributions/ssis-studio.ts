@@ -229,6 +229,31 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         }
         ssisStudio.openSearchDock({ mode: 'references' })
       }
+    }),
+    // SSIS Studio Solution Library & Cross-Project Blueprints commands (PR 6B)
+    commands.register('ssisCanvas.saveAsBlueprint', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.saveAsBlueprint?.(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.insertBlueprint', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.insertBlueprint?.()
+      }
+    }),
+    commands.register('ssisCanvas.detachScriptToLocalCopy', {
+      when: args => {
+        const target = ssisCanvasOf(args)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (!ctrl?.detachScriptToLocalCopy) return false
+        return ctrl.canDetachScript ? ctrl.canDetachScript(target?.nodeId) : true
+      },
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.detachScriptToLocalCopy?.(target?.nodeId)
+      }
     })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

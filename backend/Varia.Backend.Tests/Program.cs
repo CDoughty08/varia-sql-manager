@@ -296,6 +296,12 @@ if (args is [SsisSolutionSearchChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS solution search checks.");
     return;
 }
+if (args is [SsisBlueprintChecks.Argument])
+{
+    await SsisBlueprintChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS blueprint checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -869,6 +875,7 @@ if (liveGroup is null)
         ("SsisLinter", () => SsisLinterChecks.RunAsync(Check, json)),
         ("SsisLinkedScript", () => SsisLinkedScriptChecks.RunAsync(Check, json)),
         ("SsisSolutionSearch", () => SsisSolutionSearchChecks.RunAsync(Check, json)),
+        ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

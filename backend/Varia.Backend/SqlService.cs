@@ -60,7 +60,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.planSchemaPropagation", "ssisStudio.applySchemaPropagation",
         "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
         "ssisStudio.diagnostics.lintPackage", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk",
-        "ssisStudio.search.query", "ssisStudio.search.references"
+        "ssisStudio.search.query", "ssisStudio.search.references",
+        "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
+        "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -588,7 +590,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"
             or "ssisStudio.planSchemaPropagation" or "ssisStudio.applySchemaPropagation"
             or "ssisStudio.buildIspac" or "ssisStudio.diffDeploy" or "ssisStudio.deployProject" or "ssisStudio.importProject"
-            or "ssisStudio.search.query" or "ssisStudio.search.references" => RequestLane.SsisStudio,
+            or "ssisStudio.search.query" or "ssisStudio.search.references"
+            or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
+            or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,

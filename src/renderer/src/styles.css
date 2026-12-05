@@ -7547,3 +7547,379 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-search-refs-btn:focus-visible {
   opacity: 1;
 }
+
+/* PR 6B: Solution Library Toolbox, Blueprints Explorer & Blueprint Modals (Calm Pro) */
+.ssis-toolbox-library {
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  padding-bottom: 4px;
+}
+.ssis-toolbox-subhead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px var(--varia-space-3) 3px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  color: var(--varia-descriptionForeground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.ssis-toolbox-subhint {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.ssis-toolbox-lib-wrap {
+  position: relative;
+}
+.ssis-toolbox-lib-item {
+  position: relative;
+}
+.ssis-toolbox-lib-mode-btn {
+  flex: none;
+  opacity: 0.72;
+  margin-left: auto;
+}
+.ssis-toolbox-lib-item:hover .ssis-toolbox-lib-mode-btn,
+.ssis-toolbox-lib-mode-btn:focus-visible {
+  opacity: 1;
+}
+.ssis-toolbox-mode-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px var(--varia-space-2) 6px;
+  padding: 4px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-editorWidget-border);
+  background: var(--varia-menu-background);
+  box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow);
+}
+.ssis-toolbox-mode-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-menu-foreground, var(--varia-foreground));
+  font-size: var(--varia-size-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.ssis-toolbox-mode-opt:hover {
+  background: var(--varia-list-hoverBackground);
+}
+
+.ssis-blueprints-group {
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+}
+.ssis-blueprint-row .is-hover-only {
+  display: none;
+}
+.ssis-blueprint-row:hover .is-hover-only,
+.ssis-blueprint-row:focus-within .is-hover-only {
+  display: inline-flex;
+}
+.ssis-tree-ico.is-blueprint-folder,
+.ssis-tree-ico.is-blueprint-item {
+  color: var(--varia-focusBorder);
+}
+.ssis-tree-pill.is-bp-cf {
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+}
+.ssis-tree-pill.is-bp-df {
+  background: var(--varia-statusPill-okBackground, var(--varia-statusPill-runningBackground));
+  color: var(--varia-statusPill-okForeground, var(--varia-successForeground));
+}
+.ssis-bp-del-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+}
+
+.ssis-bp-backdrop {
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  z-index: 20000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--varia-space-4);
+  background: var(--varia-dialog-backdropBackground);
+  backdrop-filter: blur(3px);
+}
+.ssis-bp-modal {
+  position: relative;
+  z-index: 1;
+  animation: none;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--varia-radius-lg);
+  border: 1px solid var(--varia-editorWidget-border);
+  background: var(--varia-editorWidget-background);
+  color: var(--varia-foreground);
+  box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow);
+}
+.ssis-bp-modal.is-wide {
+  width: min(660px, calc(100vw - 32px));
+}
+.ssis-bp-header {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--varia-space-3);
+  padding: var(--varia-space-3) var(--varia-space-4);
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-bp-header-left {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-2);
+  min-width: 0;
+}
+.ssis-bp-header-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+}
+.ssis-bp-title {
+  margin: 0;
+  font-size: var(--varia-size-md);
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-bp-subtitle {
+  margin: 2px 0 0;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-bp-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-3);
+  padding: var(--varia-space-3) var(--varia-space-4);
+}
+.ssis-bp-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--varia-space-2);
+  padding: 10px var(--varia-space-4);
+  border-top: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-bp-security-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-2);
+  padding: var(--varia-space-2) var(--varia-space-3);
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-editorGroup-border);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  font-size: var(--varia-size-xs);
+  line-height: 16px;
+}
+.ssis-bp-selection-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ssis-bp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--varia-radius-pill);
+  border: 1px solid var(--varia-editorGroup-border);
+  background: var(--varia-tile-background);
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssis-bp-chip.is-muted {
+  color: var(--varia-descriptionForeground);
+}
+.ssis-bp-row-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: var(--varia-space-3);
+}
+.ssis-bp-textarea {
+  resize: vertical;
+  min-height: 64px;
+  font-family: var(--varia-font-ui);
+}
+.ssis-bp-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--varia-space-2) var(--varia-space-3);
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-editorGroup-border);
+  background: var(--varia-tile-background);
+}
+.ssis-bp-summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ssis-bp-summary-name {
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+  font-size: var(--varia-size-sm);
+}
+.ssis-bp-meta-pill {
+  padding: 1px 6px;
+  border-radius: var(--varia-radius-pill);
+  border: 1px solid var(--varia-editorGroup-border);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+.ssis-bp-summary-desc {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  line-height: 16px;
+}
+.ssis-bp-script-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-focusBorder);
+}
+.ssis-bp-empty-slots {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-2);
+  padding: var(--varia-space-2) var(--varia-space-3);
+  border-radius: var(--varia-radius-sm);
+  border: 1px dashed var(--varia-editorGroup-border);
+  color: var(--varia-successForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-bp-slot-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-2);
+  padding: var(--varia-space-2) var(--varia-space-3);
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-editorGroup-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-bp-slot-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-bp-slot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ssis-bp-slot-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-xs);
+}
+.ssis-bp-slot-type {
+  color: var(--varia-descriptionForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+.ssis-bp-slot-warn {
+  padding: 5px 8px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-bp-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: var(--varia-space-2) var(--varia-space-3);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-banner-errorBackground);
+  color: var(--varia-banner-errorForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-bp-binding-drawer {
+  position: fixed;
+  top: 48px;
+  right: 12px;
+  bottom: 36px;
+  width: min(360px, calc(100vw - 24px));
+  z-index: 820;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--varia-radius-lg);
+  border: 1px solid var(--varia-editorWidget-border);
+  background: var(--varia-sideBar-background);
+  box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow);
+  overflow: hidden;
+}
+.ssis-bp-binding-drawer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+  padding: 6px var(--varia-space-3);
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-editorWidget-background);
+}
+.ssis-bp-binding-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssis-bp-binding-drawer .ssis-binding-inspector {
+  flex: 1;
+  border-left: 0;
+}

@@ -222,6 +222,11 @@ export const gestureCatalog = {
     title: 'Go Forward', description: 'Goes forward again to the place an Integration Services document went back from.',
     kind: 'fixed', scope: 'integrationServices', action: 'forwardButton', target: 'an Integration Services document', modifiers: [], keyboard: ['ssis.goForward'],
     locked: "The mouse's forward button walks the document's history, as a browser's does; Go Forward's keys also work."
+  },
+  'ssisLibrary.insertCopy': {
+    title: 'Insert Shared Script as Copy', description: 'Holding the modifier while dragging a shared script from the Solution Library inserts a detached local copy instead of a linked reference.',
+    kind: 'modifier', scope: 'integrationServices', action: 'drag', target: 'a Solution Library shared script', modifiers: ['shift'],
+    choices: [['shift'], ['alt']], darwin: { modifiers: ['shift'], choices: [['shift'], ['meta']] }
   }
 } as const satisfies Record<string, GestureDescriptor>
 

@@ -65,3 +65,13 @@ export {
   searchSsisSolution,
   type SsisStudioSearchIpcDeps
 } from './search'
+export {
+  deleteSsisBlueprint,
+  getSsisBlueprint,
+  insertSsisSharedScript,
+  instantiateSsisBlueprint,
+  listSsisBlueprints,
+  registerSsisStudioBlueprintsIpc,
+  saveSsisBlueprint,
+  type SsisStudioBlueprintsIpcDeps
+} from './blueprints'
