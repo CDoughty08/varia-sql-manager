@@ -97,8 +97,8 @@ can move off the main window, onto another display.
   as the palette's history is. A stored size that would exceed the current screen falls back to the kind's default size,
   and an off-screen position falls back to centering on the main window. About has a fixed size and opens centred on
   the main window.
-- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, Options moves over
-  the main window until the save finishes); closing the dialog closes its window
+- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, or while Options asks
+  to confirm discarding unsaved edits, Options moves over the main window until the save or confirmation finishes); closing the dialog closes its window
   and gives focus back to where it was, in the main window or the popout it opened from (or to a dialog opened over the
   main window meanwhile). On Windows and Linux, before an active dialog window goes, main activates the Varia window the
   user was in last (the main window, a popout or another dialog), since the OS may otherwise activate another

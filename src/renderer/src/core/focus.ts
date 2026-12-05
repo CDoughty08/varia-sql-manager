@@ -1,6 +1,7 @@
 import { dialogWindowKind } from '../../../shared/popouts'
 import type { DocumentService } from '../services/documents'
 import { modalOpen, openModal, transientSurfaces as transient } from './modal'
+import { afterModalUninerts, syncModalInert } from './modal-guard'
 import { mainDocument, windows } from './windows'
 
 /** Where focus was before a menu or the quick input took it, and how to return there; the DOM version is `domFocusAdapter`. */
@@ -64,10 +65,15 @@ export function focusToReturn(registry: Pick<typeof windows, 'activeElement'> = 
 /** Gives focus back to `element` in whichever window holds it, bringing a popout forward again. */
 export function returnFocusTo(element: HTMLElement | null | undefined, main: Window | undefined = typeof window === 'undefined' ? undefined : window): void {
   if (!element?.isConnected) return
-  const view = element.ownerDocument.defaultView
+  const doc = element.ownerDocument, view = doc.defaultView
   if (view?.closed) return
-  if (view && view !== main) view.focus()
-  element.focus()
+  const apply = () => {
+    if (!element.isConnected || view?.closed) return
+    if (view && view !== main) view.focus()
+    element.focus()
+  }
+  if (element.closest('[inert]')) afterModalUninerts(doc, element, apply)
+  else apply()
 }
 let foregrounded: { readonly view: Window; readonly inputRevision: number; readonly focusRevision: number } | undefined
 /** Brings the OS window holding `node` to the front when it is open and not already the focused active workbench window. */
@@ -104,6 +110,7 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
   const blocking = [top, ...own && own !== top ? [own] : []].flatMap(doc => Array.from(doc?.querySelectorAll?.('[aria-modal="true"]') ?? []).reverse())
     .find(modal => isElement(modal) && !modal.closest(closing) && !(element && modal.contains(element)))
   if (isElement(blocking)) {
+    syncModalInert(blocking.ownerDocument)
     // Its window comes forward, the main window too: closing a dialog opened from a popout leaves the OS to pick a window.
     const view = blocking.ownerDocument.defaultView
     if (view && !view.closed) view.focus()
@@ -116,6 +123,7 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
     return
   }
   if (element?.isConnected && !element.ownerDocument.defaultView?.closed) returnFocusTo(element, main)
+  else if (top?.querySelector('[aria-modal="true"]')) afterModalUninerts(top, null, otherwise)
   else otherwise()
 }
 /** The first element matching `selector` in any of the workbench's windows: Object Explorer's tree may be in a popout. */

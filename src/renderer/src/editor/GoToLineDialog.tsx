@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { focusWindowOf, isElement, returnFocusTo } from '../core/focus'
+import { afterModalUninerts } from '../core/modal-guard'
 import { windows } from '../core/windows'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
@@ -50,14 +51,17 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
     const lineNumber = Math.min(line, model.getLineCount())
     editor.setPosition({ lineNumber, column: 1 })
     editor.revealLineInCenterIfOutsideViewport(lineNumber)
-    focusWindowOf(editor.getContainerDomNode?.())
-    editor.focus()
+    const container = editor.getContainerDomNode?.() ?? null
+    afterModalUninerts(targetDoc, container, () => {
+      focusWindowOf(container)
+      editor.focus()
+    })
   }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
   }
-  const dialog = <div className="modal-backdrop"><form className="connection-modal go-to-line-dialog" role="dialog" aria-modal="true" aria-labelledby="go-to-line-title" noValidate
+  const dialog = <div className="modal-backdrop"><form className="connection-modal go-to-line-dialog" role="dialog" aria-modal="true" aria-labelledby="go-to-line-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="go-to-line-title">Go To Line</h2><button type="button" className="icon-button" aria-label="Close Go To Line" onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">

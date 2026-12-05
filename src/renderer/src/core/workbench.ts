@@ -10,10 +10,11 @@ import { languagesContribution } from '../contributions/languages'
 import { EditorPeekService } from '../languages/EditorPeekService'
 import { indexDefinitionOpener } from '../languages/bigquery-definition'
 import type { ReloadPins, VariaApi } from '../../../shared/contracts'
-import { actsOnTab } from '../../../shared/commands/catalog'
+import { actsOnTab, isCommandId } from '../../../shared/commands/catalog'
 import { toPlatform, type Platform } from '../../../shared/commands/keybindings'
 import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
+import { guardNumberWheel } from './number-wheel'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
 import { ConnectionService } from '../services/connections'
@@ -83,6 +84,7 @@ import { ReleaseNotesService } from '../release-notes/ReleaseNotesService'
 import { HelpService } from '../help/HelpService'
 import { editContribution } from '../contributions/edit'
 import { windowContribution } from '../contributions/window'
+import { windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { outputContribution } from '../contributions/output'
@@ -356,6 +358,10 @@ export interface Workbench extends Disposable {
   readonly updates: UpdateService
   readonly releaseNotes: ReleaseNotesService
   readonly help: HelpService
+  /** Attaches the React dock workspace's layout-flush hooks while App is mounted; detaches cleanly on unmount/fault. */
+  attachLayoutHost(host: LayoutCloseHost): Disposable
+  /** Runs when ShellErrorBoundary catches a render fault: flushes AutoRecover and cancels React-only prompts. */
+  onShellFault(): void
   /**
    * Makes a popout window a full part of the workbench while it is open: its keys reach `KeybindingService`, its right-clicks
    * and presses `MenuService`, and its focus counts as the user's window (`windows`).
@@ -585,8 +591,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     refreshStatus: connectionId => explorerStatus.refresh(connectionId)
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
+  let layoutHost: LayoutCloseHost | null = null
+  let shellFaulted = false
   const designers = new TableDesignerService({
     api, documents, files, connections, explorer, targetIdOf,
+    canPrompt: () => !shellFaulted,
     focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-designer="${CSS.escape(id)}"] [data-designer-focus]`)?.focus())
   })
   // Focus goes to the document's current section in its list, else to its first button (Refresh), once its first read
@@ -1003,8 +1012,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     releaseNotes,
     help,
     dialogWindows: true,
+    attachLayoutHost: host => {
+      layoutHost = host
+      return { dispose: () => { if (layoutHost === host) layoutHost = null } }
+    },
+    onShellFault: () => {
+      shellFaulted = true
+      designers.cancelPrompts()
+      disconnectPrompts.cancelAll()
+      void recovery.flush()
+    },
     attachWindow: target => {
-      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1139,6 +1158,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     languagesContribution(workbench),
     editContribution(workbench, api),
     windowContribution(workbench, api, reloadPins),
+    windowCloseContribution(workbench, () => layoutHost),
     menusContribution(workbench),
     explorerContribution(workbench, api),
     outputContribution(workbench, api),
@@ -1171,12 +1191,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notificationsContribution(workbench),
     inspectorContribution(workbench)
   ]
+  // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes
+  // first; both stay subscribed for the workbench's lifetime so a React render fault never drops rendererReady or window.close.
+  const stopFilesOpened = api.onFilesOpened(opened => { void files.adopt(opened) })
+  const stopCommands = api.onCommand(id => { if (isCommandId(id)) void commands.execute(id, undefined, 'menu') })
   // Capture on window runs before Monaco's own listeners and React's handlers.
   const listeners = [
+    { dispose: () => { stopCommands(); stopFilesOpened() } },
+    menuState.start(),
     keybindings.attach(window),
     menus.attach(window),
     // On Linux a middle-click would paste the PRIMARY selection outside the gated Paste role.
     blockPrimaryPaste(window, platform),
+    guardNumberWheel(window),
     trackWindowFocus(window, document.documentElement),
     reducedMotion,
     watchExternalChanges(window, files, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])

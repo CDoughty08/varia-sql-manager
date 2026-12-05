@@ -3,6 +3,7 @@ import { dateFilterOps, filterPropertyLabels, textFilterOps, type FilterProperty
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { maxIdentifierLength } from '../../../shared/sql/identifiers.ts'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { findInWindows, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
@@ -26,7 +27,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
     explorer.closeFilter()
     const { selected } = explorer.getSnapshot()
     explorer.select(!applied && selected !== undefined && explorer.menuNode(selected) ? selected : folderId, { reveal: true })
-    document.querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
+    returnFocusTo(findInWindows('[data-explorer-tree]'))
   }
   const apply = () => {
     const result = draftFilter(draft, allowed)
@@ -48,7 +49,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
     else if (event.key === 'Enter' && event.target instanceof HTMLSelectElement) { event.preventDefault(); apply() }
   }
   const title = `Filter Settings – ${displayText(node?.label ?? 'Folder')}`
-  return <div className="modal-backdrop"><form className="connection-modal filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" noValidate
+  return <div className="modal-backdrop"><form className="connection-modal filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); apply() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="filter-title">{title}</h2><button type="button" className="icon-button" aria-label="Close filter settings" onClick={() => close()}><Icon name="close" /></button></div>
     <div className="connection-scroll">

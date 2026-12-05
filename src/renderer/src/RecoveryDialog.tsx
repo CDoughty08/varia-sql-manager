@@ -52,7 +52,7 @@ export default function RecoveryDialog() {
     else close()
   }
   const count = chosen.length === 1 ? '1 query' : `${chosen.length} queries`
-  return <div className="modal-backdrop"><div className="connection-modal recovery-dialog" role="dialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-text" onKeyDown={keyDown}>
+  return <div className="modal-backdrop"><div className="connection-modal recovery-dialog" role="dialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-text" tabIndex={-1} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="recovery-title">Recover Unsaved Queries</h2><button type="button" className="icon-button" aria-label="Close Recover Unsaved Queries" onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">
       <p className="field-note" id="recovery-text">Varia SQL Manager closed before these queries were saved. AutoRecover kept the copies below.</p>
