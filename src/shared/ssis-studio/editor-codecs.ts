@@ -1204,7 +1204,7 @@ export function normalizeDerivedColumnFacets(
     const codePage = facets.codePage !== undefined ? facets.codePage : 1252
     return { codePage }
   }
-  if (dt === 'numeric' || dt === 'decimal') {
+  if (dt === 'numeric') {
     const precision = facets.precision !== undefined ? facets.precision : (applyDefaults ? 18 : undefined)
     const scale = facets.scale !== undefined ? facets.scale : (applyDefaults ? 0 : undefined)
     return {
@@ -1212,7 +1212,7 @@ export function normalizeDerivedColumnFacets(
       ...(scale !== undefined ? { scale } : {})
     }
   }
-  if (dt === 'dbTimeStamp2' || dt === 'dbTime2') {
+  if (dt === 'decimal' || dt === 'dbTimeStamp2' || dt === 'dbTimeStampOffset' || dt === 'dbTime2') {
     const scale = facets.scale !== undefined ? facets.scale : (applyDefaults ? 0 : undefined)
     return scale !== undefined ? { scale } : {}
   }

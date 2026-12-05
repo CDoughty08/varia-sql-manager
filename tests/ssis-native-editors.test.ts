@@ -683,6 +683,8 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     expect(normalizeDerivedColumnFacets('i4', { length: 50, precision: 18, scale: 2, codePage: 1252 })).toEqual({})
     expect(normalizeDerivedColumnFacets('str', { length: 50, precision: 18, scale: 2 }, true)).toEqual({ length: 50, codePage: 1252 })
     expect(normalizeDerivedColumnFacets('numeric', { length: 50, codePage: 1252 }, true)).toEqual({ precision: 18, scale: 0 })
+    expect(normalizeDerivedColumnFacets('decimal', { length: 50, precision: 18, scale: 4 }, true)).toEqual({ scale: 4 })
+    expect(normalizeDerivedColumnFacets('dbTimeStampOffset', { length: 50, precision: 18, scale: 7 }, true)).toEqual({ scale: 7 })
 
     const base = baseComponent({ id: 'dc-facets', refId: 'Package\\DFT\\DC', name: 'DC', kind: 'DerivedColumn' })
     const step1 = applyDerivedColumnConfig(base, {
