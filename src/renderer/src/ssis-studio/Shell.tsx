@@ -1,15 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
+import ExpressionEditorModal from './ExpressionEditorModal'
 import NewProjectModal from './NewProjectModal'
+import ProjectParamsTab from './ProjectParamsTab'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
 import UnlockModal from './UnlockModal'
+import VariablesDock from './VariablesDock'
 import VaultModal from './VaultModal'
 
 export interface SsisStudioShellProps {
@@ -48,6 +52,8 @@ interface SsisShellState {
   readonly setStartupProject: (projectId: string) => void
   readonly trustWorkspace: (projectId?: string) => void
   readonly manageVault: () => void
+  readonly openProjectParams: (projectId: string) => void
+  readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -228,6 +234,14 @@ function SsisWorkspaceOverview() {
                 <Icon name="circle-slash" />
                 <span>Unload</span>
               </button>}
+              {project.state === 'loaded' && project.hasProjectParams && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openProjectParams(project.id)}>
+                <Icon name="ssis-parameters" />
+                <span>Project.params</span>
+              </button>}
+              {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openPackageVariables(project.id, project.packages[0].id, project.packages[0].name)}>
+                <Icon name="ssis-expression" />
+                <span>Variables</span>
+              </button>}
               {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.setStartupProject(project.id)}>
                 <Icon name="star-full" />
                 <span>Set as Startup</span>
@@ -264,9 +278,80 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
   />
 }
 
+function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
+  const revisionRef = useRef(0)
+
+  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
+    dirtyDisposerRef.current?.dispose()
+    dirtyDisposerRef.current = null
+    const docId = `ssis-params:${props.params.projectId}`
+    if (dirty) {
+      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
+      dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
+        id: docId,
+        name: `${props.params.projectName} — Project.params`,
+        projectId: props.params.projectId,
+        revision: revisionRef.current
+      }, save)
+    } else {
+      ssisStudio.markDocumentClean(docId)
+    }
+  }, [props.params.projectId, props.params.projectName, ssisStudio])
+
+  useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
+
+  return <ProjectParamsTab
+    projectId={props.params.projectId}
+    projectName={props.params.projectName}
+    loadParams={id => ssisStudio.getProjectParams(id)}
+    saveParams={input => ssisStudio.saveProjectParams(input)}
+    setSecret={input => ssisStudio.setSecret(input)}
+    onDirtyChange={handleDirtyChange}
+  />
+}
+
+function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: string; readonly packageId: string; readonly packageName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
+  const revisionRef = useRef(0)
+
+  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
+    dirtyDisposerRef.current?.dispose()
+    dirtyDisposerRef.current = null
+    const docId = `ssis-vars:${props.params.packageId}`
+    if (dirty) {
+      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
+      dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
+        id: docId,
+        name: `${props.params.packageName} — Variables`,
+        ...(props.params.projectId ? { projectId: props.params.projectId } : {}),
+        revision: revisionRef.current
+      }, save)
+    } else {
+      ssisStudio.markDocumentClean(docId)
+    }
+  }, [props.params.packageId, props.params.packageName, props.params.projectId, ssisStudio])
+
+  useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
+
+  return <VariablesDock
+    projectId={props.params.projectId}
+    packageId={props.params.packageId}
+    packageName={props.params.packageName}
+    loadVariables={(projId, pkgId) => ssisStudio.getPackageVariables(projId, pkgId)}
+    saveVariables={input => ssisStudio.savePackageVariables(input)}
+    evaluateExpression={input => ssisStudio.evaluateExpression(input)}
+    onDirtyChange={handleDirtyChange}
+  />
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
-  ssisStart: SsisStartPanel
+  ssisStart: SsisStartPanel,
+  ssisProjectParams: SsisProjectParamsPanel,
+  ssisVariables: SsisVariablesPanel
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
@@ -299,6 +384,11 @@ export default function SsisStudioShell({
   const liveConnectionCount = useServiceSnapshot(connections).filter(isLiveConnection).length
   const studioState = useServiceSnapshot(ssisStudio)
   const [localNotice, setLocalNotice] = useState('')
+  const [exprModalState, setExprModalState] = useState<{
+    readonly request: SsisExpressionEditorRequest
+    readonly resolve: (result: SsisExpressionEditorResult) => void
+  } | null>(null)
+  const dockApiRef = useRef<DockviewApi | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const onLayoutRef = useRef(onActiveLayoutChange)
@@ -345,6 +435,123 @@ export default function SsisStudioShell({
     setLocalNotice('Import from SSISDB / .ispac is scheduled in the upcoming SSISDB Deployment & Import milestone.')
   }, [onImportSsisdb])
 
+  const workspaceRef = useRef(studioState.workspace)
+  workspaceRef.current = studioState.workspace
+
+  const openProjectParams = useCallback((projectId: string) => {
+    const api = dockApiRef.current
+    const project = workspaceRef.current.projects.find(p => p.id === projectId)
+    if (!api || !project) return
+    const panelId = `ssis-params-${project.id}`
+    const existing = api.getPanel(panelId)
+    if (existing) {
+      existing.api.setActive()
+      return
+    }
+    const startPanel = api.getPanel('ssis-start')
+    api.addPanel({
+      id: panelId,
+      title: `Project.params — ${project.name}`,
+      component: 'ssisProjectParams',
+      renderer: 'always',
+      params: { projectId: project.id, projectName: project.name },
+      ...(startPanel ? { position: { referencePanel: startPanel, direction: 'within' } } : {})
+    })
+    syncSinglePanelHeaders(api)
+  }, [])
+
+  const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
+    const api = dockApiRef.current
+    if (!api) return
+    const panelId = 'ssis-variables-dock'
+    const existing = api.getPanel(panelId)
+    if (existing) {
+      const currentParams = existing.params as { readonly packageId?: string } | undefined
+      if (currentParams?.packageId && currentParams.packageId !== packageId) {
+        const currentDocId = `ssis-vars:${currentParams.packageId}`
+        void ssisStudio.confirmDirtyDocument(currentDocId).then(ok => {
+          if (!ok) return
+          const panelNow = dockApiRef.current?.getPanel(panelId)
+          if (!panelNow) return
+          panelNow.api.updateParameters({ projectId, packageId, packageName })
+          panelNow.api.setTitle(`Variables — ${packageName}`)
+          panelNow.api.setActive()
+        })
+        return
+      }
+      existing.api.updateParameters({ projectId, packageId, packageName })
+      existing.api.setTitle(`Variables — ${packageName}`)
+      existing.api.setActive()
+      return
+    }
+    const refPanel = api.getPanel('ssis-start')
+    api.addPanel({
+      id: panelId,
+      title: `Variables — ${packageName}`,
+      component: 'ssisVariables',
+      renderer: 'always',
+      minimumHeight: 160,
+      initialHeight: 230,
+      params: { projectId, packageId, packageName },
+      ...(refPanel ? { position: { referencePanel: refPanel, direction: 'below' } } : {})
+    })
+    syncSinglePanelHeaders(api)
+  }, [ssisStudio])
+
+  // Wire PR 2A's pluggable Expression Editor hook seam so VariablesDock, PR 2C, and PR 3C-1 open our modal cleanly.
+  useEffect(() => registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
+    setExprModalState(prev => {
+      prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
+      return { request, resolve }
+    })
+  })), [])
+
+  // React to Solution Explorer node selection ONLY when selectedNodeKey changes, so workspace refreshes
+  // (e.g. saving Project.params or trusting a folder) never re-open or steal focus back to panels.
+  const lastHandledNodeKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const key = studioState.selectedNodeKey
+    if (!key) {
+      lastHandledNodeKeyRef.current = null
+      return
+    }
+    if (key === lastHandledNodeKeyRef.current) return
+    lastHandledNodeKeyRef.current = key
+    const ws = workspaceRef.current
+    if (key.startsWith('params:')) {
+      const projectId = key.slice('params:'.length)
+      openProjectParams(projectId)
+    } else if (key.startsWith('pkg:')) {
+      const rest = key.slice('pkg:'.length)
+      const sep = rest.indexOf(':')
+      if (sep > 0) {
+        const projectId = rest.slice(0, sep)
+        const pkgId = rest.slice(sep + 1)
+        const project = ws.projects.find(p => p.id === projectId)
+        const pkg = project?.packages.find(p => p.id === pkgId)
+        if (pkg) openPackageVariables(projectId, pkg.id, pkg.name)
+      } else if (ws.standalonePackage?.id === rest) {
+        openPackageVariables(undefined, rest, ws.standalonePackage.name)
+      }
+    }
+  }, [openPackageVariables, openProjectParams, studioState.selectedNodeKey])
+
+  // Remove stale project params & variables panels when the solution closes.
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    if (studioState.workspace.kind === 'none') {
+      lastHandledNodeKeyRef.current = null
+      for (const panel of [...api.panels]) {
+        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock') {
+          api.removePanel(panel)
+        }
+      }
+      syncSinglePanelHeaders(api)
+    }
+  }, [studioState.workspace.kind])
+
   const contextValue = useMemo<SsisShellState>(() => ({
     platform,
     workspace: studioState.workspace,
@@ -366,7 +573,9 @@ export default function SsisStudioShell({
     openUnlockModal: id => { ssisStudio.openUnlockModal(id) },
     setStartupProject: id => { void ssisStudio.setStartupProject(id) },
     trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
-    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() })
+    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
+    openProjectParams,
+    openPackageVariables
   }), [
     platform,
     studioState.workspace,
@@ -381,6 +590,8 @@ export default function SsisStudioShell({
     onOpenStandalone,
     onOpenRecent,
     onManageVault,
+    openProjectParams,
+    openPackageVariables,
     ssisStudio
   ])
 
@@ -388,6 +599,7 @@ export default function SsisStudioShell({
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api = event.api
+    dockApiRef.current = api
     subscriptionRef.current?.dispose()
     api.addPanel({ id: 'ssis-start', title: 'Start Page', component: 'ssisStart', renderer: 'always', minimumWidth: 360, minimumHeight: 200 })
     api.addPanel({
@@ -459,6 +671,20 @@ export default function SsisStudioShell({
         onPickFolder={() => ssisStudio.pickProjectFolder()}
         onCreate={async input => { await ssisStudio.createProject(input) }}
         onClose={() => ssisStudio.closeNewProjectModal()}
+      />}
+      {exprModalState && <ExpressionEditorModal
+        request={exprModalState.request}
+        evaluate={input => ssisStudio.evaluateExpression(input)}
+        onApply={nextExpression => {
+          const current = exprModalState
+          setExprModalState(null)
+          current.resolve({ accepted: true, expression: nextExpression })
+        }}
+        onCancel={() => {
+          const current = exprModalState
+          setExprModalState(null)
+          current.resolve({ accepted: false, expression: current.request.initialExpression })
+        }}
       />}
     </div>
   </SsisShellContext.Provider>

@@ -1,0 +1,1013 @@
+using System.Globalization;
+using System.Text;
+
+namespace Varia.Ssis.Core.Expressions;
+
+public sealed class SsisExpressionEvaluationContext
+{
+    private readonly Dictionary<string, SsisExpressionVariableBinding> byQualified = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SsisExpressionVariableBinding> byUnqualified = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SsisExpressionVariableBinding> byColumn = new(StringComparer.OrdinalIgnoreCase);
+
+    public Func<DateTime>? UtcNowProvider { get; set; }
+
+    public DateTime GetUtcNow() => UtcNowProvider?.Invoke() ?? DateTime.UtcNow;
+
+    public void AddBinding(SsisExpressionVariableBinding binding)
+    {
+        if (binding.IsColumn)
+        {
+            byColumn[binding.Name] = binding;
+            return;
+        }
+
+        var qualified = string.IsNullOrEmpty(binding.Namespace)
+            ? binding.Name
+            : $"{binding.Namespace}::{binding.Name}";
+        byQualified[qualified] = binding;
+
+        // Unqualified lookup favors User -> $Package -> $Project -> System when not already set,
+        // or overrides always win.
+        if (binding.IsOverride || !byUnqualified.ContainsKey(binding.Name))
+        {
+            byUnqualified[binding.Name] = binding;
+        }
+    }
+
+    public bool TryResolve(string ns, string name, bool isColumn, out SsisExpressionVariableBinding? binding)
+    {
+        if (isColumn)
+        {
+            return byColumn.TryGetValue(name, out binding);
+        }
+
+        if (!string.IsNullOrEmpty(ns))
+        {
+            if (byQualified.TryGetValue($"{ns}::{name}", out binding)) return true;
+            binding = null;
+            return false;
+        }
+
+        // Unqualified @[Name] or @Name lookup: check User::Name first, then any unqualified match.
+        if (byQualified.TryGetValue($"User::{name}", out binding)) return true;
+        if (byUnqualified.TryGetValue(name, out binding)) return true;
+        binding = null;
+        return false;
+    }
+}
+
+public static class SsisExpressionEngine
+{
+    public static SsisExpressionParseResult Parse(string? expression, SsisExpressionLimits? limits = null) =>
+        SsisExpressionParser.Parse(expression, limits);
+
+    public static SsisExpressionEvaluationResult Evaluate(
+        string? expression,
+        SsisExpressionEvaluationContext? context = null,
+        SsisExpressionLimits? limits = null)
+    {
+        var effectiveLimits = limits ?? SsisExpressionLimits.Default;
+        var parse = SsisExpressionParser.Parse(expression, effectiveLimits);
+        var diagnostics = new List<SsisExpressionDiagnostic>(parse.Diagnostics);
+
+        if (parse.Root is null || parse.HasErrors)
+        {
+            return new SsisExpressionEvaluationResult(
+                Valid: false,
+                Value: null,
+                ResultType: SsisDataType.Unknown,
+                Tokens: parse.Tokens,
+                Diagnostics: diagnostics,
+                References: parse.References);
+        }
+
+        var evaluator = new EvaluatorState(context ?? new SsisExpressionEvaluationContext(), effectiveLimits, diagnostics);
+        var value = evaluator.Evaluate(parse.Root);
+        var hasErrors = diagnostics.Any(d => d.Severity == SsisExpressionDiagnosticSeverity.Error);
+
+        return new SsisExpressionEvaluationResult(
+            Valid: !hasErrors && value is not null,
+            Value: hasErrors ? null : value,
+            ResultType: value?.DataType ?? SsisDataType.Unknown,
+            Tokens: parse.Tokens,
+            Diagnostics: diagnostics,
+            References: parse.References);
+    }
+
+    internal sealed class EvaluatorState(
+        SsisExpressionEvaluationContext context,
+        SsisExpressionLimits limits,
+        List<SsisExpressionDiagnostic> diagnostics)
+    {
+        private int steps;
+        private bool stepLimitHit;
+
+        public SsisExpressionEvaluationContext Context => context;
+        public SsisExpressionLimits Limits => limits;
+
+        public void AddError(string code, string message, SsisExprNode node) =>
+            diagnostics.Add(new SsisExpressionDiagnostic(code, SsisExpressionDiagnosticSeverity.Error, message, node.Start, Math.Max(1, node.Length)));
+
+        public void AddWarning(string code, string message, SsisExprNode node) =>
+            diagnostics.Add(new SsisExpressionDiagnostic(code, SsisExpressionDiagnosticSeverity.Warning, message, node.Start, Math.Max(1, node.Length)));
+
+        public void AddInfo(string code, string message, SsisExprNode node) =>
+            diagnostics.Add(new SsisExpressionDiagnostic(code, SsisExpressionDiagnosticSeverity.Info, message, node.Start, Math.Max(1, node.Length)));
+
+        private bool ConsumeStep(SsisExprNode node)
+        {
+            steps++;
+            if (steps > limits.MaxEvaluationSteps)
+            {
+                if (!stepLimitHit)
+                {
+                    stepLimitHit = true;
+                    AddError(
+                        SsisExpressionDiagnosticCodes.MaxStepsExceeded,
+                        $"Expression evaluation exceeded the maximum step budget ({limits.MaxEvaluationSteps}).",
+                        node);
+                }
+                return false;
+            }
+            return true;
+        }
+
+        public SsisValue? Evaluate(SsisExprNode node)
+        {
+            if (!ConsumeStep(node)) return null;
+
+            return node switch
+            {
+                SsisLiteralNode lit => lit.Value,
+                SsisVariableRefNode varRef => EvaluateVariableRef(varRef),
+                SsisUnaryNode unary => EvaluateUnary(unary),
+                SsisCastNode cast => EvaluateCast(cast),
+                SsisBinaryNode bin => EvaluateBinary(bin),
+                SsisConditionalNode cond => EvaluateConditional(cond),
+                SsisFunctionCallNode call => SsisExpressionFunctions.Invoke(call, this),
+                SsisErrorNode => null,
+                _ => null
+            };
+        }
+
+        private SsisValue? EvaluateVariableRef(SsisVariableRefNode node)
+        {
+            if (!context.TryResolve(node.Namespace, node.Name, node.IsColumn, out var binding) || binding is null)
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.UnresolvedReference,
+                    node.IsColumn
+                        ? $"Column '{node.RawToken}' was not found in the current scope. Provide a test override value to preview."
+                        : $"Variable or parameter '{node.RawToken}' was not found in the current scope.",
+                    node);
+                return null;
+            }
+
+            if (binding.Sensitive && !binding.IsOverride)
+            {
+                AddWarning(
+                    SsisExpressionDiagnosticCodes.SensitiveReferenceMasked,
+                    $"Sensitive item '{node.RawToken}' is masked during design-time preview. Supply a temporary test override to evaluate with a sample value.",
+                    node);
+                return binding.Value.DataType.IsString
+                    ? SsisValue.FromString("[SENSITIVE]")
+                    : SsisValue.Null(binding.Value.DataType);
+            }
+
+            if (!binding.IsOverride && !string.IsNullOrEmpty(binding.InvalidDesignValueError))
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.InvalidDesignValue,
+                    $"Variable or parameter '{node.RawToken}' has an invalid design value: {binding.InvalidDesignValueError}",
+                    node);
+                return null;
+            }
+
+            return binding.Value;
+        }
+
+        private SsisValue? EvaluateUnary(SsisUnaryNode node)
+        {
+            var operand = Evaluate(node.Operand);
+            if (operand is null) return null;
+            var val = operand.Value;
+
+            if (node.Operator == "!")
+            {
+                if (!val.DataType.IsBoolean)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Operator '!' requires DT_BOOL operand, got {val.DataType.ToSsisString()}.", node);
+                    return null;
+                }
+                return val.IsNull ? SsisValue.Null(SsisDataType.Bool) : SsisValue.FromBool(!(bool)val.RawValue!);
+            }
+
+            if (node.Operator == "~")
+            {
+                if (!val.DataType.IsIntegral)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Bitwise '~' requires an integer operand, got {val.DataType.ToSsisString()}.", node);
+                    return null;
+                }
+                if (val.IsNull) return SsisValue.Null(val.DataType);
+                return val.RawValue switch
+                {
+                    sbyte v => new SsisValue(val.DataType, (sbyte)~v),
+                    short v => new SsisValue(val.DataType, (short)~v),
+                    int v => SsisValue.FromI4(~v),
+                    long v => SsisValue.FromI8(~v),
+                    byte v => new SsisValue(val.DataType, (byte)~v),
+                    ushort v => new SsisValue(val.DataType, (ushort)~v),
+                    uint v => new SsisValue(val.DataType, ~v),
+                    ulong v => new SsisValue(val.DataType, ~v),
+                    _ => null
+                };
+            }
+
+            if (node.Operator is "+" or "-")
+            {
+                if (!val.DataType.IsNumeric)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Unary '{node.Operator}' requires a numeric operand, got {val.DataType.ToSsisString()}.", node);
+                    return null;
+                }
+                if (val.IsNull) return SsisValue.Null(val.DataType);
+                if (node.Operator == "+") return val;
+
+                try
+                {
+                    return val.RawValue switch
+                    {
+                        sbyte v => SsisValue.FromI4(-v),
+                        short v => SsisValue.FromI4(-v),
+                        int v => v == int.MinValue ? SsisValue.FromI8(-(long)v) : SsisValue.FromI4(-v),
+                        long v => checked(SsisValue.FromI8(-v)),
+                        byte v => SsisValue.FromI4(-v),
+                        ushort v => SsisValue.FromI4(-v),
+                        uint v => SsisValue.FromI8(-(long)v),
+                        ulong v when v <= (ulong)long.MaxValue => SsisValue.FromI8(-(long)v),
+                        float v => new SsisValue(SsisDataType.R4, -v),
+                        double v => SsisValue.FromR8(-v),
+                        decimal v => new SsisValue(val.DataType, -v),
+                        _ => null
+                    };
+                }
+                catch (OverflowException)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "Arithmetic overflow during unary negation.", node);
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        private SsisValue? EvaluateCast(SsisCastNode node)
+        {
+            var operand = Evaluate(node.Operand);
+            if (operand is null) return null;
+            return CastValue(operand.Value, node.TargetType, node);
+        }
+
+        private SsisValue? EvaluateConditional(SsisConditionalNode node)
+        {
+            var cond = Evaluate(node.Condition);
+            if (cond is null) return null;
+            if (!cond.Value.DataType.IsBoolean)
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Conditional '? :' predicate must evaluate to DT_BOOL, got {cond.Value.DataType.ToSsisString()}.", node.Condition);
+                return null;
+            }
+
+            if (cond.Value.IsNull)
+            {
+                // Condition is NULL -> validate branch type compatibility and return typed NULL.
+                var whenTrue = Evaluate(node.WhenTrue);
+                if (whenTrue is null) return null;
+                var whenFalse = Evaluate(node.WhenFalse);
+                if (whenFalse is null) return null;
+
+                var commonType = ResolveConditionalBranchType(whenTrue.Value.DataType, whenFalse.Value.DataType, node);
+                if (commonType is null) return null;
+                return SsisValue.Null(commonType.Value);
+            }
+
+            return (bool)cond.Value.RawValue!
+                ? Evaluate(node.WhenTrue)
+                : Evaluate(node.WhenFalse);
+        }
+
+        private SsisDataType? ResolveConditionalBranchType(SsisDataType left, SsisDataType right, SsisConditionalNode node)
+        {
+            if (left.Kind == SsisDataTypeKind.Unknown) return right;
+            if (right.Kind == SsisDataTypeKind.Unknown) return left;
+            if (left.IsString && right.IsString)
+            {
+                var maxLen = Math.Max(left.Length ?? 4000, right.Length ?? 4000);
+                return left.Kind == SsisDataTypeKind.Str && right.Kind == SsisDataTypeKind.Str
+                    ? SsisDataType.Str(maxLen, left.CodePage ?? right.CodePage ?? 1252)
+                    : SsisDataType.Wstr(maxLen);
+            }
+            if (left.IsNumeric && right.IsNumeric) return PromoteNumeric(left, right);
+            if (left.IsBoolean && right.IsBoolean) return SsisDataType.Bool;
+            if (left.IsDateTime && right.IsDateTime)
+            {
+                return left.Kind == SsisDataTypeKind.DbTimestampOffset || right.Kind == SsisDataTypeKind.DbTimestampOffset
+                    ? SsisDataType.DbTimestampOffset()
+                    : SsisDataType.DbTimestamp;
+            }
+            if (left.Kind == right.Kind) return left;
+
+            AddError(
+                SsisExpressionDiagnosticCodes.TypeMismatch,
+                $"Conditional '? :' branches have incompatible types {left.ToSsisString()} and {right.ToSsisString()}.",
+                node);
+            return null;
+        }
+
+        private SsisValue? EvaluateBinary(SsisBinaryNode node)
+        {
+            // Short-circuit logical operators first (authentic SSIS left-to-right short-circuit).
+            if (node.Operator is "&&" or "||")
+            {
+                var left = Evaluate(node.Left);
+                if (left is null) return null;
+                if (!left.Value.DataType.IsBoolean)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Logical '{node.Operator}' requires DT_BOOL operands, got {left.Value.DataType.ToSsisString()}.", node.Left);
+                    return null;
+                }
+
+                if (left.Value.IsNull)
+                {
+                    return SsisValue.Null(SsisDataType.Bool);
+                }
+
+                var leftBool = (bool)left.Value.RawValue!;
+                if (node.Operator == "&&" && !leftBool) return SsisValue.FromBool(false);
+                if (node.Operator == "||" && leftBool) return SsisValue.FromBool(true);
+
+                var right = Evaluate(node.Right);
+                if (right is null) return null;
+                if (!right.Value.DataType.IsBoolean)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Logical '{node.Operator}' requires DT_BOOL operands, got {right.Value.DataType.ToSsisString()}.", node.Right);
+                    return null;
+                }
+                if (right.Value.IsNull) return SsisValue.Null(SsisDataType.Bool);
+                return SsisValue.FromBool((bool)right.Value.RawValue!);
+            }
+
+            var lv = Evaluate(node.Left);
+            if (lv is null) return null;
+            var rv = Evaluate(node.Right);
+            if (rv is null) return null;
+
+            var l = lv.Value;
+            var r = rv.Value;
+
+            return node.Operator switch
+            {
+                "+" => EvaluatePlus(l, r, node),
+                "-" or "*" or "/" or "%" => EvaluateArithmetic(l, r, node.Operator, node),
+                "&" or "|" or "^" => EvaluateBitwise(l, r, node.Operator, node),
+                "==" or "!=" or "<" or "<=" or ">" or ">=" => EvaluateComparison(l, r, node.Operator, node),
+                _ => null
+            };
+        }
+
+        private SsisValue? EvaluatePlus(SsisValue l, SsisValue r, SsisBinaryNode node)
+        {
+            // String concatenation if either side is string (both must be string in SSIS — no implicit int+str!)
+            if (l.DataType.IsString || r.DataType.IsString)
+            {
+                if (!l.DataType.IsString && !(l.IsNull && l.DataType.Kind == SsisDataTypeKind.Unknown))
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                        $"Cannot concatenate {l.DataType.ToSsisString()} with {r.DataType.ToSsisString()}. Cast to (DT_WSTR, n) first.", node);
+                    return null;
+                }
+                if (!r.DataType.IsString && !(r.IsNull && r.DataType.Kind == SsisDataTypeKind.Unknown))
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                        $"Cannot concatenate {l.DataType.ToSsisString()} with {r.DataType.ToSsisString()}. Cast to (DT_WSTR, n) first.", node);
+                    return null;
+                }
+
+                var combinedLen = Math.Min(4000, (l.DataType.Length ?? 4000) + (r.DataType.Length ?? 4000));
+                if (l.IsNull || r.IsNull) return SsisValue.Null(SsisDataType.Wstr(combinedLen));
+
+                var ls = (string)l.RawValue!;
+                var rs = (string)r.RawValue!;
+                if (ls.Length + rs.Length > limits.MaxStringResultLength)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.StringResultTooLong,
+                        $"Concatenated string length exceeds limit of {limits.MaxStringResultLength} characters.", node);
+                    return null;
+                }
+                var combined = ls + rs;
+                return SsisValue.FromString(combined, Math.Min(4000, Math.Max(1, combined.Length)));
+            }
+
+            return EvaluateArithmetic(l, r, "+", node);
+        }
+
+        private SsisValue? EvaluateArithmetic(SsisValue l, SsisValue r, string op, SsisBinaryNode node)
+        {
+            if (l.IsNull && l.DataType.Kind == SsisDataTypeKind.Unknown && r.DataType.IsNumeric)
+                return SsisValue.Null(r.DataType);
+            if (r.IsNull && r.DataType.Kind == SsisDataTypeKind.Unknown && l.DataType.IsNumeric)
+                return SsisValue.Null(l.DataType);
+            if (l.IsNull && r.IsNull && l.DataType.Kind == SsisDataTypeKind.Unknown && r.DataType.Kind == SsisDataTypeKind.Unknown)
+                return SsisValue.Null(SsisDataType.Unknown);
+
+            if (!l.DataType.IsNumeric || !r.DataType.IsNumeric)
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                    $"Operator '{op}' cannot be applied to {l.DataType.ToSsisString()} and {r.DataType.ToSsisString()}.", node);
+                return null;
+            }
+
+            var promoted = PromoteNumeric(l.DataType, r.DataType);
+            if (l.IsNull || r.IsNull) return SsisValue.Null(promoted);
+
+            try
+            {
+                if (promoted.IsFloatingPoint)
+                {
+                    var dl = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture);
+                    var dr = Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture);
+                    if (op is "/" or "%" && dr == 0d)
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                        return null;
+                    }
+                    var res = op switch
+                    {
+                        "+" => dl + dr,
+                        "-" => dl - dr,
+                        "*" => dl * dr,
+                        "/" => dl / dr,
+                        "%" => dl % dr,
+                        _ => 0d
+                    };
+                    if (!double.IsFinite(res))
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "Floating-point overflow during arithmetic operation.", node);
+                        return null;
+                    }
+                    return SsisValue.FromR8(res);
+                }
+
+                if (promoted.IsDecimalLike)
+                {
+                    var ml = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture);
+                    var mr = Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture);
+                    if (op is "/" or "%" && mr == 0m)
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                        return null;
+                    }
+                    var res = op switch
+                    {
+                        "+" => ml + mr,
+                        "-" => ml - mr,
+                        "*" => ml * mr,
+                        "/" => ml / mr,
+                        "%" => ml % mr,
+                        _ => 0m
+                    };
+                    return new SsisValue(promoted, res);
+                }
+
+                if (promoted.Kind == SsisDataTypeKind.UI8)
+                {
+                    var ul = Convert.ToUInt64(l.RawValue, CultureInfo.InvariantCulture);
+                    var ur = Convert.ToUInt64(r.RawValue, CultureInfo.InvariantCulture);
+                    if (op is "/" or "%" && ur == 0ul)
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                        return null;
+                    }
+                    var res = op switch
+                    {
+                        "+" => checked(ul + ur),
+                        "-" => checked(ul - ur),
+                        "*" => checked(ul * ur),
+                        "/" => ul / ur,
+                        "%" => ul % ur,
+                        _ => 0ul
+                    };
+                    return new SsisValue(SsisDataType.UI8, res);
+                }
+
+                // Signed integral promotion (I4 or I8)
+                var il = Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture);
+                var ir = Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture);
+                if (op is "/" or "%" && ir == 0L)
+                {
+                    AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                    return null;
+                }
+                var ires = op switch
+                {
+                    "+" => checked(il + ir),
+                    "-" => checked(il - ir),
+                    "*" => checked(il * ir),
+                    "/" => checked(il / ir),
+                    "%" => checked(il % ir),
+                    _ => 0L
+                };
+                if (promoted.Kind == SsisDataTypeKind.I4)
+                {
+                    if (ires < int.MinValue || ires > int.MaxValue)
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"Arithmetic overflow in '{op}' operation for DT_I4.", node);
+                        return null;
+                    }
+                    return SsisValue.FromI4((int)ires);
+                }
+                return SsisValue.FromI8(ires);
+            }
+            catch (OverflowException)
+            {
+                AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"Arithmetic overflow in '{op}' operation.", node);
+                return null;
+            }
+        }
+
+        private SsisValue? EvaluateBitwise(SsisValue l, SsisValue r, string op, SsisBinaryNode node)
+        {
+            if (l.IsNull && l.DataType.Kind == SsisDataTypeKind.Unknown && r.DataType.IsIntegral)
+                return SsisValue.Null(r.DataType);
+            if (r.IsNull && r.DataType.Kind == SsisDataTypeKind.Unknown && l.DataType.IsIntegral)
+                return SsisValue.Null(l.DataType);
+
+            if (!l.DataType.IsIntegral || !r.DataType.IsIntegral)
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                    $"Bitwise '{op}' requires integer operands, got {l.DataType.ToSsisString()} and {r.DataType.ToSsisString()}.", node);
+                return null;
+            }
+
+            var promoted = PromoteNumeric(l.DataType, r.DataType);
+            if (l.IsNull || r.IsNull) return SsisValue.Null(promoted);
+
+            var il = Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture);
+            var ir = Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture);
+            var res = op switch
+            {
+                "&" => il & ir,
+                "|" => il | ir,
+                "^" => il ^ ir,
+                _ => 0L
+            };
+            return promoted.Kind == SsisDataTypeKind.I4
+                ? SsisValue.FromI4((int)res)
+                : SsisValue.FromI8(res);
+        }
+
+        private SsisValue? EvaluateComparison(SsisValue l, SsisValue r, string op, SsisBinaryNode node)
+        {
+            // Authentic SSIS NULL propagation: ANY comparison with NULL returns NULL (DT_BOOL), never True/False!
+            if (l.IsNull || r.IsNull)
+            {
+                // Still type-check non-unknown pairs so invalid comparisons like "abc" == 123 flag errors.
+                if (l.DataType.Kind != SsisDataTypeKind.Unknown && r.DataType.Kind != SsisDataTypeKind.Unknown
+                    && !AreComparable(l.DataType, r.DataType))
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                        $"Cannot compare {l.DataType.ToSsisString()} and {r.DataType.ToSsisString()} with '{op}'.", node);
+                    return null;
+                }
+                return SsisValue.Null(SsisDataType.Bool);
+            }
+
+            if (!AreComparable(l.DataType, r.DataType))
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                    $"Cannot compare {l.DataType.ToSsisString()} and {r.DataType.ToSsisString()} with '{op}'.", node);
+                return null;
+            }
+
+            if (l.DataType.IsBoolean && r.DataType.IsBoolean)
+            {
+                if (op is "<" or "<=" or ">" or ">=")
+                {
+                    AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                        $"Relational operator '{op}' is not valid for DT_BOOL operands.", node);
+                    return null;
+                }
+                var eq = (bool)l.RawValue! == (bool)r.RawValue!;
+                return SsisValue.FromBool(op == "==" ? eq : !eq);
+            }
+
+            int cmp;
+            if (l.DataType.IsString && r.DataType.IsString)
+            {
+                // SSIS string comparisons are case-sensitive ordinal by default.
+                cmp = string.CompareOrdinal((string)l.RawValue!, (string)r.RawValue!);
+            }
+            else if (l.DataType.IsNumeric && r.DataType.IsNumeric)
+            {
+                var promoted = PromoteNumeric(l.DataType, r.DataType);
+                if (promoted.IsFloatingPoint)
+                {
+                    cmp = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture)
+                        .CompareTo(Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture));
+                }
+                else if (promoted.IsDecimalLike)
+                {
+                    cmp = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture)
+                        .CompareTo(Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture));
+                }
+                else if (promoted.Kind == SsisDataTypeKind.UI8)
+                {
+                    cmp = Convert.ToUInt64(l.RawValue, CultureInfo.InvariantCulture)
+                        .CompareTo(Convert.ToUInt64(r.RawValue, CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    cmp = Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture)
+                        .CompareTo(Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture));
+                }
+            }
+            else if (l.DataType.IsDateTime && r.DataType.IsDateTime)
+            {
+                var dl = ToDateTime(l);
+                var dr = ToDateTime(r);
+                cmp = dl.CompareTo(dr);
+            }
+            else if (l.DataType.Kind == SsisDataTypeKind.Guid && r.DataType.Kind == SsisDataTypeKind.Guid)
+            {
+                var eq = (Guid)l.RawValue! == (Guid)r.RawValue!;
+                if (op is "==" or "!=") return SsisValue.FromBool(op == "==" ? eq : !eq);
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Operator '{op}' is not supported for DT_GUID.", node);
+                return null;
+            }
+            else
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch,
+                    $"Cannot compare {l.DataType.ToSsisString()} and {r.DataType.ToSsisString()}.", node);
+                return null;
+            }
+
+            var result = op switch
+            {
+                "==" => cmp == 0,
+                "!=" => cmp != 0,
+                "<" => cmp < 0,
+                "<=" => cmp <= 0,
+                ">" => cmp > 0,
+                ">=" => cmp >= 0,
+                _ => false
+            };
+            return SsisValue.FromBool(result);
+        }
+
+        public SsisValue? CastValue(SsisValue source, SsisDataType target, SsisExprNode node)
+        {
+            if (source.IsNull)
+            {
+                return SsisValue.Null(target);
+            }
+
+            try
+            {
+                switch (target.Kind)
+                {
+                    case SsisDataTypeKind.Wstr:
+                    {
+                        var str = source.FormatDisplay();
+                        var maxLen = target.Length ?? 4000;
+                        if (str.Length > maxLen)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to {target.ToSsisString()} truncated string from {str.Length} to {maxLen} characters.", node);
+                            str = str[..maxLen];
+                        }
+                        return new SsisValue(target, str);
+                    }
+
+                    case SsisDataTypeKind.Str:
+                    {
+                        var str = source.FormatDisplay();
+                        var maxLen = target.Length ?? 255;
+                        if (str.Length > maxLen)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to {target.ToSsisString()} truncated string from {str.Length} to {maxLen} characters.", node);
+                            str = str[..maxLen];
+                        }
+                        return new SsisValue(target, str);
+                    }
+
+                    case SsisDataTypeKind.NText or SsisDataTypeKind.Text:
+                        return new SsisValue(target, source.FormatDisplay());
+
+                    case SsisDataTypeKind.Bool:
+                    {
+                        if (source.RawValue is bool b) return SsisValue.FromBool(b);
+                        if (source.DataType.IsNumeric) return SsisValue.FromBool(Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture) != 0m);
+                        if (source.RawValue is string s)
+                        {
+                            var t = s.Trim();
+                            if (bool.TryParse(t, out var pb)) return SsisValue.FromBool(pb);
+                            if (t == "1") return SsisValue.FromBool(true);
+                            if (t == "0") return SsisValue.FromBool(false);
+                        }
+                        AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast value '{source.FormatDisplay()}' to DT_BOOL.", node);
+                        return null;
+                    }
+
+                    case SsisDataTypeKind.I1:
+                        return CastIntegral(source, target, node, d => checked((sbyte)d), sbyte.MinValue, sbyte.MaxValue);
+                    case SsisDataTypeKind.I2:
+                        return CastIntegral(source, target, node, d => checked((short)d), short.MinValue, short.MaxValue);
+                    case SsisDataTypeKind.I4:
+                        return CastIntegral(source, target, node, d => checked((int)d), int.MinValue, int.MaxValue);
+                    case SsisDataTypeKind.I8:
+                        return CastIntegral(source, target, node, d => checked((long)d), long.MinValue, long.MaxValue);
+                    case SsisDataTypeKind.UI1:
+                        return CastIntegral(source, target, node, d => checked((byte)d), byte.MinValue, byte.MaxValue);
+                    case SsisDataTypeKind.UI2:
+                        return CastIntegral(source, target, node, d => checked((ushort)d), ushort.MinValue, ushort.MaxValue);
+                    case SsisDataTypeKind.UI4:
+                        return CastIntegral(source, target, node, d => checked((uint)d), uint.MinValue, uint.MaxValue);
+                    case SsisDataTypeKind.UI8:
+                        return CastIntegral(source, target, node, d => checked((ulong)d), ulong.MinValue, ulong.MaxValue);
+
+                    case SsisDataTypeKind.R4:
+                    {
+                        var f = source.RawValue is string s
+                            ? float.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture)
+                            : Convert.ToSingle(source.RawValue, CultureInfo.InvariantCulture);
+                        if (!float.IsFinite(f))
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value overflows {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        return new SsisValue(target, f);
+                    }
+
+                    case SsisDataTypeKind.R8:
+                    {
+                        var d = source.RawValue is string s
+                            ? double.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture)
+                            : Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture);
+                        if (!double.IsFinite(d))
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value overflows {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        return SsisValue.FromR8(d);
+                    }
+
+                    case SsisDataTypeKind.Cy:
+                    {
+                        const decimal cyMin = -922_337_203_685_477.5808m;
+                        const decimal cyMax = 922_337_203_685_477.5807m;
+                        var m = ToDecimalForCast(source);
+                        var rounded = Math.Round(m, 4, MidpointRounding.AwayFromZero);
+                        if (rounded < cyMin || rounded > cyMax)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
+                                $"Value '{rounded.ToString(CultureInfo.InvariantCulture)}' overflows DT_CY.", node);
+                            return null;
+                        }
+                        if (rounded != m)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to DT_CY rounded fractional digits beyond scale 4.", node);
+                        }
+                        return new SsisValue(target, rounded);
+                    }
+
+                    case SsisDataTypeKind.Decimal:
+                    {
+                        var scale = target.Scale ?? 4;
+                        var m = ToDecimalForCast(source);
+                        var rounded = Math.Round(m, scale, MidpointRounding.AwayFromZero);
+                        if (rounded != m)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
+                        }
+                        return new SsisValue(target, rounded);
+                    }
+
+                    case SsisDataTypeKind.Numeric:
+                    {
+                        var precision = target.Precision ?? 18;
+                        var scale = target.Scale ?? 2;
+                        var m = ToDecimalForCast(source);
+                        var rounded = Math.Round(m, scale, MidpointRounding.AwayFromZero);
+                        if (rounded != m)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
+                        }
+                        var intDigits = CountIntegerDigits(rounded);
+                        var maxIntDigits = precision - scale;
+                        if (intDigits > maxIntDigits)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
+                                $"Value '{rounded.ToString(CultureInfo.InvariantCulture)}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
+                            return null;
+                        }
+                        return new SsisValue(target, rounded);
+                    }
+
+                    case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
+                        or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
+                    {
+                        DateTime dt;
+                        if (source.RawValue is DateTime existing) dt = existing;
+                        else if (source.RawValue is DateTimeOffset dto) dt = dto.DateTime;
+                        else if (source.RawValue is string s) dt = DateTime.Parse(s.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
+                        else
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        if (target.Kind == SsisDataTypeKind.DbDate) dt = dt.Date;
+                        return new SsisValue(target, dt);
+                    }
+
+                    case SsisDataTypeKind.DbTimestampOffset:
+                    {
+                        DateTimeOffset dto;
+                        if (source.RawValue is DateTimeOffset existing) dto = existing;
+                        else if (source.RawValue is DateTime dt) dto = new DateTimeOffset(dt);
+                        else if (source.RawValue is string s) dto = DateTimeOffset.Parse(s.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
+                        else
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        return new SsisValue(target, dto);
+                    }
+
+                    case SsisDataTypeKind.DbTime or SsisDataTypeKind.DbTime2:
+                    {
+                        TimeSpan ts;
+                        if (source.RawValue is TimeSpan existing) ts = existing;
+                        else if (source.RawValue is DateTime dt) ts = dt.TimeOfDay;
+                        else if (source.RawValue is string s) ts = TimeSpan.Parse(s.Trim(), CultureInfo.InvariantCulture);
+                        else
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        return new SsisValue(target, ts);
+                    }
+
+                    case SsisDataTypeKind.Guid:
+                    {
+                        if (source.RawValue is Guid g) return new SsisValue(target, g);
+                        if (source.RawValue is string s && Guid.TryParse(s.Trim(), out var pg)) return new SsisValue(target, pg);
+                        AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast '{source.FormatDisplay()}' to DT_GUID.", node);
+                        return null;
+                    }
+
+                    case SsisDataTypeKind.Bytes:
+                    {
+                        byte[] bytes;
+                        if (source.RawValue is byte[] b) bytes = b;
+                        else if (source.RawValue is string s) bytes = Encoding.UTF8.GetBytes(s);
+                        else
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
+                            return null;
+                        }
+                        var maxLen = target.Length ?? 256;
+                        if (bytes.Length > maxLen)
+                        {
+                            AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                                $"Cast to {target.ToSsisString()} truncated byte array from {bytes.Length} to {maxLen} bytes.", node);
+                            bytes = bytes[..maxLen];
+                        }
+                        return new SsisValue(target, bytes);
+                    }
+
+                    default:
+                        return new SsisValue(target, source.RawValue);
+                }
+            }
+            catch (OverflowException)
+            {
+                AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value '{source.FormatDisplay()}' overflows {target.ToSsisString()}.", node);
+                return null;
+            }
+            catch (FormatException)
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot parse '{source.FormatDisplay()}' as {target.ToSsisString()}.", node);
+                return null;
+            }
+        }
+
+        private SsisValue? CastIntegral(
+            SsisValue source,
+            SsisDataType target,
+            SsisExprNode node,
+            Func<decimal, object> convert,
+            decimal min,
+            decimal max)
+        {
+            decimal d;
+            if (source.RawValue is bool b)
+            {
+                d = b ? 1m : 0m;
+            }
+            else if (source.RawValue is string s)
+            {
+                d = decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture);
+            }
+            else if (source.DataType.IsNumeric)
+            {
+                d = Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast {source.DataType.ToSsisString()} to {target.ToSsisString()}.", node);
+                return null;
+            }
+
+            var truncated = Math.Truncate(d);
+            if (truncated != d)
+            {
+                AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
+                    $"Cast to {target.ToSsisString()} truncated fractional part of {d.ToString(CultureInfo.InvariantCulture)}.", node);
+            }
+
+            if (truncated < min || truncated > max)
+            {
+                AddError(SsisExpressionDiagnosticCodes.CastOverflow,
+                    $"Value {truncated.ToString(CultureInfo.InvariantCulture)} is outside the range of {target.ToSsisString()} ({min}..{max}).", node);
+                return null;
+            }
+
+            return new SsisValue(target, convert(truncated));
+        }
+
+        private static decimal ToDecimalForCast(SsisValue source) => source.RawValue switch
+        {
+            bool b => b ? 1m : 0m,
+            string s => decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture),
+            _ => Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture)
+        };
+
+        private static int CountIntegerDigits(decimal value)
+        {
+            var whole = Math.Truncate(Math.Abs(value));
+            if (whole == 0m) return 0;
+            var digits = 0;
+            while (whole >= 1m)
+            {
+                whole = Math.Truncate(whole / 10m);
+                digits++;
+            }
+            return digits;
+        }
+
+        private static bool AreComparable(SsisDataType l, SsisDataType r)
+        {
+            if (l.IsNumeric && r.IsNumeric) return true;
+            if (l.IsString && r.IsString) return true;
+            if (l.IsBoolean && r.IsBoolean) return true;
+            if (l.IsDateTime && r.IsDateTime) return true;
+            if (l.Kind == SsisDataTypeKind.Guid && r.Kind == SsisDataTypeKind.Guid) return true;
+            return false;
+        }
+
+        private static DateTime ToDateTime(SsisValue v) => v.RawValue switch
+        {
+            DateTime dt => dt,
+            DateTimeOffset dto => dto.DateTime,
+            _ => DateTime.MinValue
+        };
+
+        public static SsisDataType PromoteNumeric(SsisDataType l, SsisDataType r)
+        {
+            if (l.IsFloatingPoint || r.IsFloatingPoint) return SsisDataType.R8;
+            if (l.IsDecimalLike || r.IsDecimalLike)
+            {
+                var p = Math.Max(l.Precision ?? 18, r.Precision ?? 18);
+                var s = Math.Max(l.Scale ?? 2, r.Scale ?? 2);
+                return SsisDataType.Numeric(Math.Clamp(p, Math.Max(1, s), 38), Math.Clamp(s, 0, 28));
+            }
+            if (l.Kind == SsisDataTypeKind.UI8 || r.Kind == SsisDataTypeKind.UI8)
+            {
+                // Mixing signed + UI8 promotes to numeric in SSIS
+                if (l.IsSignedIntegral || r.IsSignedIntegral) return SsisDataType.Numeric(20, 0);
+                return SsisDataType.UI8;
+            }
+            if (l.Kind == SsisDataTypeKind.I8 || r.Kind == SsisDataTypeKind.I8
+                || l.Kind == SsisDataTypeKind.UI4 || r.Kind == SsisDataTypeKind.UI4)
+            {
+                return SsisDataType.I8;
+            }
+            return SsisDataType.I4;
+        }
+    }
+}

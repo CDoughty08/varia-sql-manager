@@ -22,6 +22,14 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from '../../shared/ssis-studio/contracts.ts'
+import type {
+  SsisEvaluateExpressionInput,
+  SsisEvaluateExpressionResult,
+  SsisPackageVariablesSnapshot,
+  SsisProjectParamsSnapshot,
+  SsisSavePackageVariablesInput,
+  SsisSaveProjectParamsInput
+} from '../../shared/ssis-studio/expressions.ts'
 import type { SsisRecentKind, SsisRecentStore } from '../ssis-recent'
 import type { SsisProjectVault } from '../ssis-project-vault'
 import {
@@ -566,6 +574,136 @@ export class SsisStudioSessionService {
       secretName: input.secretName,
       value: input.value
     }, input.requestId)
+  }
+
+  async getProjectParams(projectId: string, requestId?: string): Promise<SsisProjectParamsSnapshot> {
+    const rec = this.requireProject(projectId)
+    if (!this.active.solutionSessionId) throw new Error('No SSIS workspace session is active.')
+    return this.requestBackend('ssisStudio.getProjectParams', {
+      solutionSessionId: this.active.solutionSessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey
+    }, requestId)
+  }
+
+  async saveProjectParams(input: SsisSaveProjectParamsInput): Promise<SsisProjectParamsSnapshot> {
+    const rec = this.requireProject(input.projectId)
+    if (!this.active.solutionSessionId) throw new Error('No SSIS workspace session is active.')
+    const saved = await this.requestBackend('ssisStudio.saveProjectParams', {
+      solutionSessionId: this.active.solutionSessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      ...(input.protectionLevel ? { protectionLevel: input.protectionLevel } : {}),
+      parameters: input.parameters
+    }, input.requestId)
+    rec.summary = {
+      ...rec.summary,
+      hasProjectParams: true,
+      protectionLevel: saved.protectionLevel,
+      requiresPassword: saved.requiresPassword,
+      projectParamCount: saved.parameters.length,
+      sensitiveParamCount: saved.parameters.filter(p => p.sensitive).length
+    }
+    void this.emitWorkspaceChanged()
+    return saved
+  }
+
+  async getPackageVariables(input: { readonly projectId?: string; readonly packageId: string; readonly requestId?: string }): Promise<SsisPackageVariablesSnapshot> {
+    if (!this.active.solutionSessionId) throw new Error('No SSIS workspace session is active.')
+    const target = this.resolvePackageTarget(input.projectId, input.packageId)
+    return this.requestBackend('ssisStudio.getPackageVariables', {
+      solutionSessionId: this.active.solutionSessionId,
+      rootPath: target.rootPath,
+      packagePath: target.packagePath,
+      ...(target.projectPath ? { projectPath: target.projectPath } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {})
+    }, input.requestId)
+  }
+
+  async savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> {
+    if (!this.active.solutionSessionId) throw new Error('No SSIS workspace session is active.')
+    const target = this.resolvePackageTarget(input.projectId, input.packageId)
+    return this.requestBackend('ssisStudio.savePackageVariables', {
+      solutionSessionId: this.active.solutionSessionId,
+      rootPath: target.rootPath,
+      packagePath: target.packagePath,
+      ...(target.projectPath ? { projectPath: target.projectPath } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      variables: input.variables
+    }, input.requestId)
+  }
+
+  async evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> {
+    const sessionId = this.active.solutionSessionId ?? 'ephemeral-expr'
+    let rootPath: string | undefined
+    let packagePath: string | undefined
+    let projectPath: string | undefined
+    let projectKey: string | undefined
+
+    if (input.packageId) {
+      const target = this.resolvePackageTarget(input.projectId, input.packageId)
+      rootPath = target.rootPath
+      packagePath = target.packagePath
+      projectPath = target.projectPath
+      projectKey = target.projectKey
+    } else if (input.projectId) {
+      const rec = this.requireProject(input.projectId)
+      rootPath = rec.handle.canonicalRoot
+      projectPath = rec.handle.canonicalPath
+      projectKey = rec.projectKey
+    }
+
+    return this.requestBackend('ssisStudio.evaluateExpression', {
+      solutionSessionId: sessionId,
+      expression: input.expression,
+      ...(rootPath ? { rootPath } : {}),
+      ...(packagePath ? { packagePath } : {}),
+      ...(projectPath ? { projectPath } : {}),
+      ...(projectKey ? { projectKey } : {}),
+      ...(input.scopeId ? { scopeId: input.scopeId } : {}),
+      ...(input.overrides ? { overrides: input.overrides } : {})
+    }, input.requestId)
+  }
+
+  private resolvePackageTarget(projectId: string | undefined, packageId: string): {
+    readonly rootPath: string
+    readonly packagePath: string
+    readonly projectPath?: string
+    readonly projectKey?: string
+  } {
+    if (this.active.kind === 'standalone' && this.active.standalonePackage?.id === packageId
+      && this.active.canonicalRoot && this.active.canonicalPath) {
+      return { rootPath: this.active.canonicalRoot, packagePath: this.active.canonicalPath }
+    }
+    if (projectId) {
+      const rec = this.requireProject(projectId)
+      if (!rec.summary.packages.some(p => p.id === packageId)) {
+        throw new SsisPathViolationError('Package handle does not belong to the specified project.')
+      }
+      const pkgHandle = this.deps.registry.get(packageId)
+      if (!pkgHandle) throw new SsisPathViolationError('Package handle is not registered in the active workspace.')
+      return {
+        rootPath: rec.handle.canonicalRoot,
+        packagePath: pkgHandle.canonicalPath,
+        projectPath: rec.handle.canonicalPath,
+        projectKey: rec.projectKey
+      }
+    }
+    for (const rec of this.active.projects.values()) {
+      if (rec.summary.packages.some(p => p.id === packageId)) {
+        const pkgHandle = this.deps.registry.get(packageId)
+        if (!pkgHandle) break
+        return {
+          rootPath: rec.handle.canonicalRoot,
+          packagePath: pkgHandle.canonicalPath,
+          projectPath: rec.handle.canonicalPath,
+          projectKey: rec.projectKey
+        }
+      }
+    }
+    throw new SsisPathViolationError('Package handle is not registered in the active workspace.')
   }
 
   cancel(requestIds: readonly string[]): { readonly cancelled: number } {

@@ -311,6 +311,11 @@ const api: VariaApi = {
     removeRecent: id => ipcRenderer.invoke('varia:ssis-studio-remove-recent', { id }),
     probeHost: () => ipcRenderer.invoke('varia:ssis-studio-probe-host'),
     setSecret: input => ipcRenderer.invoke('varia:ssis-studio-set-secret', input),
+    getProjectParams: projectId => ipcRenderer.invoke('varia:ssis-studio-get-project-params', { projectId }),
+    saveProjectParams: input => ipcRenderer.invoke('varia:ssis-studio-save-project-params', input),
+    getPackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-get-package-variables', input),
+    savePackageVariables: input => ipcRenderer.invoke('varia:ssis-studio-save-package-variables', input),
+    evaluateExpression: input => ipcRenderer.invoke('varia:ssis-studio-evaluate-expression', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

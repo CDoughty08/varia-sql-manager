@@ -9,6 +9,15 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
+import type {
+  SsisEvaluateExpressionInput,
+  SsisEvaluateExpressionResult,
+  SsisPackageVariablesSnapshot,
+  SsisProjectParamsSnapshot,
+  SsisSavePackageVariablesInput,
+  SsisSaveProjectParamsInput
+} from '../../../shared/ssis-studio/expressions'
+import type { SsisSetSecretInput } from '../../../shared/ssis-studio/contracts'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -209,6 +218,29 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   markDocumentClean(id: string): void {
     if (this.dirtyMap.delete(id)) this.syncDirtyList()
+  }
+
+  async confirmDirtyDocument(docId: string): Promise<boolean> {
+    const doc = this.getSnapshot().dirtyDocuments.find(entry => entry.id === docId)
+    if (!doc) return true
+    const decision = unwrap(await this.api.confirmClose(doc.name))
+    if (this.disposed || decision === 'cancel') return false
+    if (decision === 'save') {
+      const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+      if (!saved || this.disposed) return false
+      if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+        this.patch({ error: `${doc.name} changed while saving. Review the latest changes before switching.` })
+        return false
+      }
+    } else {
+      const current = this.dirtyMap.get(doc.id)
+      if (current && current.doc.revision !== doc.revision) {
+        this.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before switching.` })
+        return false
+      }
+      this.markDocumentClean(doc.id)
+    }
+    return true
   }
 
   private syncDirtyList(): void {
@@ -434,6 +466,43 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.applyWorkspace(next)
       await this.refreshVault()
     })
+  }
+
+  async setSecret(input: SsisSetSecretInput): Promise<boolean> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    const res = unwrap(await ssis.setSecret(input))
+    return res.stored
+  }
+
+  async getProjectParams(projectId: string): Promise<SsisProjectParamsSnapshot> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getProjectParams(projectId))
+  }
+
+  async saveProjectParams(input: SsisSaveProjectParamsInput): Promise<SsisProjectParamsSnapshot> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.saveProjectParams(input))
+  }
+
+  async getPackageVariables(projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getPackageVariables({ ...(projectId ? { projectId } : {}), packageId }))
+  }
+
+  async savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.savePackageVariables(input))
+  }
+
+  async evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.evaluateExpression(input))
   }
 
   private async refreshSideLists(): Promise<void> {

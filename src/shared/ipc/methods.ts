@@ -252,6 +252,11 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.scripts.stageTierA': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.scripts.finalizeTierA': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.scripts.discoverRefs': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.getProjectParams': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.saveProjectParams': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.getPackageVariables': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.savePackageVariables': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.evaluateExpression': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -262,7 +267,9 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.openStandalonePackage',
   'ssisStudio.setSecret',
   'ssisStudio.scripts.inspect', 'ssisStudio.scripts.extract', 'ssisStudio.scripts.stageTierA',
-  'ssisStudio.scripts.finalizeTierA', 'ssisStudio.scripts.discoverRefs'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.scripts.finalizeTierA', 'ssisStudio.scripts.discoverRefs',
+  'ssisStudio.getProjectParams', 'ssisStudio.saveProjectParams', 'ssisStudio.getPackageVariables',
+  'ssisStudio.savePackageVariables', 'ssisStudio.evaluateExpression'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

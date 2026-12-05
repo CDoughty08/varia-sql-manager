@@ -61,6 +61,14 @@ import type {
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
 import type { SsisStudioScriptMainMethods } from './ssis-studio/scripts.ts'
+import type {
+  SsisEvaluateExpressionInput,
+  SsisEvaluateExpressionResult,
+  SsisPackageVariablesSnapshot,
+  SsisProjectParamsSnapshot,
+  SsisSavePackageVariablesInput,
+  SsisSaveProjectParamsInput
+} from './ssis-studio/expressions.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1504,6 +1512,11 @@ export interface SsisStudioApi {
   removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
   probeHost(): Promise<ApiResult<SsisHostStatusView>>
   setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
+  getProjectParams(projectId: string): Promise<ApiResult<SsisProjectParamsSnapshot>>
+  saveProjectParams(input: SsisSaveProjectParamsInput): Promise<ApiResult<SsisProjectParamsSnapshot>>
+  getPackageVariables(input: { readonly projectId?: string; readonly packageId: string }): Promise<ApiResult<SsisPackageVariablesSnapshot>>
+  savePackageVariables(input: SsisSavePackageVariablesInput): Promise<ApiResult<SsisPackageVariablesSnapshot>>
+  evaluateExpression(input: SsisEvaluateExpressionInput): Promise<ApiResult<SsisEvaluateExpressionResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

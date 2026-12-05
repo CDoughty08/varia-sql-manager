@@ -48,7 +48,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.setSecret",
         "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
-        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.discoverRefs"
+        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.discoverRefs",
+        "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -552,7 +553,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
             or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
             or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
-            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.discoverRefs" => RequestLane.SsisStudio,
+            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.discoverRefs"
+            or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
+            or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,

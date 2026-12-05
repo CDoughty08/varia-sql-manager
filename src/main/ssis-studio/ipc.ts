@@ -12,6 +12,13 @@ import {
   ssisUnlockProjectSchema,
   ssisVaultEntryIdSchema
 } from '../../shared/ssis-studio/schemas.ts'
+import {
+  ssisEvaluateExpressionSchema,
+  ssisGetPackageVariablesSchema,
+  ssisGetProjectParamsSchema,
+  ssisSavePackageVariablesSchema,
+  ssisSaveProjectParamsSchema
+} from '../../shared/ssis-studio/expressions.ts'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
@@ -189,6 +196,31 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     const input = ssisSetSecretSchema.parse(arg)
     return session.setSecret(input)
   }, 'Could not store SSIS secret.')
+
+  register('varia:ssis-studio-get-project-params', async arg => {
+    const { projectId, requestId } = ssisGetProjectParamsSchema.parse(arg)
+    return session.getProjectParams(projectId, requestId)
+  }, 'Could not load Project.params.')
+
+  register('varia:ssis-studio-save-project-params', async arg => {
+    const input = ssisSaveProjectParamsSchema.parse(arg)
+    return session.saveProjectParams(input)
+  }, 'Could not save Project.params.')
+
+  register('varia:ssis-studio-get-package-variables', async arg => {
+    const input = ssisGetPackageVariablesSchema.parse(arg)
+    return session.getPackageVariables(input)
+  }, 'Could not load package variables.')
+
+  register('varia:ssis-studio-save-package-variables', async arg => {
+    const input = ssisSavePackageVariablesSchema.parse(arg)
+    return session.savePackageVariables(input)
+  }, 'Could not save package variables.')
+
+  register('varia:ssis-studio-evaluate-expression', async arg => {
+    const input = ssisEvaluateExpressionSchema.parse(arg)
+    return session.evaluateExpression(input)
+  }, 'Could not evaluate SSIS expression.')
 
   register('varia:ssis-studio-cancel', arg => {
     const { requestIds } = ssisCancelSchema.parse(arg)

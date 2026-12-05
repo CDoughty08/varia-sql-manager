@@ -341,6 +341,11 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
         removeRecent: vi.fn(),
         probeHost: vi.fn(),
         setSecret: vi.fn(),
+        getProjectParams: vi.fn(),
+        saveProjectParams: vi.fn(),
+        getPackageVariables: vi.fn(),
+        savePackageVariables: vi.fn(),
+        evaluateExpression: vi.fn(),
         cancel: vi.fn(),
         onWorkspaceChanged: () => () => {},
         onRecentChanged: () => () => {}
@@ -390,6 +395,11 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
         removeRecent: vi.fn(),
         probeHost: vi.fn(),
         setSecret: vi.fn(),
+        getProjectParams: vi.fn(),
+        saveProjectParams: vi.fn(),
+        getPackageVariables: vi.fn(),
+        savePackageVariables: vi.fn(),
+        evaluateExpression: vi.fn(),
         cancel: vi.fn(),
         onWorkspaceChanged: listener => { workspaceListener = listener; return () => {} },
         onRecentChanged: () => () => {}
