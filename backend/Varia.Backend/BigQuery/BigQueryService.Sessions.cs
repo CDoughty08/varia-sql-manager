@@ -833,7 +833,7 @@ internal sealed partial class BigQueryService
                     {
                         // Cancel the job: the held job is cancelled, then waited for and settled as a stopped one.
                         tail.Cancelled = true;
-                        CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location);
+                        CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location, maybeUnborn: !tail.Created);
                     }
                     else if (!finished)
                     {

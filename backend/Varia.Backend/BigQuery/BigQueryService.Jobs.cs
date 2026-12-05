@@ -270,10 +270,11 @@ internal sealed partial class BigQueryService
         const int DefaultBodyBufferBytes = 65_536;
         var initial = contentLength is > 0 ? (int)contentLength : Math.Min(cap, DefaultBodyBufferBytes);
         var readBuffer = ArrayPool<byte>.Shared.Rent(ReadBufferBytes);
-        byte[]? body = initial > 0 ? ArrayPool<byte>.Shared.Rent(initial) : null;
+        byte[]? body = null;
         var bytes = 0;
         try
         {
+            if (initial > 0) body = ArrayPool<byte>.Shared.Rent(initial);
             for (int read; (read = await stream.ReadAsync(readBuffer, token)) > 0;)
             {
                 if (read > cap - bytes) throw Over();

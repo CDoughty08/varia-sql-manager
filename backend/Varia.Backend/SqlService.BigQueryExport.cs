@@ -94,7 +94,7 @@ internal sealed partial class SqlService
             using (page)
             {
                 var count = page.RowCount;
-                var charge = 2L * page.Bytes;
+                var charge = page.RetainedBytes + page.Bytes;
                 ReserveExport(set, charge);
                 try
                 {
