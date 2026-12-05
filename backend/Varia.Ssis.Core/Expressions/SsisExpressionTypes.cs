@@ -148,6 +148,9 @@ public readonly record struct SsisDataType(
         _ => "Object"
     };
 
+    /// <summary>Returns true when <paramref name="typeCode"/> is a known SSIS Project.params System.TypeCode.</summary>
+    public static bool IsValidProjectParamTypeCode(int typeCode) => typeCode is 1 or 3 or 4 or 5 or 6 or 7 or 8 or 9 or 10 or 11 or 12 or 13 or 14 or 15 or 16 or 18;
+
     /// <summary>Maps an SSIS Project.params TypeCode integer (System.TypeCode) to an SsisDataType.</summary>
     public static SsisDataType FromProjectParamTypeCode(int typeCode) => typeCode switch
     {
@@ -187,6 +190,9 @@ public readonly record struct SsisDataType(
             or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.DbTimestampOffset or SsisDataTypeKind.FileTime => 16,
         _ => 18
     };
+
+    /// <summary>Returns true when <paramref name="vtCode"/> is a known SSIS .dtsx OLE Automation VARENUM code.</summary>
+    public static bool IsValidDtsxVariableTypeCode(int vtCode) => vtCode is 2 or 3 or 4 or 5 or 6 or 7 or 8 or 11 or 13 or 14 or 16 or 17 or 18 or 19 or 20 or 21 or 72;
 
     /// <summary>Maps an SSIS .dtsx DTS:Variable DataType (OLE Automation VARENUM) to an SsisDataType.</summary>
     public static SsisDataType FromDtsxVariableTypeCode(int vtCode) => vtCode switch

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../shared/ssis-studio/expression-hook'
 import {
   ssisVariableTypes,
+  type SsisEvaluateExpressionInput,
+  type SsisEvaluateExpressionResult,
   type SsisPackageScopeView,
   type SsisPackageVariablesSnapshot,
   type SsisPackageVariableView,
@@ -20,7 +22,8 @@ export interface VariablesDockProps {
     readonly packageId: string
     readonly variables: readonly SsisVariableSaveItem[]
   }) => Promise<SsisPackageVariablesSnapshot>
-  readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>) => void
+  readonly evaluateExpression?: (input: SsisEvaluateExpressionInput) => Promise<SsisEvaluateExpressionResult>
+  readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
 }
 
 interface EditableVariableRow {
@@ -94,6 +97,7 @@ export default function VariablesDock({
   packageName,
   loadVariables,
   saveVariables,
+  evaluateExpression,
   onDirtyChange
 }: VariablesDockProps) {
   const [snapshot, setSnapshot] = useState<SsisPackageVariablesSnapshot | null>(null)
@@ -104,8 +108,16 @@ export default function VariablesDock({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [dirtyRevision, setDirtyRevision] = useState(0)
   const [error, setError] = useState('')
   const counterRef = useRef(1)
+  const activePackageRef = useRef(packageId)
+  activePackageRef.current = packageId
+
+  const markDirty = useCallback(() => {
+    setDirty(true)
+    setDirtyRevision(rev => rev + 1)
+  }, [])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -115,6 +127,7 @@ export default function VariablesDock({
       setSnapshot(loaded)
       setRows(loaded.variables.map(toEditableVariable))
       setDirty(false)
+      setDirtyRevision(0)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load package variables.')
     } finally {
@@ -152,6 +165,7 @@ export default function VariablesDock({
       setSnapshot(saved)
       setRows(saved.variables.map(toEditableVariable))
       setDirty(false)
+      setDirtyRevision(0)
       return true
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save package variables.')
@@ -166,14 +180,14 @@ export default function VariablesDock({
   handleSaveRef.current = handleSave
 
   useEffect(() => {
-    onDirtyChange?.(dirty, () => handleSaveRef.current())
-  }, [dirty, onDirtyChange])
+    onDirtyChange?.(dirty, () => handleSaveRef.current(), dirtyRevision)
+  }, [dirty, dirtyRevision, onDirtyChange])
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
 
   const updateRow = (localKey: string, patch: Partial<EditableVariableRow>) => {
     setRows(prev => prev.map(row => row.localKey === localKey ? { ...row, ...patch } : row))
-    setDirty(true)
+    markDirty()
   }
 
   const addVariable = () => {
@@ -204,15 +218,15 @@ export default function VariablesDock({
       evaluatedPreview: '',
       evaluationError: null
     }])
-    setDirty(true)
+    markDirty()
   }
 
   const removeVariable = (localKey: string) => {
     setRows(prev => prev.filter(r => r.localKey !== localKey))
-    setDirty(true)
+    markDirty()
   }
 
-  const variableRefsForEditor = useMemo<readonly SsisExpressionVariableRef[]>(() => {
+  const getVariableRefsForScope = useCallback((targetScopeId: string): readonly SsisExpressionVariableRef[] => {
     const refs: SsisExpressionVariableRef[] = []
     if (snapshot) {
       for (const p of snapshot.projectParameters) {
@@ -232,14 +246,53 @@ export default function VariablesDock({
         })
       }
     }
-    for (const v of rows) {
-      refs.push({
-        scope: v.namespace,
-        name: v.name,
-        dataType: v.ssisType,
-        valuePreview: v.sensitive ? '[SENSITIVE]' : (v.evaluatedPreview ?? v.value ?? '')
-      })
+
+    // Walk ancestor scope chain from targetScopeId up to package root so sibling scopes never leak
+    // and inner scopes properly shadow outer variables with the same Namespace::Name.
+    const scopeById = new Map<string, SsisPackageScopeView>()
+    for (const s of scopes) scopeById.set(s.id.toLowerCase(), s)
+
+    const chain: SsisPackageScopeView[] = []
+    const visited = new Set<string>()
+    let cursor = scopeById.get(targetScopeId.toLowerCase())
+    while (cursor && !visited.has(cursor.id.toLowerCase())) {
+      visited.add(cursor.id.toLowerCase())
+      chain.push(cursor)
+      cursor = cursor.parentScopeId ? scopeById.get(cursor.parentScopeId.toLowerCase()) : undefined
     }
+    if (chain.length === 0 && scopes.length > 0) {
+      chain.push(scopes[0])
+    } else if (scopes.length > 0 && !visited.has(scopes[0].id.toLowerCase()) && !chain[chain.length - 1]?.parentScopeId) {
+      // Fallback when mocked scopes omit parentScopeId: include package root as ancestor.
+      chain.push(scopes[0])
+    }
+    chain.reverse()
+
+    const depthByScope = new Map<string, number>()
+    chain.forEach((s, idx) => depthByScope.set(s.id.toLowerCase(), idx))
+
+    const scopedVars = new Map<string, { readonly depth: number; readonly ref: SsisExpressionVariableRef }>()
+    for (const v of rows) {
+      const depth = depthByScope.get(v.scopeId.toLowerCase())
+      if (depth === undefined) continue
+      const key = `${v.namespace.toLowerCase()}::${v.name.toLowerCase()}`
+      const existing = scopedVars.get(key)
+      if (!existing || depth >= existing.depth) {
+        scopedVars.set(key, {
+          depth,
+          ref: {
+            scope: v.namespace,
+            name: v.name,
+            dataType: v.ssisType,
+            valuePreview: v.sensitive ? '[SENSITIVE]' : (v.evaluatedPreview ?? v.value ?? '')
+          }
+        })
+      }
+    }
+    for (const entry of scopedVars.values()) {
+      refs.push(entry.ref)
+    }
+
     if (snapshot) {
       for (const s of snapshot.systemVariables) {
         refs.push({
@@ -251,31 +304,60 @@ export default function VariablesDock({
       }
     }
     return refs
-  }, [rows, snapshot])
+  }, [rows, scopes, snapshot])
 
   const openFxForRow = async (row: EditableVariableRow) => {
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
       packageId,
+      scopeId: row.scopeId,
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: variableRefsForEditor
+      variables: getVariableRefsForScope(row.scopeId)
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()
-    const nextRows = rows.map(r => r.localKey === row.localKey
+    const fallbackPreview = trimmed.length === 0
+      ? (row.sensitive ? (row.hasValue ? '[SENSITIVE]' : '(empty)') : (row.value ?? ''))
+      : row.evaluatedPreview
+    setRows(prev => prev.map(r => r.localKey === row.localKey
       ? {
           ...r,
           expression: result.expression,
           evaluateAsExpression: trimmed.length > 0,
+          evaluatedPreview: fallbackPreview,
           evaluationError: null
         }
-      : r)
-    setRows(nextRows)
-    setDirty(true)
-    // Auto-persist when clean or leave dirty? Persist right away so backend re-evaluates preview cleanly!
-    await persistRows(nextRows)
+      : r))
+    markDirty()
+
+    // Live-evaluate preview in memory without persisting unrelated uncommitted variable edits to disk.
+    if (trimmed.length > 0 && evaluateExpression) {
+      const requestedPkg = packageId
+      try {
+        const evalRes = await evaluateExpression({
+          ...(projectId ? { projectId } : {}),
+          packageId,
+          scopeId: row.scopeId,
+          expression: result.expression
+        })
+        if (activePackageRef.current !== requestedPkg) return
+        const firstErr = evalRes.diagnostics.find(d => d.severity === 'error')?.message ?? null
+        setRows(prev => prev.map(r => r.localKey === row.localKey
+          ? {
+              ...r,
+              evaluatedPreview: evalRes.valid ? (evalRes.isNull ? 'NULL' : (evalRes.resultValue ?? '')) : r.evaluatedPreview,
+              evaluationError: evalRes.valid ? null : (firstErr ?? 'Expression evaluation failed.')
+            }
+          : r))
+      } catch (err) {
+        if (activePackageRef.current !== requestedPkg) return
+        setRows(prev => prev.map(r => r.localKey === row.localKey
+          ? { ...r, evaluationError: err instanceof Error ? err.message : 'Expression evaluation failed.' }
+          : r))
+      }
+    }
   }
 
   const filteredUserRows = useMemo(() => {

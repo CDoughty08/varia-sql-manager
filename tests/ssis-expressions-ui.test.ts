@@ -100,6 +100,40 @@ describe('PR 2B schemas & tokenizer', () => {
       expression: 'a'.repeat(4_001)
     })
     expect(tooLongExpr.success).toBe(false)
+
+    // Unsupported dataType codes are rejected by strict zod schemas (#12)
+    const badParamType = ssisSaveProjectParamsSchema.safeParse({
+      projectId,
+      parameters: [{
+        name: 'BadType',
+        dataType: 99,
+        sensitive: false,
+        required: false,
+        value: 'x',
+        clearSecret: false,
+        description: ''
+      }]
+    })
+    expect(badParamType.success).toBe(false)
+
+    const badVarType = ssisSavePackageVariablesSchema.safeParse({
+      projectId,
+      packageId,
+      variables: [{
+        scopeId: 'Package',
+        namespace: 'User',
+        name: 'BadVarType',
+        dataType: 99,
+        value: 'x',
+        sensitive: false,
+        clearSecret: false,
+        readOnly: false,
+        raiseChangedEvent: false,
+        evaluateAsExpression: false,
+        expression: ''
+      }]
+    })
+    expect(badVarType.success).toBe(false)
   })
 
   it('tokenizes SSIS variables, casts, functions, strings, numbers, and keywords accurately', () => {
@@ -128,13 +162,15 @@ describe('ProjectParamsTab', () => {
     const loadParams = vi.fn(async (_projectId: string) => snapshot)
     const saveParams = vi.fn(async (_input: { readonly projectId: string; readonly parameters: readonly SsisProjectParamSaveItem[] }) => snapshot)
     const setSecret = vi.fn(async (_input: { readonly projectId: string; readonly slotKind: 'projectParam'; readonly ownerId: string; readonly secretName: string; readonly value: string }) => true)
+    const onDirtyChange = vi.fn((_dirty: boolean, _save: () => Promise<boolean>, _revision?: number) => {})
 
     const host = mount(createElement(ProjectParamsTab, {
       projectId: 'proj-1',
       projectName: 'RetailDW',
       loadParams,
       saveParams,
-      setSecret
+      setSecret,
+      onDirtyChange
     }))
 
     await act(async () => { await Promise.resolve() })
@@ -142,7 +178,16 @@ describe('ProjectParamsTab', () => {
     expect(host.textContent).toContain('$Project::')
     expect(host.textContent).toContain('Masked (has value)')
     expect(host.textContent).toContain('Required')
-    expect(host.textContent).toContain('Env::ProdBatchDate')
+    // Defaults to Design Defaults (Local) — zero hardcoded RetailDW mock overrides
+    expect(host.textContent).toContain('(Design default)')
+    expect(host.textContent).not.toContain('RetailDW_Prod')
+
+    // Toggling Sensitive off then back on preserves existing persisted secret state (#6)
+    const sensToggle = host.querySelector<HTMLInputElement>('input[aria-label="Sensitive toggle for ApiKey"]')!
+    act(() => { sensToggle.click() })
+    expect(host.textContent).not.toContain('Masked (has value)')
+    act(() => { sensToggle.click() })
+    expect(host.textContent).toContain('Masked (has value)')
 
     // Click Replace on ApiKey -> enter write-only secret -> click Set
     const replaceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Replace')!
@@ -167,7 +212,26 @@ describe('ProjectParamsTab', () => {
     expect(host.textContent).not.toContain('NEW_WRITE_ONLY_SECRET_42')
     expect(host.textContent).toContain('Staged (write-only)')
 
-    // Save Project.params -> verify sensitive row value is null
+    // Adding a new sensitive param, staging its secret, then renaming it before Save sends previousName (#6)
+    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!
+    act(() => { addBtn.click() })
+    const newSensToggle = host.querySelector<HTMLInputElement>('input[aria-label="Sensitive toggle for NewParam_1"]')!
+    act(() => { newSensToggle.click() })
+    const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!
+    act(() => { setSecretBtn.click() })
+    const newSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="New secret value for NewParam_1"]')!
+    act(() => { setInputValue(newSecretInput, 'NEW_PARAM_SECRET') })
+    const confirmNewSetBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
+    await act(async () => { confirmNewSetBtn.click(); await Promise.resolve() })
+    const newNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter name NewParam_1"]')!
+    act(() => { setInputValue(newNameInput, 'RenamedSecretParam') })
+
+    // Verify dirty revision incremented across consecutive edits (#10)
+    const dirtyRevisions = onDirtyChange.mock.calls.filter(c => c[0] === true).map(c => c[2] ?? 0)
+    expect(dirtyRevisions.length).toBeGreaterThanOrEqual(2)
+    expect(dirtyRevisions[dirtyRevisions.length - 1]).toBeGreaterThan(dirtyRevisions[0]!)
+
+    // Save Project.params -> verify sensitive row value is omitted and previousName is carried for renamed staged param
     const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Save Changes'))!
     await act(async () => { saveBtn.click(); await Promise.resolve() })
 
@@ -175,7 +239,11 @@ describe('ProjectParamsTab', () => {
     const savedPayload = saveParams.mock.calls[0]![0]
     const apiKeyItem = savedPayload.parameters.find(p => p.name === 'ApiKey')
     expect(apiKeyItem?.value).toBeUndefined()
+    const renamedItem = savedPayload.parameters.find(p => p.name === 'RenamedSecretParam')
+    expect(renamedItem?.previousName).toBe('NewParam_1')
+    expect(renamedItem?.value).toBeUndefined()
     expect(JSON.stringify(savedPayload)).not.toContain('NEW_WRITE_ONLY_SECRET_42')
+    expect(JSON.stringify(savedPayload)).not.toContain('NEW_PARAM_SECRET')
   })
 })
 
@@ -185,9 +253,10 @@ describe('VariablesDock', () => {
       packageName: 'DailyWarehouseLoad',
       protectionLevel: 'DontSaveSensitive',
       scopes: [
-        { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad' },
-        { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence' },
-        { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales' }
+        { id: 'Package', name: 'DailyWarehouseLoad', kind: 'package', path: 'DailyWarehouseLoad', parentScopeId: null },
+        { id: 'Package\\Seq', name: 'Load Sequence', kind: 'container', path: 'DailyWarehouseLoad / Load Sequence', parentScopeId: 'Package' },
+        { id: 'Package\\OtherSeq', name: 'Sibling Sequence', kind: 'container', path: 'DailyWarehouseLoad / Sibling Sequence', parentScopeId: 'Package' },
+        { id: 'Package\\Seq\\DF', name: 'Transform Sales', kind: 'dataFlow', path: 'DailyWarehouseLoad / Load Sequence / Transform Sales', parentScopeId: 'Package\\Seq' }
       ],
       variables: [
         {
@@ -202,6 +271,12 @@ describe('VariablesDock', () => {
           value: '', hasValue: false, sensitive: false, readOnly: false, raiseChangedEvent: false,
           evaluateAsExpression: true, expression: '"\\\\archive\\\\" + @[$Project::TargetBatchDate]',
           evaluatedPreview: '\\archive\\2026-12-03', evaluationError: null
+        },
+        {
+          id: 'v3', dtsId: '{V3}', scopeId: 'Package\\OtherSeq', scopeName: 'Sibling Sequence', scopeKind: 'container',
+          namespace: 'User', name: 'SiblingSecretVar', dataType: 8, dataTypeName: 'String', ssisType: 'DT_WSTR(4000)',
+          value: 'sibling-only', hasValue: true, sensitive: false, readOnly: false, raiseChangedEvent: false,
+          evaluateAsExpression: false, expression: '', evaluatedPreview: 'sibling-only', evaluationError: null
         }
       ],
       systemVariables: [
@@ -215,6 +290,15 @@ describe('VariablesDock', () => {
 
     const loadVariables = vi.fn(async (_projectId: string | undefined, _packageId: string) => varsSnapshot)
     const saveVariables = vi.fn(async (_input: { readonly projectId?: string; readonly packageId: string; readonly variables: readonly SsisVariableSaveItem[] }) => varsSnapshot)
+    const evaluateExpression = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true,
+      resultType: 'DT_WSTR(4000)',
+      resultValue: '\\new\\2026-12-03',
+      isNull: false,
+      tokens: [],
+      diagnostics: [],
+      referencedVariables: []
+    }))
     const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: true, expression: '"\\\\new\\\\" + @[$Project::TargetBatchDate]' }))
     cleanups.push(registerExpressionEditorHook(exprHook))
 
@@ -223,7 +307,8 @@ describe('VariablesDock', () => {
       packageId: 'pkg-1',
       packageName: 'DailyWarehouseLoad.dtsx',
       loadVariables,
-      saveVariables
+      saveVariables,
+      evaluateExpression
     }))
 
     await act(async () => { await Promise.resolve() })
@@ -253,11 +338,26 @@ describe('VariablesDock', () => {
     expect(host.textContent).toContain('PackageName')
     expect(host.textContent).toContain('read-only')
 
-    // Click inline fx button -> opens expression hook and saves accepted expression
+    // Click inline fx button -> opens expression hook with scopeId + ancestor-only refs, evaluates preview without auto-saving (#2, #7)
     const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::ArchivePath"]')!
-    await act(async () => { fxBtn.click(); await Promise.resolve() })
+    await act(async () => { fxBtn.click(); await Promise.resolve(); await Promise.resolve() })
     expect(exprHook).toHaveBeenCalledTimes(1)
-    expect(exprHook.mock.calls[0]![0].targetLabel).toBe('User::ArchivePath')
+    const hookReq = exprHook.mock.calls[0]![0]
+    expect(hookReq.targetLabel).toBe('User::ArchivePath')
+    expect(hookReq.scopeId).toBe('Package\\Seq')
+    expect(hookReq.variables?.some(v => v.name === 'StagingRowCount')).toBe(true)
+    expect(hookReq.variables?.some(v => v.name === 'SiblingSecretVar')).toBe(false)
+    expect(saveVariables).toHaveBeenCalledTimes(0)
+    expect(evaluateExpression).toHaveBeenCalledWith(expect.objectContaining({
+      packageId: 'pkg-1',
+      scopeId: 'Package\\Seq',
+      expression: '"\\\\new\\\\" + @[$Project::TargetBatchDate]'
+    }))
+    expect(host.textContent).toContain('\\new\\2026-12-03')
+
+    // Explicit Save persists the updated expression
+    const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save')!
+    await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveVariables).toHaveBeenCalledTimes(1)
     expect(saveVariables.mock.calls[0]![0].variables.find(v => v.name === 'ArchivePath')?.expression)
       .toBe('"\\\\new\\\\" + @[$Project::TargetBatchDate]')
@@ -296,6 +396,7 @@ describe('ExpressionEditorModal', () => {
       request: {
         projectId: 'proj-1',
         packageId: 'pkg-1',
+        scopeId: 'Package\\Seq',
         targetLabel: 'User::SummaryText',
         propertyName: 'DT_WSTR(100)',
         initialExpression: '"Rows: " + (DT_WSTR, 10)@[User::StagingRowCount]',
@@ -314,7 +415,10 @@ describe('ExpressionEditorModal', () => {
       await Promise.resolve()
     })
 
-    expect(evalMock).toHaveBeenCalled()
+    // Single overlaid syntax-highlighted editor: highlight layer is aria-hidden overlay, no duplicate stacked highlight bar (#1)
+    expect(host.querySelector('.ssis-expr-highlight-bar')).toBeNull()
+    expect(host.querySelector('.ssis-expr-highlight-layer')?.getAttribute('aria-hidden')).toBe('true')
+    expect(evalMock).toHaveBeenCalledWith(expect.objectContaining({ scopeId: 'Package\\Seq' }))
     expect(host.textContent).toContain('Valid · DT_WSTR(40)')
     expect(host.textContent).toContain('Rows: 142800')
 

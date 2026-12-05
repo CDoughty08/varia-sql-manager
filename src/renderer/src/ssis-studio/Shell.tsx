@@ -283,12 +283,12 @@ function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId:
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
-  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>) => {
+  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
     dirtyDisposerRef.current?.dispose()
     dirtyDisposerRef.current = null
     const docId = `ssis-params:${props.params.projectId}`
     if (dirty) {
-      revisionRef.current += 1
+      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
       dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
         id: docId,
         name: `${props.params.projectName} — Project.params`,
@@ -317,12 +317,12 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
-  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>) => {
+  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
     dirtyDisposerRef.current?.dispose()
     dirtyDisposerRef.current = null
     const docId = `ssis-vars:${props.params.packageId}`
     if (dirty) {
-      revisionRef.current += 1
+      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
       dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
         id: docId,
         name: `${props.params.packageName} — Variables`,
@@ -342,6 +342,7 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
     packageName={props.params.packageName}
     loadVariables={(projId, pkgId) => ssisStudio.getPackageVariables(projId, pkgId)}
     saveVariables={input => ssisStudio.savePackageVariables(input)}
+    evaluateExpression={input => ssisStudio.evaluateExpression(input)}
     onDirtyChange={handleDirtyChange}
   />
 }
@@ -434,9 +435,12 @@ export default function SsisStudioShell({
     setLocalNotice('Import from SSISDB / .ispac is scheduled in the upcoming SSISDB Deployment & Import milestone.')
   }, [onImportSsisdb])
 
+  const workspaceRef = useRef(studioState.workspace)
+  workspaceRef.current = studioState.workspace
+
   const openProjectParams = useCallback((projectId: string) => {
     const api = dockApiRef.current
-    const project = studioState.workspace.projects.find(p => p.id === projectId)
+    const project = workspaceRef.current.projects.find(p => p.id === projectId)
     if (!api || !project) return
     const panelId = `ssis-params-${project.id}`
     const existing = api.getPanel(panelId)
@@ -454,7 +458,7 @@ export default function SsisStudioShell({
       ...(startPanel ? { position: { referencePanel: startPanel, direction: 'within' } } : {})
     })
     syncSinglePanelHeaders(api)
-  }, [studioState.workspace.projects])
+  }, [])
 
   const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
     const api = dockApiRef.current
@@ -462,6 +466,19 @@ export default function SsisStudioShell({
     const panelId = 'ssis-variables-dock'
     const existing = api.getPanel(panelId)
     if (existing) {
+      const currentParams = existing.params as { readonly packageId?: string } | undefined
+      if (currentParams?.packageId && currentParams.packageId !== packageId) {
+        const currentDocId = `ssis-vars:${currentParams.packageId}`
+        void ssisStudio.confirmDirtyDocument(currentDocId).then(ok => {
+          if (!ok) return
+          const panelNow = dockApiRef.current?.getPanel(panelId)
+          if (!panelNow) return
+          panelNow.api.updateParameters({ projectId, packageId, packageName })
+          panelNow.api.setTitle(`Variables — ${packageName}`)
+          panelNow.api.setActive()
+        })
+        return
+      }
       existing.api.updateParameters({ projectId, packageId, packageName })
       existing.api.setTitle(`Variables — ${packageName}`)
       existing.api.setActive()
@@ -479,7 +496,7 @@ export default function SsisStudioShell({
       ...(refPanel ? { position: { referencePanel: refPanel, direction: 'below' } } : {})
     })
     syncSinglePanelHeaders(api)
-  }, [])
+  }, [ssisStudio])
 
   // Wire PR 2A's pluggable Expression Editor hook seam so VariablesDock, PR 2C, and PR 3C-1 open our modal cleanly.
   useEffect(() => registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
@@ -489,10 +506,19 @@ export default function SsisStudioShell({
     })
   })), [])
 
-  // React to Solution Explorer node selection for Project.params and Packages.
+  // React to Solution Explorer node selection ONLY when selectedNodeKey changes, so workspace refreshes
+  // (e.g. saving Project.params or trusting a folder) never re-open or steal focus back to panels.
+  const lastHandledNodeKeyRef = useRef<string | null>(null)
+
   useEffect(() => {
     const key = studioState.selectedNodeKey
-    if (!key) return
+    if (!key) {
+      lastHandledNodeKeyRef.current = null
+      return
+    }
+    if (key === lastHandledNodeKeyRef.current) return
+    lastHandledNodeKeyRef.current = key
+    const ws = workspaceRef.current
     if (key.startsWith('params:')) {
       const projectId = key.slice('params:'.length)
       openProjectParams(projectId)
@@ -502,20 +528,21 @@ export default function SsisStudioShell({
       if (sep > 0) {
         const projectId = rest.slice(0, sep)
         const pkgId = rest.slice(sep + 1)
-        const project = studioState.workspace.projects.find(p => p.id === projectId)
+        const project = ws.projects.find(p => p.id === projectId)
         const pkg = project?.packages.find(p => p.id === pkgId)
         if (pkg) openPackageVariables(projectId, pkg.id, pkg.name)
-      } else if (studioState.workspace.standalonePackage?.id === rest) {
-        openPackageVariables(undefined, rest, studioState.workspace.standalonePackage.name)
+      } else if (ws.standalonePackage?.id === rest) {
+        openPackageVariables(undefined, rest, ws.standalonePackage.name)
       }
     }
-  }, [openPackageVariables, openProjectParams, studioState.selectedNodeKey, studioState.workspace.projects, studioState.workspace.standalonePackage])
+  }, [openPackageVariables, openProjectParams, studioState.selectedNodeKey])
 
   // Remove stale project params & variables panels when the solution closes.
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
     if (studioState.workspace.kind === 'none') {
+      lastHandledNodeKeyRef.current = null
       for (const panel of [...api.panels]) {
         if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock') {
           api.removePanel(panel)

@@ -6284,19 +6284,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-expr-footer { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-editorWidget-border); }
 .ssis-expr-tip { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
 
-.ssis-expr-editor-box { border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-input-background); }
+.ssis-expr-editor-box { position: relative; min-height: 92px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-input-background); }
 .ssis-expr-editor-box:focus-within { border-color: var(--varia-focusBorder); }
-.ssis-expr-highlight-bar { padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); line-height: 19px; min-height: 36px; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.ssis-expr-textarea { width: 100%; box-sizing: border-box; min-height: 76px; padding: var(--varia-space-2) var(--varia-space-3); border: 0; outline: 0; background: transparent; color: var(--varia-input-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); line-height: 19px; resize: vertical; }
+.ssis-expr-highlight-layer { position: absolute; inset: 0; margin: 0; padding: var(--varia-space-2) var(--varia-space-3); box-sizing: border-box; font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); line-height: 20px; letter-spacing: normal; tab-size: 4; white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word; pointer-events: none; overflow: hidden; scrollbar-gutter: stable; color: var(--varia-input-foreground); }
+.ssis-expr-textarea { position: relative; z-index: 1; display: block; width: 100%; min-height: 92px; max-height: 220px; margin: 0; box-sizing: border-box; padding: var(--varia-space-2) var(--varia-space-3); border: 0; outline: 0; background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--varia-input-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); line-height: 20px; letter-spacing: normal; tab-size: 4; white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; resize: vertical; }
 
-/* Pure-React SSIS Expression Token Highlighting (Calm Pro palette tokens) */
-.ssis-tok-var { color: var(--varia-resultsGrid-linkForeground); font-weight: 600; }
-.ssis-tok-col { color: var(--varia-list-highlightForeground); font-weight: 600; }
-.ssis-tok-type { color: var(--varia-memoryPanel-rawForeground); font-weight: 600; }
-.ssis-tok-fn { color: var(--varia-memoryPanel-packedForeground); font-weight: 600; }
+/* Pure-React SSIS Expression Token Highlighting (Calm Pro palette tokens; regular weight for exact overlay caret alignment) */
+.ssis-tok-var { color: var(--varia-resultsGrid-linkForeground); }
+.ssis-tok-col { color: var(--varia-list-highlightForeground); }
+.ssis-tok-type { color: var(--varia-memoryPanel-rawForeground); }
+.ssis-tok-fn { color: var(--varia-memoryPanel-packedForeground); }
 .ssis-tok-str { color: var(--varia-successForeground); }
 .ssis-tok-num { color: var(--varia-warningForeground); }
-.ssis-tok-kw { color: var(--varia-focusBorder); font-weight: 600; }
+.ssis-tok-kw { color: var(--varia-focusBorder); }
 .ssis-tok-op { color: var(--varia-descriptionForeground); }
 .ssis-tok-cmt { color: var(--varia-descriptionForeground); font-style: italic; }
 .is-diag-error { text-decoration: underline wavy var(--varia-errorForeground); text-underline-offset: 2px; }

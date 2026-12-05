@@ -424,7 +424,7 @@ internal static class SsisExpressionFunctions
             "qq" or "q" or "quarter" => ((e.Year - s.Year) * 4) + (((e.Month - 1) / 3) - ((s.Month - 1) / 3)),
             "mm" or "m" or "month" => ((e.Year - s.Year) * 12) + (e.Month - s.Month),
             "dy" or "y" or "dayofyear" or "dd" or "d" or "day" or "dw" or "weekday" => (long)(e.Date - s.Date).TotalDays,
-            "wk" or "ww" or "week" => (long)(e.Date - s.Date).TotalDays / 7,
+            "wk" or "ww" or "week" => (long)(e.Date.AddDays(-(int)e.DayOfWeek) - s.Date.AddDays(-(int)s.DayOfWeek)).TotalDays / 7,
             "hh" or "hour" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, 0, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, 0, 0)).TotalHours,
             "mi" or "n" or "minute" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, 0)).TotalMinutes,
             "ss" or "s" or "second" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, e.Second) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, s.Second)).TotalSeconds,

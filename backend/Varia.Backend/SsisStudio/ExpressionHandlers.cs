@@ -57,6 +57,21 @@ internal static class SsisStudioExpressionHelpers
         return (project, canonicalProjectDir, password, needsPassword, locked);
     }
 
+    private static bool HasRootEncryptionMarker(System.Xml.Linq.XElement? root)
+    {
+        if (root is null) return false;
+        if (root.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal)) return true;
+        var hasSalt = false;
+        var hasIv = false;
+        foreach (var attr in root.Attributes())
+        {
+            if (attr.Name.LocalName.Equals("Salt", StringComparison.Ordinal)) hasSalt = true;
+            else if (attr.Name.LocalName.Equals("IV", StringComparison.Ordinal)) hasIv = true;
+            if (hasSalt && hasIv) return true;
+        }
+        return root.Elements().Any(el => el.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal));
+    }
+
     public static ProjectParamsDocument LoadProjectParams(
         SsisStudioWorkspaceState state,
         string canonicalProjectDir,
@@ -70,6 +85,7 @@ internal static class SsisStudioExpressionHelpers
         var paramsXmlDoc = SsisXml.LoadFile(canonicalProjectDir, paramsPath);
         var paramsXml = SsisXml.WriteCanonical(paramsXmlDoc);
         var hasEncrypted = SsisProjectInspector.HasEncryptedXml(paramsXmlDoc);
+        var rootEncrypted = HasRootEncryptionMarker(paramsXmlDoc.Root);
 
         if (hasEncrypted && needsPassword && !string.IsNullOrEmpty(password))
         {
@@ -77,6 +93,11 @@ internal static class SsisStudioExpressionHelpers
             {
                 var decryptedXml = provider.DecryptProjectParamsXml(paramsXml, password.AsSpan());
                 return ProjectParamsSerializer.Parse(decryptedXml);
+            }
+
+            if (rootEncrypted)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password decryption provider does not support EncryptAllWithPassword Project.params.");
             }
 
             // Custom crypto provider (e.g., tests): decrypt individual sensitive values in place.
@@ -94,7 +115,6 @@ internal static class SsisStudioExpressionHelpers
             return parsed;
         }
 
-        var rootEncrypted = paramsXmlDoc.Root is not null && paramsXmlDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal);
         if (rootEncrypted)
         {
             return new ProjectParamsDocument();
@@ -117,8 +137,7 @@ internal static class SsisStudioExpressionHelpers
         {
             var dt = SsisDataType.FromProjectParamTypeCode(param.DataType);
             var hasStagedSecret = param.Sensitive
-                && state.TryGetSecret(sessionId, projectKey, "projectParam", "Project.params", param.Name, out var staged)
-                && !string.IsNullOrEmpty(staged);
+                && state.HasSecret(sessionId, projectKey, "projectParam", "Project.params", param.Name);
             var hasValue = param.HasValue || hasStagedSecret;
 
             // SECURITY INVARIANT: Never send decrypted sensitive parameter values to the renderer.
@@ -281,6 +300,15 @@ internal static class SsisStudioExpressionHelpers
                 {
                     ctx.AddBinding(new SsisExpressionVariableBinding("$Project", p.Name, val, Sensitive: false));
                 }
+                else
+                {
+                    ctx.AddBinding(new SsisExpressionVariableBinding(
+                        "$Project",
+                        p.Name,
+                        SsisValue.Null(dt),
+                        Sensitive: false,
+                        InvalidDesignValueError: $"Design value '{p.Value}' is not valid for {dt.ToSsisString()}."));
+                }
             }
         }
 
@@ -297,6 +325,15 @@ internal static class SsisStudioExpressionHelpers
                 else if (SsisValue.TryParseDesignValue(p.Value ?? string.Empty, dt, out var val))
                 {
                     ctx.AddBinding(new SsisExpressionVariableBinding("$Package", p.ObjectName, val, Sensitive: false));
+                }
+                else
+                {
+                    ctx.AddBinding(new SsisExpressionVariableBinding(
+                        "$Package",
+                        p.ObjectName,
+                        SsisValue.Null(dt),
+                        Sensitive: false,
+                        InvalidDesignValueError: $"Design value '{p.Value}' is not valid for {dt.ToSsisString()}."));
                 }
             }
         }
@@ -322,6 +359,15 @@ internal static class SsisStudioExpressionHelpers
                         if (SsisValue.TryParseDesignValue(v.Value, dt, out var val))
                         {
                             ctx.AddBinding(new SsisExpressionVariableBinding(ns, v.ObjectName, val, Sensitive: false));
+                        }
+                        else if (!v.EvaluateAsExpression)
+                        {
+                            ctx.AddBinding(new SsisExpressionVariableBinding(
+                                ns,
+                                v.ObjectName,
+                                SsisValue.Null(dt),
+                                Sensitive: false,
+                                InvalidDesignValueError: $"Design value '{v.Value}' is not valid for {dt.ToSsisString()}."));
                         }
                         if (v.EvaluateAsExpression && !string.IsNullOrWhiteSpace(v.Expression))
                         {
@@ -359,15 +405,18 @@ internal static class SsisStudioExpressionHelpers
 
     private static List<ScopeEntry> ResolveScopeChain(IReadOnlyList<ScopeEntry> scopes, string? scopeId)
     {
+        if (scopes.Count == 0) return [];
+
         if (string.IsNullOrWhiteSpace(scopeId))
         {
-            return [.. scopes];
+            // Default to package root scope only so sibling container/data-flow variables never leak.
+            return [scopes[0]];
         }
 
         var byId = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
         if (!byId.TryGetValue(scopeId, out var current))
         {
-            return [.. scopes];
+            throw new RequestException("INVALID_PARAMS", $"Scope '{scopeId}' does not exist in package.");
         }
 
         var chain = new List<ScopeEntry>();
@@ -478,9 +527,7 @@ internal static class SsisStudioExpressionHelpers
         ProjectParamsDocument? projectParams)
     {
         var scopes = CollectScopes(package);
-        var scopeDtos = scopes.Select(s => new SsisStudioScopeDto(s.Id, s.Name, s.Kind, s.Path)).ToList();
-
-        var evalContext = BuildEvaluationContext(package, projectParams, scopeId: null, scopes, overrides: null);
+        var scopeDtos = scopes.Select(s => new SsisStudioScopeDto(s.Id, s.Name, s.Kind, s.Path, s.ParentScopeId)).ToList();
 
         var varDtos = new List<SsisStudioVariableDto>();
         foreach (var scope in scopes)
@@ -492,8 +539,7 @@ internal static class SsisStudioExpressionHelpers
                 var dt = SsisDataType.FromDtsxVariableTypeCode(v.DataType);
                 var hasStagedSecret = v.Sensitive
                     && !string.IsNullOrEmpty(projectKey)
-                    && state.TryGetSecret(sessionId, projectKey, "variable", scope.Id, v.ObjectName, out var staged)
-                    && !string.IsNullOrEmpty(staged);
+                    && state.HasSecret(sessionId, projectKey, "variable", scope.Id, v.ObjectName);
                 var hasValue = !string.IsNullOrEmpty(v.Value) || v.RawEncryptedElement is not null || hasStagedSecret;
 
                 string? evaluatedPreview = null;
@@ -625,7 +671,7 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
             foreach (var p in paramsDoc.Parameters)
             {
                 if (p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null
-                    && !state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name, out _))
+                    && !state.HasSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name))
                 {
                     state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name, p.Value);
                 }
@@ -658,6 +704,8 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         foreach (var item in args.Parameters)
         {
             SsisStudioLimits.RequireBounded(item.Name, "parameter.name", SsisStudioLimits.MaxNameChars);
+            if (!SsisDataType.IsValidProjectParamTypeCode(item.DataType))
+                throw new RequestException("INVALID_PARAMS", $"Unsupported project parameter dataType code {item.DataType}.");
             if (!seenNames.Add(item.Name.Trim()))
                 throw new RequestException("INVALID_PARAMS", $"Duplicate project parameter name '{item.Name}'.");
             if (item.Description is not null && item.Description.Length > ExpressionHandlerLimits.MaxDescriptionChars)
@@ -688,6 +736,16 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         var nextNeedsPassword = SsisProjectInspector.RequiresPassword(nextProtectionLevel);
         if (nextNeedsPassword && string.IsNullOrEmpty(password))
             throw new RequestException("INVALID_PARAMS", "Unlock or supply a project password before switching to a password-encrypted protection level.");
+        if (nextNeedsPassword && state.PasswordCrypto is not SsisPasswordCryptoProvider)
+            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted Project.params.");
+
+        var isUserKeyMode = nextProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+        if (isUserKeyMode && nextProtectionLevel != project.ProtectionLevel)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"Protection level '{nextProtectionLevel}' requires DPAPI UserKey encryption, which is not supported for writing sensitive project parameters. Switch to EncryptSensitiveWithPassword or DontSaveSensitive.");
+        }
 
         var existingDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
         var existingById = existingDoc.Parameters
@@ -736,10 +794,16 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                     state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName);
                     if (!string.IsNullOrWhiteSpace(item.PreviousName))
                         state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
+                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                     param.Value = null;
                 }
                 else if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, out var staged))
                 {
+                    if (!string.IsNullOrWhiteSpace(item.PreviousName) && !item.PreviousName.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
+                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                     param.Value = staged;
                 }
                 else if (!string.IsNullOrWhiteSpace(item.PreviousName)
@@ -747,6 +811,8 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                 {
                     state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, renamedSecret);
                     state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
+                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                     param.Value = renamedSecret;
                 }
                 else if (prev is not null)
@@ -762,12 +828,20 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                     {
                         state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, prev.Value);
                     }
+                    if (!prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
+                    }
                 }
             }
             else
             {
-                // Switched off Sensitive or non-sensitive param: scrub any stale secret slot.
+                // Switched off Sensitive or non-sensitive param: scrub any stale secret slots (including renamed previous name).
                 state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName);
+                if (!string.IsNullOrWhiteSpace(item.PreviousName))
+                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
+                if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
+                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                 param.Value = item.Value ?? string.Empty;
             }
 
@@ -783,11 +857,24 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             }
         }
 
-        var stripSensitive = nextProtectionLevel == SsisProtectionLevel.DontSaveSensitive;
+        var hasUnencryptedSensitiveParam = updatedDoc.Parameters.Any(p =>
+            p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null);
+        if (isUserKeyMode && hasUnencryptedSensitiveParam)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"Protection level '{nextProtectionLevel}' requires DPAPI UserKey encryption, which is not supported for writing sensitive project parameters. Switch to EncryptSensitiveWithPassword or DontSaveSensitive.");
+        }
+
+        var stripSensitive = nextProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
         var paramsXml = ProjectParamsSerializer.Write(updatedDoc, stripSensitive: stripSensitive);
 
-        if (nextNeedsPassword && !string.IsNullOrEmpty(password) && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
+        if (nextNeedsPassword)
         {
+            if (string.IsNullOrEmpty(password))
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Project password is required to encrypt Project.params.");
+            if (state.PasswordCrypto is not SsisPasswordCryptoProvider provider)
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted Project.params.");
             paramsXml = provider.EncryptProjectParamsXml(paramsXml, password.AsSpan(), nextProtectionLevel);
         }
 
@@ -802,8 +889,12 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                 config.ProtectionLevel = nextProtectionLevel;
             }
             var dtprojXml = SsisProjectSerializer.Write(project);
-            if (nextNeedsPassword && !string.IsNullOrEmpty(password) && state.PasswordCrypto is SsisPasswordCryptoProvider dtprojProvider)
+            if (nextNeedsPassword)
             {
+                if (string.IsNullOrEmpty(password))
+                    throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Project password is required to encrypt .dtproj.");
+                if (state.PasswordCrypto is not SsisPasswordCryptoProvider dtprojProvider)
+                    throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted .dtproj.");
                 dtprojXml = dtprojProvider.EncryptDtprojXml(dtprojXml, password.AsSpan(), nextProtectionLevel);
             }
             SsisStudioExpressionHelpers.WriteUtf8Atomic(resolvedDtproj, dtprojXml);
@@ -881,6 +972,8 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             SsisStudioLimits.RequireBounded(item.ScopeId, "variable.scopeId", SsisStudioLimits.MaxPathChars);
             SsisStudioLimits.RequireBounded(item.Namespace, "variable.namespace", SsisStudioLimits.MaxNameChars);
             SsisStudioLimits.RequireBounded(item.Name, "variable.name", SsisStudioLimits.MaxNameChars);
+            if (!SsisDataType.IsValidDtsxVariableTypeCode(item.DataType))
+                throw new RequestException("INVALID_PARAMS", $"Unsupported variable dataType code {item.DataType}.");
             if (item.Namespace.Equals("System", StringComparison.OrdinalIgnoreCase))
                 throw new RequestException("INVALID_PARAMS", "System:: variables are read-only and cannot be modified.");
             if (item.Expression is not null && item.Expression.Length > ExpressionHandlerLimits.MaxExpressionChars)
@@ -913,44 +1006,78 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
         }
 
         var package = SsisStudioExpressionHelpers.LoadPackage(state, canonicalRoot, resolvedPkg, password);
+
+        // Fail closed BEFORE mutating session secrets if package encryption is required and unavailable.
+        var pkgRequiresPassword = SsisProjectInspector.RequiresPassword(package.ProtectionLevel);
+        if (pkgRequiresPassword)
+        {
+            if (string.IsNullOrEmpty(password))
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Package requires password encryption. Unlock the project before saving variables.");
+            if (!state.PasswordCrypto.IsImplemented)
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted package.");
+        }
+
         var scopes = SsisStudioExpressionHelpers.CollectScopes(package);
         var scopesById = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 
-        // Snapshot existing variables by DtsId and scoped key to preserve unknown attributes/elements & unchanged secrets.
-        var existingByDtsId = new Dictionary<string, DtsxVariable>(StringComparer.OrdinalIgnoreCase);
-        var existingByScopedName = new Dictionary<string, DtsxVariable>(StringComparer.OrdinalIgnoreCase);
+        // Snapshot existing variables by DtsId and scoped key to preserve unknown attributes/elements,
+        // track old sensitive slots for scrubbing, and detect scope/namespace/name changes for RefId recomputation.
+        var existingByDtsId = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
+        var existingByScopedName = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
+        var oldSensitiveSlots = new List<(string ScopeId, string ObjectName)>();
         foreach (var scope in scopes)
         {
             foreach (var v in scope.Variables)
             {
-                if (!string.IsNullOrWhiteSpace(v.DtsId)) existingByDtsId[v.DtsId] = v;
-                existingByScopedName[$"{scope.Id}\0{v.Namespace}\0{v.ObjectName}"] = v;
+                if (!string.IsNullOrWhiteSpace(v.DtsId)) existingByDtsId[v.DtsId] = (scope.Id, v);
+                existingByScopedName[$"{scope.Id}\0{v.Namespace}\0{v.ObjectName}"] = (scope.Id, v);
+                if (v.Sensitive) oldSensitiveSlots.Add((scope.Id, v.ObjectName));
             }
             scope.Variables.Clear();
         }
 
         var projectKey = args.ProjectKey ?? package.DtsId;
+        var keptSensitiveSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in args.Variables)
         {
             if (!scopesById.TryGetValue(item.ScopeId, out var targetScope))
                 throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
 
-            DtsxVariable? prev = null;
-            if (!string.IsNullOrWhiteSpace(item.DtsId)) existingByDtsId.TryGetValue(item.DtsId, out prev);
-            if (prev is null) existingByScopedName.TryGetValue($"{item.ScopeId}\0{item.Namespace}\0{item.Name.Trim()}", out prev);
-
             var trimmedName = item.Name.Trim();
             var ns = string.IsNullOrWhiteSpace(item.Namespace) ? "User" : item.Namespace.Trim();
+
+            string? prevScopeId = null;
+            DtsxVariable? prev = null;
+            if (!string.IsNullOrWhiteSpace(item.DtsId) && existingByDtsId.TryGetValue(item.DtsId, out var byIdHit))
+            {
+                prevScopeId = byIdHit.ScopeId;
+                prev = byIdHit.Variable;
+            }
+            else if (existingByScopedName.TryGetValue($"{item.ScopeId}\0{ns}\0{trimmedName}", out var byScopedHit))
+            {
+                prevScopeId = byScopedHit.ScopeId;
+                prev = byScopedHit.Variable;
+            }
+
             var dtsId = !string.IsNullOrWhiteSpace(item.DtsId)
                 ? item.DtsId
                 : !string.IsNullOrWhiteSpace(prev?.DtsId)
                     ? prev.DtsId
                     : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
 
+            var identityChanged = prev is null
+                || !string.Equals(prevScopeId, targetScope.Id, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(prev.Namespace, ns, StringComparison.Ordinal)
+                || !string.Equals(prev.ObjectName, trimmedName, StringComparison.Ordinal);
+
+            var refId = !identityChanged && !string.IsNullOrWhiteSpace(prev?.RefId)
+                ? prev.RefId
+                : $"{targetScope.RefId}.Variables[{ns}::{trimmedName}]";
+
             var variable = new DtsxVariable
             {
                 DtsId = dtsId,
-                RefId = !string.IsNullOrWhiteSpace(prev?.RefId) ? prev.RefId : $"{targetScope.RefId}.Variables[{ns}::{trimmedName}]",
+                RefId = refId,
                 ObjectName = trimmedName,
                 Namespace = ns,
                 CreationName = prev?.CreationName ?? string.Empty,
@@ -973,13 +1100,26 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 if (item.ClearSecret)
                 {
                     if (!string.IsNullOrEmpty(projectKey))
+                    {
                         state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", targetScope.Id, trimmedName);
+                        if (prev is not null && prevScopeId is not null)
+                            state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName);
+                    }
                     variable.Value = string.Empty;
                 }
                 else if (!string.IsNullOrEmpty(projectKey)
                     && state.TryGetSecret(args.SolutionSessionId, projectKey, "variable", targetScope.Id, trimmedName, out var staged))
                 {
                     variable.Value = staged;
+                    keptSensitiveSlots.Add($"{targetScope.Id}\0{trimmedName}");
+                }
+                else if (!string.IsNullOrEmpty(projectKey) && prev is not null && prevScopeId is not null
+                    && state.TryGetSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName, out var movedStaged))
+                {
+                    state.SetSecret(args.SolutionSessionId, projectKey, "variable", targetScope.Id, trimmedName, movedStaged);
+                    state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName);
+                    variable.Value = movedStaged;
+                    keptSensitiveSlots.Add($"{targetScope.Id}\0{trimmedName}");
                 }
                 else if (prev is not null)
                 {
@@ -989,23 +1129,53 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                     variable.RawEncryptedElement = prev.RawEncryptedElement is not null
                         ? new System.Xml.Linq.XElement(prev.RawEncryptedElement)
                         : null;
+                    keptSensitiveSlots.Add($"{targetScope.Id}\0{trimmedName}");
                 }
             }
             else
             {
                 if (!string.IsNullOrEmpty(projectKey))
+                {
                     state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", targetScope.Id, trimmedName);
+                    if (prev is not null && prevScopeId is not null)
+                        state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName);
+                }
                 variable.Value = item.Value ?? string.Empty;
             }
 
             targetScope.Variables.Add(variable);
         }
 
-        var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
-        var xml = DtsxSerializer.Write(package, saveMode);
-        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel) && !string.IsNullOrEmpty(password))
+        // Scrub deleted, renamed, or scope-moved sensitive variable secrets from session memory.
+        if (!string.IsNullOrEmpty(projectKey))
         {
-            xml = state.PasswordCrypto.EncryptPackageXml(xml, password.AsSpan(), package.ProtectionLevel);
+            foreach (var (oldScopeId, oldName) in oldSensitiveSlots)
+            {
+                if (!keptSensitiveSlots.Contains($"{oldScopeId}\0{oldName}"))
+                {
+                    state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", oldScopeId, oldName);
+                }
+            }
+        }
+
+        // Fail closed: never write plaintext sensitive variable values under DPAPI UserKey modes.
+        var pkgIsUserKey = package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+        var hasUnencryptedSensitiveVar = scopes.SelectMany(s => s.Variables).Any(v =>
+            v.Sensitive && !string.IsNullOrEmpty(v.Value) && v.RawEncryptedElement is null);
+
+        if (pkgIsUserKey && hasUnencryptedSensitiveVar)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"Package protection level '{package.ProtectionLevel}' requires DPAPI UserKey encryption, which is not supported for writing sensitive variables. Switch to EncryptSensitiveWithPassword or DontSaveSensitive.");
+        }
+
+        var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+        var stripSensitiveVars = package.ProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
+        var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: stripSensitiveVars);
+        if (pkgRequiresPassword)
+        {
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, password!.AsSpan(), package.ProtectionLevel);
         }
 
         SsisStudioExpressionHelpers.WriteUtf8Atomic(resolvedPkg, xml);

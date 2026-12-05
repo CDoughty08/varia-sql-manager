@@ -10,6 +10,7 @@ export interface SsisExpressionVariableRef {
 export interface SsisExpressionEditorRequest {
   readonly projectId: string
   readonly packageId?: string
+  readonly scopeId?: string
   readonly targetLabel: string
   readonly propertyName: string
   readonly initialExpression: string

@@ -174,6 +174,15 @@ public static class SsisExpressionEngine
                     : SsisValue.Null(binding.Value.DataType);
             }
 
+            if (!binding.IsOverride && !string.IsNullOrEmpty(binding.InvalidDesignValueError))
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.InvalidDesignValue,
+                    $"Variable or parameter '{node.RawToken}' has an invalid design value: {binding.InvalidDesignValueError}",
+                    node);
+                return null;
+            }
+
             return binding.Value;
         }
 
@@ -272,13 +281,48 @@ public static class SsisExpressionEngine
 
             if (cond.Value.IsNull)
             {
-                // Condition is NULL -> SSIS conditional expression evaluates to NULL.
-                return SsisValue.Null(SsisDataType.Unknown);
+                // Condition is NULL -> validate branch type compatibility and return typed NULL.
+                var whenTrue = Evaluate(node.WhenTrue);
+                if (whenTrue is null) return null;
+                var whenFalse = Evaluate(node.WhenFalse);
+                if (whenFalse is null) return null;
+
+                var commonType = ResolveConditionalBranchType(whenTrue.Value.DataType, whenFalse.Value.DataType, node);
+                if (commonType is null) return null;
+                return SsisValue.Null(commonType.Value);
             }
 
             return (bool)cond.Value.RawValue!
                 ? Evaluate(node.WhenTrue)
                 : Evaluate(node.WhenFalse);
+        }
+
+        private SsisDataType? ResolveConditionalBranchType(SsisDataType left, SsisDataType right, SsisConditionalNode node)
+        {
+            if (left.Kind == SsisDataTypeKind.Unknown) return right;
+            if (right.Kind == SsisDataTypeKind.Unknown) return left;
+            if (left.IsString && right.IsString)
+            {
+                var maxLen = Math.Max(left.Length ?? 4000, right.Length ?? 4000);
+                return left.Kind == SsisDataTypeKind.Str && right.Kind == SsisDataTypeKind.Str
+                    ? SsisDataType.Str(maxLen, left.CodePage ?? right.CodePage ?? 1252)
+                    : SsisDataType.Wstr(maxLen);
+            }
+            if (left.IsNumeric && right.IsNumeric) return PromoteNumeric(left, right);
+            if (left.IsBoolean && right.IsBoolean) return SsisDataType.Bool;
+            if (left.IsDateTime && right.IsDateTime)
+            {
+                return left.Kind == SsisDataTypeKind.DbTimestampOffset || right.Kind == SsisDataTypeKind.DbTimestampOffset
+                    ? SsisDataType.DbTimestampOffset()
+                    : SsisDataType.DbTimestamp;
+            }
+            if (left.Kind == right.Kind) return left;
+
+            AddError(
+                SsisExpressionDiagnosticCodes.TypeMismatch,
+                $"Conditional '? :' branches have incompatible types {left.ToSsisString()} and {right.ToSsisString()}.",
+                node);
+            return null;
         }
 
         private SsisValue? EvaluateBinary(SsisBinaryNode node)
@@ -474,8 +518,13 @@ public static class SsisExpressionEngine
                     "%" => checked(il % ir),
                     _ => 0L
                 };
-                if (promoted.Kind == SsisDataTypeKind.I4 && ires >= int.MinValue && ires <= int.MaxValue)
+                if (promoted.Kind == SsisDataTypeKind.I4)
                 {
+                    if (ires < int.MinValue || ires > int.MaxValue)
+                    {
+                        AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"Arithmetic overflow in '{op}' operation for DT_I4.", node);
+                        return null;
+                    }
                     return SsisValue.FromI4((int)ires);
                 }
                 return SsisValue.FromI8(ires);
@@ -716,8 +765,16 @@ public static class SsisExpressionEngine
 
                     case SsisDataTypeKind.Cy:
                     {
+                        const decimal cyMin = -922_337_203_685_477.5808m;
+                        const decimal cyMax = 922_337_203_685_477.5807m;
                         var m = ToDecimalForCast(source);
                         var rounded = Math.Round(m, 4, MidpointRounding.AwayFromZero);
+                        if (rounded < cyMin || rounded > cyMax)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
+                                $"Value '{rounded.ToString(CultureInfo.InvariantCulture)}' overflows DT_CY.", node);
+                            return null;
+                        }
                         if (rounded != m)
                         {
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,

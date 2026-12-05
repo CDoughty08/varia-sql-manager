@@ -110,6 +110,7 @@ export interface SsisPackageScopeView {
   readonly name: string
   readonly kind: SsisScopeKind
   readonly path: string
+  readonly parentScopeId?: string | null
 }
 
 export interface SsisPackageVariableView {
@@ -301,6 +302,8 @@ export interface SsisStudioExpressionMainMethods {
 const opaqueId = z.uuid()
 const ssisIdentifier = z.string().trim().min(1).max(ssisStudioLimits.maxNameChars)
   .refine(name => !name.includes('\0'), 'Name contains an invalid NUL character.')
+const validProjectParamTypeCodes = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18])
+const validVariableTypeCodes = new Set([2, 3, 4, 5, 6, 7, 8, 11, 13, 14, 16, 17, 18, 19, 20, 21, 72])
 
 export const ssisGetProjectParamsSchema = z.object({
   projectId: opaqueId,
@@ -311,7 +314,7 @@ export const ssisProjectParamSaveItemSchema = z.object({
   id: z.string().max(128).optional(),
   name: ssisIdentifier,
   previousName: z.string().max(ssisStudioLimits.maxNameChars).optional(),
-  dataType: z.number().int().min(1).max(128),
+  dataType: z.number().int().refine(code => validProjectParamTypeCodes.has(code), 'Unsupported SSIS project parameter dataType code.'),
   sensitive: z.boolean(),
   required: z.boolean(),
   value: z.string().max(ssisExpressionLimits.maxDesignValueChars).optional(),
@@ -340,7 +343,7 @@ export const ssisVariableSaveItemSchema = z.object({
   scopeId: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   namespace: ssisIdentifier.refine(ns => ns.toLowerCase() !== 'system', 'System:: variables are read-only.'),
   name: ssisIdentifier,
-  dataType: z.number().int().min(1).max(128),
+  dataType: z.number().int().refine(code => validVariableTypeCodes.has(code), 'Unsupported SSIS variable VARENUM dataType code.'),
   value: z.string().max(ssisExpressionLimits.maxDesignValueChars).optional(),
   sensitive: z.boolean(),
   clearSecret: z.boolean(),

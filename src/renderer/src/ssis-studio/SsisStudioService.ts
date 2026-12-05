@@ -220,6 +220,29 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (this.dirtyMap.delete(id)) this.syncDirtyList()
   }
 
+  async confirmDirtyDocument(docId: string): Promise<boolean> {
+    const doc = this.getSnapshot().dirtyDocuments.find(entry => entry.id === docId)
+    if (!doc) return true
+    const decision = unwrap(await this.api.confirmClose(doc.name))
+    if (this.disposed || decision === 'cancel') return false
+    if (decision === 'save') {
+      const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+      if (!saved || this.disposed) return false
+      if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+        this.patch({ error: `${doc.name} changed while saving. Review the latest changes before switching.` })
+        return false
+      }
+    } else {
+      const current = this.dirtyMap.get(doc.id)
+      if (current && current.doc.revision !== doc.revision) {
+        this.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before switching.` })
+        return false
+      }
+      this.markDocumentClean(doc.id)
+    }
+    return true
+  }
+
   private syncDirtyList(): void {
     this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
   }

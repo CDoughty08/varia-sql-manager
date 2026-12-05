@@ -40,7 +40,16 @@ export default function ExpressionEditorModal({
   const [fnCategory, setFnCategory] = useState<'All' | 'NULL' | 'String' | 'Date/Time' | 'Math'>('All')
   const [footerTip, setFooterTip] = useState('Double-click any variable, parameter, function, or type cast to insert at cursor.')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)
+
+  const syncEditorScroll = useCallback(() => {
+    const ta = textareaRef.current
+    const hl = highlightRef.current
+    if (!ta || !hl) return
+    hl.scrollTop = ta.scrollTop
+    hl.scrollLeft = ta.scrollLeft
+  }, [])
 
   // Focus textarea on open.
   useEffect(() => {
@@ -74,6 +83,7 @@ export default function ExpressionEditorModal({
       void evaluate({
         ...(request.projectId ? { projectId: request.projectId } : {}),
         ...(request.packageId ? { packageId: request.packageId } : {}),
+        ...(request.scopeId ? { scopeId: request.scopeId } : {}),
         expression,
         ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {})
       }).then(res => {
@@ -88,7 +98,7 @@ export default function ExpressionEditorModal({
       })
     }, 110)
     return () => { window.clearTimeout(timer) }
-  }, [evaluate, expression, ipcOverrides, request.packageId, request.projectId])
+  }, [evaluate, expression, ipcOverrides, request.packageId, request.projectId, request.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 
@@ -108,8 +118,9 @@ export default function ExpressionEditorModal({
       textareaRef.current.focus()
       const pos = start + cursorOffset
       textareaRef.current.setSelectionRange(pos, pos)
+      syncEditorScroll()
     })
-  }, [expression])
+  }, [expression, syncEditorScroll])
 
   const focusDiagnosticSpan = (diag: SsisExpressionDiagnosticView) => {
     const el = textareaRef.current
@@ -118,6 +129,7 @@ export default function ExpressionEditorModal({
     const start = Math.max(0, Math.min(expression.length, diag.start))
     const end = Math.max(start, Math.min(expression.length, diag.start + Math.max(1, diag.length)))
     el.setSelectionRange(start, end)
+    syncEditorScroll()
   }
 
   const updateOverride = (token: string, patch: Partial<LocalOverrideState>, fallbackType?: string) => {
@@ -220,28 +232,31 @@ export default function ExpressionEditorModal({
       </div>
 
       <div className="connection-scroll ssis-expr-body">
-        {/* Token-highlighted preview + editable monospace textarea */}
+        {/* Single overlaid syntax-highlighted expression editor (transparent textarea over pure-React token layer) */}
         <div className="ssis-expr-editor-box">
-          <div className="ssis-expr-highlight-bar" aria-label="Syntax-highlighted expression preview">
+          <div ref={highlightRef} className="ssis-expr-highlight-layer" aria-hidden="true">
             {highlightSegments.length === 0
               ? <span className="ssis-tok-cmt">Enter an SSIS expression (e.g. &quot;\\\\archive\\\\&quot; + (DT_WSTR, 10)@[$Project::TargetBatchDate])</span>
-              : highlightSegments.map((seg, idx) => {
-                const sev = segmentSeverity(seg.start, seg.length)
-                return <span
-                  key={`${seg.start}-${idx}`}
-                  className={`ssis-tok-${seg.kind}${sev ? ` is-diag-${sev}` : ''}`}
-                >
-                  {seg.text}
-                </span>
-              })}
+              : <>
+                {highlightSegments.map((seg, idx) => {
+                  const sev = segmentSeverity(seg.start, seg.length)
+                  return <span
+                    key={`${seg.start}-${idx}`}
+                    className={`ssis-tok-${seg.kind}${sev ? ` is-diag-${sev}` : ''}`}
+                  >
+                    {seg.text}
+                  </span>
+                })}
+                {expression.endsWith('\n') ? ' ' : null}
+              </>}
           </div>
           <textarea
             ref={textareaRef}
             className="ssis-expr-textarea"
             aria-label="SSIS Expression Input"
             spellCheck={false}
-            placeholder="Write an SSIS expression…"
             value={expression}
+            onScroll={syncEditorScroll}
             onChange={event => setExpression(event.target.value)}
           />
         </div>

@@ -64,7 +64,8 @@ public sealed record SsisExpressionVariableBinding(
     SsisValue Value,
     bool Sensitive = false,
     bool IsOverride = false,
-    bool IsColumn = false);
+    bool IsColumn = false,
+    string? InvalidDesignValueError = null);
 
 public sealed record SsisExpressionEvaluationResult(
     bool Valid,
@@ -96,6 +97,7 @@ public static class SsisExpressionDiagnosticCodes
     public const string InvalidArgumentType = "EXPR_ARG_TYPE";
     public const string InvalidArgumentValue = "EXPR_ARG_VALUE";
     public const string UnresolvedReference = "EXPR_UNRESOLVED_REF";
+    public const string InvalidDesignValue = "EXPR_INVALID_DESIGN_VALUE";
     public const string SensitiveReferenceMasked = "EXPR_SENSITIVE_MASKED";
     public const string TypeMismatch = "EXPR_TYPE_MISMATCH";
     public const string DivideByZero = "EXPR_DIVIDE_BY_ZERO";

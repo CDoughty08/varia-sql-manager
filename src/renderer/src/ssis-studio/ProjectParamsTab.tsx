@@ -24,7 +24,7 @@ export interface ProjectParamsTabProps {
     readonly secretName: string
     readonly value: string
   }) => Promise<boolean>
-  readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>) => void
+  readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
   readonly ssisdbEnvName?: string
   readonly ssisdbOverrides?: Readonly<Record<string, string>>
 }
@@ -33,6 +33,9 @@ interface EditableParamRow {
   readonly localKey: string
   readonly id?: string
   readonly originalName?: string
+  readonly stagedSecretName?: string
+  readonly persistedSensitive: boolean
+  readonly persistedHasValue: boolean
   readonly name: string
   readonly dataType: number
   readonly sensitive: boolean
@@ -50,6 +53,8 @@ function toEditableRow(p: SsisProjectParamView, index: number): EditableParamRow
     localKey: p.id || `param-${index}-${p.name}`,
     id: p.id,
     originalName: p.name,
+    persistedSensitive: p.sensitive,
+    persistedHasValue: p.hasValue,
     name: p.name,
     dataType: p.dataType,
     sensitive: p.sensitive,
@@ -73,29 +78,6 @@ function protectionBadge(level: SsisProtectionLevel): { readonly label: string; 
   }
 }
 
-const builtinEnvPresets: Readonly<Record<string, { readonly label: string; readonly overrides: Readonly<Record<string, string>> }>> = {
-  none: { label: 'Design Defaults (Local)', overrides: {} },
-  prod: {
-    label: 'SSISDB Preview: Production',
-    overrides: {
-      TargetBatchDate: 'Env::ProdBatchDate',
-      DwDatabaseName: 'RetailDW_Prod',
-      DryRun: 'False',
-      ApiKey: '[SSISDB Sensitive EnvVar]',
-      WarehouseConnectionPassword: '[SSISDB Sensitive EnvVar]'
-    }
-  },
-  staging: {
-    label: 'SSISDB Preview: Staging',
-    overrides: {
-      TargetBatchDate: 'Env::StageBatchDate',
-      DwDatabaseName: 'RetailDW_Stage',
-      DryRun: 'True',
-      ApiKey: '[SSISDB Sensitive EnvVar]'
-    }
-  }
-}
-
 export default function ProjectParamsTab({
   projectId,
   projectName,
@@ -112,14 +94,20 @@ export default function ProjectParamsTab({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [dirtyRevision, setDirtyRevision] = useState(0)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [filter, setFilter] = useState('')
-  const [envPreset, setEnvPreset] = useState<string>(ssisdbEnvName ? 'custom' : 'prod')
+  const [envPreset, setEnvPreset] = useState<string>(ssisdbEnvName && ssisdbOverrides ? 'custom' : 'none')
   const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
   const [secretDraft, setSecretDraft] = useState('')
   const [secretBusy, setSecretBusy] = useState(false)
   const counterRef = useRef(1)
+
+  const markDirty = useCallback(() => {
+    setDirty(true)
+    setDirtyRevision(rev => rev + 1)
+  }, [])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -130,6 +118,7 @@ export default function ProjectParamsTab({
       setProtectionLevel(loaded.protectionLevel)
       setRows(loaded.parameters.map(toEditableRow))
       setDirty(false)
+      setDirtyRevision(0)
       setEditingSecretKey(null)
       setSecretDraft('')
     } catch (err) {
@@ -148,18 +137,24 @@ export default function ProjectParamsTab({
     setError('')
     setNotice('')
     try {
-      const payload: SsisProjectParamSaveItem[] = rows.map(row => ({
-        ...(row.id ? { id: row.id } : {}),
-        name: row.name.trim(),
-        ...(row.originalName && row.originalName !== row.name.trim() ? { previousName: row.originalName } : {}),
-        dataType: row.dataType,
-        sensitive: row.sensitive,
-        required: row.required,
-        // SECURITY: Sensitive parameters never carry plaintext in saveProjectParams; edits route through write-only setSecret.
-        ...(row.sensitive ? {} : { value: row.value ?? '' }),
-        clearSecret: row.clearSecret,
-        description: row.description
-      }))
+      const payload: SsisProjectParamSaveItem[] = rows.map(row => {
+        const trimmedName = row.name.trim()
+        const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
+          ? row.stagedSecretName
+          : (row.originalName && row.originalName !== trimmedName ? row.originalName : undefined)
+        return {
+          ...(row.id ? { id: row.id } : {}),
+          name: trimmedName,
+          ...(previousName ? { previousName } : {}),
+          dataType: row.dataType,
+          sensitive: row.sensitive,
+          required: row.required,
+          // SECURITY: Sensitive parameters never carry plaintext in saveProjectParams; edits route through write-only setSecret.
+          ...(row.sensitive ? {} : { value: row.value ?? '' }),
+          clearSecret: row.clearSecret,
+          description: row.description
+        }
+      })
       const saved = await saveParams({
         projectId,
         protectionLevel,
@@ -169,6 +164,7 @@ export default function ProjectParamsTab({
       setProtectionLevel(saved.protectionLevel)
       setRows(saved.parameters.map(toEditableRow))
       setDirty(false)
+      setDirtyRevision(0)
       setNotice(`Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`)
       return true
     } catch (err) {
@@ -183,12 +179,12 @@ export default function ProjectParamsTab({
   handleSaveRef.current = handleSave
 
   useEffect(() => {
-    onDirtyChange?.(dirty, () => handleSaveRef.current())
-  }, [dirty, onDirtyChange])
+    onDirtyChange?.(dirty, () => handleSaveRef.current(), dirtyRevision)
+  }, [dirty, dirtyRevision, onDirtyChange])
 
   const updateRow = (localKey: string, patch: Partial<EditableParamRow>) => {
     setRows(prev => prev.map(row => row.localKey === localKey ? { ...row, ...patch } : row))
-    setDirty(true)
+    markDirty()
   }
 
   const addRow = () => {
@@ -200,6 +196,8 @@ export default function ProjectParamsTab({
     }
     setRows(prev => [...prev, {
       localKey: `new-${Date.now()}-${idx}`,
+      persistedSensitive: false,
+      persistedHasValue: false,
       name: candidate,
       dataType: 18,
       sensitive: false,
@@ -210,7 +208,7 @@ export default function ProjectParamsTab({
       clearSecret: false,
       description: ''
     }])
-    setDirty(true)
+    markDirty()
   }
 
   const removeRow = (localKey: string) => {
@@ -219,7 +217,7 @@ export default function ProjectParamsTab({
       setEditingSecretKey(null)
       setSecretDraft('')
     }
-    setDirty(true)
+    markDirty()
   }
 
   const commitSecretDraft = async (row: EditableParamRow) => {
@@ -241,7 +239,13 @@ export default function ProjectParamsTab({
       // Clear draft immediately from React state so secret never lingers in renderer memory.
       setSecretDraft('')
       setEditingSecretKey(null)
-      updateRow(row.localKey, { hasValue: true, secretStaged: true, clearSecret: false, value: null })
+      updateRow(row.localKey, {
+        hasValue: true,
+        secretStaged: true,
+        stagedSecretName: trimmedName,
+        clearSecret: false,
+        value: null
+      })
       setNotice(`Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to store secret value.')
@@ -253,12 +257,21 @@ export default function ProjectParamsTab({
   const clearRowSecret = (row: EditableParamRow) => {
     setSecretDraft('')
     setEditingSecretKey(null)
-    updateRow(row.localKey, { hasValue: false, secretStaged: false, clearSecret: true, value: null })
+    updateRow(row.localKey, {
+      hasValue: false,
+      secretStaged: false,
+      stagedSecretName: undefined,
+      clearSecret: true,
+      value: null
+    })
   }
 
-  const activeEnvOverrides = useMemo<Readonly<Record<string, string>>>(() => {
-    if (envPreset === 'custom' && ssisdbOverrides) return ssisdbOverrides
-    return builtinEnvPresets[envPreset]?.overrides ?? {}
+  const resolveEnvOverride = useCallback((row: EditableParamRow): string | undefined => {
+    if (envPreset === 'custom' && ssisdbOverrides) return ssisdbOverrides[row.name]
+    if (envPreset === 'simulated') {
+      return row.sensitive ? '[SSISDB Sensitive EnvVar]' : `Env::${row.name}`
+    }
+    return undefined
   }, [envPreset, ssisdbOverrides])
 
   const filteredRows = useMemo(() => {
@@ -306,7 +319,7 @@ export default function ProjectParamsTab({
           disabled={loading || saving || !!snapshot?.locked}
           onChange={event => {
             setProtectionLevel(event.target.value as SsisProtectionLevel)
-            setDirty(true)
+            markDirty()
           }}
         >
           {ssisProtectionLevels.map(level => <option key={level} value={level}>{level}</option>)}
@@ -324,10 +337,9 @@ export default function ProjectParamsTab({
           value={envPreset}
           onChange={event => setEnvPreset(event.target.value)}
         >
-          {ssisdbEnvName && <option value="custom">SSISDB Ref: {ssisdbEnvName}</option>}
-          <option value="prod">{builtinEnvPresets.prod.label}</option>
-          <option value="staging">{builtinEnvPresets.staging.label}</option>
-          <option value="none">{builtinEnvPresets.none.label}</option>
+          {ssisdbEnvName && ssisdbOverrides && <option value="custom">SSISDB Ref: {ssisdbEnvName}</option>}
+          <option value="none">Design Defaults (Local)</option>
+          <option value="simulated">Preview Env Bindings (Simulated)</option>
         </select>
       </label>
 
@@ -389,7 +401,7 @@ export default function ProjectParamsTab({
                 : 'No parameters match the current filter.'}
             </td>
           </tr> : filteredRows.map(row => {
-            const envOverride = activeEnvOverrides[row.name]
+            const envOverride = resolveEnvOverride(row)
             const isEditingSecret = editingSecretKey === row.localKey
             return <tr key={row.localKey} data-param-name={row.name}>
               <td className="ssis-cell-mono">
@@ -495,13 +507,25 @@ export default function ProjectParamsTab({
                     checked={row.sensitive}
                     onChange={event => {
                       const nextSensitive = event.target.checked
-                      updateRow(row.localKey, {
-                        sensitive: nextSensitive,
-                        value: nextSensitive ? null : '',
-                        hasValue: nextSensitive ? false : false,
-                        secretStaged: false,
-                        clearSecret: !nextSensitive
-                      })
+                      if (nextSensitive) {
+                        const hasStaged = !!row.stagedSecretName
+                        const hasPersisted = row.persistedSensitive && row.persistedHasValue
+                        updateRow(row.localKey, {
+                          sensitive: true,
+                          value: null,
+                          hasValue: hasStaged || hasPersisted,
+                          secretStaged: hasStaged,
+                          clearSecret: false
+                        })
+                      } else {
+                        updateRow(row.localKey, {
+                          sensitive: false,
+                          value: '',
+                          hasValue: false,
+                          secretStaged: false,
+                          clearSecret: row.persistedSensitive || !!row.stagedSecretName
+                        })
+                      }
                     }}
                   />
                   <span className={`ssis-pill ${row.sensitive ? 'warn' : 'neutral'}`}>{row.sensitive ? 'Sensitive' : 'No'}</span>

@@ -458,6 +458,265 @@ internal static class SsisExpressionChecks
                 refusedSystemWrite = true;
             }
             check(refusedSystemWrite, "savePackageVariables refuses modifications to read-only System:: namespace");
+
+            // ---- Regression #8: Evaluator edge cases ----
+            var nullCondTyped = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? \"yes\" : \"no\"");
+            check(nullCondTyped.Valid && nullCondTyped.Value is { IsNull: true } && nullCondTyped.ResultType.IsString,
+                "NULL conditional preserves compatible branch type (DT_WSTR)");
+
+            var nullCondMismatch = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? 1 : \"no\"");
+            check(!nullCondMismatch.Valid && nullCondMismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
+                "NULL conditional rejects incompatible branch types");
+
+            var i4Overflow = SsisExpressionEngine.Evaluate("2147483647 + 1");
+            check(!i4Overflow.Valid && i4Overflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
+                "DT_I4 + DT_I4 overflow reports EXPR_OVERFLOW instead of widening to DT_I8");
+
+            var cyOverflow = SsisExpressionEngine.Evaluate("(DT_CY)\"999999999999999.00\"");
+            check(!cyOverflow.Valid && cyOverflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastOverflow),
+                "DT_CY cast enforces 64-bit currency upper bound");
+
+            var cyMaxOk = SsisExpressionEngine.Evaluate("(DT_CY)\"922337203685477.5807\"");
+            check(cyMaxOk.Valid && cyMaxOk.Value?.RawValue is 922_337_203_685_477.5807m,
+                "DT_CY cast accepts exact currency upper bound");
+
+            var wkSatToSun = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBTIMESTAMP)\"2026-01-03\", (DT_DBTIMESTAMP)\"2026-01-04\")");
+            check(wkSatToSun.Valid && wkSatToSun.Value?.RawValue is 1,
+                "DATEDIFF('wk', Sat, Sun) counts Sunday week-boundary crossing as 1");
+
+            var wkSunToSat = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBTIMESTAMP)\"2026-01-04\", (DT_DBTIMESTAMP)\"2026-01-10\")");
+            check(wkSunToSat.Valid && wkSunToSat.Value?.RawValue is 0,
+                "DATEDIFF('wk', Sun, Sat) within same week returns 0");
+
+            // ---- Regression #8 (handler): Invalid non-sensitive design value reports clear diagnostic ----
+            var badDesignSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptSensitiveWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{22222222-2222-2222-2222-222222222222}", "ApiKey", null, 18, true, true, null, false, "Partner key"),
+                    new(null, "BrokenIntParam", null, 9, false, false, "not-an-integer", false, "Bad int")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", badDesignSaveArgs, json, CancellationToken.None);
+
+            var badDesignEval = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[$Project::BrokenIntParam] + 1", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, pkgScope.Id, null), json),
+                json, CancellationToken.None);
+            check(!badDesignEval.Valid && badDesignEval.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.InvalidDesignValue),
+                "Unparseable non-sensitive design value emits EXPR_INVALID_DESIGN_VALUE instead of EXPR_UNRESOLVED_REF");
+
+            var state = dispatcher.State;
+            var paramsPath = Path.Combine(projectDir, "Project.params");
+
+            // ---- Regression #2: Scope isolation, ancestor shadowing & unknown scope rejection ----
+            var scopedPkgXml = SsisXml.LoadFile(tempDir, pkgPath);
+            var scopedPkg = DtsxSerializer.Parse(state.PasswordCrypto.DecryptPackageXml(SsisXml.WriteCanonical(scopedPkgXml), projectPassword.AsSpan()));
+            scopedPkg.Executables.Add(new DtsxExecutable
+            {
+                RefId = "Package\\SiblingContainerB",
+                DtsId = "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
+                ObjectName = "SiblingContainerB",
+                CreationName = "STOCK:SEQUENCE",
+                Variables =
+                [
+                    new DtsxVariable { DtsId = "{B1111111-1111-1111-1111-111111111111}", RefId = "Package\\SiblingContainerB.Variables[User::OnlyB]", ObjectName = "OnlyB", Namespace = "User", DataType = 8, Value = "fromB" },
+                    new DtsxVariable { DtsId = "{B2222222-2222-2222-2222-222222222222}", RefId = "Package\\SiblingContainerB.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "bVal" }
+                ]
+            });
+            var seqA = scopedPkg.Executables.First(e => e.ObjectName == "Load Sequence");
+            seqA.Variables.Add(new DtsxVariable { DtsId = "{A1111111-1111-1111-1111-111111111111}", RefId = $"{seqA.RefId}.Variables[User::OnlyA]", ObjectName = "OnlyA", Namespace = "User", DataType = 8, Value = "fromA" });
+            seqA.Variables.Add(new DtsxVariable { DtsId = "{A2222222-2222-2222-2222-222222222222}", RefId = $"{seqA.RefId}.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "aVal" });
+            scopedPkg.Variables.Add(new DtsxVariable { DtsId = "{P2222222-2222-2222-2222-222222222222}", RefId = "Package.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "pkgVal" });
+            var encryptedScopedXml = state.PasswordCrypto.EncryptPackageXml(DtsxSerializer.Write(scopedPkg), projectPassword.AsSpan(), scopedPkg.ProtectionLevel);
+            File.WriteAllText(pkgPath, encryptedScopedXml);
+
+            // Omitted scopeId resolves ONLY package root (no sibling leak)
+            var rootEvalShadowed = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, null, null), json),
+                json, CancellationToken.None);
+            check(rootEvalShadowed.Valid && rootEvalShadowed.ResultValue == "pkgVal",
+                "Omitted scopeId resolves package-root variable value without sibling shadowing");
+
+            var rootEvalSiblingLeak = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::OnlyA]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, null, null), json),
+                json, CancellationToken.None);
+            check(!rootEvalSiblingLeak.Valid && rootEvalSiblingLeak.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
+                "Omitted scopeId does not leak container-scoped variables");
+
+            // Child DataFlow under LoadSequence sees LoadSequence's shadowed value, not Package's or SiblingContainerB's
+            var dfScope = initialVars.Scopes.Single(s => s.Kind == "dataFlow");
+            var dfEvalShadowed = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, null), json),
+                json, CancellationToken.None);
+            check(dfEvalShadowed.Valid && dfEvalShadowed.ResultValue == "aVal",
+                "Child Data Flow scope resolves ancestor-shadowed variable from parent Container");
+
+            var dfEvalSiblingBlocked = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::OnlyB]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, null), json),
+                json, CancellationToken.None);
+            check(!dfEvalSiblingBlocked.Valid && dfEvalSiblingBlocked.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
+                "Sibling container variable is isolated from other containers/data flows");
+
+            var unknownScopeRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.evaluateExpression",
+                    JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                        sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, "Package\\NoSuchScope", null), json),
+                    json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                unknownScopeRejected = true;
+            }
+            check(unknownScopeRejected, "Unknown scopeId is rejected with INVALID_PARAMS");
+
+            // ---- Regression #5: Sensitive variable RefId recompute & secret scrubbing on move/rename/delete ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken", "VAR_SECRET_999"), json), json, CancellationToken.None);
+            check(state.HasSecret(sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken"),
+                "HasSecret confirms staged variable secret without allocating plaintext string");
+
+            var saveSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                [new("{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", pkgScope.Id, "User", "SecretToken", 8, null, true, false, false, false, false, "")]), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", saveSensVarArgs, json, CancellationToken.None);
+
+            // Move & rename sensitive variable to container scope -> RefId must update and old secret slot must be scrubbed
+            var moveSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                [new("{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", containerScope.Id, "User", "MovedToken", 8, null, true, false, false, false, false, "")]), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", moveSensVarArgs, json, CancellationToken.None);
+
+            var decryptedMovedXml = state.PasswordCrypto.DecryptPackageXml(File.ReadAllText(pkgPath), projectPassword.AsSpan());
+            var movedPkg = DtsxSerializer.Parse(decryptedMovedXml);
+            var movedVar = movedPkg.Executables.First(e => e.ObjectName == "Load Sequence").Variables.Single(v => v.ObjectName == "MovedToken");
+            check(movedVar.RefId.Contains("Load Sequence", StringComparison.Ordinal) && movedVar.RefId.EndsWith(".Variables[User::MovedToken]", StringComparison.Ordinal),
+                "savePackageVariables recomputes DTS:refId when variable scope or name changes");
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken")
+                && state.HasSecret(sessionId, created.ProjectGuid, "variable", containerScope.Id, "MovedToken"),
+                "savePackageVariables migrates secret slot and scrubs old slot on move/rename");
+
+            // Delete sensitive variable -> scrub remaining secret slot
+            var delSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, []), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", delSensVarArgs, json, CancellationToken.None);
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "variable", containerScope.Id, "MovedToken"),
+                "savePackageVariables scrubs secret slot when sensitive variable is deleted");
+
+            // ---- Regression #5 (ProjectParams): Rename + toggle off Sensitive scrubs previous name slot ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey", "TO_BE_SCRUBBED"), json), json, CancellationToken.None);
+            var renameOffArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptSensitiveWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{22222222-2222-2222-2222-222222222222}", "PublicKeyName", "ApiKey", 18, false, true, "public-val", false, "Renamed non-sensitive")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", renameOffArgs, json, CancellationToken.None);
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey")
+                && !state.HasSecret(sessionId, created.ProjectGuid, "projectParam", "Project.params", "PublicKeyName"),
+                "saveProjectParams scrubs previous name secret slot when sensitive param is renamed and toggled off");
+
+            // ---- Regression #4: EncryptAllWithPassword Project.params root marker check ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "projectParam", "Project.params", "AllEncSecret", "ALL_ENC_VALUE_777"), json), json, CancellationToken.None);
+            var encAllArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptAllWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{33333333-3333-3333-3333-333333333333}", "AllEncSecret", null, 18, true, true, null, false, "Encrypted all")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", encAllArgs, json, CancellationToken.None);
+
+            var encAllDiskText = File.ReadAllText(paramsPath);
+            check(encAllDiskText.Contains("Salt=", StringComparison.Ordinal) && encAllDiskText.Contains("IV=", StringComparison.Ordinal)
+                && !encAllDiskText.Contains("ALL_ENC_VALUE_777", StringComparison.Ordinal)
+                && !encAllDiskText.Contains("TargetBatchDate", StringComparison.Ordinal),
+                "EncryptAllWithPassword writes root-encrypted <SSIS:Parameters SSIS:Salt/IV> with no plaintext leak");
+
+            // Unload password -> locked getProjectParams handles root SSIS:Salt/IV cleanly without throwing
+            state.UnloadProject(sessionId, created.ProjectGuid);
+            var lockedEncAll = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.getProjectParams", getParamsArgs, json, CancellationToken.None);
+            check(lockedEncAll.Locked && lockedEncAll.Parameters.Count == 0,
+                "LoadProjectParams recognizes <SSIS:Parameters SSIS:Salt/IV> root marker when locked");
+
+            // ---- Regression #3: Fail-closed plaintext refusal when password/encryption is unavailable ----
+            // 3a: Saving password-protected package without password refuses to write plaintext
+            var refusedLockedPkgSave = false;
+            try
+            {
+                var unlockedPkgSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                    sessionId, tempDir, pkgPath, null, null,
+                    [new(null, pkgScope.Id, "User", "ShouldFail", 8, "plain", false, false, false, false, false, "")]), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", unlockedPkgSaveArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.InvalidPassword)
+            {
+                refusedLockedPkgSave = true;
+            }
+            check(refusedLockedPkgSave, "savePackageVariables fails closed when password-protected package has no password");
+
+            // 3b: Switching DontSaveSensitive project to UserKey or Password (without password) fails closed
+            var cleanDir = Path.Combine(tempDir, "clean-proj");
+            Directory.CreateDirectory(cleanDir);
+            var cleanCreated = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: cleanDir,
+                    SolutionPath: null,
+                    SolutionName: "CleanSln",
+                    ProjectName: "CleanProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "DontSaveSensitive",
+                    CleanGitMode: true,
+                    Password: null), json),
+                json, CancellationToken.None);
+
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                cleanCreated.SolutionSessionId, cleanCreated.ProjectGuid, "projectParam", "Project.params", "TopSecret", "NEVER_WRITE_PLAIN"), json), json, CancellationToken.None);
+
+            var refusedSwitchToPassword = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                    cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "EncryptSensitiveWithPassword",
+                    [new(null, "TopSecret", null, 18, true, true, null, false, "")]), json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                refusedSwitchToPassword = true;
+            }
+            check(refusedSwitchToPassword, "saveProjectParams fails closed when switching to password mode without a password");
+
+            var refusedSwitchToUserKey = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                    cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "EncryptSensitiveWithUserKey",
+                    [new(null, "TopSecret", null, 18, true, true, null, false, "")]), json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            {
+                refusedSwitchToUserKey = true;
+            }
+            check(refusedSwitchToUserKey, "saveProjectParams fails closed on unsupported DPAPI UserKey encryption");
+
+            var cleanParamsPath = Path.Combine(Path.GetDirectoryName(cleanCreated.ProjectPath)!, "Project.params");
+            var cleanParamsDisk = File.Exists(cleanParamsPath) ? File.ReadAllText(cleanParamsPath) : string.Empty;
+            check(!cleanParamsDisk.Contains("NEVER_WRITE_PLAIN", StringComparison.Ordinal),
+                "Fail-closed refusal leaves zero plaintext secrets on disk");
         }
         finally
         {

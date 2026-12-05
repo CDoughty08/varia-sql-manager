@@ -1575,7 +1575,7 @@ internal sealed record SsisStudioSavePackageVariablesArgs(
     string? ProjectPath,
     string? ProjectKey,
     List<SsisStudioVariableWriteDto> Variables);
-internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path);
+internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null);
 internal sealed record SsisStudioVariableDto(
     string Id,
     string DtsId,
