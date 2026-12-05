@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before `END`, `ELSE`, `END TRY`, and `END CATCH` without splitting `CASE ... ELSE ... END` expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, `@@` global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank top-500 objects without materializing the full catalog; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
 
 ## [0.10.1] - 2026-12-04
 

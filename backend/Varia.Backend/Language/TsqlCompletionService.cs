@@ -1,3 +1,4 @@
+using System.Buffers;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Language;
@@ -280,26 +281,62 @@ internal static class TsqlCompletionService
         return new LanguageCompletionResult(items, incomplete);
     }
 
+    private static readonly SearchValues<char> PathPunctuation = SearchValues.Create("].[");
+
+    private static int ScoreText(string raw, string p)
+    {
+        if (string.IsNullOrEmpty(raw)) return 4;
+        if (raw.Equals(p, StringComparison.OrdinalIgnoreCase)) return 0;
+        if (raw.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return 1;
+        if (raw.Contains(p, StringComparison.OrdinalIgnoreCase)) return 2;
+        return IsSubsequence(raw, p) ? 3 : 4;
+    }
+
     private static int MatchRank(string target, string label, string prefix)
     {
-        static int Score(string raw, string p)
-        {
-            if (string.IsNullOrEmpty(raw)) return 4;
-            if (raw.Equals(p, StringComparison.OrdinalIgnoreCase)) return 0;
-            if (raw.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return 1;
-            if (raw.Contains(p, StringComparison.OrdinalIgnoreCase)) return 2;
-            return IsSubsequence(raw, p) ? 3 : 4;
-        }
-
-        var best = Score(target, prefix);
+        var best = ScoreText(target, prefix);
         if (best == 0) return 0;
         var unquotedLabel = TsqlCatalog.Unquote(label);
         if (!string.Equals(unquotedLabel, target, StringComparison.Ordinal))
         {
-            var labelScore = Score(unquotedLabel, prefix);
+            var labelScore = ScoreText(unquotedLabel, prefix);
             if (labelScore < best) best = labelScore;
         }
         return best;
+    }
+
+    /// <summary>Zero-allocation equivalent of <c>MatchRank(name, FormatObjectPath(null, schema, name), prefix)</c>.</summary>
+    private static int ObjectMatchRank(string? schema, string name, string prefix)
+    {
+        var best = ScoreText(name, prefix);
+        if (best == 0 || string.IsNullOrEmpty(schema)) return best;
+        if (schema.Contains(']') || name.Contains(']') || prefix.AsSpan().IndexOfAny(PathPunctuation) >= 0)
+            return MatchRank(name, TsqlCatalog.FormatObjectPath(null, schema, name), prefix);
+
+        if (best > 1 && prefix.Length <= schema.Length && schema.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return 1;
+        if (best > 2 && schema.Contains(prefix, StringComparison.OrdinalIgnoreCase))
+            return 2;
+        if (best > 3 && IsSubsequencePair(schema, name, prefix))
+            return 3;
+        return best;
+    }
+
+    private static bool IsSubsequencePair(string first, string second, string query)
+    {
+        if (query.Length > first.Length + second.Length) return false;
+        var matched = 0;
+        for (var i = 0; i < first.Length && matched < query.Length; i++)
+        {
+            if (char.ToUpperInvariant(first[i]) == char.ToUpperInvariant(query[matched]))
+                matched++;
+        }
+        for (var i = 0; i < second.Length && matched < query.Length; i++)
+        {
+            if (char.ToUpperInvariant(second[i]) == char.ToUpperInvariant(query[matched]))
+                matched++;
+        }
+        return matched == query.Length;
     }
 
     internal static bool IsSubsequence(string candidate, string query)
@@ -499,7 +536,10 @@ internal static class TsqlCompletionService
         var activeResolved = hasActiveDb ? lookup.Database(activeDb!) : null;
         if (activeResolved is { State: LookupState.Building } or { NamesCold: true }) incomplete = true;
 
-        // 4. Current DB schemas + objects in a single O(N) pass (avoiding O(schemas * N) scans).
+        var prefix = TsqlCatalog.Unquote(ctx.Typed);
+        var hasPrefix = prefix.Length > 0;
+
+        // 4. Current DB schemas + objects in a single O(N) pass, bounded to top-K before materializing items.
         if (activeResolved is { State: not LookupState.Absent })
         {
             var schemas = lookup.Schemas(activeResolved.Database);
@@ -510,20 +550,50 @@ internal static class TsqlCompletionService
                 add(bracketed, 9, isSystem ? "System schema" : "Schema", null, bracketed, schema, $"{(isSystem ? "55" : "40")}:{schema}", priority: isSystem ? 55 : 40);
             }
 
-            if (activeResolved.Held is { } read && lookup.LeasedNamesTable(activeResolved) is { } table)
+            if (activeResolved.Held is { } read && lookup.LeasedNamesTable(activeResolved) is { } table && table.NamesCount > 0)
             {
+                const int maxObjects = TsqlLanguageService.MaxCompletionItems;
+                var topK = new PriorityQueue<ObjectCandidate, ObjectCandidate>(
+                    Math.Min(table.NamesCount, maxObjects),
+                    ObjectCandidateWorstFirstComparer.Instance);
                 for (var at = 0; at < table.NamesCount; at++)
                 {
                     if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                     if (table.Parent(at) >= 0) continue;
-                    var obj = new LookupObject(activeResolved.Database, table, at, read);
-                    if (!MatchesObjectHint(obj, ctx.ObjectHint)) continue;
-                    var schema = obj.Schema ?? "dbo";
+                    if (!MatchesObjectKind(table.Kind(at), table.Subtype(at), ctx.ObjectHint)) continue;
+                    var rawSchema = table.Schema(at);
+                    var schema = rawSchema ?? "dbo";
                     if (schema.Equals("sys", StringComparison.OrdinalIgnoreCase)
                         || schema.Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase)) continue;
+                    var name = table.Name(at);
                     var isDbo = schema.Equals("dbo", StringComparison.OrdinalIgnoreCase);
-                    EmitCatalogObject(obj, qualifySchema: true, qualifyDatabase: false, detailSuffix: $"{activeResolved.Database}.{schema}",
-                        add, priority: isDbo ? 20 : 25, sortPrefix: isDbo ? "20" : "25");
+                    var priority = isDbo ? 20 : 25;
+                    var rank = hasPrefix ? ObjectMatchRank(rawSchema, name, prefix) : 0;
+                    var candidate = new ObjectCandidate(at, rank, priority, name, schema);
+                    if (topK.Count < maxObjects)
+                    {
+                        topK.Enqueue(candidate, candidate);
+                    }
+                    else
+                    {
+                        incomplete = true;
+                        if (CompareObjectCandidate(candidate, topK.Peek()) < 0)
+                            topK.EnqueueDequeue(candidate, candidate);
+                    }
+                }
+                if (topK.Count > 0)
+                {
+                    var winners = new ObjectCandidate[topK.Count];
+                    for (var i = 0; i < winners.Length; i++)
+                        winners[i] = topK.Dequeue();
+                    Array.Sort(winners, CompareObjectCandidate);
+                    foreach (var w in winners)
+                    {
+                        var obj = new LookupObject(activeResolved.Database, table, w.At, read);
+                        var sortPrefix = w.GroupPriority == 20 ? "20" : "25";
+                        EmitCatalogObject(obj, qualifySchema: true, qualifyDatabase: false, detailSuffix: $"{activeResolved.Database}.{w.Schema}",
+                            add, priority: w.GroupPriority, sortPrefix: sortPrefix);
+                    }
                 }
             }
         }
@@ -541,11 +611,29 @@ internal static class TsqlCompletionService
 
         // 6. Cross-DB fuzzy FROM jump when 2+ characters typed!
         // When < 2 characters are typed and other databases exist, mark incomplete so interactive typing re-queries once 2+ chars exist.
-        var prefix = TsqlCatalog.Unquote(ctx.Typed);
         if (prefix.Length >= 2)
             EmitCrossDatabaseJump(lookup, allDatabases, activeResolved?.Database, prefix, ctx.ObjectHint, add, ref incomplete, cancellationToken);
         else if (hasOtherDatabases)
             incomplete = true;
+    }
+
+    private readonly record struct ObjectCandidate(int At, int MatchRank, int GroupPriority, string Name, string Schema);
+
+    private static int CompareObjectCandidate(ObjectCandidate a, ObjectCandidate b)
+    {
+        var cmp = a.MatchRank.CompareTo(b.MatchRank);
+        if (cmp != 0) return cmp;
+        cmp = a.GroupPriority.CompareTo(b.GroupPriority);
+        if (cmp != 0) return cmp;
+        cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        if (cmp != 0) return cmp;
+        return a.At.CompareTo(b.At);
+    }
+
+    private sealed class ObjectCandidateWorstFirstComparer : IComparer<ObjectCandidate>
+    {
+        public static readonly ObjectCandidateWorstFirstComparer Instance = new();
+        public int Compare(ObjectCandidate x, ObjectCandidate y) => CompareObjectCandidate(y, x);
     }
 
     private readonly record struct JumpCandidate(string Database, string Schema, string Name, string Kind, int Rank, DatabaseIndex Read);
@@ -620,11 +708,15 @@ internal static class TsqlCompletionService
                     topK.Add(candidate);
                     if (topK.Count == MaxJumpHits) topK.Sort(CompareHit);
                 }
-                else if (CompareHit(candidate, topK[^1]) < 0)
+                else
                 {
-                    topK[^1] = candidate;
-                    for (var j = topK.Count - 1; j > 0 && CompareHit(topK[j], topK[j - 1]) < 0; j--)
-                        (topK[j], topK[j - 1]) = (topK[j - 1], topK[j]);
+                    incomplete = true;
+                    if (CompareHit(candidate, topK[^1]) < 0)
+                    {
+                        topK[^1] = candidate;
+                        for (var j = topK.Count - 1; j > 0 && CompareHit(topK[j], topK[j - 1]) < 0; j--)
+                            (topK[j], topK[j - 1]) = (topK[j - 1], topK[j]);
+                    }
                 }
             }
         }

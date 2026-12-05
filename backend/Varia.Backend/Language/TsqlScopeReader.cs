@@ -464,6 +464,7 @@ internal static class TsqlScopeReader
     {
         var bounds = new List<int> { batchFrom };
         var depth = 0;
+        var caseDepth = 0;
         var prevNonTrivia = TSqlTokenType.None;
         var prevNonTriviaIdx = -1;
         var activeStatement = TSqlTokenType.None;
@@ -480,6 +481,39 @@ internal static class TsqlScopeReader
             {
                 bounds.Add(token.Offset + 1);
                 depth = 0;
+                caseDepth = 0;
+                activeStatement = TSqlTokenType.None;
+            }
+            else if (depth == 0 && token.TokenType == TSqlTokenType.Case)
+            {
+                caseDepth++;
+            }
+            else if (depth == 0 && token.TokenType == TSqlTokenType.End)
+            {
+                if (caseDepth > 0)
+                {
+                    caseDepth--;
+                }
+                else
+                {
+                    bounds.Add(token.Offset);
+                    var afterEnd = token.Offset + (token.Text?.Length ?? 0);
+                    var next = NextNonTrivia(tokens, i);
+                    if (next >= 0 && tokens[next].Offset < batchTo
+                        && (IsContextKeyword(tokens[next], "TRY") || IsContextKeyword(tokens[next], "CATCH")))
+                    {
+                        afterEnd = tokens[next].Offset + (tokens[next].Text?.Length ?? 0);
+                        i = next;
+                        token = tokens[next];
+                    }
+                    bounds.Add(afterEnd);
+                    activeStatement = TSqlTokenType.None;
+                }
+            }
+            else if (depth == 0 && caseDepth == 0 && token.TokenType == TSqlTokenType.Else)
+            {
+                bounds.Add(token.Offset);
+                bounds.Add(token.Offset + (token.Text?.Length ?? 0));
                 activeStatement = TSqlTokenType.None;
             }
             else if (depth == 0 && StatementStarters.Contains(token.TokenType))
@@ -490,7 +524,8 @@ internal static class TsqlScopeReader
                 var isWithBody = activeStatement == TSqlTokenType.With && prevNonTrivia == TSqlTokenType.RightParenthesis;
                 var isSubClause = token.TokenType switch
                 {
-                    TSqlTokenType.With => prevNonTrivia is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis,
+                    TSqlTokenType.With => activeStatement != TSqlTokenType.None
+                        && prevNonTrivia is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis,
                     TSqlTokenType.Set => activeStatement is TSqlTokenType.Update or TSqlTokenType.Merge,
                     TSqlTokenType.Select => isWithBody || prevNonTrivia is TSqlTokenType.Union or TSqlTokenType.All or TSqlTokenType.Except or TSqlTokenType.Intersect or TSqlTokenType.As or TSqlTokenType.RightParenthesis or TSqlTokenType.Into or TSqlTokenType.Insert,
                     TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete => isWithBody || prevNonTrivia is TSqlTokenType.Then || (prevNonTriviaIdx >= 0 && IsContextKeyword(tokens[prevNonTriviaIdx], "MATCHED")),
@@ -500,7 +535,20 @@ internal static class TsqlScopeReader
                 if (!isSubClause)
                 {
                     if (!isFirstInBatch) bounds.Add(token.Offset);
+                    caseDepth = 0;
                     activeStatement = token.TokenType;
+                    if (token.TokenType == TSqlTokenType.Begin)
+                    {
+                        var next = NextNonTrivia(tokens, i);
+                        if (next >= 0 && tokens[next].Offset < batchTo
+                            && (IsContextKeyword(tokens[next], "TRY") || IsContextKeyword(tokens[next], "CATCH")))
+                        {
+                            bounds.Add(tokens[next].Offset + (tokens[next].Text?.Length ?? 0));
+                            activeStatement = TSqlTokenType.None;
+                            i = next;
+                            token = tokens[next];
+                        }
+                    }
                 }
                 else if (isWithBody)
                 {
