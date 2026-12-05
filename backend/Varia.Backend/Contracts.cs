@@ -1631,7 +1631,8 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     List<string>? NuGetPackageSources = null,
     string? TargetFramework = null,
     string? ProxyDeliveryMode = null,
-    int? BatchSize = null);
+    int? BatchSize = null,
+    string? RuntimeDeployment = null);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,
@@ -1647,12 +1648,14 @@ internal sealed record SsisStudioScriptsStageTierBResult(
     string ReferenceSourceKind,
     List<string> MissingReferences,
     List<SsisStudioSharedLibraryStagedDto> SharedLibraries,
-    List<string> Warnings);
+    List<string> Warnings,
+    string RuntimeDeployment = "frameworkDependent");
 internal sealed record SsisStudioScriptsFinalizeTierBArgs(
     string StagingRoot,
     string WorkerOutputDir,
     string VstaProjectName,
-    string? ShimOutputDir = null);
+    string? ShimOutputDir = null,
+    string? RuntimeDeployment = null);
 internal sealed record SsisStudioScriptsFinalizeTierBResult(
     string WorkerAssemblyName,
     int WorkerAssemblyByteLength,
@@ -1660,7 +1663,8 @@ internal sealed record SsisStudioScriptsFinalizeTierBResult(
     int CompanionFileCount,
     bool ShimCompiled,
     int ShimAssemblyByteLength,
-    List<SsisStudioScriptBuildWarningDto> Warnings);
+    List<SsisStudioScriptBuildWarningDto> Warnings,
+    string RuntimeDeployment = "frameworkDependent");
 
 // PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
 internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
@@ -2268,7 +2272,8 @@ internal sealed record SsisStudioTierBDiagnosticDto(
     string SourcePath,
     string TargetFramework,
     string DeliveryMode,
-    string ProxyPathParameter);
+    string ProxyPathParameter,
+    string RuntimeDeployment = "frameworkDependent");
 internal sealed record SsisStudioBuildIspacResult(
     string Mode,
     string ProjectName,

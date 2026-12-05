@@ -4,16 +4,22 @@ import {
   type SsisProjectSummary,
   type SsisProtectionLevel
 } from '../../../shared/ssis-studio/contracts'
-import type {
-  SsisBuildIspacInput,
-  SsisBuildIspacView,
-  SsisDeployProjectInput,
-  SsisDeployProjectView,
-  SsisDiffDeployInput,
-  SsisDiffDeployView,
-  SsisListCatalogInput,
-  SsisTierBDiagnosticView
+import {
+  findCatalogProjectInFolder,
+  findCrossFolderProjectDuplicates,
+  type SsisBuildIspacInput,
+  type SsisBuildIspacView,
+  type SsisDeployProjectInput,
+  type SsisDeployProjectView,
+  type SsisDiffDeployInput,
+  type SsisDiffDeployView,
+  type SsisListCatalogInput,
+  type SsisTierBDiagnosticView
 } from '../../../shared/ssis-studio/deploy'
+import {
+  defaultTierBDisplayName,
+  formatDotNetTfmLabel
+} from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
@@ -75,6 +81,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
 }
 
+const CREATE_NEW_FOLDER_SENTINEL = '__varia_create_new_folder__'
+const NEW_PROJECT_NAME_SENTINEL = '__varia_new_project_name__'
+const MAX_DUPLICATE_SWITCH_BUTTONS = 3
+
+function formatProjectCount(count: number): string {
+  return `${count} ${count === 1 ? 'project' : 'projects'}`
+}
+
 function changeBadge(change: string): { readonly label: string; readonly tone: string } {
   if (change === 'added') return { label: 'ADD', tone: 'ok' }
   if (change === 'removed') return { label: 'DEL', tone: 'err' }
@@ -125,6 +139,12 @@ export default function DeployModal({
 
   const [folderName, setFolderName] = useState(defaultProject?.name ?? 'SSIS')
   const [targetProjectName, setTargetProjectName] = useState(defaultProject?.name ?? '')
+  const [creatingNewFolder, setCreatingNewFolder] = useState(false)
+  const [customProjectMode, setCustomProjectMode] = useState(false)
+  const [browseCatalogOpen, setBrowseCatalogOpen] = useState(false)
+  const [catalogSearch, setCatalogSearch] = useState('')
+  const [collapsedCatalogFolders, setCollapsedCatalogFolders] = useState<ReadonlySet<number>>(() => new Set())
+  const [pendingFocus, setPendingFocus] = useState<'newFolder' | 'newProject' | null>(null)
   const [createFolderIfMissing, setCreateFolderIfMissing] = useState(true)
   const [configuration, setConfiguration] = useState('Development')
   const [protectionLevel, setProtectionLevel] = useState<SsisProtectionLevel>(
@@ -145,6 +165,10 @@ export default function DeployModal({
   const [returnFocus] = useState(focusToReturn)
   const aliveRef = useRef(true)
   const projectSelectRef = useRef<HTMLSelectElement>(null)
+  const newFolderInputRef = useRef<HTMLInputElement>(null)
+  const newProjectInputRef = useRef<HTMLInputElement>(null)
+  const creatingNewFolderRef = useRef(creatingNewFolder)
+  creatingNewFolderRef.current = creatingNewFolder
 
   useEffect(() => {
     aliveRef.current = true
@@ -156,6 +180,7 @@ export default function DeployModal({
   useEffect(() => {
     if (!selectedProject) return
     setTargetProjectName(selectedProject.name)
+    setCustomProjectMode(false)
     setProtectionLevel(selectedProject.protectionLevel)
     setBuildResult(null)
     setExportResult(null)
@@ -171,6 +196,10 @@ export default function DeployModal({
   // Load SSISDB folders & auth preflight whenever target SQL connection changes.
   useEffect(() => {
     setCatalogState(null)
+    setCreatingNewFolder(false)
+    setCustomProjectMode(false)
+    setBrowseCatalogOpen(false)
+    setCatalogSearch('')
     if (!selectedConnection) {
       setPhase(current => (current === 'catalog' ? 'idle' : current))
       setActiveRequestId(null)
@@ -189,11 +218,13 @@ export default function DeployModal({
         settled = true
         if (cancelled || !aliveRef.current) return
         setCatalogState(result)
-        setFolderName(current => (
-          result.folders.length > 0 && !result.folders.some(f => f.name === current)
-            ? result.folders[0]!.name
-            : current
-        ))
+        setFolderName(current => {
+          if (creatingNewFolderRef.current || result.folders.length === 0) return current
+          const exactOrCaseMatch = result.folders.find(
+            f => f.name.trim().toLowerCase() === current.trim().toLowerCase()
+          )
+          return exactOrCaseMatch ? exactOrCaseMatch.name : result.folders[0]!.name
+        })
         setActiveRequestId(current => (current === reqId ? null : current))
         setPhase('idle')
         setStatusMessage('')
@@ -220,7 +251,16 @@ export default function DeployModal({
   const windowsAuthMessage = catalogState?.windowsAuthMessage
     ?? 'Error 27123 (WINDOWS_AUTH_REQUIRED): SSISDB on SQL Server requires Windows Authentication to deploy or export projects. Reconnect with Windows Authentication to deploy; local .ispac builds remain available.'
 
-  const allTierBScripts: readonly SsisTierBDiagnosticView[] = buildResult?.tierBScripts ?? []
+  const allTierBScripts: readonly SsisTierBDiagnosticView[] = buildResult?.tierBScripts ?? deployResult?.tierBScripts ?? []
+  const frameworkDependentTierB = useMemo(
+    () => allTierBScripts.filter(s => s.runtimeDeployment !== 'selfContained'),
+    [allTierBScripts]
+  )
+  const frameworkDependentRuntimeLabel = useMemo(() => {
+    const labels = [...new Set(frameworkDependentTierB.map(s => formatDotNetTfmLabel(s.targetFramework)))]
+    return labels.length > 0 ? labels.join(' / ') : defaultTierBDisplayName
+  }, [frameworkDependentTierB])
+  const allTierBSelfContained = allTierBScripts.length > 0 && frameworkDependentTierB.length === 0
   const combinedWarnings = useMemo(() => {
     const items = new Set<string>()
     for (const w of buildResult?.warnings ?? []) items.add(w)
@@ -229,6 +269,107 @@ export default function DeployModal({
     for (const w of deployResult?.warnings ?? []) items.add(w)
     return [...items]
   }, [buildResult, exportResult, catalogState, deployResult])
+  const missingProxyPathNotice = useMemo(
+    () => allTierBScripts.some(s => s.deliveryMode.toLowerCase() === 'proxypath')
+      && buildResult !== null
+      && !buildResult.hasProxyPathParameter
+      && !combinedWarnings.some(w => w.includes('$Project::ProxyPath')),
+    [allTierBScripts, buildResult, combinedWarnings]
+  )
+  const nonRuntimeWarnings = useMemo(() => {
+    const list = allTierBScripts.length > 0
+      ? combinedWarnings.filter(w => !/\.NET runtime installed/i.test(w))
+      : combinedWarnings
+    if (missingProxyPathNotice) {
+      return [...list, 'One or more Tier B scripts use ProxyPath delivery mode, but $Project::ProxyPath is not defined in Project.params.']
+    }
+    return list
+  }, [allTierBScripts.length, combinedWarnings, missingProxyPathNotice])
+  const selfContainedWarningsHeading = nonRuntimeWarnings.length > 0
+    && nonRuntimeWarnings.every(w => w.includes('$Project::ProxyPath'))
+    ? 'Tier B ProxyPath Configuration Notice'
+    : 'Build & Deployment Warnings'
+
+  const catalogFolders = catalogState?.catalogAvailable ? catalogState.folders : []
+  const hasLiveCatalogPicker = catalogFolders.length > 0
+  const matchedCatalogFolder = useMemo(
+    () => catalogFolders.find(f => f.name.trim().toLowerCase() === folderName.trim().toLowerCase()),
+    [catalogFolders, folderName]
+  )
+  const folderProjects = matchedCatalogFolder?.projects ?? []
+  const matchedCatalogProject = useMemo(
+    () => findCatalogProjectInFolder(catalogFolders, folderName, targetProjectName),
+    [catalogFolders, folderName, targetProjectName]
+  )
+  const crossFolderDuplicates = useMemo(
+    () => (catalogFolders.length > 0
+      ? findCrossFolderProjectDuplicates(catalogFolders, folderName, targetProjectName)
+      : []),
+    [catalogFolders, folderName, targetProjectName]
+  )
+  const filteredCatalogFolders = useMemo(() => {
+    const query = catalogSearch.trim().toLowerCase()
+    if (!query) return catalogFolders
+    return catalogFolders
+      .map(folder => {
+        const folderMatches = folder.name.toLowerCase().includes(query)
+        const matchingProjects = folderMatches
+          ? folder.projects
+          : folder.projects.filter(p => p.name.toLowerCase().includes(query))
+        if (!folderMatches && matchingProjects.length === 0) return null
+        return { ...folder, projects: matchingProjects }
+      })
+      .filter((f): f is NonNullable<typeof f> => f !== null)
+  }, [catalogFolders, catalogSearch])
+  const totalCatalogProjects = useMemo(
+    () => catalogFolders.reduce((sum, f) => sum + f.projects.length, 0),
+    [catalogFolders]
+  )
+
+  const folderSelectValue = creatingNewFolder || !matchedCatalogFolder
+    ? CREATE_NEW_FOLDER_SENTINEL
+    : matchedCatalogFolder.name
+  const showNewFolderInput = hasLiveCatalogPicker && (creatingNewFolder || !matchedCatalogFolder)
+  const projectSelectValue = !customProjectMode && matchedCatalogProject
+    ? matchedCatalogProject.name
+    : NEW_PROJECT_NAME_SENTINEL
+  const showNewProjectInput = hasLiveCatalogPicker && !showNewFolderInput && (customProjectMode || !matchedCatalogProject)
+
+  useEffect(() => {
+    if (pendingFocus === 'newFolder' && showNewFolderInput) {
+      newFolderInputRef.current?.focus()
+      setPendingFocus(null)
+    } else if (pendingFocus === 'newProject' && showNewProjectInput) {
+      newProjectInputRef.current?.focus()
+      setPendingFocus(null)
+    }
+  }, [pendingFocus, showNewFolderInput, showNewProjectInput])
+
+  const handleSelectExistingFolder = useCallback((nextFolderName: string, nextProjectName?: string) => {
+    setCreatingNewFolder(false)
+    setFolderName(nextFolderName)
+    if (nextProjectName !== undefined) {
+      setTargetProjectName(nextProjectName)
+      setCustomProjectMode(false)
+    } else {
+      const match = findCatalogProjectInFolder(catalogFolders, nextFolderName, targetProjectName)
+      if (match) {
+        setTargetProjectName(match.name)
+        setCustomProjectMode(false)
+      }
+    }
+    setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+    setError('')
+  }, [catalogFolders, targetProjectName])
+
+  const toggleCatalogFolderExpanded = useCallback((folderId: number) => {
+    setCollapsedCatalogFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(folderId)) next.delete(folderId)
+      else next.add(folderId)
+      return next
+    })
+  }, [])
 
   const close = useCallback(() => {
     setPassword('')
@@ -405,7 +546,11 @@ export default function DeployModal({
     if (event.key === 'Escape' && !busy) {
       event.preventDefault()
       event.stopPropagation()
-      close()
+      if (browseCatalogOpen) {
+        setBrowseCatalogOpen(false)
+      } else {
+        close()
+      }
     }
   }
 
@@ -483,15 +628,85 @@ export default function DeployModal({
           </div>
         </div>}
 
-        {(allTierBScripts.length > 0 || combinedWarnings.length > 0) && <div className="ssis-deploy-banner tone-warn" role="status">
-          <Icon name="info" />
+        {frameworkDependentTierB.length > 0 && <div className="ssis-deploy-banner tone-warn" role="status">
+          <Icon name="warning" />
           <div className="ssis-deploy-banner-copy">
             <strong>
-              {allTierBScripts.length > 0
-                ? `Tier B .NET Script Runtime Prerequisite (${allTierBScripts.length} script${allTierBScripts.length === 1 ? '' : 's'})`
-                : 'Build & Deployment Warnings'}
+              {`Tier B .NET Script Runtime Prerequisite (${frameworkDependentTierB.length} script${frameworkDependentTierB.length === 1 ? '' : 's'})`}
             </strong>
-            {combinedWarnings.map(w => <span key={w}>{w}</span>)}
+            <span>
+              Framework-dependent scripts: {frameworkDependentTierB.map(s => `${s.scriptName} (${s.targetFramework})`).join(', ')}.
+            </span>
+            {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
+            <span>{`Switch scripts to Self-Contained (win-x64) in Script Editor to deploy without installing ${frameworkDependentRuntimeLabel} on the SQL Server host.`}</span>
+          </div>
+        </div>}
+
+        {allTierBSelfContained && <div className="ssis-deploy-banner tone-info" role="status">
+          <Icon name="verified" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Tier B Self-Contained (win-x64) — no .NET runtime required on the target SQL Server host</strong>
+            <span>
+              {allTierBScripts.length} self-contained {allTierBScripts.length === 1 ? 'script' : 'scripts'}:{' '}
+              {allTierBScripts.map(s => `${s.scriptName} (${s.targetFramework} · win-x64)`).join(', ')}.
+            </span>
+          </div>
+        </div>}
+
+        {allTierBSelfContained && nonRuntimeWarnings.length > 0 && <div className="ssis-deploy-banner tone-warn" role="status">
+          <Icon name="warning" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>{selfContainedWarningsHeading}</strong>
+            {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
+          </div>
+        </div>}
+
+        {allTierBScripts.length === 0 && nonRuntimeWarnings.length > 0 && <div className="ssis-deploy-banner tone-warn" role="status">
+          <Icon name="info" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Build &amp; Deployment Warnings</strong>
+            {nonRuntimeWarnings.map(w => <span key={w}>{w}</span>)}
+          </div>
+        </div>}
+
+        {crossFolderDuplicates.length > 0 && <div className="ssis-deploy-banner tone-warn ssis-deploy-dup-banner" role="alert">
+          <Icon name="warning" />
+          <div className="ssis-deploy-banner-copy">
+            <strong>Project Already Exists in Another SSISDB Folder</strong>
+            <span>
+              {crossFolderDuplicates.length === 1
+                ? <>
+                  Project <code>{targetProjectName.trim()}</code> is already deployed in <code>/SSISDB/{crossFolderDuplicates[0]!.folderName}</code> (LSN {crossFolderDuplicates[0]!.objectVersionLsn}). Deploying to <code>/SSISDB/{folderName.trim() || '...'}</code> will create a separate copy on this server.
+                </>
+                : <>
+                  Project <code>{targetProjectName.trim()}</code> is already deployed in {crossFolderDuplicates.length} other folders:{' '}
+                  {crossFolderDuplicates.slice(0, MAX_DUPLICATE_SWITCH_BUTTONS).map((m, i) => (
+                    <span key={m.folderId}>
+                      {i > 0 ? ', ' : ''}<code>/SSISDB/{m.folderName}</code> (LSN {m.objectVersionLsn})
+                    </span>
+                  ))}
+                  {crossFolderDuplicates.length > MAX_DUPLICATE_SWITCH_BUTTONS ? ` and ${crossFolderDuplicates.length - MAX_DUPLICATE_SWITCH_BUTTONS} more` : ''}.
+                  {' '}Deploying to <code>/SSISDB/{folderName.trim() || '...'}</code> will create a separate copy on this server.
+                </>}
+            </span>
+            <div className="ssis-deploy-dup-actions">
+              {crossFolderDuplicates.slice(0, MAX_DUPLICATE_SWITCH_BUTTONS).map(match => (
+                <button
+                  key={match.folderId}
+                  type="button"
+                  className="ui-button ssis-deploy-switch-btn"
+                  data-control-variant="secondary"
+                  disabled={busy}
+                  onClick={() => handleSelectExistingFolder(match.folderName, match.projectName)}
+                >
+                  <Icon name="folder-opened" />
+                  <span>{`Switch to /SSISDB/${match.folderName}`}</span>
+                </button>
+              ))}
+              {crossFolderDuplicates.length > MAX_DUPLICATE_SWITCH_BUTTONS && <span className="ssis-deploy-dup-more">
+                +{crossFolderDuplicates.length - MAX_DUPLICATE_SWITCH_BUTTONS} more
+              </span>}
+            </div>
           </div>
         </div>}
 
@@ -523,35 +738,227 @@ export default function DeployModal({
             </select>
           </div>
 
-          <div className="ssis-form-field">
-            <label htmlFor="ssis-deploy-folder">SSISDB folder</label>
-            <input
-              id="ssis-deploy-folder"
-              list="ssis-deploy-folder-list"
-              type="text"
-              value={folderName}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={event => { setFolderName(event.target.value); setError('') }}
-            />
-            <datalist id="ssis-deploy-folder-list">
-              {(catalogState?.folders ?? []).map(f => <option key={f.folderId} value={f.name} />)}
-            </datalist>
+          <div className="ssis-deploy-picker-grid ssis-form-span">
+            <div className="ssis-form-field">
+              <div className="ssis-deploy-label-row">
+                <label htmlFor="ssis-deploy-folder">SSISDB folder</label>
+                {hasLiveCatalogPicker && <button
+                  type="button"
+                  className={`ssis-deploy-browse-btn${browseCatalogOpen ? ' is-open' : ''}`}
+                  aria-expanded={browseCatalogOpen}
+                  disabled={busy}
+                  onClick={() => setBrowseCatalogOpen(open => !open)}
+                >
+                  <Icon name="list-tree" />
+                  <span>{browseCatalogOpen ? 'Hide Catalog' : 'Browse Catalog…'}</span>
+                </button>}
+              </div>
+              {hasLiveCatalogPicker ? <>
+                <select
+                  id="ssis-deploy-folder"
+                  value={folderSelectValue}
+                  disabled={busy}
+                  onChange={event => {
+                    const next = event.target.value
+                    if (next === CREATE_NEW_FOLDER_SENTINEL) {
+                      setCreatingNewFolder(true)
+                      setCreateFolderIfMissing(true)
+                      if (catalogFolders.some(f => f.name.trim().toLowerCase() === folderName.trim().toLowerCase())) {
+                        const fallbackNew = selectedProject?.name
+                          && !catalogFolders.some(f => f.name.trim().toLowerCase() === selectedProject.name.trim().toLowerCase())
+                          ? selectedProject.name
+                          : ''
+                        setFolderName(fallbackNew)
+                      }
+                      setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setError('')
+                      setPendingFocus('newFolder')
+                    } else {
+                      handleSelectExistingFolder(next)
+                    }
+                  }}
+                >
+                  {catalogFolders.map(f => (
+                    <option key={f.folderId} value={f.name}>
+                      {`${f.name} (${formatProjectCount(f.projects.length)})`}
+                    </option>
+                  ))}
+                  <option value={CREATE_NEW_FOLDER_SENTINEL}>+ Create new folder…</option>
+                </select>
+                {showNewFolderInput && <input
+                  ref={newFolderInputRef}
+                  id="ssis-deploy-new-folder"
+                  type="text"
+                  aria-label="New SSISDB folder name"
+                  placeholder="Enter new SSISDB folder name"
+                  value={folderName}
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={event => {
+                    setFolderName(event.target.value)
+                    setCreateFolderIfMissing(true)
+                    setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                    setError('')
+                  }}
+                />}
+              </> : <input
+                id="ssis-deploy-folder"
+                type="text"
+                value={folderName}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="SSISDB folder name"
+                onChange={event => {
+                  setFolderName(event.target.value)
+                  setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                  setError('')
+                }}
+              />}
+            </div>
+
+            <div className="ssis-form-field">
+              <div className="ssis-deploy-label-row">
+                <label htmlFor="ssis-deploy-target-project">SSISDB project name</label>
+                {catalogState?.catalogAvailable && (matchedCatalogProject
+                  ? <span className="ssis-pill neutral ssis-deploy-target-badge">
+                    {`Updates LSN ${matchedCatalogProject.objectVersionLsn}`}
+                  </span>
+                  : <span className="ssis-pill info ssis-deploy-target-badge">New project</span>)}
+              </div>
+              {hasLiveCatalogPicker && !showNewFolderInput ? <>
+                <select
+                  id="ssis-deploy-target-project"
+                  value={projectSelectValue}
+                  disabled={busy}
+                  onChange={event => {
+                    const next = event.target.value
+                    if (next === NEW_PROJECT_NAME_SENTINEL) {
+                      setCustomProjectMode(true)
+                      if (folderProjects.some(p => p.name.trim().toLowerCase() === targetProjectName.trim().toLowerCase())) {
+                        setTargetProjectName(selectedProject?.name ?? targetProjectName)
+                      }
+                      setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setError('')
+                      setPendingFocus('newProject')
+                    } else {
+                      setCustomProjectMode(false)
+                      setTargetProjectName(next)
+                      setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setError('')
+                    }
+                  }}
+                >
+                  {folderProjects.map(p => (
+                    <option key={p.projectId} value={p.name}>
+                      {`${p.name} (existing · LSN ${p.objectVersionLsn})`}
+                    </option>
+                  ))}
+                  <option value={NEW_PROJECT_NAME_SENTINEL}>+ New project name…</option>
+                </select>
+                {showNewProjectInput && <input
+                  ref={newProjectInputRef}
+                  id="ssis-deploy-new-project"
+                  type="text"
+                  aria-label="New SSISDB project name"
+                  placeholder={selectedProject?.name || 'Enter SSISDB project name'}
+                  value={targetProjectName}
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={event => {
+                    setTargetProjectName(event.target.value)
+                    setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                    setError('')
+                  }}
+                />}
+              </> : <input
+                id="ssis-deploy-target-project"
+                type="text"
+                value={targetProjectName}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={selectedProject?.name || 'SSISDB project name'}
+                onChange={event => {
+                  setTargetProjectName(event.target.value)
+                  setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                  setError('')
+                }}
+              />}
+            </div>
           </div>
 
-          <div className="ssis-form-field">
-            <label htmlFor="ssis-deploy-target-project">SSISDB project name</label>
-            <input
-              id="ssis-deploy-target-project"
-              type="text"
-              value={targetProjectName}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={event => { setTargetProjectName(event.target.value); setError('') }}
-            />
-          </div>
+          {browseCatalogOpen && hasLiveCatalogPicker && <div className="ssis-deploy-catalog-panel ssis-form-span" role="region" aria-label="SSISDB Catalog Browser">
+            <div className="ssis-deploy-catalog-head">
+              <div className="ssis-deploy-catalog-search">
+                <Icon name="search" />
+                <input
+                  type="text"
+                  aria-label="Filter SSISDB folders and projects"
+                  placeholder="Filter SSISDB folders and projects…"
+                  value={catalogSearch}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={event => setCatalogSearch(event.target.value)}
+                />
+              </div>
+              <span className="ssis-deploy-catalog-meta">
+                {`${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${formatProjectCount(totalCatalogProjects)}`}
+              </span>
+            </div>
+            <div className="ssis-deploy-catalog-tree" role="list" aria-label="SSISDB folders and projects">
+              {filteredCatalogFolders.length === 0 ? <div className="ssis-deploy-catalog-empty">
+                No SSISDB folder or project matches &ldquo;{catalogSearch.trim()}&rdquo;.
+              </div> : filteredCatalogFolders.map(folder => {
+                const isCollapsed = !catalogSearch.trim() && collapsedCatalogFolders.has(folder.folderId)
+                const isSelectedFolder = !showNewFolderInput && folder.name.trim().toLowerCase() === folderName.trim().toLowerCase()
+                return <div key={folder.folderId} role="listitem" className="ssis-deploy-catalog-group">
+                  <div className={`ssis-deploy-catalog-folder${isSelectedFolder ? ' is-selected' : ''}`}>
+                    <button
+                      type="button"
+                      className="ssis-deploy-catalog-toggle"
+                      aria-expanded={!isCollapsed}
+                      aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${folder.name}`}
+                      onClick={() => toggleCatalogFolderExpanded(folder.folderId)}
+                    >
+                      <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ssis-deploy-catalog-folder-btn"
+                      onClick={() => {
+                        handleSelectExistingFolder(folder.name)
+                        setBrowseCatalogOpen(false)
+                      }}
+                    >
+                      <Icon name="folder-library" />
+                      <span className="ssis-deploy-catalog-name">{folder.name}</span>
+                      <span className="ssis-pill neutral">{formatProjectCount(folder.projects.length)}</span>
+                    </button>
+                  </div>
+                  {!isCollapsed && folder.projects.map(proj => {
+                    const isSelectedProj = isSelectedFolder && proj.name.trim().toLowerCase() === targetProjectName.trim().toLowerCase()
+                    return <button
+                      key={proj.projectId}
+                      type="button"
+                      aria-current={isSelectedProj ? 'true' : undefined}
+                      className={`ssis-deploy-catalog-project${isSelectedProj ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        handleSelectExistingFolder(folder.name, proj.name)
+                        setBrowseCatalogOpen(false)
+                      }}
+                    >
+                      <Icon name="project" />
+                      <span className="ssis-deploy-catalog-name">{proj.name}</span>
+                      <span className="ssis-deploy-catalog-lsn">{`LSN ${proj.objectVersionLsn} · ${proj.packageCount} pkg`}</span>
+                    </button>
+                  })}
+                </div>
+              })}
+            </div>
+          </div>}
 
           <div className="ssis-form-field">
             <label htmlFor="ssis-deploy-protection">Built .ispac protection level</label>

@@ -23,6 +23,9 @@ export type SsisScriptTier = typeof ssisScriptTiers[number]
 export const ssisProxyDeliveryModes = ['proxyPath', 'verifiedCache'] as const
 export type SsisProxyDeliveryMode = typeof ssisProxyDeliveryModes[number]
 
+export const ssisRuntimeDeploymentModes = ['frameworkDependent', 'selfContained'] as const
+export type SsisRuntimeDeploymentMode = typeof ssisRuntimeDeploymentModes[number]
+
 export const ssisScriptBuildLimits = {
   maxBuildTimeoutMs: 600_000,
   defaultBuildTimeoutMs: 120_000,
@@ -185,6 +188,7 @@ export interface SsisStudioScriptMainMethods {
       readonly targetFramework?: string
       readonly proxyDeliveryMode?: SsisProxyDeliveryMode
       readonly batchSize?: number
+      readonly runtimeDeployment?: SsisRuntimeDeploymentMode
     }
     result: {
       readonly stagingDir: string
@@ -202,6 +206,7 @@ export interface SsisStudioScriptMainMethods {
       readonly missingReferences: readonly string[]
       readonly sharedLibraries: readonly SsisSharedLibraryStagedInfo[]
       readonly warnings: readonly string[]
+      readonly runtimeDeployment?: SsisRuntimeDeploymentMode
     }
   }
   'ssisStudio.scripts.finalizeTierB': {
@@ -210,6 +215,7 @@ export interface SsisStudioScriptMainMethods {
       readonly workerOutputDir: string
       readonly vstaProjectName: string
       readonly shimOutputDir?: string
+      readonly runtimeDeployment?: SsisRuntimeDeploymentMode
     }
     result: {
       readonly workerAssemblyName: string
@@ -219,6 +225,7 @@ export interface SsisStudioScriptMainMethods {
       readonly shimCompiled: boolean
       readonly shimAssemblyByteLength: number
       readonly warnings: readonly SsisScriptBuildWarning[]
+      readonly runtimeDeployment?: SsisRuntimeDeploymentMode
     }
   }
   'ssisStudio.scripts.discoverRefs': {
@@ -263,6 +270,7 @@ export const ssisScriptTierBBuildRequestSchema = z.object({
   skipRestore: z.boolean().optional(),
   allowCustomTargets: z.boolean().optional(),
   buildShim: z.boolean().optional(),
+  runtimeDeployment: z.enum(ssisRuntimeDeploymentModes).optional(),
   targetServerVersion: z.enum(ssisTargetVersions).optional()
 }).strict()
 

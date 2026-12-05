@@ -331,6 +331,7 @@ public static class IspacBuilder
                     var proxyParam = string.IsNullOrWhiteSpace(script.Manifest.ProxyPathParameter)
                         ? "$Project::ProxyPath"
                         : script.Manifest.ProxyPathParameter!;
+                    var runtimeDeployment = SsisScriptManifestSerializer.ParseRuntimeDeploymentMode(script.Manifest.RuntimeDeployment);
                     tierBScripts.Add(new IspacTierBDiagnostic(
                         PackageName: pkgFileName,
                         ScriptName: script.DisplayName,
@@ -339,7 +340,8 @@ public static class IspacBuilder
                             ? TierBProjectStager.DefaultWorkerTargetFramework
                             : script.Manifest.TargetFramework,
                         DeliveryMode: script.Manifest.ProxyDeliveryMode ?? "verifiedCache",
-                        ProxyPathParameter: proxyParam));
+                        ProxyPathParameter: proxyParam,
+                        RuntimeDeployment: runtimeDeployment));
                 }
             }
 
@@ -362,11 +364,17 @@ public static class IspacBuilder
             }
         }
 
-        // 4. Generate Tier B runtime warnings when Tier B scripts are present.
+        // 4. Generate Tier B runtime warnings when framework-dependent Tier B scripts are present.
         if (tierBScripts.Count > 0)
         {
-            var frameworks = string.Join(", ", tierBScripts.Select(s => s.TargetFramework).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.Ordinal));
-            warnings.Add($"Project includes {tierBScripts.Count} Tier B .NET Core proxy script(s) ({frameworks}). Ensure the target SQL Server / SSIS host has the matching .NET runtime installed.");
+            var frameworkDependentScripts = tierBScripts
+                .Where(s => s.RuntimeDeployment != RuntimeDeploymentMode.SelfContained)
+                .ToList();
+            if (frameworkDependentScripts.Count > 0)
+            {
+                var frameworks = string.Join(", ", frameworkDependentScripts.Select(s => s.TargetFramework).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.Ordinal));
+                warnings.Add($"Project includes {frameworkDependentScripts.Count} Tier B .NET Core proxy script(s) ({frameworks}). Ensure the target SQL Server / SSIS host has the matching .NET runtime installed, or switch scripts to Self-Contained (win-x64) in Script Editor.");
+            }
             if (tierBScripts.Any(s => s.DeliveryMode.Equals("proxyPath", StringComparison.OrdinalIgnoreCase)) && !hasProxyPathParam)
             {
                 warnings.Add("One or more Tier B scripts use ProxyPath delivery mode, but $Project::ProxyPath is not defined in Project.params.");

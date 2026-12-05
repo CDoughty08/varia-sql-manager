@@ -24,7 +24,7 @@ export interface ScriptBuildRunnerOptions {
   readonly platform?: NodeJS.Platform
   readonly baseEnv?: NodeJS.ProcessEnv
   /** Optional override for tests (e.g. running a Node mock child process instead of dotnet). */
-  readonly resolveSpawn?: (phase: 'restore' | 'build', spec: ScriptBuildCommandSpec) => { command: string; args: readonly string[] }
+  readonly resolveSpawn?: (phase: 'restore' | 'build' | 'publish', spec: ScriptBuildCommandSpec) => { command: string; args: readonly string[] }
   /** Grace period (ms) between SIGTERM and SIGKILL on POSIX process-group kill. */
   readonly posixKillGraceMs?: number
 }
@@ -133,12 +133,18 @@ export function buildHardenedMsBuildFlags(allowCustomTargets = false): string[] 
   return flags
 }
 
-export function buildRestoreArgs(projectFilePath: string, nuGetConfigPath: string, allowCustomTargets = false): string[] {
+export function buildRestoreArgs(
+  projectFilePath: string,
+  nuGetConfigPath: string,
+  allowCustomTargets = false,
+  runtimeIdentifier?: string
+): string[] {
   return [
     'restore',
     projectFilePath,
     '--configfile',
     nuGetConfigPath,
+    ...(runtimeIdentifier ? ['--runtime', runtimeIdentifier] : []),
     '--nologo',
     ...buildHardenedMsBuildFlags(allowCustomTargets)
   ]
@@ -150,6 +156,28 @@ export function buildCompileArgs(projectFilePath: string, allowCustomTargets = f
     projectFilePath,
     '--configuration',
     'Release',
+    '--no-restore',
+    '--nologo',
+    ...buildHardenedMsBuildFlags(allowCustomTargets)
+  ]
+}
+
+/**
+ * Constructs hardened `dotnet publish` flags for Tier B self-contained `win-x64` single-file
+ * worker builds, preserving all MSBuild hardening flags (`ImportDirectoryBuildProps=false`, etc.).
+ */
+export function buildSelfContainedPublishArgs(projectFilePath: string, allowCustomTargets = false): string[] {
+  return [
+    'publish',
+    projectFilePath,
+    '--configuration',
+    'Release',
+    '--runtime',
+    'win-x64',
+    '--self-contained',
+    'true',
+    '/p:PublishSingleFile=true',
+    '/p:IncludeNativeLibrariesForSelfExtract=true',
     '--no-restore',
     '--nologo',
     ...buildHardenedMsBuildFlags(allowCustomTargets)
@@ -685,22 +713,42 @@ export class ScriptBuildRunner {
     let finalExitCode: number | null = 0
 
     try {
-      const targetProjects: string[] = [request.workerProjectFilePath]
-      if (shouldBuildShim && request.shimProjectFilePath) {
-        targetProjects.push(request.shimProjectFilePath)
-      }
+      const isSelfContained = request.runtimeDeployment === 'selfContained'
+      const phases: Array<{ name: 'restore' | 'build' | 'publish'; args: string[] }> = []
 
-      const phases: Array<{ name: 'restore' | 'build'; args: string[] }> = []
-      for (const proj of targetProjects) {
+      if (!request.skipRestore) {
+        phases.push({
+          name: 'restore',
+          args: buildRestoreArgs(
+            request.workerProjectFilePath,
+            request.nuGetConfigPath,
+            allowCustom,
+            isSelfContained ? 'win-x64' : undefined
+          )
+        })
+      }
+      phases.push(
+        isSelfContained
+          ? {
+              name: 'publish',
+              args: buildSelfContainedPublishArgs(request.workerProjectFilePath, allowCustom)
+            }
+          : {
+              name: 'build',
+              args: buildCompileArgs(request.workerProjectFilePath, allowCustom)
+            }
+      )
+
+      if (shouldBuildShim && request.shimProjectFilePath) {
         if (!request.skipRestore) {
           phases.push({
             name: 'restore',
-            args: buildRestoreArgs(proj, request.nuGetConfigPath, allowCustom)
+            args: buildRestoreArgs(request.shimProjectFilePath, request.nuGetConfigPath, allowCustom)
           })
         }
         phases.push({
           name: 'build',
-          args: buildCompileArgs(proj, allowCustom)
+          args: buildCompileArgs(request.shimProjectFilePath, allowCustom)
         })
       }
 
@@ -853,7 +901,7 @@ export class ScriptBuildRunner {
 
   private executePhase(
     entry: ActiveBuild,
-    phase: 'restore' | 'build',
+    phase: 'restore' | 'build' | 'publish',
     spec: ScriptBuildCommandSpec,
     timeoutMs: number
   ): Promise<PhaseOutcome> {

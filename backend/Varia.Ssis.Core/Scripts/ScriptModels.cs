@@ -17,6 +17,12 @@ public enum SsisScriptTier
     TierB = 1,
 }
 
+public enum RuntimeDeploymentMode
+{
+    FrameworkDependent = 0,
+    SelfContained = 1,
+}
+
 public static class SsisScriptLimits
 {
     public const int MaxSourceItems = 512;
@@ -24,6 +30,7 @@ public static class SsisScriptLimits
     public const int MaxSourceFileChars = 1_000_000;
     public const long MaxTotalSourceChars = 16_000_000;
     public const int MaxBinaryBytes = 32 * 1024 * 1024;
+    public const int MaxSelfContainedBinaryBytes = 128 * 1024 * 1024;
     public const long MaxTotalBinaryBytes = 64L * 1024 * 1024;
     public const int MaxSharedLibraries = 32;
     public const int MaxPackageReferences = 128;
@@ -94,6 +101,7 @@ public sealed class SsisScriptManifest
     public string? TargetFramework { get; set; }
     public string? ProxyDeliveryMode { get; set; }
     public string? ProxyPathParameter { get; set; }
+    public string? RuntimeDeployment { get; set; }
     public int? BatchSize { get; set; }
     public string EntryPoint { get; set; } = "Main";
     public List<string> ReadOnlyVariables { get; init; } = [];
@@ -195,6 +203,10 @@ public static partial class SsisScriptManifestSerializer
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Invalid proxyPathParameter name.");
         }
+        if (manifest.RuntimeDeployment is not null && manifest.RuntimeDeployment is not ("frameworkDependent" or "selfContained"))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported runtimeDeployment '{manifest.RuntimeDeployment}' (expected 'frameworkDependent' or 'selfContained').");
+        }
         if (manifest.BatchSize.HasValue && (manifest.BatchSize.Value < 1 || manifest.BatchSize.Value > 100_000))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script batchSize must be between 1 and 100000.");
@@ -284,6 +296,29 @@ public static partial class SsisScriptManifestSerializer
         TryParseModernDotNetMajor(tfm, out _)
         || tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
         || tfm.Equals("netstandard2.1", StringComparison.OrdinalIgnoreCase);
+
+    public static RuntimeDeploymentMode ParseRuntimeDeploymentMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return RuntimeDeploymentMode.FrameworkDependent;
+        }
+        var trimmed = value.Trim();
+        if (trimmed.Equals("selfContained", StringComparison.OrdinalIgnoreCase))
+        {
+            return RuntimeDeploymentMode.SelfContained;
+        }
+        if (trimmed.Equals("frameworkDependent", StringComparison.OrdinalIgnoreCase))
+        {
+            return RuntimeDeploymentMode.FrameworkDependent;
+        }
+        throw new SsisCoreException(
+            SsisErrorCodes.ScriptFormatError,
+            $"Unsupported runtimeDeployment '{value}' (expected 'frameworkDependent' or 'selfContained').");
+    }
+
+    public static string FormatRuntimeDeploymentMode(RuntimeDeploymentMode mode) =>
+        mode == RuntimeDeploymentMode.SelfContained ? "selfContained" : "frameworkDependent";
 
     internal static bool IsAllowedScriptTfm(string tier, string tfm) =>
         tier == "tierB"

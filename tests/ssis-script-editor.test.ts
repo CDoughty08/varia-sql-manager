@@ -553,6 +553,103 @@ describe('ScriptEditorTab', () => {
     expect(container.textContent).toContain('SHA-256: abcdef012345')
     expect(container.textContent).toContain('Delivery: Verified Cache')
   })
+
+  it('toggles Tier B Self-Contained (win-x64) mode, updates breadcrumb, and persists runtimeDeployment in varia.script.json', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: { registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })), setActiveScriptSession: vi.fn() }
+    }
+
+    const baseTierB: SsisScriptEditorSession = {
+      ...sampleSession(true),
+      sessionId: 'sess-tierb-fd',
+      tier: 'tierB',
+      proxyDeliveryMode: 'proxyPath',
+      runtimeDeployment: 'frameworkDependent',
+      targetFramework: defaultTierBTargetFramework,
+      batchSize: 10_000,
+      referenceNames: ['System.Private.CoreLib.dll', 'Varia.Ssis.ScriptSdk.dll']
+    }
+    const selfContainedTierB: SsisScriptEditorSession = {
+      ...baseTierB,
+      sessionId: 'sess-tierb-sc',
+      runtimeDeployment: 'selfContained'
+    }
+
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-fd', version: 2, fileCount: 3 } })),
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-fd', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-fd', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-fd', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-fd', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      setScriptTier: vi.fn(async input => ({
+        ok: true as const,
+        value: input.runtimeDeployment === 'selfContained' ? selfContainedTierB : baseTierB
+      })),
+      buildScriptTierB: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          ok: true,
+          buildId: '00000000-0000-4000-8000-000000000003',
+          durationMs: 140,
+          stdout: 'Published self-contained win-x64 worker.',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: [],
+          assemblyName: 'ST_FetchPartnerCsv.Worker',
+          assemblyByteLength: 68_000_000,
+          tier: 'tierB',
+          workerSha256Hex: '1122334455667788112233445566778811223344556677881122334455667788',
+          deliveryMode: 'proxyPath',
+          runtimeDeployment: 'selfContained',
+          shimCompiled: true
+        } satisfies SsisScriptTierABuildOutcome
+      })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-tierb-sc', closed: true } }))
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(WorkbenchProvider, {
+          workbench: workbench as never,
+          children: createElement(ScriptEditorTab, { session: baseTierB, api })
+        })
+      )
+    })
+
+    expect(container.textContent).toContain('Framework-Dependent')
+    expect(container.textContent).toContain('Self-Contained (win-x64)')
+    expect(container.textContent).not.toContain('win-x64 self-contained')
+
+    // Toggle to Self-Contained (win-x64) -> calls setScriptTier and updates breadcrumb.
+    const scBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Self-Contained (win-x64)'))!
+    await act(async () => { scBtn.click() })
+    expect(api.setScriptTier).toHaveBeenCalledWith({
+      sessionId: 'sess-tierb-fd',
+      tier: 'tierB',
+      proxyDeliveryMode: 'proxyPath',
+      runtimeDeployment: 'selfContained'
+    })
+    expect(container.textContent).toContain(`${defaultTierBTargetFramework} · win-x64 self-contained · 10k batch`)
+
+    // Building in Self-Contained mode forwards runtimeDeployment='selfContained' and shows summary badge.
+    const buildBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Build Proxy'))!
+    await act(async () => { buildBtn.click() })
+    expect(api.buildScriptTierB).toHaveBeenCalledWith({
+      sessionId: 'sess-tierb-sc',
+      proxyDeliveryMode: 'proxyPath',
+      runtimeDeployment: 'selfContained'
+    })
+    expect(container.textContent).toContain('Runtime: Self-Contained (win-x64)')
+  })
 })
 
 describe('SsisScriptEditorHost bounds & atomic validation', () => {
@@ -659,6 +756,26 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       })
       expect(openedFromFile.sourcePath).toBe('scripts/AtomicSave')
       expect(openedFromFile.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
+
+      // 6. setScriptTier persists runtimeDeployment='selfContained' to varia.script.json and reloads it on openScript.
+      const hostForTier = makeHost()
+      const initial = await hostForTier.openScript({
+        projectId: 'proj-1',
+        sourcePath: 'scripts/AtomicSave',
+        scriptName: 'AtomicSave'
+      })
+      expect(initial.runtimeDeployment).toBe('frameworkDependent')
+      const switched = await hostForTier.setScriptTier({
+        sessionId: initial.sessionId,
+        tier: 'tierB',
+        proxyDeliveryMode: 'verifiedCache',
+        runtimeDeployment: 'selfContained'
+      })
+      expect(switched.tier).toBe('tierB')
+      expect(switched.proxyDeliveryMode).toBe('verifiedCache')
+      expect(switched.runtimeDeployment).toBe('selfContained')
+      const savedManifest = JSON.parse(await readFile(join(validDir, 'varia.script.json'), 'utf8')) as Record<string, unknown>
+      expect(savedManifest.runtimeDeployment).toBe('selfContained')
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})
     }

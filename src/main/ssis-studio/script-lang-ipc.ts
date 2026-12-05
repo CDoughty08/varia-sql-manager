@@ -45,6 +45,7 @@ import {
   defaultTierBDisplayName,
   defaultTierBTargetFramework,
   type SsisProxyDeliveryMode,
+  type SsisRuntimeDeploymentMode,
   type SsisScriptKind,
   type SsisScriptTier,
   type SsisStudioScriptMainMethods
@@ -76,6 +77,7 @@ interface ParsedManifest {
   readonly tier?: SsisScriptTier
   readonly targetFramework?: string
   readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode
   readonly batchSize?: number
   readonly targetServerVersion?: SsisTargetServerVersion
   readonly sharedLibraries?: readonly { readonly path: string; readonly targetFramework?: string }[]
@@ -98,6 +100,7 @@ interface TrackedScriptSession {
   readonly kind: SsisScriptKind
   readonly tier: SsisScriptTier
   readonly proxyDeliveryMode: SsisProxyDeliveryMode
+  readonly runtimeDeployment: SsisRuntimeDeploymentMode
   readonly vstaProjectName: string
   readonly targetServerVersion: SsisTargetServerVersion
   readonly files: Map<string, TrackedSessionFile>
@@ -233,6 +236,7 @@ export class SsisScriptEditorHost {
     const kind: SsisScriptKind = input.kind ?? (manifest.kind === 'scriptComponent' ? 'scriptComponent' : 'scriptTask')
     const tier: SsisScriptTier = manifest.tier === 'tierB' ? 'tierB' : 'tierA'
     const proxyDeliveryMode: SsisProxyDeliveryMode = manifest.proxyDeliveryMode === 'verifiedCache' ? 'verifiedCache' : 'proxyPath'
+    const runtimeDeployment: SsisRuntimeDeploymentMode = manifest.runtimeDeployment === 'selfContained' ? 'selfContained' : 'frameworkDependent'
     const targetFramework = tier === 'tierB' ? (manifest.targetFramework || defaultTierBTargetFramework) : defaultTierATargetFramework
     const batchSize = typeof manifest.batchSize === 'number' && manifest.batchSize >= 1 && manifest.batchSize <= 100_000
       ? Math.trunc(manifest.batchSize)
@@ -408,6 +412,7 @@ export class SsisScriptEditorHost {
       kind,
       tier,
       proxyDeliveryMode,
+      runtimeDeployment,
       vstaProjectName: manifest.vstaProjectName || projectName,
       targetServerVersion,
       files: trackedFiles
@@ -421,6 +426,7 @@ export class SsisScriptEditorHost {
       kind,
       tier,
       proxyDeliveryMode,
+      runtimeDeployment,
       targetFramework,
       batchSize,
       targetServerVersion,
@@ -701,10 +707,12 @@ export class SsisScriptEditorHost {
     }
 
     const nextDelivery: SsisProxyDeliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
+    const nextRuntimeDeployment: SsisRuntimeDeploymentMode = input.runtimeDeployment ?? session.runtimeDeployment
     rawManifest.tier = input.tier
     if (input.tier === 'tierB') {
       rawManifest.targetFramework = defaultTierBTargetFramework
       rawManifest.proxyDeliveryMode = nextDelivery
+      rawManifest.runtimeDeployment = nextRuntimeDeployment
       rawManifest.proxyPathParameter = typeof rawManifest.proxyPathParameter === 'string' && rawManifest.proxyPathParameter
         ? rawManifest.proxyPathParameter
         : '$Project::ProxyPath'
@@ -712,6 +720,7 @@ export class SsisScriptEditorHost {
     } else {
       rawManifest.targetFramework = defaultTierATargetFramework
       delete rawManifest.proxyDeliveryMode
+      delete rawManifest.runtimeDeployment
     }
 
     await writeUtf8Atomic(manifestPath, JSON.stringify(rawManifest, null, 2) + '\n')
@@ -772,15 +781,18 @@ export class SsisScriptEditorHost {
     const stagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
     try {
       const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
+      const runtimeDeployment = input.runtimeDeployment ?? session.runtimeDeployment
       const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {
         rootPath: session.canonicalRoot,
         stagingRoot,
         sourcePath: session.sourcePath,
         bundledSdkDir: this.deps.bundledSdkDir,
         targetServerVersion: session.targetServerVersion,
-        proxyDeliveryMode: deliveryMode
+        proxyDeliveryMode: deliveryMode,
+        runtimeDeployment
       })
 
+      const effectiveRuntimeDeployment: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
       const buildShim = staged.missingReferences.length === 0
       const buildResult = await this.deps.buildRunner.runTierBBuild({
         buildId,
@@ -790,6 +802,7 @@ export class SsisScriptEditorHost {
         shimProjectFilePath: staged.shimProjectFilePath,
         nuGetConfigPath: staged.nuGetConfigPath,
         buildShim,
+        runtimeDeployment: effectiveRuntimeDeployment,
         targetServerVersion: session.targetServerVersion
       })
 
@@ -807,7 +820,8 @@ export class SsisScriptEditorHost {
           warnings: [],
           missingReferences: staged.missingReferences,
           tier: 'tierB',
-          deliveryMode: staged.deliveryMode
+          deliveryMode: staged.deliveryMode,
+          runtimeDeployment: effectiveRuntimeDeployment
         }
       }
 
@@ -815,6 +829,7 @@ export class SsisScriptEditorHost {
         stagingRoot,
         workerOutputDir: staged.workerOutputDir,
         vstaProjectName: staged.vstaProjectName,
+        runtimeDeployment: effectiveRuntimeDeployment,
         ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
       })
 
@@ -833,6 +848,7 @@ export class SsisScriptEditorHost {
         tier: 'tierB',
         workerSha256Hex: finalized.workerSha256Hex,
         deliveryMode: staged.deliveryMode,
+        runtimeDeployment: effectiveRuntimeDeployment,
         shimCompiled: finalized.shimCompiled,
         companionFileCount: finalized.companionFileCount
       }

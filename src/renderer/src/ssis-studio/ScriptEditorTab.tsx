@@ -7,6 +7,7 @@ import {
   defaultTierBTargetFramework,
   formatDotNetTfmLabel,
   type SsisProxyDeliveryMode,
+  type SsisRuntimeDeploymentMode,
   type SsisScriptTier
 } from '../../../shared/ssis-studio/scripts'
 import type {
@@ -394,14 +395,24 @@ export default function ScriptEditorTab({
   }, [saveFileByKey])
 
   const deliveryMode: SsisProxyDeliveryMode = session.proxyDeliveryMode ?? 'proxyPath'
+  const runtimeDeployment: SsisRuntimeDeploymentMode = session.runtimeDeployment ?? 'frameworkDependent'
   const tierBTargetFramework = session.tier === 'tierB' && session.targetFramework ? session.targetFramework : defaultTierBTargetFramework
   const tierBDisplayName = formatDotNetTfmLabel(tierBTargetFramework)
   const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
 
-  const handleSetTier = useCallback(async (nextTier: SsisScriptTier, nextDelivery?: SsisProxyDeliveryMode) => {
+  const handleSetTier = useCallback(async (
+    nextTier: SsisScriptTier,
+    nextDelivery?: SsisProxyDeliveryMode,
+    nextRuntimeDeployment?: SsisRuntimeDeploymentMode
+  ) => {
     const resolvedDelivery: SsisProxyDeliveryMode = nextDelivery ?? deliveryMode
+    const resolvedRuntime: SsisRuntimeDeploymentMode = nextRuntimeDeployment ?? runtimeDeployment
+    const sendRuntime = nextRuntimeDeployment !== undefined || session.runtimeDeployment !== undefined
     if (switchingTier) return
-    if (nextTier === session.tier && (nextTier === 'tierA' || resolvedDelivery === deliveryMode)) return
+    if (
+      nextTier === session.tier
+      && (nextTier === 'tierA' || (resolvedDelivery === deliveryMode && resolvedRuntime === runtimeDeployment))
+    ) return
 
     if (!resolvedApi?.setScriptTier) {
       // Pure UI fallback when rendered without a live main IPC bridge.
@@ -409,12 +420,13 @@ export default function ScriptEditorTab({
         ...session,
         tier: nextTier,
         proxyDeliveryMode: nextTier === 'tierB' ? resolvedDelivery : undefined,
+        runtimeDeployment: nextTier === 'tierB' ? resolvedRuntime : undefined,
         targetFramework: nextTier === 'tierB' ? defaultTierBTargetFramework : defaultTierATargetFramework
       }
       setSession(localNext)
       onSessionChange?.(localNext)
       setStatusMessage(nextTier === 'tierB'
-        ? `Switched to Tier B (${defaultTierBDisplayName} Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}).`
+        ? `Switched to Tier B (${defaultTierBDisplayName} Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}${resolvedRuntime === 'selfContained' ? ' · Self-Contained win-x64' : ''}).`
         : 'Switched to Tier A (net472 native).')
       return
     }
@@ -428,7 +440,8 @@ export default function ScriptEditorTab({
       const res = await resolvedApi.setScriptTier({
         sessionId: session.sessionId,
         tier: nextTier,
-        ...(nextTier === 'tierB' ? { proxyDeliveryMode: resolvedDelivery } : {})
+        ...(nextTier === 'tierB' ? { proxyDeliveryMode: resolvedDelivery } : {}),
+        ...(nextTier === 'tierB' && sendRuntime ? { runtimeDeployment: resolvedRuntime } : {})
       })
       if (!mountedRef.current) return
       if (!res.ok) {
@@ -439,13 +452,14 @@ export default function ScriptEditorTab({
       onSessionChange?.(res.value)
       workbench.ssisStudio?.setActiveScriptSession?.(res.value)
       const activeTierBLabel = formatDotNetTfmLabel(res.value.targetFramework ?? defaultTierBTargetFramework)
+      const activeRuntime = res.value.runtimeDeployment ?? resolvedRuntime
       setStatusMessage(nextTier === 'tierB'
-        ? `Tier B (${activeTierBLabel} Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}`
+        ? `Tier B (${activeTierBLabel} Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}${activeRuntime === 'selfContained' ? ' · Self-Contained (win-x64)' : ''}`
         : 'Tier A (net472) active.')
     } finally {
       if (mountedRef.current) setSwitchingTier(false)
     }
-  }, [switchingTier, session, deliveryMode, resolvedApi, saveFileByKey, onSessionChange, workbench.ssisStudio])
+  }, [switchingTier, session, deliveryMode, runtimeDeployment, resolvedApi, saveFileByKey, onSessionChange, workbench.ssisStudio])
 
   const handleBuildScript = useCallback(async () => {
     const isTierB = session.tier === 'tierB'
@@ -467,12 +481,18 @@ export default function ScriptEditorTab({
         if (!ok) return
       }
       const res = isTierB
-        ? await buildTierB!({ sessionId: session.sessionId, proxyDeliveryMode: deliveryMode })
+        ? await buildTierB!({
+            sessionId: session.sessionId,
+            proxyDeliveryMode: deliveryMode,
+            ...(session.runtimeDeployment ? { runtimeDeployment: session.runtimeDeployment } : {})
+          })
         : await buildTierA!({ sessionId: session.sessionId })
       if (!mountedRef.current) return
       if (res.ok) {
         setBuildOutcome(res.value)
-        const label = isTierB ? `Tier B (${tierBDisplayName} Proxy)` : 'Tier A (net472)'
+        const label = isTierB
+          ? `Tier B (${tierBDisplayName} Proxy${runtimeDeployment === 'selfContained' ? ' · Self-Contained win-x64' : ''})`
+          : 'Tier A (net472)'
         setStatusMessage(res.value.ok
           ? `${label} build succeeded (${res.value.assemblyName ?? session.scriptName}) in ${res.value.durationMs} ms.`
           : (res.value.error ?? `${label} build failed.`))
@@ -482,7 +502,7 @@ export default function ScriptEditorTab({
     } finally {
       if (mountedRef.current) setBuilding(false)
     }
-  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, deliveryMode, tierBDisplayName, saveFileByKey])
+  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, session.runtimeDeployment, deliveryMode, runtimeDeployment, tierBDisplayName, saveFileByKey])
 
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
@@ -739,6 +759,28 @@ export default function ScriptEditorTab({
           <Icon name={deliveryMode === 'proxyPath' ? 'workspace-trusted' : 'lock'} />
           <span>{deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache (SHA-256)'}</span>
         </button>}
+        {session.tier === 'tierB' && <div className="ssis-tier-switch ssis-runtime-switch" role="group" aria-label="Tier B runtime deployment">
+          <button
+            type="button"
+            className={`ssis-tier-btn${runtimeDeployment === 'frameworkDependent' ? ' is-active' : ''}`}
+            aria-pressed={runtimeDeployment === 'frameworkDependent'}
+            disabled={switchingTier || building}
+            title={`Framework-Dependent: lightweight worker .dll using ${tierBDisplayName} runtime installed on the SQL Server host`}
+            onClick={() => { void handleSetTier('tierB', deliveryMode, 'frameworkDependent') }}
+          >
+            Framework-Dependent
+          </button>
+          <button
+            type="button"
+            className={`ssis-tier-btn${runtimeDeployment === 'selfContained' ? ' is-active' : ''}`}
+            aria-pressed={runtimeDeployment === 'selfContained'}
+            disabled={switchingTier || building}
+            title="Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host"
+            onClick={() => { void handleSetTier('tierB', deliveryMode, 'selfContained') }}
+          >
+            Self-Contained (win-x64)
+          </button>
+        </div>}
         <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
         {!session.trusted && <span className="ssis-pill warn">
           <Icon name="warning" />
@@ -909,7 +951,9 @@ export default function ScriptEditorTab({
           </span>}
           <span className="ssis-script-crumb-spacer" />
           <span className="ssis-script-crumb-meta">
-            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? `${tierBTargetFramework} · 10k batch` : defaultTierATargetFramework}
+            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB'
+              ? `${tierBTargetFramework}${runtimeDeployment === 'selfContained' ? ' · win-x64 self-contained' : ''} · 10k batch`
+              : defaultTierATargetFramework}
           </span>
         </div>
 
@@ -979,6 +1023,7 @@ export default function ScriptEditorTab({
                 {buildOutcome.assemblyName && <span>Assembly: {buildOutcome.assemblyName} ({buildOutcome.assemblyByteLength ?? 0} bytes)</span>}
                 {buildOutcome.workerSha256Hex && <span>SHA-256: {buildOutcome.workerSha256Hex.slice(0, 12)}</span>}
                 {buildOutcome.deliveryMode && <span>Delivery: {buildOutcome.deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}</span>}
+                {buildOutcome.runtimeDeployment && <span>Runtime: {buildOutcome.runtimeDeployment === 'selfContained' ? 'Self-Contained (win-x64)' : 'Framework-Dependent'}</span>}
               </div>
 
               {buildOutcome.warnings.length > 0 && <div className="ssis-script-native-warnings" role="alert">
