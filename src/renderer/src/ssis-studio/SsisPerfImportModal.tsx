@@ -1,6 +1,6 @@
 // Calm Pro Historical SSISDB Execution Run Picker Modal (PR 7F).
 // Zero inline <svg>, zero raw DOM HTML sinks, zero color literals.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SsisCatalogFolderView } from '../../../shared/ssis-studio/deploy'
 import {
   formatPerfDuration,
@@ -86,6 +86,7 @@ export default function SsisPerfImportModal({
   const [selectedExecId, setSelectedExecId] = useState<number | null>(null)
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState('')
+  const dialogRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -174,15 +175,21 @@ export default function SsisPerfImportModal({
     }
   }
 
-  const handleImport = async () => {
-    if (!connectionId || selectedExecId === null) return
+  useEffect(() => {
+    if (!open) return
+    dialogRef.current?.focus()
+  }, [open])
+
+  const handleImport = async (execIdOverride?: number) => {
+    const targetExecId = execIdOverride ?? selectedExecId
+    if (!connectionId || targetExecId === null || importing) return
     setImporting(true)
     setError('')
     const serverLabel = connections.find(c => c.id === connectionId)?.label ?? ''
     try {
       const snapshot = await onLoadRun({
         connectionId,
-        executionId: selectedExecId,
+        executionId: targetExecId,
         packageId
       }, serverLabel)
       onImported(snapshot)
@@ -198,11 +205,20 @@ export default function SsisPerfImportModal({
 
   return <div className="ssis-modal-backdrop" role="presentation" onClick={onClose}>
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="ssis-modal ssis-perf-import-modal"
       role="dialog"
       aria-modal="true"
       aria-label="Import SSISDB Execution Run"
       onClick={event => event.stopPropagation()}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !importing) {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }
+      }}
     >
       <div className="ssis-modal-header">
         <div className="ssis-modal-title">
@@ -336,7 +352,7 @@ export default function SsisPerfImportModal({
                 onClick={() => setSelectedExecId(run.executionId)}
                 onDoubleClick={() => {
                   setSelectedExecId(run.executionId)
-                  void handleImport()
+                  void handleImport(run.executionId)
                 }}
               >
                 <span className="ssis-perf-run-id">#{run.executionId}</span>

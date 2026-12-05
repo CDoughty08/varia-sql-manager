@@ -36,7 +36,8 @@ internal sealed record SsisPerfRawSpan(
     long StartedAtMs,
     long EndedAtMs,
     long DurationMs,
-    bool IsContainer);
+    bool IsContainer,
+    bool IsPackageRoot = false);
 
 internal sealed record SsisPerfBaselineDelta(
     long? BaselineDurationMs,
@@ -392,17 +393,39 @@ internal static class SsisPerfAnalyzer
         }
 
         var visitedParents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long? packageRootChildTotalMs = null;
+        var allPackageRootsWithChildren = depth == 0 && chain.Count > 0;
+        long delegatedSum = 0L;
         foreach (var item in chain)
         {
             criticalSpans.Add(item.SpanId);
             criticalNodes.Add(item.NodeId);
+            var isPkgWrapper = item.IsPackageRoot
+                || (depth == 0 && string.Equals(item.NodeId, "Package", StringComparison.OrdinalIgnoreCase));
             if (visitedParents.Add(item.NodeId) && childrenByParent.TryGetValue(item.NodeId, out var childList) && childList.Count > 0)
             {
-                MarkCriticalChainRecursive(childList, childrenByParent, criticalSpans, criticalNodes, depth + 1);
+                var childMs = MarkCriticalChainRecursive(childList, childrenByParent, criticalSpans, criticalNodes, depth + 1);
+                if (isPkgWrapper)
+                {
+                    delegatedSum += childMs;
+                }
+                else
+                {
+                    allPackageRootsWithChildren = false;
+                }
+            }
+            else
+            {
+                allPackageRootsWithChildren = false;
             }
         }
 
-        return dp[bestEnd];
+        if (allPackageRootsWithChildren)
+        {
+            packageRootChildTotalMs = delegatedSum;
+        }
+
+        return packageRootChildTotalMs ?? dp[bestEnd];
     }
 
     /// <summary>Computes peak concurrent task parallelism across leaf (non-container) spans via sweep-line.</summary>
@@ -688,7 +711,12 @@ internal static class SsisPerfAnalyzer
         for (var i = 0; i < taskInfo.Count; i++)
         {
             var item = taskInfo[i];
-            var isContainer = item.IsContainer || containerNodeIds.Contains(item.NodeId) || item.Matched?.Kind == "Package";
+            var isPkgRoot = string.Equals(item.Matched?.Kind, "Package", StringComparison.OrdinalIgnoreCase)
+                || (parentByIndex[i] is null
+                    && item.NormPath.Length > 0
+                    && !item.NormPath.Contains('\\')
+                    && containerNodeIds.Contains(item.NodeId));
+            var isContainer = item.IsContainer || containerNodeIds.Contains(item.NodeId) || isPkgRoot;
             rawSpans.Add(new SsisPerfRawSpan(
                 SpanId: $"ssisdb-{overview.Id}-{i}",
                 NodeId: item.NodeId,
@@ -696,7 +724,8 @@ internal static class SsisPerfAnalyzer
                 StartedAtMs: item.StartedAtMs,
                 EndedAtMs: item.EndedAtMs,
                 DurationMs: item.DurationMs,
-                IsContainer: isContainer));
+                IsContainer: isContainer,
+                IsPackageRoot: isPkgRoot));
         }
 
         var critical = ComputeCriticalPath(rawSpans);
@@ -706,19 +735,11 @@ internal static class SsisPerfAnalyzer
         var maxEndMs = rawSpans.Count > 0 ? rawSpans.Max(s => s.EndedAtMs) : 0L;
         var totalDurationMs = Math.Max(overviewDurationMs ?? 0L, maxEndMs);
 
-        // Compute normalization denominator across non-Package tasks so the slowest task reaches 1.0 intensity.
-        var leafDurations = taskInfo
-            .Where(t => t.Matched?.Kind != "Package")
-            .Select(t => t.DurationMs)
-            .ToList();
-        var maxNodeDurationMs = leafDurations.Count > 0
-            ? Math.Max(1L, leafDurations.Max())
-            : Math.Max(1L, totalDurationMs);
-
-        // 4. Emit spans & node metrics.
+        // 4. Emit per-iteration spans and aggregate per unique NodeId for nodeMetrics (so multi-iteration
+        //    SSISDB loop rows combine cleanly into one aggregated node metric instead of emitting duplicate NodeIds).
         var spansOut = new List<SsisStudioPerfSpanDto>(taskInfo.Count);
-        var metricsOut = new List<SsisStudioPerfNodeMetricDto>(taskInfo.Count + rowsByCompNodeId.Count);
-        var taskDurationByNodeId = new Dictionary<string, (long MinStart, long MaxEnd, long Duration, string Status, bool IsCritical)>(StringComparer.OrdinalIgnoreCase);
+        var aggByNodeId = new Dictionary<string, AggregatedPerfNode>(StringComparer.OrdinalIgnoreCase);
+        var aggOrder = new List<AggregatedPerfNode>(taskInfo.Count);
 
         for (var i = 0; i < taskInfo.Count; i++)
         {
@@ -734,8 +755,10 @@ internal static class SsisPerfAnalyzer
                     ? (long?)rByName
                     : null;
             var rps = ComputeRowsPerSec(rows, item.DurationMs);
-            var kind = item.Matched?.Kind ?? (containerNodeIds.Contains(item.NodeId) ? "Sequence" : "Task");
+            var kind = item.Matched?.Kind ?? (raw.IsPackageRoot ? "Package" : containerNodeIds.Contains(item.NodeId) ? "Sequence" : "Task");
             var execCount = (int)Math.Clamp(item.Task.Runs <= 0 ? 1 : item.Task.Runs, 1, int.MaxValue);
+            var execName = item.Matched?.ObjectName ?? (string.IsNullOrWhiteSpace(item.Task.Name) ? LeafSegmentOf(item.NormPath) : item.Task.Name);
+            var execPath = item.NormPath.Length > 0 ? item.NormPath : null;
 
             spansOut.Add(new SsisStudioPerfSpanDto(
                 SpanId: raw.SpanId,
@@ -744,8 +767,8 @@ internal static class SsisPerfAnalyzer
                 MatchedNodeId: item.Matched?.NodeId,
                 Surface: "controlFlow",
                 DataFlowTaskId: null,
-                ExecutableName: item.Matched?.ObjectName ?? (string.IsNullOrWhiteSpace(item.Task.Name) ? LeafSegmentOf(item.NormPath) : item.Task.Name),
-                ExecutablePath: item.NormPath.Length > 0 ? item.NormPath : null,
+                ExecutableName: execName,
+                ExecutablePath: execPath,
                 Kind: kind,
                 Status: item.Status,
                 StartedAtMs: item.StartedAtMs,
@@ -760,36 +783,93 @@ internal static class SsisPerfAnalyzer
                 RowsProcessed: rows,
                 RowsPerSec: rps));
 
-            var (intensity, tier) = ComputeHeat(item.DurationMs, maxNodeDurationMs, item.Status, isCritNode);
-            var share = totalDurationMs > 0 ? Math.Clamp(Math.Round(item.DurationMs / (double)totalDurationMs, 4), 0.0, 1.0) : 0.0;
+            if (!aggByNodeId.TryGetValue(item.NodeId, out var agg))
+            {
+                agg = new AggregatedPerfNode(
+                    NodeId: item.NodeId,
+                    MatchedNodeId: item.Matched?.NodeId,
+                    ParentNodeId: parentId,
+                    ExecutableName: execName,
+                    ExecutablePath: execPath,
+                    Kind: kind,
+                    Status: item.Status,
+                    MinStartMs: item.StartedAtMs,
+                    MaxEndMs: item.EndedAtMs,
+                    TotalDurationMs: item.DurationMs,
+                    ExecutionCount: execCount,
+                    IsCriticalPath: isCritNode,
+                    BaselineDurationMs: item.Task.UsualMs,
+                    RowsProcessed: rows);
+                aggByNodeId[item.NodeId] = agg;
+                aggOrder.Add(agg);
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(agg.ParentNodeId) && !string.IsNullOrEmpty(parentId))
+                    agg.ParentNodeId = parentId;
+                agg.MinStartMs = Math.Min(agg.MinStartMs, item.StartedAtMs);
+                agg.MaxEndMs = Math.Max(agg.MaxEndMs, item.EndedAtMs);
+                agg.TotalDurationMs = checked(agg.TotalDurationMs + item.DurationMs);
+                agg.ExecutionCount = (int)Math.Min(int.MaxValue, (long)agg.ExecutionCount + execCount);
+                agg.Status = MergeNodeStatus(agg.Status, item.Status);
+                agg.IsCriticalPath |= isCritNode;
+                if (agg.BaselineDurationMs is null && item.Task.UsualMs is not null)
+                    agg.BaselineDurationMs = item.Task.UsualMs;
+                if (agg.RowsProcessed is null && rows is not null)
+                    agg.RowsProcessed = rows;
+            }
+        }
+
+        // Compute normalization denominator across aggregated non-Package nodes so the slowest node reaches 1.0 intensity.
+        var aggLeafDurations = aggOrder
+            .Where(a => !string.Equals(a.Kind, "Package", StringComparison.OrdinalIgnoreCase))
+            .Select(a => a.TotalDurationMs)
+            .ToList();
+        var maxNodeDurationMs = aggLeafDurations.Count > 0
+            ? Math.Max(1L, aggLeafDurations.Max())
+            : Math.Max(1L, totalDurationMs);
+
+        var metricsOut = new List<SsisStudioPerfNodeMetricDto>(aggOrder.Count + rowsByCompNodeId.Count);
+        var taskDurationByNodeId = new Dictionary<string, (long MinStart, long MaxEnd, long Duration, string Status, bool IsCritical)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var agg in aggOrder)
+        {
+            if (metricsOut.Count >= SsisPerfLimits.MaxNodeMetrics) break;
+            var aggBaseline = ComputeBaselineDelta(agg.TotalDurationMs, agg.BaselineDurationMs);
+            var aggRps = ComputeRowsPerSec(agg.RowsProcessed, agg.TotalDurationMs);
+            var (intensity, tier) = ComputeHeat(agg.TotalDurationMs, maxNodeDurationMs, agg.Status, agg.IsCriticalPath);
+            var share = totalDurationMs > 0 ? Math.Clamp(Math.Round(agg.TotalDurationMs / (double)totalDurationMs, 4), 0.0, 1.0) : 0.0;
 
             metricsOut.Add(new SsisStudioPerfNodeMetricDto(
-                NodeId: item.NodeId,
-                MatchedNodeId: item.Matched?.NodeId,
-                ParentNodeId: parentId,
+                NodeId: agg.NodeId,
+                MatchedNodeId: agg.MatchedNodeId,
+                ParentNodeId: agg.ParentNodeId,
                 Surface: "controlFlow",
                 DataFlowTaskId: null,
-                ExecutableName: item.Matched?.ObjectName ?? (string.IsNullOrWhiteSpace(item.Task.Name) ? LeafSegmentOf(item.NormPath) : item.Task.Name),
-                ExecutablePath: item.NormPath.Length > 0 ? item.NormPath : null,
-                Kind: kind,
-                Status: item.Status,
-                MinStartMs: item.StartedAtMs,
-                MaxEndMs: item.EndedAtMs,
-                TotalDurationMs: item.DurationMs,
-                ExecutionCount: execCount,
+                ExecutableName: agg.ExecutableName,
+                ExecutablePath: agg.ExecutablePath,
+                Kind: agg.Kind,
+                Status: agg.Status,
+                MinStartMs: agg.MinStartMs,
+                MaxEndMs: agg.MaxEndMs,
+                TotalDurationMs: agg.TotalDurationMs,
+                ExecutionCount: agg.ExecutionCount,
                 HeatIntensity: intensity,
                 HeatTier: tier,
                 DurationShare: share,
-                IsCriticalPath: isCritNode,
-                BaselineDurationMs: baseline.BaselineDurationMs,
-                DeltaMs: baseline.DeltaMs,
-                DeltaPercent: baseline.DeltaPercent,
-                RegressionSeverity: baseline.RegressionSeverity,
-                RowsProcessed: rows,
-                RowsPerSec: rps));
+                IsCriticalPath: agg.IsCriticalPath,
+                BaselineDurationMs: aggBaseline.BaselineDurationMs,
+                DeltaMs: aggBaseline.DeltaMs,
+                DeltaPercent: aggBaseline.DeltaPercent,
+                RegressionSeverity: aggBaseline.RegressionSeverity,
+                RowsProcessed: agg.RowsProcessed,
+                RowsPerSec: aggRps));
 
-            taskDurationByNodeId[item.NodeId] = (item.StartedAtMs, item.EndedAtMs, item.DurationMs, item.Status, isCritNode);
+            taskDurationByNodeId[agg.NodeId] = (agg.MinStartMs, agg.MaxEndMs, agg.TotalDurationMs, agg.Status, agg.IsCriticalPath);
         }
+
+        matchedCount = aggOrder.Count(a => a.MatchedNodeId is not null);
+        unmatchedCount = aggOrder.Count(a => a.MatchedNodeId is null);
 
         // Add Data Flow component metrics derived from execution_data_statistics.
         if (rowsByCompNodeId.Count > 0)
@@ -863,6 +943,51 @@ internal static class SsisPerfAnalyzer
             Spans: spansOut,
             NodeMetrics: metricsOut,
             DataFlowPaths: dataFlowPaths);
+    }
+
+    private static string MergeNodeStatus(string current, string next)
+    {
+        static int Rank(string status) => status.ToLowerInvariant() switch
+        {
+            "failed" => 4,
+            "cancelled" => 3,
+            "running" => 2,
+            "succeeded" => 1,
+            _ => 0,
+        };
+        return Rank(next) > Rank(current) ? next : current;
+    }
+
+    private sealed class AggregatedPerfNode(
+        string NodeId,
+        string? MatchedNodeId,
+        string? ParentNodeId,
+        string ExecutableName,
+        string? ExecutablePath,
+        string Kind,
+        string Status,
+        long MinStartMs,
+        long MaxEndMs,
+        long TotalDurationMs,
+        int ExecutionCount,
+        bool IsCriticalPath,
+        long? BaselineDurationMs,
+        long? RowsProcessed)
+    {
+        public string NodeId { get; } = NodeId;
+        public string? MatchedNodeId { get; } = MatchedNodeId;
+        public string? ParentNodeId { get; set; } = ParentNodeId;
+        public string ExecutableName { get; } = ExecutableName;
+        public string? ExecutablePath { get; } = ExecutablePath;
+        public string Kind { get; } = Kind;
+        public string Status { get; set; } = Status;
+        public long MinStartMs { get; set; } = MinStartMs;
+        public long MaxEndMs { get; set; } = MaxEndMs;
+        public long TotalDurationMs { get; set; } = TotalDurationMs;
+        public int ExecutionCount { get; set; } = ExecutionCount;
+        public bool IsCriticalPath { get; set; } = IsCriticalPath;
+        public long? BaselineDurationMs { get; set; } = BaselineDurationMs;
+        public long? RowsProcessed { get; set; } = RowsProcessed;
     }
 
     private static void AccumulateComponentRows(

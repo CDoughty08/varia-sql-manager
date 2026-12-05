@@ -27,6 +27,8 @@ import { listSsisPerfRuns, loadSsisPerfRun } from '../src/main/ssis-studio/perf'
 import ExecutionTimelineDock, { buildTimelineRows } from '../src/renderer/src/ssis-studio/ExecutionTimelineDock'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import SsisPerfImportModal from '../src/renderer/src/ssis-studio/SsisPerfImportModal'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { WorkspaceService } from '../src/renderer/src/services/workspace'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -611,6 +613,46 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(localSnap.source).toBe('local')
     expect(localSnap.heatMapByNodeId['A']?.heatTier).toBe('critical')
     expect(localSnap.warnings[0]).toMatch(/2,000/)
+
+    // Root Package wrapper span delegates criticalPathMs to child blocking chain (never inflated to 100% wall time)
+    const pkgCrit = computeCriticalPath([
+      { spanId: 'pkg', nodeId: '{PKG}', parentNodeId: null, startedAtMs: 0, endedAtMs: 1000, durationMs: 1000, isContainer: true, isPackageRoot: true },
+      { spanId: 'a', nodeId: 'Init', parentNodeId: '{PKG}', startedAtMs: 0, endedAtMs: 100, durationMs: 100 },
+      { spanId: 'b', nodeId: 'Fast', parentNodeId: '{PKG}', startedAtMs: 100, endedAtMs: 250, durationMs: 150 },
+      { spanId: 'c', nodeId: 'Slow', parentNodeId: '{PKG}', startedAtMs: 100, endedAtMs: 600, durationMs: 500 },
+      { spanId: 'd', nodeId: 'End', parentNodeId: '{PKG}', startedAtMs: 800, endedAtMs: 900, durationMs: 100 }
+    ])
+    expect(pkgCrit.criticalPathMs).toBe(700)
+    expect(pkgCrit.criticalNodeIds.has('Slow')).toBe(true)
+    expect(pkgCrit.criticalNodeIds.has('Fast')).toBe(false)
+
+    // Local snapshot resolves parentRefId -> canonical GUID nodeId AND divides DF component rowsPerSec by DataFlow task duration (not package duration)
+    const dfLocalSnap = buildLocalPerfSnapshot({
+      packageId: 'pkg-df',
+      packageName: 'Orders.dtsx',
+      runId: 'run-df',
+      status: 'succeeded',
+      elapsedMs: 10_000,
+      spans: [
+        { spanId: 'seq#1', nodeId: '{SEQ-1}', executableId: '{SEQ-1}', executableName: 'Seq', executablePath: 'Package\\Seq', kind: 'Sequence', status: 'succeeded', startedAtMs: 0, endedAtMs: 2000, durationMs: 2000, iterationIndex: 1 },
+        { spanId: 'dft#1', nodeId: '{DFT-1}', parentNodeId: 'Package\\Seq', executableId: '{DFT-1}', executableName: 'DFT_Load', executablePath: 'Package\\Seq\\DFT_Load', kind: 'DataFlow', status: 'succeeded', startedAtMs: 100, endedAtMs: 2100, durationMs: 2000, iterationIndex: 1 }
+      ],
+      nodeStats: [
+        { nodeId: '{SEQ-1}', executableId: '{SEQ-1}', executableName: 'Seq', executablePath: 'Package\\Seq', kind: 'Sequence', status: 'succeeded', minStartMs: 0, maxEndMs: 2000, totalDurationMs: 2000, executionCount: 1 },
+        { nodeId: '{DFT-1}', parentNodeId: 'Package\\Seq', executableId: '{DFT-1}', executableName: 'DFT_Load', executablePath: 'Package\\Seq\\DFT_Load', kind: 'DataFlow', status: 'succeeded', minStartMs: 100, maxEndMs: 2100, totalDurationMs: 2000, executionCount: 1 }
+      ],
+      spansTruncated: false,
+      totalSpanCount: 2,
+      pathRowCounts: {
+        p1: { pathId: 'p1', pathName: 'Src->Dst', sourceName: 'Src_Orders', destName: 'Dst_Orders', rows: 100_000, active: false }
+      }
+    })
+    const dftNode = dfLocalSnap.nodeMetrics.find(m => m.nodeId === '{DFT-1}')
+    expect(dftNode?.parentNodeId).toBe('{SEQ-1}')
+    const srcComp = dfLocalSnap.nodeMetrics.find(m => m.surface === 'dataFlow' && m.executableName === 'Src_Orders')
+    expect(srcComp?.totalDurationMs).toBe(2000)
+    expect(srcComp?.rowsPerSec).toBe(50_000)
+    expect(srcComp?.dataFlowTaskId).toBe('{DFT-1}')
   })
 
   it('renders ExecutionTimelineDock with nested containers, parallel bars, critical-path toggle, baseline badges, zero SVG, and click-to-pan', () => {
@@ -682,7 +724,8 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     act(() => { heatBtn.click() })
     expect(onToggleHeatMap).toHaveBeenCalledTimes(1)
 
-    const importBtn = [...barHost.querySelectorAll('button')].find(b => b.textContent?.includes('Import SSISDB Run')) as HTMLButtonElement
+    const importBtn = [...barHost.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Import SSISDB Run') as HTMLButtonElement
+    expect(importBtn).toBeTruthy()
     act(() => { importBtn.click() })
     expect(onOpenImportSsisDb).toHaveBeenCalledTimes(1)
 
@@ -731,16 +774,28 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     }])
     const onListRuns = vi.fn(async () => ({
       catalogAvailable: true,
-      runs: [{
-        executionId: 1042,
-        status: 7,
-        statusLabel: 'Succeeded',
-        started: '2026-12-05T10:00:00.000Z',
-        ended: '2026-12-05T10:00:04.200Z',
-        durationMs: 4200,
-        errors: 0,
-        warnings: 1
-      }],
+      runs: [
+        {
+          executionId: 1042,
+          status: 7,
+          statusLabel: 'Succeeded',
+          started: '2026-12-05T10:00:00.000Z',
+          ended: '2026-12-05T10:00:04.200Z',
+          durationMs: 4200,
+          errors: 0,
+          warnings: 1
+        },
+        {
+          executionId: 1039,
+          status: 7,
+          statusLabel: 'Succeeded',
+          started: '2026-12-05T08:00:00.000Z',
+          ended: '2026-12-05T08:00:03.100Z',
+          durationMs: 3100,
+          errors: 0,
+          warnings: 0
+        }
+      ],
       truncated: false
     }))
     const sampleSnap = makeSampleSsisDbSnapshot()
@@ -780,15 +835,82 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
       packageName: 'OrdersLoad.dtsx'
     })
     expect(host.textContent).toContain('#1042')
+    expect(host.textContent).toContain('#1039')
 
-    const importBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Import & Overlay Heat Map')) as HTMLButtonElement
-    await act(async () => { importBtn.click() })
+    // Double-clicking the non-selected #1039 row must import #1039 directly without reading stale selectedExecId (#1042)
+    const row1039 = [...host.querySelectorAll('button[role="option"]')].find(b => b.textContent?.includes('#1039')) as HTMLButtonElement
+    await act(async () => {
+      row1039.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
     expect(onLoadRun).toHaveBeenCalledWith({
       connectionId: '11111111-1111-1111-1111-111111111111',
-      executionId: 1042,
+      executionId: 1039,
       packageId: 'pkg-1'
     }, 'SQLPROD01')
     expect(onImported).toHaveBeenCalledWith(sampleSnap)
     expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Escape key on dialog closes modal when not importing (keeps workbench key handling in dispatcher)
+    const dialogEl = host.querySelector('[role="dialog"]') as HTMLDivElement
+    act(() => {
+      dialogEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('prunes perfByPackage and heatMapEnabledByPackage in SsisStudioService.applyWorkspace on solution switch / project unload', async () => {
+    let workspaceListener: ((ws: unknown) => void) | undefined
+    const fakeApi = {
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: { kind: 'none' as const, name: '', displayLocation: '', trusted: false, projects: [], platform: 'win32' } })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { entries: [] } })),
+        onWorkspaceChanged: vi.fn((cb: (ws: unknown) => void) => { workspaceListener = cb; return () => {} }),
+        onRecentChanged: vi.fn(() => () => {})
+      }
+    }
+    const service = new SsisStudioService(
+      fakeApi as unknown as ConstructorParameters<typeof SsisStudioService>[0],
+      new WorkspaceService()
+    )
+    const snapA = makeSampleSsisDbSnapshot()
+    const snapB = { ...makeSampleSsisDbSnapshot(), packageId: 'pkg-2' }
+    service.setPerfSnapshot('pkg-1', snapA, true)
+    service.setPerfSnapshot('pkg-2', snapB, true)
+    expect(Object.keys(service.getSnapshot().perfByPackage)).toEqual(['pkg-1', 'pkg-2'])
+
+    // Emit workspace update where only pkg-1 remains loaded (pkg-2's project was unloaded)
+    workspaceListener?.({
+      kind: 'solution',
+      name: 'Sales',
+      displayLocation: 'C:\\repo\\Sales.sln',
+      trusted: true,
+      platform: 'win32',
+      projects: [{
+        id: 'proj-1',
+        name: 'OrdersDW',
+        relativePath: 'OrdersDW\\OrdersDW.dtproj',
+        state: 'loaded',
+        startup: true,
+        packages: [{ id: 'pkg-1', name: 'OrdersLoad.dtsx', relativePath: 'OrdersLoad.dtsx', entryPoint: true }],
+        connectionManagers: []
+      }]
+    })
+    expect(Object.keys(service.getSnapshot().perfByPackage)).toEqual(['pkg-1'])
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(true)
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-2']).toBeUndefined()
+
+    // Emit workspaceCleared -> clears both maps completely
+    workspaceListener?.({
+      kind: 'none',
+      name: '',
+      displayLocation: '',
+      trusted: false,
+      platform: 'win32',
+      projects: []
+    })
+    expect(service.getSnapshot().perfByPackage).toEqual({})
+    expect(service.getSnapshot().heatMapEnabledByPackage).toEqual({})
+    service.dispose()
   })
 })

@@ -74,7 +74,20 @@ static class SsisPerfHistoryChecks
         ]);
         check(loop.CriticalSpanIds.SetEquals(["fel", "it1", "it2", "it3"]), "All sequential loop iterations inside critical ForEachLoop are marked critical");
 
-        // 5. Empty input
+        // 5. Root Package wrapper span delegates CriticalPathMs to its child blocking chain (never inflated to 100% Package wall time)
+        var pkgWrapped = SsisPerfAnalyzer.ComputeCriticalPath(
+        [
+            new("pkg", "PkgRoot", null, 0, 1000, 1000, IsContainer: true, IsPackageRoot: true),
+            new("init", "Init", "PkgRoot", 0, 100, 100, false),
+            new("fast", "Fast", "PkgRoot", 100, 200, 100, false),
+            new("slow", "Slow", "PkgRoot", 100, 600, 500, false),
+            new("end", "Finalize", "PkgRoot", 800, 900, 100, false),
+        ]);
+        check(pkgWrapped.CriticalPathMs == 700, $"Root Package wrapper delegates critical path to child chain 700ms, not 1000ms wall (got {pkgWrapped.CriticalPathMs})");
+        check(pkgWrapped.CriticalNodeIds.Contains("Init") && pkgWrapped.CriticalNodeIds.Contains("Slow") && pkgWrapped.CriticalNodeIds.Contains("Finalize"), "Child blocking chain inside Package marked critical");
+        check(!pkgWrapped.CriticalNodeIds.Contains("Fast"), "Fast branch inside Package is NOT critical");
+
+        // 6. Empty input
         var empty = SsisPerfAnalyzer.ComputeCriticalPath([]);
         check(empty.CriticalPathMs == 0 && empty.CriticalSpanIds.Count == 0, "Empty span list yields 0ms critical path");
     }
@@ -225,6 +238,39 @@ static class SsisPerfHistoryChecks
         check(dftMetric.IsCriticalPath, "DFT_Orders is on critical path");
         var compMetric = analyzed.NodeMetrics.FirstOrDefault(m => m.Surface == "dataFlow" && m.ExecutableName == "OLE_SRC_Orders");
         check(compMetric is not null && compMetric.RowsProcessed == 175_000 && compMetric.DataFlowTaskId == "{22222222-2222-2222-2222-222222222222}", "Data Flow component metric mapped from execution_data_statistics");
+
+        // Multi-iteration SSISDB task rows matching the same NodeId must emit individual spans AND aggregate into ONE unique NodeMetric
+        var multiIterModel = new SsisExecutionModel(
+            Overview: overview,
+            Counts: [],
+            Types: null,
+            Source: null,
+            Messages: [],
+            Truncated: false,
+            Tasks:
+            [
+                new(@"\Package", "OrdersLoad", "2026-12-05T10:00:00.000Z", "2026-12-05T10:00:04.000Z", 4000, 1, false, null),
+                new(@"\Package\Seq_Staging", "Seq_Staging", "2026-12-05T10:00:00.100Z", "2026-12-05T10:00:02.100Z", 2000, 1, false, null),
+                new(@"\Package\Seq_Staging\DFT_Orders", "DFT_Orders", "2026-12-05T10:00:00.200Z", "2026-12-05T10:00:00.700Z", 500, 1, false, 1000),
+                new(@"\Package\Seq_Staging\DFT_Orders", "DFT_Orders", "2026-12-05T10:00:00.800Z", "2026-12-05T10:00:01.400Z", 600, 1, true, 1000),
+                new(@"\Package\Seq_Staging\DFT_Orders", "DFT_Orders", "2026-12-05T10:00:01.500Z", "2026-12-05T10:00:01.900Z", 400, 1, false, 1000),
+            ],
+            TasksTruncated: false,
+            Parameters: [],
+            Runs: [],
+            Newer: null,
+            FirstError: null,
+            DataFlows: []);
+        var multiAnalyzed = SsisPerfAnalyzer.AnalyzeExecution(multiIterModel, nodes);
+        var dftMetrics = multiAnalyzed.NodeMetrics.Where(m => m.NodeId == "{22222222-2222-2222-2222-222222222222}").ToList();
+        var dftSpans = multiAnalyzed.Spans.Where(s => s.NodeId == "{22222222-2222-2222-2222-222222222222}").ToList();
+        check(dftSpans.Count == 3, $"Multi-iteration SSISDB task emits all 3 per-iteration spans (got {dftSpans.Count})");
+        check(dftMetrics.Count == 1, $"Multi-iteration SSISDB task aggregates into exactly 1 unique NodeMetric (got {dftMetrics.Count})");
+        check(dftMetrics[0].TotalDurationMs == 1500 && dftMetrics[0].ExecutionCount == 3, $"Aggregated NodeMetric sums duration=1500ms & count=3 (got {dftMetrics[0].TotalDurationMs}ms, {dftMetrics[0].ExecutionCount})");
+        check(dftMetrics[0].MinStartMs == 200 && dftMetrics[0].MaxEndMs == 1900, $"Aggregated NodeMetric spans minStart=200..maxEnd=1900 (got {dftMetrics[0].MinStartMs}..{dftMetrics[0].MaxEndMs})");
+        check(dftMetrics[0].Status == "failed", $"Aggregated NodeMetric escalates status to failed when any iteration failed (got {dftMetrics[0].Status})");
+        check(dftMetrics[0].DeltaPercent == 50.0 && dftMetrics[0].RegressionSeverity == "regression", $"Aggregated baseline delta computed on summed 1500ms vs 1000ms = +50% (got {dftMetrics[0].DeltaPercent}%)");
+        check(multiAnalyzed.CriticalPathMs == 2000, $"Root Package wrapper does not inflate CriticalPathMs to 4000ms wall (got {multiAnalyzed.CriticalPathMs})");
     }
 
     private static async Task CheckServiceDelegationAndValidationAsync(Action<bool, string> check, JsonSerializerOptions json)

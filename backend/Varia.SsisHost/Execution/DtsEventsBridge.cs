@@ -310,11 +310,117 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
     public ExecutionPerfOutcome GetPerformanceOutcome()
     {
+        // Flush any still-open active spans (e.g. cancelled/aborted runs or OnTaskFailed without OnPostExecute)
+        // so aborted tasks are still represented in spans & nodeStats.
+        var flushTicks = Stopwatch.GetTimestamp();
+        var flushMs = ToElapsedMsSinceRunStart(flushTicks);
+        foreach (var kvp in activeSpans)
+        {
+            while (kvp.Value.TryPop(out var active))
+            {
+                var elapsedSec = (flushTicks - active.StartTicks) / (double)Stopwatch.Frequency;
+                var durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
+                var endedAtMs = Math.Max(flushMs, active.StartedAtMs + durationMs);
+                var isFailed = IsNodeFailed(active.ExecutableId, active.ExecutablePath, active.ExecutableName)
+                    || IsNodeFailed(active.NodeId, null, null);
+                var flushStatus = isFailed ? "failed" : "cancelled";
+                var currentRows = GetCurrentTaskRows(active.ExecutableId, active.ExecutablePath, active.ExecutableName);
+                long? spanRows = null;
+                if (currentRows > 0)
+                {
+                    var delta = currentRows - active.BaseTaskRows;
+                    if (delta > 0) spanRows = delta;
+                }
+                RecordCompletedSpan(
+                    nodeId: active.NodeId,
+                    parentNodeId: active.ParentNodeId,
+                    executableId: active.ExecutableId,
+                    executableName: active.ExecutableName,
+                    executablePath: active.ExecutablePath,
+                    kind: active.Kind,
+                    status: flushStatus,
+                    startedAtMs: active.StartedAtMs,
+                    endedAtMs: endedAtMs,
+                    durationMs: durationMs,
+                    rowsProcessed: spanRows,
+                    rowsPerSec: ComputeRowsPerSec(spanRows, durationMs));
+            }
+        }
+
         lock (perfGate)
         {
-            var spansCopy = completedSpans.Count == 0
-                ? (IReadOnlyList<ExecutionSpanRecord>)Array.Empty<ExecutionSpanRecord>()
-                : new List<ExecutionSpanRecord>(completedSpans);
+            // Build an alias map (executablePath/refId, executableId, nodeId -> canonical nodeId)
+            // so parentNodeId values derived from parentRefId resolve to the parent's canonical GUID nodeId.
+            var aliasToNodeId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            void RegisterAlias(string? raw, string canonical)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var trimmed = raw!.Trim();
+                if (!aliasToNodeId.ContainsKey(trimmed)) aliasToNodeId[trimmed] = canonical;
+                var stripped = trimmed.Trim('\\');
+                if (stripped.Length > 0 && !aliasToNodeId.ContainsKey(stripped)) aliasToNodeId[stripped] = canonical;
+            }
+            foreach (var stat in nodeStats.Values)
+            {
+                RegisterAlias(stat.NodeId, stat.NodeId);
+                RegisterAlias(stat.ExecutableId, stat.NodeId);
+                RegisterAlias(stat.ExecutablePath, stat.NodeId);
+            }
+            foreach (var span in completedSpans)
+            {
+                RegisterAlias(span.NodeId, span.NodeId);
+                RegisterAlias(span.ExecutableId, span.NodeId);
+                RegisterAlias(span.ExecutablePath, span.NodeId);
+            }
+            string? ResolveParentNodeId(string? parentRaw, string selfNodeId)
+            {
+                if (string.IsNullOrWhiteSpace(parentRaw)) return null;
+                var trimmed = parentRaw!.Trim();
+                var stripped = trimmed.Trim('\\');
+                var resolved = aliasToNodeId.TryGetValue(trimmed, out var direct)
+                    ? direct
+                    : (stripped.Length > 0 && aliasToNodeId.TryGetValue(stripped, out var byPath))
+                        ? byPath
+                        : trimmed;
+                return string.Equals(resolved, selfNodeId, StringComparison.OrdinalIgnoreCase) ? null : resolved;
+            }
+
+            IReadOnlyList<ExecutionSpanRecord> spansCopy;
+            if (completedSpans.Count == 0)
+            {
+                spansCopy = Array.Empty<ExecutionSpanRecord>();
+            }
+            else
+            {
+                var resolvedSpans = new List<ExecutionSpanRecord>(completedSpans.Count);
+                foreach (var s in completedSpans)
+                {
+                    var resolvedParent = ResolveParentNodeId(s.ParentNodeId, s.NodeId);
+                    if (string.Equals(resolvedParent, s.ParentNodeId, StringComparison.Ordinal))
+                    {
+                        resolvedSpans.Add(s);
+                    }
+                    else
+                    {
+                        resolvedSpans.Add(new ExecutionSpanRecord(
+                            spanId: s.SpanId,
+                            nodeId: s.NodeId,
+                            parentNodeId: resolvedParent,
+                            executableId: s.ExecutableId,
+                            executableName: s.ExecutableName,
+                            executablePath: s.ExecutablePath,
+                            kind: s.Kind,
+                            status: s.Status,
+                            startedAtMs: s.StartedAtMs,
+                            endedAtMs: s.EndedAtMs,
+                            durationMs: s.DurationMs,
+                            iterationIndex: s.IterationIndex,
+                            rowsProcessed: s.RowsProcessed,
+                            rowsPerSec: s.RowsPerSec));
+                    }
+                }
+                spansCopy = resolvedSpans;
+            }
 
             var statsList = new List<NodePerfStatRecord>(nodeStats.Count);
             foreach (var stat in nodeStats.Values)
@@ -323,7 +429,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 var rowsPerSec = ComputeRowsPerSec(rows, stat.TotalDurationMs);
                 statsList.Add(new NodePerfStatRecord(
                     nodeId: stat.NodeId,
-                    parentNodeId: stat.ParentNodeId,
+                    parentNodeId: ResolveParentNodeId(stat.ParentNodeId, stat.NodeId),
                     executableId: stat.ExecutableId,
                     executableName: stat.ExecutableName,
                     executablePath: stat.ExecutablePath,
@@ -410,6 +516,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
         var nowTicks = Stopwatch.GetTimestamp();
         var startedAtMs = ToElapsedMsSinceRunStart(nowTicks);
+        // Clear any prior failure flag for this node so a subsequent succeeding loop iteration is not marked failed.
+        ClearFailed(id, refId, name);
         var nodeId = Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
         var parentNodeId = !string.IsNullOrWhiteSpace(parentId)
             ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
@@ -786,6 +894,20 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         if (!string.IsNullOrWhiteSpace(id)) failedNodes[id!.Trim()] = true;
         if (!string.IsNullOrWhiteSpace(refId)) failedNodes[refId!.Trim()] = true;
         if (!string.IsNullOrWhiteSpace(name)) failedNodes[name!.Trim()] = true;
+    }
+
+    private void ClearFailed(string? id, string? refId, string? name)
+    {
+        if (!string.IsNullOrWhiteSpace(id)) failedNodes.TryRemove(id!.Trim(), out _);
+        if (!string.IsNullOrWhiteSpace(refId)) failedNodes.TryRemove(refId!.Trim(), out _);
+        if (!string.IsNullOrWhiteSpace(name)) failedNodes.TryRemove(name!.Trim(), out _);
+    }
+
+    private bool IsNodeFailed(string? id, string? refId, string? name)
+    {
+        return (!string.IsNullOrWhiteSpace(id) && failedNodes.ContainsKey(id!.Trim()))
+            || (!string.IsNullOrWhiteSpace(refId) && failedNodes.ContainsKey(refId!.Trim()))
+            || (!string.IsNullOrWhiteSpace(name) && failedNodes.ContainsKey(name!.Trim()));
     }
 
     private long ToElapsedMsSinceRunStart(long ticks)

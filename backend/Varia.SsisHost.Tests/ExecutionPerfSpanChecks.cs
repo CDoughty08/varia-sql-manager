@@ -33,6 +33,7 @@ internal static class ExecutionPerfSpanChecks
         CheckLoopIterationAggregation(check);
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
+        CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
         CheckExecutionHandlerBuildOutcomeSpans(check);
     }
 
@@ -198,6 +199,79 @@ internal static class ExecutionPerfSpanChecks
         var stat = perf.NodeStats.First(s => s.NodeId == dft.ID);
         check(stat.RowsProcessed == 100_000L, $"Multi-hop Data Flow task rowsProcessed avoids double-counting (got {stat.RowsProcessed})");
         check(perf.Spans[0].RowsProcessed == 100_000L, "Span carries exact rowsProcessed");
+    }
+
+    private static void CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(Action<bool, string> check)
+    {
+        // 1. Child with null Parent object derives parentRefId ("Package\Seq_Parallel") which must resolve
+        //    to parent's canonical GUID NodeId in both Spans and NodeStats.
+        using var batcher = new ExecutionEventBatcher("run-resolve", (_, _) => { }, flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+        var seq = new FakeExecutable
+        {
+            ID = "{66666666-6666-6666-6666-666666666666}",
+            RefId = @"Package\Seq_Parallel",
+            Name = "Seq_Parallel",
+            CreationName = "STOCK:SEQUENCE"
+        };
+        var childWithoutParentObj = new FakeExecutable
+        {
+            ID = "{77777777-7777-7777-7777-777777777777}",
+            RefId = @"Package\Seq_Parallel\SQL_Child",
+            Name = "SQL_Child",
+            Parent = null
+        };
+        var unclosedCancelled = new FakeExecutable
+        {
+            ID = "{88888888-8888-8888-8888-888888888888}",
+            RefId = @"Package\Seq_Parallel\SQL_Aborted",
+            Name = "SQL_Aborted",
+            Parent = null
+        };
+        var unclosedFailed = new FakeExecutable
+        {
+            ID = "{99999999-9999-9999-9999-999999999999}",
+            RefId = @"Package\Seq_Parallel\SQL_FailedNoPost",
+            Name = "SQL_FailedNoPost",
+            Parent = null
+        };
+
+        bridge.Invoke("OnPreExecute", new object?[] { seq, true });
+
+        // Iteration 1 fails, Iteration 2 succeeds -> OnPreExecute must clear failedNodes so iter 2 is 'succeeded'
+        bridge.Invoke("OnPreExecute", new object?[] { childWithoutParentObj, true });
+        bridge.Invoke("OnTaskFailed", new object?[] { childWithoutParentObj });
+        bridge.Invoke("OnPostExecute", new object?[] { childWithoutParentObj, true });
+
+        bridge.Invoke("OnPreExecute", new object?[] { childWithoutParentObj, true });
+        bridge.Invoke("OnPostExecute", new object?[] { childWithoutParentObj, true });
+
+        // Start two tasks that never receive OnPostExecute (one cancelled/aborted, one failed)
+        bridge.Invoke("OnPreExecute", new object?[] { unclosedCancelled, true });
+        bridge.Invoke("OnPreExecute", new object?[] { unclosedFailed, true });
+        bridge.Invoke("OnTaskFailed", new object?[] { unclosedFailed });
+
+        bridge.Invoke("OnPostExecute", new object?[] { seq, true });
+
+        var perf = bridge.GetPerformanceOutcome();
+        var childSpans = perf.Spans.Where(s => s.NodeId == childWithoutParentObj.ID).ToList();
+        check(childSpans.Count == 2, $"Retry child recorded 2 spans (got {childSpans.Count})");
+        check(childSpans[0].Status == "failed" && childSpans[1].Status == "succeeded",
+            $"Subsequent succeeding iteration clears prior failedNodes flag (got {childSpans[0].Status}, {childSpans[1].Status})");
+        check(childSpans.All(s => s.ParentNodeId == seq.ID),
+            $"Child span parentRefId resolved to canonical parent GUID {seq.ID} (got {childSpans[0].ParentNodeId})");
+
+        var childStat = perf.NodeStats.First(s => s.NodeId == childWithoutParentObj.ID);
+        check(childStat.ParentNodeId == seq.ID,
+            $"Child nodeStat parentRefId resolved to canonical parent GUID {seq.ID} (got {childStat.ParentNodeId})");
+
+        var abortedSpan = perf.Spans.FirstOrDefault(s => s.NodeId == unclosedCancelled.ID);
+        check(abortedSpan is not null && abortedSpan.Status == "cancelled" && abortedSpan.ParentNodeId == seq.ID,
+            $"Unclosed active span flushed as cancelled with resolved parent GUID (got {abortedSpan?.Status}, parent={abortedSpan?.ParentNodeId})");
+
+        var failedNoPostSpan = perf.Spans.FirstOrDefault(s => s.NodeId == unclosedFailed.ID);
+        check(failedNoPostSpan is not null && failedNoPostSpan.Status == "failed",
+            $"Unclosed failed span without OnPostExecute flushed as failed (got {failedNoPostSpan?.Status})");
     }
 
     private static void CheckExecutionHandlerBuildOutcomeSpans(Action<bool, string> check)

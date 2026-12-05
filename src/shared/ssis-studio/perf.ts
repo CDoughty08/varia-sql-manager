@@ -288,6 +288,7 @@ export interface RawPerfInterval {
   readonly endedAtMs: number
   readonly durationMs: number
   readonly isContainer?: boolean
+  readonly isPackageRoot?: boolean
 }
 
 export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
@@ -363,20 +364,32 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
     }
 
     const visited = new Set<string>()
+    let allPackageRootsWithChildren = depth === 0 && chain.length > 0
+    let delegatedSum = 0
     for (const item of chain) {
       criticalSpanIds.add(item.spanId)
       criticalNodeIds.add(item.nodeId)
       const key = item.nodeId.toLowerCase()
+      const isPkgWrapper = item.isPackageRoot === true || (depth === 0 && key === 'package')
       if (!visited.has(key)) {
         visited.add(key)
         const kids = childrenByParent.get(key)
         if (kids && kids.length > 0) {
-          walk(kids, depth + 1)
+          const childMs = walk(kids, depth + 1)
+          if (isPkgWrapper) {
+            delegatedSum += childMs
+          } else {
+            allPackageRootsWithChildren = false
+          }
+        } else {
+          allPackageRootsWithChildren = false
         }
+      } else {
+        allPackageRootsWithChildren = false
       }
     }
 
-    return dp[bestEnd]!
+    return allPackageRootsWithChildren ? delegatedSum : dp[bestEnd]!
   }
 
   const criticalPathMs = walk(rootSpans, 0)
@@ -492,14 +505,45 @@ export function buildLocalPerfSnapshot(input: {
   const isContainerKind = (kind: string) =>
     kind === 'Package' || kind === 'Sequence' || kind === 'ForLoop' || kind === 'ForEachLoop'
 
+  // Defensively resolve parentNodeId references that hold executablePath (refId) or executableId
+  // to their parent's canonical nodeId so local Gantt nesting & critical-path recursion stay intact.
+  const aliasToNodeId = new Map<string, string>()
+  const registerAlias = (raw: string | null | undefined, canonical: string) => {
+    if (!raw) return
+    const trimmed = raw.trim().toLowerCase()
+    if (trimmed && !aliasToNodeId.has(trimmed)) aliasToNodeId.set(trimmed, canonical)
+    const stripped = trimmed.replace(/^\\+|\\+$/g, '')
+    if (stripped && !aliasToNodeId.has(stripped)) aliasToNodeId.set(stripped, canonical)
+  }
+  for (const n of input.nodeStats) {
+    registerAlias(n.nodeId, n.nodeId)
+    registerAlias(n.executableId, n.nodeId)
+    registerAlias(n.executablePath, n.nodeId)
+  }
+  for (const s of input.spans) {
+    registerAlias(s.nodeId, s.nodeId)
+    registerAlias(s.executableId, s.nodeId)
+    registerAlias(s.executablePath, s.nodeId)
+  }
+  const resolveParentId = (parent: string | null | undefined, selfId: string): string | null => {
+    if (!parent) return null
+    const trimmed = parent.trim()
+    if (!trimmed) return null
+    const key = trimmed.toLowerCase()
+    const stripped = key.replace(/^\\+|\\+$/g, '')
+    const resolved = aliasToNodeId.get(key) ?? aliasToNodeId.get(stripped) ?? trimmed
+    return resolved.toLowerCase() === selfId.toLowerCase() ? null : resolved
+  }
+
   const rawIntervals: RawPerfInterval[] = input.spans.map(s => ({
     spanId: s.spanId,
     nodeId: s.nodeId,
-    parentNodeId: s.parentNodeId ?? null,
+    parentNodeId: resolveParentId(s.parentNodeId, s.nodeId),
     startedAtMs: s.startedAtMs,
     endedAtMs: s.endedAtMs,
     durationMs: s.durationMs,
-    isContainer: isContainerKind(s.kind)
+    isContainer: isContainerKind(s.kind),
+    isPackageRoot: s.kind === 'Package'
   }))
 
   const critical = computeCriticalPath(rawIntervals)
@@ -518,7 +562,7 @@ export function buildLocalPerfSnapshot(input: {
   const spansOut: SsisPerfSpanView[] = input.spans.map(s => ({
     spanId: s.spanId,
     nodeId: s.nodeId,
-    parentNodeId: s.parentNodeId ?? null,
+    parentNodeId: resolveParentId(s.parentNodeId, s.nodeId),
     matchedNodeId: s.executableId ?? s.nodeId,
     surface: 'controlFlow',
     dataFlowTaskId: null,
@@ -552,7 +596,7 @@ export function buildLocalPerfSnapshot(input: {
     return {
       nodeId: n.nodeId,
       matchedNodeId: n.executableId ?? n.nodeId,
-      parentNodeId: n.parentNodeId ?? null,
+      parentNodeId: resolveParentId(n.parentNodeId, n.nodeId),
       surface: 'controlFlow',
       dataFlowTaskId: null,
       executableName: n.executableName,
@@ -579,16 +623,33 @@ export function buildLocalPerfSnapshot(input: {
   // Derive Data Flow path stats & component metrics from live pathRowCounts when present.
   const dataFlowPaths: SsisPerfDataFlowPathView[] = []
   if (input.pathRowCounts) {
+    const dataFlowTasks = input.nodeStats.filter(n => n.kind.toLowerCase() === 'dataflow')
+    const defaultDataFlowTask = dataFlowTasks.length === 1 ? dataFlowTasks[0] : null
+    const findDataFlowTaskForPath = (rc: SsisPathRowCountUpdate): SsisNodePerfStat | null => {
+      if (dataFlowTasks.length === 0) return null
+      const candidates = [rc.pathId, rc.pathName, rc.sourceName, rc.destName]
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .map(v => v.toLowerCase())
+      for (const task of dataFlowTasks) {
+        const pathPrefix = task.executablePath?.toLowerCase()
+        const taskName = task.executableName.toLowerCase()
+        if (pathPrefix && candidates.some(c => c.startsWith(`${pathPrefix}\\`))) return task
+        if (taskName && candidates.some(c => c.includes(`\\${taskName}\\`))) return task
+      }
+      return defaultDataFlowTask ?? dataFlowTasks[0] ?? null
+    }
+
     const seenPathKeys = new Set<string>()
-    const compRows = new Map<string, number>()
+    const compInfo = new Map<string, { rows: number; task: SsisNodePerfStat | null }>()
     for (const rc of Object.values(input.pathRowCounts)) {
       const pKey = `${rc.pathId ?? rc.pathName ?? ''}|${rc.sourceName ?? ''}|${rc.destName ?? ''}`
       if (seenPathKeys.has(pKey)) continue
       seenPathKeys.add(pKey)
+      const matchedTask = findDataFlowTaskForPath(rc)
       if (rc.sourceName && rc.destName) {
         dataFlowPaths.push({
-          taskName: input.packageName,
-          matchedTaskId: null,
+          taskName: matchedTask?.executableName ?? input.packageName,
+          matchedTaskId: matchedTask?.nodeId ?? null,
           pathName: rc.pathName ?? rc.pathId ?? `${rc.sourceName} -> ${rc.destName}`,
           sourceComponent: rc.sourceName,
           destinationComponent: rc.destName,
@@ -596,29 +657,38 @@ export function buildLocalPerfSnapshot(input: {
           buffers: 0
         })
       }
-      if (rc.sourceName) compRows.set(rc.sourceName, Math.max(compRows.get(rc.sourceName) ?? 0, rc.rows))
-      if (rc.destName) compRows.set(rc.destName, Math.max(compRows.get(rc.destName) ?? 0, rc.rows))
+      if (rc.sourceName) {
+        const prev = compInfo.get(rc.sourceName)
+        compInfo.set(rc.sourceName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+      }
+      if (rc.destName) {
+        const prev = compInfo.get(rc.destName)
+        compInfo.set(rc.destName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+      }
     }
-    if (compRows.size > 0) {
-      const maxCompRows = Math.max(1, ...compRows.values())
+    if (compInfo.size > 0) {
+      const maxCompRows = Math.max(1, ...[...compInfo.values()].map(v => v.rows))
       if (totalRowsProcessed === 0) totalRowsProcessed = maxCompRows
-      for (const [compName, rows] of compRows) {
-        const rps = totalDurationMs > 0 ? Math.round((rows * 1000 / totalDurationMs) * 100) / 100 : null
-        const { intensity, heatTier } = computeHeatScore(rows, maxCompRows, input.status, false)
+      for (const [compName, { rows, task }] of compInfo) {
+        const compDurationMs = task && task.totalDurationMs > 0 ? task.totalDurationMs : totalDurationMs
+        const compMinStart = task ? task.minStartMs : 0
+        const compMaxEnd = task ? task.maxEndMs : totalDurationMs
+        const rps = compDurationMs > 0 ? Math.round((rows * 1000 / compDurationMs) * 100) / 100 : null
+        const { intensity, heatTier } = computeHeatScore(rows, maxCompRows, task?.status ?? input.status, false)
         nodeMetrics.push({
           nodeId: compName,
           matchedNodeId: compName,
-          parentNodeId: null,
+          parentNodeId: task?.nodeId ?? null,
           surface: 'dataFlow',
-          dataFlowTaskId: null,
+          dataFlowTaskId: task?.nodeId ?? null,
           executableName: compName,
           executablePath: null,
           kind: 'DataFlowComponent',
-          status: input.status,
-          minStartMs: 0,
-          maxEndMs: totalDurationMs,
-          totalDurationMs,
-          executionCount: 1,
+          status: task?.status ?? input.status,
+          minStartMs: compMinStart,
+          maxEndMs: compMaxEnd,
+          totalDurationMs: compDurationMs,
+          executionCount: task?.executionCount ?? 1,
           heatIntensity: intensity,
           heatTier,
           durationShare: maxCompRows > 0 ? Math.round((rows / maxCompRows) * 10_000) / 10_000 : 0,

@@ -7026,8 +7026,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-spacer { flex: 1; }
 
 /* PR 5B Local Execution Bar, Attach-Debugger Banner & Build & Execution Output Dock */
-.ssis-run-bar { flex: none; min-height: 34px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 5px; padding: 4px 10px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); }
-.ssis-run-btn { height: 24px; padding: 0 8px; font-size: var(--varia-size-xs); gap: 5px; }
+.ssis-run-bar { flex: none; min-height: 32px; display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 3px 8px; background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; scrollbar-width: none; }
+.ssis-run-bar::-webkit-scrollbar { display: none; }
+.ssis-run-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); gap: 4px; white-space: nowrap; flex: none; }
+@media (max-width: 1440px) {
+  .ssis-run-compactable > .ssis-run-compact-label,
+  .ssis-run-source-badge { display: none; }
+}
 .ssis-run-btn.is-pressed { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-run-status-chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; font-size: var(--varia-size-xs); font-weight: 600; }
 .ssis-run-timer { display: inline-flex; align-items: center; gap: 4px; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }

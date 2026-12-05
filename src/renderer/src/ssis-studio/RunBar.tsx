@@ -274,18 +274,19 @@ export default function RunBar({
     >
       <Icon name="graph-line" />
       <span>Heat Map</span>
-      {hasPerfMetrics && perfSourceLabel && <span className="ssis-sub-tab-count">{perfSourceLabel}</span>}
+      {hasPerfMetrics && perfSourceLabel && <span className="ssis-sub-tab-count ssis-run-source-badge">{perfSourceLabel}</span>}
     </button>}
 
     {onOpenImportSsisDb && <button
       type="button"
-      className="ui-button ssis-run-btn"
+      className="ui-button ssis-run-btn ssis-run-compactable"
       data-control-variant="secondary"
+      aria-label="Import SSISDB Run"
       title="Import historical execution telemetry and baselines from a connected SSISDB catalog"
       onClick={onOpenImportSsisDb}
     >
       <Icon name="history" />
-      <span>Import SSISDB Run</span>
+      <span className="ssis-run-compact-label">Import SSISDB</span>
     </button>}
 
     {onToggleTimeline && <button
@@ -302,14 +303,15 @@ export default function RunBar({
 
     {onToggleProblems && <button
       type="button"
-      className={`ui-button ssis-run-btn${problemsOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-compactable${problemsOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={problemsOpen}
+      aria-label="Problems"
       title="Toggle Problems panel (Offline Linter & Validate Package diagnostics)"
       onClick={onToggleProblems}
     >
       <Icon name="warning" />
-      <span>Problems</span>
+      <span className="ssis-run-compact-label">Problems</span>
       {problemErrorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${problemErrorCount} ${problemErrorCount === 1 ? 'error' : 'errors'}`}>{problemErrorCount}</span>}
       {problemWarningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${problemWarningCount} ${problemWarningCount === 1 ? 'warning' : 'warnings'}`}>{problemWarningCount}</span>}
       {problemErrorCount === 0 && problemWarningCount === 0 && totalProblems > 0 && <span className="ssis-sub-tab-count" title={`${problemInfoCount} info`}>{totalProblems}</span>}
@@ -317,14 +319,15 @@ export default function RunBar({
 
     <button
       type="button"
-      className={`ui-button ssis-run-btn${execOutputOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-compactable${execOutputOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={execOutputOpen}
+      aria-label="Build & Execution Output"
       title="Toggle Build & Execution Output dock"
       onClick={onToggleOutput}
     >
       <Icon name="output" />
-      <span>Build &amp; Execution Output</span>
+      <span className="ssis-run-compact-label">Output</span>
       {errorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`}>{errorCount}</span>}
       {warningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`}>{warningCount}</span>}
     </button>

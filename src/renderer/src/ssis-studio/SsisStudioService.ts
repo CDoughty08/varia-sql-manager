@@ -583,6 +583,37 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (diagnosticsChanged) nextDiagnostics = prunedDiag
       }
     }
+    let nextPerf = current.perfByPackage
+    let perfChanged = false
+    let nextHeatMap = current.heatMapEnabledByPackage
+    let heatMapChanged = false
+    if (workspaceCleared) {
+      if (Object.keys(current.perfByPackage).length > 0) {
+        nextPerf = {}
+        perfChanged = true
+      }
+      if (Object.keys(current.heatMapEnabledByPackage).length > 0) {
+        nextHeatMap = {}
+        heatMapChanged = true
+      }
+    } else {
+      if (Object.keys(current.perfByPackage).length > 0) {
+        const prunedPerf: Record<string, SsisPerfSnapshot> = {}
+        for (const [pkgId, snap] of Object.entries(current.perfByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedPerf[pkgId] = snap
+          else perfChanged = true
+        }
+        if (perfChanged) nextPerf = prunedPerf
+      }
+      if (Object.keys(current.heatMapEnabledByPackage).length > 0) {
+        const prunedHeat: Record<string, boolean> = {}
+        for (const [pkgId, enabled] of Object.entries(current.heatMapEnabledByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedHeat[pkgId] = enabled
+          else heatMapChanged = true
+        }
+        if (heatMapChanged) nextHeatMap = prunedHeat
+      }
+    }
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
@@ -592,6 +623,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: nextScriptDiagnostics,
       activeScriptBuildOutcome: nextScriptBuildOutcome,
       ...(executionsChanged ? { executionsByPackage: nextExecutions } : {}),
+      ...(perfChanged ? { perfByPackage: nextPerf } : {}),
+      ...(heatMapChanged ? { heatMapEnabledByPackage: nextHeatMap } : {}),
       ...(nextAttachedViewers !== current.attachedViewersByPackage ? { attachedViewersByPackage: nextAttachedViewers } : {}),
       ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
