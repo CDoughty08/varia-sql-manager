@@ -68,7 +68,7 @@ Release builds package and smoke-test every push to main, and pull requests that
    from `package.json`'s version or has no release record.
 4. The tag builds every platform. Once all three platform builds and their packaged-app smoke checks pass, the release
    job fails closed unless the tagged commit has a completed successful `CI result` check run (excluding `Manual CI
-   result`) and—for stable tags without a prerelease suffix—is an ancestor of `origin/main` (`scripts/release-gate.mjs`).
+   result`) and—for stable tags without a prerelease suffix—is an ancestor of `main` (`scripts/release-gate.mjs`).
    Once that gate passes, the workflow publishes a GitHub Release with the installers, the update manifests
    (`varia-update-v2.json`, which installed copies check, and `varia-update.json` for copies up to 0.7.0) and the curated
    notes. A version with a prerelease suffix (such as `v0.7.0-beta.1`) publishes a prerelease.

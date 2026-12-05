@@ -113,7 +113,7 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   run is safe: the surviving run repeats the complete workload (installers, packaged smoke, 1024x768 repeats). Tag
   publication requires all three packaging jobs to succeed, a completed successful `CI result` check run on the tagged
   commit (excluding `Manual CI result`), and—for stable tags without a prerelease suffix—that the tagged commit is an
-  ancestor of `origin/main` (`scripts/release-gate.mjs`).
+  ancestor of `main` (`scripts/release-gate.mjs`).
 
 ## Measurements
 

@@ -1,5 +1,6 @@
 // Fail-closed gate for tag releases (.github/workflows/release.yml, docs/release-notes.md, docs/ci.md):
-// 1. A stable tag (no '-' prerelease suffix) must point to a commit that is an ancestor of origin/main.
+// 1. A stable tag (no '-' prerelease suffix) must point to a commit that is an ancestor of `main` (verified via
+//    GitHub's Compare API so `persist-credentials: false` and shallow checkouts work on public and private repos alike).
 // 2. Every tag (stable or prerelease) must have a completed, successful GitHub Actions `CI result` check run on the
 //    tagged commit (never `Manual CI result`, which manual partial suites report).
 import { execFileSync } from 'node:child_process'
@@ -10,6 +11,22 @@ const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 
 /** True when a tag carries a semver prerelease suffix (for example v0.10.0-beta.1). */
 export const isPrerelease = tag => typeof tag === 'string' && tag.includes('-')
+
+/** Parses `gh api repos/<owner>/<repo>/compare/<sha>...main` JSON and returns its `status` string. */
+export function parseCompareStatus(stdout) {
+  let parsed
+  try { parsed = JSON.parse(String(stdout ?? '').replace(/^\uFEFF/, '')) } catch {
+    throw new Error('GitHub compare API returned invalid JSON.')
+  }
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.status !== 'string' || !parsed.status) {
+    const detail = typeof parsed?.message === 'string' ? `: ${parsed.message}` : ''
+    throw new Error(`GitHub compare API returned an unexpected payload${detail}.`)
+  }
+  return parsed.status
+}
+
+/** True when `compare/<sha>...main` reports `main` is ahead of or identical to `<sha>` (so `<sha>` is an ancestor of `main`). */
+export const isAncestorCompareStatus = status => status === 'ahead' || status === 'identical'
 
 /** Parses `gh api ... --paginate --slurp` (or single-page) check-runs JSON; throws on malformed or error payloads. */
 export function parseCheckRuns(stdout) {
@@ -41,25 +58,24 @@ export function hasPassingCiResult(checkRuns) {
   )
 }
 
-const defaultGit = args => execFileSync('git', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
 const defaultGh = args => execFileSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })
 
-/** Verifies main ancestry (for stable tags) and a passing `CI result` check run (for all tags). Throws on any failure. */
-export function verifyReleaseGate({ tag, sha, repo, execGit = defaultGit, execGh = defaultGh } = {}) {
+/** Verifies `main` ancestry (for stable tags) and a passing `CI result` check run (for all tags). Throws on any failure. */
+export function verifyReleaseGate({ tag, sha, repo, execGh = defaultGh } = {}) {
   if (typeof tag !== 'string' || !tag.trim()) throw new Error('RELEASE_TAG is required.')
   if (typeof sha !== 'string' || !shaPattern.test(sha)) throw new Error(`GITHUB_SHA must be a 40-character commit SHA (got ${JSON.stringify(sha)}).`)
   if (typeof repo !== 'string' || !repoPattern.test(repo)) throw new Error(`GH_REPO must be owner/repo (got ${JSON.stringify(repo)}).`)
 
   if (!isPrerelease(tag)) {
+    let compareStdout
     try {
-      execGit(['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'])
+      compareStdout = execGh(['api', `repos/${repo}/compare/${sha}...main`])
     } catch (error) {
-      throw new Error(`Could not fetch origin/main to verify stable tag ${tag}: ${error instanceof Error ? error.message : String(error)}`)
+      throw new Error(`Could not compare ${sha} with main for stable tag ${tag}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    try {
-      execGit(['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])
-    } catch {
-      throw new Error(`Stable release tag ${tag} (${sha}) is not an ancestor of origin/main.`)
+    const status = parseCompareStatus(compareStdout)
+    if (!isAncestorCompareStatus(status)) {
+      throw new Error(`Stable release tag ${tag} (${sha}) is not an ancestor of main (compare status: ${status}).`)
     }
   }
 

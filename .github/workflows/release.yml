@@ -92,11 +92,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # Fail closed unless the tagged commit passed CI (and, for stable tags, is an ancestor of origin/main).
+      # Fail closed unless the tagged commit passed CI (and, for stable tags, is an ancestor of main).
       - name: Verify tagged commit passed CI
         env:
           GH_TOKEN: ${{ github.token }}

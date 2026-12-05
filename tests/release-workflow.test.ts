@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
-import { hasPassingCiResult, isPrerelease, parseCheckRuns, verifyReleaseGate } from '../scripts/release-gate.mjs'
+import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
 // jobs, set most of a run's wall time (docs/ci.md). These checks keep the cost a pull request push adds outside ci.yml small:
@@ -53,7 +53,8 @@ describe('Release builds', () => {
     expect(publish).toContain("if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}")
     expect(publish).toContain('needs: [build]')
     expect(publish).toMatch(/permissions:\n {6}contents: write\n {6}checks: read\n/)
-    expect(publish).toContain('fetch-depth: 0')
+    expect(publish).toContain('persist-credentials: false')
+    expect(publish).not.toContain('fetch-depth: 0')
     expect(publish).toContain('run: node scripts/release-gate.mjs')
     expect(publish.indexOf('- name: Verify tagged commit passed CI')).toBeGreaterThan(-1)
     expect(publish.indexOf('- name: Verify tagged commit passed CI')).toBeLessThan(publish.indexOf('- name: Create release with curated notes'))
@@ -62,6 +63,13 @@ describe('Release builds', () => {
     const ciRun = (overrides: Record<string, unknown> = {}) => ({ name: 'CI result', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' }, ...overrides })
     expect(isPrerelease('v0.10.0')).toBe(false)
     expect(isPrerelease('v0.10.0-beta.1')).toBe(true)
+    expect(isAncestorCompareStatus('ahead')).toBe(true)
+    expect(isAncestorCompareStatus('identical')).toBe(true)
+    expect(isAncestorCompareStatus('behind')).toBe(false)
+    expect(isAncestorCompareStatus('diverged')).toBe(false)
+    expect(parseCompareStatus(JSON.stringify({ status: 'ahead' }))).toBe('ahead')
+    expect(() => parseCompareStatus('')).toThrow(/invalid JSON/)
+    expect(() => parseCompareStatus(JSON.stringify({ message: 'Not Found' }))).toThrow(/Not Found/)
     expect(parseCheckRuns(JSON.stringify([{ check_runs: [ciRun()] }, { check_runs: [ciRun({ name: 'Other' })] }]))).toHaveLength(2)
     expect(() => parseCheckRuns('')).toThrow(/invalid JSON/)
     expect(() => parseCheckRuns('[]')).toThrow(/empty response/)
@@ -73,51 +81,55 @@ describe('Release builds', () => {
     expect(hasPassingCiResult([ciRun({ conclusion: 'cancelled' })])).toBe(false)
     expect(hasPassingCiResult([ciRun({ app: { slug: 'third-party' } })])).toBe(false)
 
-    const gitCalls: string[][] = [], ghCalls: string[][] = []
-    verifyReleaseGate({
-      tag: 'v0.10.1', sha, repo,
-      execGit: (args: string[]) => { gitCalls.push(args); return '' },
-      execGh: (args: string[]) => { ghCalls.push(args); return JSON.stringify([{ check_runs: [ciRun({ name: 'Manual CI result' })] }, { check_runs: [ciRun()] }]) }
-    })
-    expect(gitCalls).toEqual([
-      ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'],
-      ['merge-base', '--is-ancestor', 'HEAD', 'origin/main']
-    ])
-    expect(ghCalls).toEqual([['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--slurp']])
+    // Stable tags verify main ancestry via GitHub's Compare API ('ahead' and 'identical') and then check CI result.
+    for (const status of ['ahead', 'identical'] as const) {
+      const ghCalls: string[][] = []
+      verifyReleaseGate({
+        tag: 'v0.10.1', sha, repo,
+        execGh: (args: string[]) => {
+          ghCalls.push(args)
+          if (args[1].includes('/compare/')) return JSON.stringify({ status })
+          return JSON.stringify([{ check_runs: [ciRun({ name: 'Manual CI result' })] }, { check_runs: [ciRun()] }])
+        }
+      })
+      expect(ghCalls).toEqual([
+        ['api', `repos/${repo}/compare/${sha}...main`],
+        ['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--slurp']
+      ])
+    }
 
-    // Stable tags fail closed when not an ancestor of origin/main or when git fetch fails.
+    // Stable tags fail closed on 'behind', 'diverged', malformed compare payloads, or compare API errors.
+    for (const status of ['behind', 'diverged'] as const) {
+      expect(() => verifyReleaseGate({
+        tag: 'v0.10.1', sha, repo,
+        execGh: (args: string[]) => {
+          if (args[1].includes('/compare/')) return JSON.stringify({ status })
+          throw new Error('should not query check runs after ancestry failure')
+        }
+      })).toThrow(new RegExp(`not an ancestor of main \\(compare status: ${status}\\)`))
+    }
     expect(() => verifyReleaseGate({
       tag: 'v0.10.1', sha, repo,
-      execGit: (args: string[]) => { if (args[0] === 'merge-base') throw new Error('exit 1'); return '' },
-      execGh: () => { throw new Error('should not query gh after ancestry failure') }
-    })).toThrow(/not an ancestor of origin\/main/)
-    expect(() => verifyReleaseGate({
-      tag: 'v0.10.1', sha, repo,
-      execGit: () => { throw new Error('network down') },
-      execGh: () => { throw new Error('should not query gh after fetch failure') }
-    })).toThrow(/Could not fetch origin\/main/)
+      execGh: () => { throw new Error('HTTP 500') }
+    })).toThrow(/Could not compare/)
 
-    // Prerelease tags skip origin/main ancestry, but still require a completed successful CI result.
-    const preGit: string[][] = []
+    // Prerelease tags skip main ancestry, but still require a completed successful CI result.
+    const preGh: string[][] = []
     verifyReleaseGate({
       tag: 'v0.10.1-rc.1', sha, repo,
-      execGit: (args: string[]) => { preGit.push(args); return '' },
-      execGh: () => JSON.stringify([{ check_runs: [ciRun()] }])
+      execGh: (args: string[]) => { preGh.push(args); return JSON.stringify([{ check_runs: [ciRun()] }]) }
     })
-    expect(preGit).toEqual([])
+    expect(preGh).toEqual([['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--slurp']])
     expect(() => verifyReleaseGate({
       tag: 'v0.10.1-rc.1', sha, repo,
-      execGit: () => '',
       execGh: () => JSON.stringify([{ check_runs: [ciRun({ name: 'Manual CI result' })] }])
     })).toThrow(/only Manual CI result/)
     expect(() => verifyReleaseGate({
       tag: 'v0.10.1-rc.1', sha, repo,
-      execGit: () => '',
       execGh: () => JSON.stringify([{ check_runs: [ciRun({ conclusion: 'failure' })] }])
     })).toThrow(/completed\/failure/)
     expect(() => verifyReleaseGate({
       tag: 'v0.10.1-rc.1', sha, repo,
-      execGit: () => '',
       execGh: () => { throw new Error('HTTP 403') }
     })).toThrow(/Could not query GitHub check runs/)
   })

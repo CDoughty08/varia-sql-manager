@@ -6,12 +6,13 @@ export interface CheckRun {
   app?: { slug?: string } | null
 }
 export function isPrerelease(tag: string): boolean
+export function parseCompareStatus(stdout: string): string
+export function isAncestorCompareStatus(status: string): boolean
 export function parseCheckRuns(stdout: string): CheckRun[]
 export function hasPassingCiResult(checkRuns: readonly CheckRun[]): boolean
 export function verifyReleaseGate(options?: {
   tag?: string
   sha?: string
   repo?: string
-  execGit?: (args: string[]) => string
   execGh?: (args: string[]) => string
 }): void

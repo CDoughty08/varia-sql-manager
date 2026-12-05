@@ -18,6 +18,9 @@ export const nugetProjects = [
   'backend/Varia.Updater/Varia.Updater.csproj'
 ]
 
+/** Seconds allowed for one full audit attempt (restore if needed + all project checks) before treating it as unavailable. */
+export const attemptBudgetSeconds = 60
+
 /** Seconds to wait before each further attempt: a feed outage is retried, then reported as a warning. */
 export const retryAfterSeconds = [10, 30]
 
@@ -44,7 +47,10 @@ export function readNugetAudit(stdout, stderr = '', status = 0) {
   if (!report || typeof report !== 'object' || report.version !== 1 || !Array.isArray(report.projects) || report.projects.length === 0) {
     return { kind: 'unavailable', reason: 'dotnet list package returned an unexpected JSON report shape' }
   }
-  const problems = Array.isArray(report.problems) ? report.problems : []
+  const problems = [
+    ...(Array.isArray(report.problems) ? report.problems : []),
+    ...report.projects.flatMap(project => Array.isArray(project?.problems) ? project.problems : [])
+  ]
   for (const problem of problems) {
     const level = String(problem?.level ?? '').toLowerCase()
     const text = String(problem?.text ?? '').trim()
@@ -100,18 +106,30 @@ function summarizeEntries(rawEntries) {
   return { kind: 'report', counts, entries, failing, failed: blocking.some(severity => counts[severity] > 0) }
 }
 
-function runDotnet(args) {
-  return spawnSync('dotnet', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })
+function runDotnet(args, timeoutMs) {
+  return spawnSync('dotnet', args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 })
 }
 
-function runAttempt() {
-  // Varia.Backend.Tests references Varia.Backend and Varia.Updater, so one restore prepares all three projects.
-  const restore = runDotnet(['restore', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--nologo', '-v', 'q', '-p:NuGetAudit=false'])
-  if (restore.error || restore.status !== 0) return classifyRestoreFailure(restore)
+/** Runs one bounded NuGet audit attempt; skips restore once `state.restored` is true. */
+export function runNugetAuditAttempt(state, { execDotnet = runDotnet, now = Date.now, budgetMs = attemptBudgetSeconds * 1000 } = {}) {
+  const deadline = now() + budgetMs
+  const remaining = () => deadline - now()
+  const exhausted = () => ({ kind: 'unavailable', reason: `NuGet audit exceeded its ${Math.round(budgetMs / 1000)} s attempt budget` })
+
+  if (!state.restored) {
+    const timeout = remaining()
+    if (timeout <= 0) return exhausted()
+    // Varia.Backend.Tests references Varia.Backend and Varia.Updater, so one restore prepares all three projects.
+    const restore = execDotnet(['restore', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--nologo', '-v', 'q', '-p:NuGetAudit=false'], timeout)
+    if (restore.error || restore.status !== 0) return classifyRestoreFailure(restore)
+    state.restored = true
+  }
 
   const reports = []
   for (const project of nugetProjects) {
-    const listed = runDotnet(['list', project, 'package', '--vulnerable', '--include-transitive', '--format', 'json', '--no-restore'])
+    const timeout = remaining()
+    if (timeout <= 0) return exhausted()
+    const listed = execDotnet(['list', project, 'package', '--vulnerable', '--include-transitive', '--format', 'json', '--no-restore'], timeout)
     if (listed.error) return { kind: listed.error.code === 'ETIMEDOUT' ? 'unavailable' : 'broken', reason: listed.error.message }
     const parsed = readNugetAudit(listed.stdout, listed.stderr, listed.status ?? 0)
     if (parsed.kind !== 'report') return parsed
@@ -123,8 +141,9 @@ function runAttempt() {
 const annotate = (level, message) => console.log(process.env.GITHUB_ACTIONS ? `::${level}::${message}` : `${level}: ${message}`)
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const state = { restored: false }
   for (let attempt = 0; ; attempt++) {
-    const result = runAttempt()
+    const result = runNugetAuditAttempt(state)
     if (result.kind === 'report') {
       const { counts, failing } = result
       console.log(`NuGet audit: ${counts.critical} critical, ${counts.high} high, ${counts.moderate} moderate, ${counts.low} low.`)

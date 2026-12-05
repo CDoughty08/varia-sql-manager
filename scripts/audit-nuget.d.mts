@@ -1,5 +1,6 @@
 /** Types for the NuGet dependency audit (scripts/audit-nuget.mjs). */
 export const nugetProjects: string[]
+export const attemptBudgetSeconds: number
 export const retryAfterSeconds: number[]
 export interface NugetAdvisoryEntry {
   id: string
@@ -18,3 +19,11 @@ export interface NugetAuditUnavailable { kind: 'unavailable' | 'broken'; reason:
 export function classifyRestoreFailure(result: { error?: NodeJS.ErrnoException; stdout?: string; stderr?: string; status?: number | null }): NugetAuditUnavailable
 export function readNugetAudit(stdout: string, stderr?: string, status?: number): NugetAuditReport | NugetAuditUnavailable
 export function combineNugetReports(reports: readonly NugetAuditReport[]): NugetAuditReport
+export function runNugetAuditAttempt(
+  state: { restored: boolean },
+  options?: {
+    execDotnet?: (args: string[], timeoutMs: number) => { error?: NodeJS.ErrnoException; stdout?: string; stderr?: string; status?: number | null }
+    now?: () => number
+    budgetMs?: number
+  }
+): NugetAuditReport | NugetAuditUnavailable
