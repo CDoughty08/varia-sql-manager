@@ -97,6 +97,11 @@ describe('LongRunService', () => {
     // Passing a mismatched scope for a kind is rejected rather than emitting invalid wire state.
     expect(() => runs.begin({ kind: 'ssis.localRun', connectionId: '', server: 'Pkg.dtsx', scope: 'server' })).toThrow(/requires scope "local"/)
     expect(() => runs.begin({ kind: 'ssis.deploy', connectionId: 'sql-1', server: 'sql-prod', scope: 'local' })).toThrow(/requires scope "server"/)
+    expect(() => runs.begin({ kind: 'ssis.envSync', connectionId: 'sql-1', server: 'sql-prod', scope: 'local' })).toThrow(/requires scope "server"/)
+    const envSync = runs.begin({ kind: 'ssis.envSync', connectionId: 'sql-1', server: 'sql-prod', scope: 'server' })
+    expect(runs.restartRefusal()).toBe('An SSIS environment sync is running on sql-prod. Stop it first.')
+    expect(runs.disconnectRefusal('sql-1')).toBe('An SSIS environment sync is running on sql-prod. Stop it first.')
+    envSync.dispose()
   })
   it('stays usable when main cannot be told, and stops telling it once disposed', async () => {
     const { api, runs } = service()

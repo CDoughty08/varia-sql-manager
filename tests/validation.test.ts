@@ -651,7 +651,10 @@ describe('IPC validation', () => {
       'ssisStudio.diagnostics.buildValidationProjectStream',
       'ssisStudio.diagnostics.readValidationProjectStreamChunk',
       'ssisStudio.search.query',
-      'ssisStudio.search.references'
+      'ssisStudio.search.references',
+      'ssisStudio.envMatrix.load',
+      'ssisStudio.envMatrix.generateSyncScript',
+      'ssisStudio.envMatrix.applySync'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -685,6 +688,15 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.search.query'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.search.references'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.load'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.generateSyncScript'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.envMatrix.applySync'].sensitive).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.load', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.load', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.load', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.envMatrix.applySync', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.envMatrix.applySync', 'sqlserver')).toBe(true)
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
     const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')

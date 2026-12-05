@@ -683,3 +683,220 @@ BEGIN
     RETURN 0;
 END
 GO
+
+-- As the real one: 27123 first, then null checks (27138), folder check (27104), then inserts the environment row.
+CREATE PROCEDURE [catalog].[create_environment]
+    @folder_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @environment_description nvarchar(1024) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27101, 16, 1, N'environment_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environments] ([name], [folder_id], [description], [created_by_sid], [created_by_name], [created_time])
+    VALUES (@environment_name, @folder_id, @environment_description, SUSER_SID(), SUSER_SNAME(), SYSDATETIMEOFFSET());
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null checks (27138), data_type check (27101), folder (27104), environment (27182),
+-- and stores NULL for [value] when @sensitive = 1 (mirroring catalog.environment_variables view redaction).
+CREATE PROCEDURE [catalog].[create_environment_variable]
+    @folder_name sysname,
+    @environment_name nvarchar(128),
+    @variable_name nvarchar(128),
+    @data_type nvarchar(128),
+    @sensitive bit,
+    @value sql_variant,
+    @description nvarchar(1024) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL OR @variable_name IS NULL OR @data_type IS NULL OR @sensitive IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @data_type NOT IN (N'Boolean', N'Byte', N'DateTime', N'Decimal', N'Double', N'Int16', N'Int32', N'Int64', N'SByte', N'Single', N'String', N'UInt32', N'UInt64')
+    BEGIN
+        RAISERROR(27101, 16, 1, N'data_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @environment_id bigint = (SELECT [environment_id] FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name);
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environment_variables] WHERE [environment_id] = @environment_id AND [name] = @variable_name)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27101, 16, 1, N'variable_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environment_variables] ([environment_id], [name], [description], [type], [sensitive], [value])
+    VALUES (@environment_id, @variable_name, @description, @data_type, @sensitive, CASE WHEN @sensitive = 1 THEN NULL ELSE @value END);
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null checks (27138), folder (27104), environment (27182), then updates the variable value.
+CREATE PROCEDURE [catalog].[set_environment_variable_value]
+    @folder_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @variable_name nvarchar(128),
+    @value sql_variant
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL OR @variable_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @environment_id bigint = (SELECT [environment_id] FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name);
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    UPDATE [catalog].[environment_variables]
+    SET [value] = CASE WHEN [sensitive] = 1 THEN NULL ELSE @value END
+    WHERE [environment_id] = @environment_id AND [name] = @variable_name;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27176, 16, 1, @variable_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null/domain checks (27138, 27101), folder (27104), project (27109), then updates catalog.object_parameters.
+CREATE PROCEDURE [catalog].[set_object_parameter_value]
+    @object_type smallint,
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128),
+    @parameter_name nvarchar(128),
+    @parameter_value sql_variant,
+    @object_name nvarchar(260) = NULL,
+    @value_type char(1) = 'V'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type IS NULL OR @folder_name IS NULL OR @project_name IS NULL OR @parameter_name IS NULL OR @value_type IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type NOT IN (20, 30)
+    BEGIN
+        RAISERROR(27101, 16, 1, N'object_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @value_type NOT IN ('V', 'R')
+    BEGIN
+        RAISERROR(27101, 16, 1, N'value_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type = 30 AND @object_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @project_id bigint = (SELECT [project_id] FROM [catalog].[projects] WHERE [folder_id] = @folder_id AND [name] = @project_name);
+    IF @project_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27109, 16, 1, @project_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @target_object nvarchar(260) = CASE WHEN @object_type = 20 THEN @project_name ELSE @object_name END;
+    UPDATE [catalog].[object_parameters]
+    SET [value_type] = @value_type,
+        [value_set] = 1,
+        [default_value] = CASE WHEN @value_type = 'V' AND [sensitive] = 0 THEN @parameter_value ELSE NULL END,
+        [referenced_variable_name] = CASE WHEN @value_type = 'R' THEN CONVERT(nvarchar(128), @parameter_value) ELSE NULL END
+    WHERE [project_id] = @project_id AND [object_type] = @object_type AND [object_name] = @target_object AND [parameter_name] = @parameter_name;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27176, 16, 1, @parameter_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO

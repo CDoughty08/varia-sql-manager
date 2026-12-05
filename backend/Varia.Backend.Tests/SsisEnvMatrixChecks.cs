@@ -1,0 +1,280 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Varia.Backend.Protocol;
+using Varia.Backend.Results;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core.Deployment;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// Offline checks for PR 7D (Live <c>SSISDB</c> Environment Matrix):
+/// SQL lint &amp; manifest column parity, strict <c>(folderName, environmentName)</c> &amp;
+/// <c>(objectType, objectName, parameterName)</c> keying, all 13 canonical <c>SSISDB</c> types
+/// + unsupported type refusal, all 7 cell statuses, real-<c>SSISDB</c> T-SQL generation
+/// (<c>DECLARE @v_N sql_variant = CAST(...);</c>, dynamic <c>decimal(p, s)</c>, <c>nvarchar(4000)</c>,
+/// <c>&gt; 4000</c>-char &amp; <c>UInt64 &gt; Int64.MaxValue</c> refusal, sensitive <c>-- TODO</c> placeholders),
+/// and Workspace Trust / SensitiveMethods enforcement.
+/// </summary>
+internal static partial class SsisEnvMatrixChecks
+{
+    public const string Argument = "--ssis-env-matrix-checks";
+
+    [GeneratedRegex(@"\[catalog\]\.\[(\w+)\]\s+AS\s+(\w+)")]
+    private static partial Regex CatalogAlias();
+
+    [GeneratedRegex(@"\b(\w+)\.\[(\w+)\]")]
+    private static partial Regex AliasBracketColumn();
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // 1. Constant parameterized SQL lint & manifest.json column parity
+        var lintIssues = SsisEnvMatrixSql.LintAll();
+        check(lintIssues.Count == 0, "SsisEnvMatrixSql.LintAll passes for all read and write templates: " + string.Join("; ", lintIssues));
+
+        check(SsisEnvMatrixSql.Lint("SELECT TOP (@take) f.[name] FROM [SSISDB].[catalog].[folders] AS f ORDER BY f.[name];", isList: true).Count > 0,
+            "SsisEnvMatrixSql.Lint rejects hardcoded SSISDB");
+        check(SsisEnvMatrixSql.Lint("SELECT f.[name] FROM [catalog].[folders] AS f ORDER BY f.[name];", isList: true).Count > 0,
+            "SsisEnvMatrixSql.Lint rejects unbounded listing without TOP (@take)");
+        check(SsisEnvMatrixSql.Lint("SELECT TOP (@take) p.[design_default_value], p.[default_value] FROM [catalog].[object_parameters] AS p ORDER BY p.[parameter_name];", isList: true).Count > 0,
+            "SsisEnvMatrixSql.Lint rejects unguarded sensitive read on catalog.object_parameters");
+        check(SsisEnvMatrixSql.Lint("SELECT TOP (@take) v.[name], v.[value] FROM [catalog].[environment_variables] AS v ORDER BY v.[name];", isList: true).Count > 0,
+            "SsisEnvMatrixSql.Lint rejects unguarded sensitive read on catalog.environment_variables");
+        check(SsisEnvMatrixSql.Lint("EXEC [catalog].[delete_folder] @folder_name = @folder_name;", isWrite: true).Count > 0,
+            "SsisEnvMatrixSql.Lint rejects non-allowlisted catalog write procedure");
+
+        var manifest = SsisManifest.Parse(File.ReadAllText(SsisManifest.PathOf()));
+        var shape = manifest.Catalogs[^1];
+        var badCols = new List<string>();
+        foreach (var (name, sql, _, isWrite) in SsisEnvMatrixSql.AllStatements)
+        {
+            if (isWrite) continue;
+            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in CatalogAlias().Matches(sql)) aliases[m.Groups[2].Value] = m.Groups[1].Value;
+            foreach (Match m in AliasBracketColumn().Matches(sql))
+            {
+                if (!aliases.TryGetValue(m.Groups[1].Value, out var viewName)) continue;
+                var col = m.Groups[2].Value;
+                if (!shape.Views.TryGetValue(viewName, out var cols) || !cols.Any(c => string.Equals(c.Name, col, StringComparison.Ordinal)))
+                    badCols.Add($"{name}: [catalog].[{viewName}].[{col}]");
+            }
+        }
+        check(badCols.Count == 0, "SsisEnvMatrixSql references only exact manifest.json column names: " + string.Join(", ", badCols));
+
+        // 2. Canonical type mapping covering all 13 legal SSISDB types pinned in manifest.json
+        check(SsisEnvDataTypes.LegalSsisdbTypes.Count == 13
+            && SsisEnvDataTypes.LegalSsisdbTypes.Order(StringComparer.Ordinal).SequenceEqual(shape.TypeMapping.Keys.Order(StringComparer.Ordinal)),
+            "SsisEnvDataTypes pins the exact 13 legal SSISDB types from manifest.json");
+
+        var projectCodes = new[] { 3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 18 };
+        var mappedFromProject = projectCodes.Select(SsisEnvDataTypes.FromProjectParamTypeCode).ToList();
+        check(mappedFromProject.All(x => x.Supported)
+            && mappedFromProject.Select(x => x.TypeName).Order(StringComparer.Ordinal).SequenceEqual(SsisEnvDataTypes.LegalSsisdbTypes.Order(StringComparer.Ordinal)),
+            "all 13 Project.params TypeCode values map cleanly to the 13 legal SSISDB types");
+
+        var packageVarEnums = new[] { 2, 3, 4, 5, 7, 8, 11, 14, 16, 17, 19, 20, 21 };
+        var mappedFromPkg = packageVarEnums.Select(SsisEnvDataTypes.FromPackageParamVarEnum).ToList();
+        check(mappedFromPkg.All(x => x.Supported)
+            && mappedFromPkg.Select(x => x.TypeName).Order(StringComparer.Ordinal).SequenceEqual(SsisEnvDataTypes.LegalSsisdbTypes.Order(StringComparer.Ordinal)),
+            "all 13 .dtsx VARENUM values map cleanly to the 13 legal SSISDB types");
+
+        check(!SsisEnvDataTypes.FromProjectParamTypeCode(8).Supported && SsisEnvDataTypes.FromProjectParamTypeCode(8).TypeName == "UInt16"
+            && !SsisEnvDataTypes.FromProjectParamTypeCode(4).Supported && SsisEnvDataTypes.FromProjectParamTypeCode(4).TypeName == "Char"
+            && !SsisEnvDataTypes.FromPackageParamVarEnum(18).Supported && !SsisEnvDataTypes.FromPackageParamVarEnum(13).Supported
+            && !SsisEnvDataTypes.IsSupportedSsisdbType("UInt16") && !SsisEnvDataTypes.IsSupportedSsisdbType("Char"),
+            "unsupported types UInt16, Char, and Object are explicitly flagged as unsupported");
+
+        // 3. Keying & all 7 comparison statuses (Relative 'R' vs Absolute 'A' same-name envs + Project 20 vs Package 30 same-name params)
+        var localParams = new List<SsisEnvLocalParam>
+        {
+            new(20, "SalesEtl", "BatchSize", "Int32", true, false, false, true, "1000"),
+            new(30, "Load.dtsx", "BatchSize", "Int32", true, false, true, true, "500"),
+            new(20, "SalesEtl", "ApiKey", "String", true, true, true, true, "MUST_NEVER_LEAK_LOCAL"),
+            new(20, "SalesEtl", "Rate", "Decimal", true, false, false, true, "12.50"),
+            new(20, "SalesEtl", "LegacyPort", "UInt16", false, false, false, true, "8080"),
+            new(20, "SalesEtl", "OptionalTag", "String", true, false, false, true, "default"),
+        };
+        var remoteParams = new List<SsisEnvRemoteParam>
+        {
+            new(20, "SalesEtl", "BatchSize", "Int32", false, false, "1000", null, "R", true, "BatchSize"),
+            new(30, "Load.dtsx", "BatchSize", "Int32", false, true, "500", null, "R", true, "PkgBatchSize"),
+            new(20, "SalesEtl", "ApiKey", "String", true, true, "MUST_NEVER_LEAK_REMOTE", null, "R", true, "ApiKey"),
+            new(20, "SalesEtl", "Rate", "Decimal", false, false, "12.50", null, "R", true, "Rate"),
+        };
+        var refs = new List<SsisEnvReference>
+        {
+            new(1, "R", "", "Prod"),        // Resolves to (Finance, Prod)
+            new(2, "A", "Shared", "Prod"),  // Resolves to (Shared, Prod) — same env name, different folder!
+        };
+        var selected = new List<SsisEnvSelection>
+        {
+            new("Finance", "Prod"),
+            new("Shared", "Prod"),
+        };
+        var envVars = new List<SsisEnvVariable>
+        {
+            // Finance/Prod
+            new("Finance", "Prod", "BatchSize", "Int32", false, "1000"),                // Matched
+            new("Finance", "Prod", "PkgBatchSize", "Int32", false, "2500"),             // OverrideActive
+            new("Finance", "Prod", "ApiKey", "String", false, "NOT_SENSITIVE_BAD"),     // SensitivityMismatch
+            new("Finance", "Prod", "Rate", "String", false, "12.50"),                   // TypeMismatch
+            new("Finance", "Prod", "OrphanLegacy", "String", false, "old-val"),         // OrphanEnvVariable
+            // Shared/Prod (separate folder, same env name!)
+            new("Shared", "Prod", "BatchSize", "Int32", false, "9999"),                 // OverrideActive
+            new("Shared", "Prod", "ApiKey", "String", true, "MUST_NEVER_LEAK_ENV"),     // OverrideActive (sensitive, masked!)
+            // PkgBatchSize intentionally absent in Shared/Prod -> MissingRequired!
+        };
+
+        var cmp = SsisEnvMatrixComparer.Compare("Finance", localParams, remoteParams, refs, selected, envVars);
+        check(cmp.Columns.Count == 2
+            && cmp.Columns[0].ColumnId == "Finance/Prod" && cmp.Columns[0].ReferenceType == "R"
+            && cmp.Columns[1].ColumnId == "Shared/Prod" && cmp.Columns[1].ReferenceType == "A"
+            && cmp.Columns[0].DisplayLabel == "Prod (Finance)" && cmp.Columns[1].DisplayLabel == "Prod (Shared)",
+            "environment columns key strictly by (folderName, environmentName) with Relative 'R' and Absolute 'A' disambiguation");
+
+        var projBatch = cmp.Rows.Single(r => r.ObjectType == 20 && r.ParameterName == "BatchSize");
+        var pkgBatch = cmp.Rows.Single(r => r.ObjectType == 30 && r.ObjectName == "Load.dtsx" && r.ParameterName == "BatchSize");
+        var apiKeyRow = cmp.Rows.Single(r => r.ParameterName == "ApiKey");
+        var rateRow = cmp.Rows.Single(r => r.ParameterName == "Rate");
+        var portRow = cmp.Rows.Single(r => r.ParameterName == "LegacyPort");
+        var optRow = cmp.Rows.Single(r => r.ParameterName == "OptionalTag");
+        var orphanRow = cmp.Rows.Single(r => r.RowKind == "orphanEnvVariable" && r.ParameterName == "OrphanLegacy");
+
+        check(projBatch.Cells[0].Status == SsisEnvCellStatus.Matched
+            && projBatch.Cells[1].Status == SsisEnvCellStatus.OverrideActive
+            && pkgBatch.Cells[0].Status == SsisEnvCellStatus.OverrideActive
+            && pkgBatch.Cells[1].Status == SsisEnvCellStatus.MissingRequired
+            && apiKeyRow.Cells[0].Status == SsisEnvCellStatus.SensitivityMismatch
+            && apiKeyRow.Cells[1].Status == SsisEnvCellStatus.OverrideActive
+            && rateRow.Cells[0].Status == SsisEnvCellStatus.TypeMismatch
+            && portRow.Cells[0].Status == SsisEnvCellStatus.TypeMismatch
+            && optRow.Cells[0].Status == SsisEnvCellStatus.UnreferencedLocalParam
+            && orphanRow.Cells[0].Status == SsisEnvCellStatus.OrphanEnvVariable && orphanRow.Cells[0].HasVariable
+            && !orphanRow.Cells[1].HasVariable,
+            "comparer keys (objectType, objectName, parameterName) cleanly and produces all 7 statuses accurately");
+
+        var serializedCmp = JsonSerializer.Serialize(cmp, json);
+        check(!serializedCmp.Contains("MUST_NEVER_LEAK_LOCAL", StringComparison.Ordinal)
+            && !serializedCmp.Contains("MUST_NEVER_LEAK_REMOTE", StringComparison.Ordinal)
+            && !serializedCmp.Contains("MUST_NEVER_LEAK_ENV", StringComparison.Ordinal),
+            "comparer output never leaks sensitive plaintext values from local, remote, or environment sources");
+
+        // 4. SsisEnvSyncScriptGenerator — all 13 legal types, dynamic decimal(p, s), DECLARE @v_N sql_variant, QUOTENAME vs N'...'
+        var all13Ops = new List<SsisEnvSyncOperation>
+        {
+            new(SsisEnvSyncOpKind.CreateEnvironment, "Fin's Folder", EnvironmentName: "Prod", EnvironmentDescription: "Prod's Env"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vBool", DataType: "Boolean", Value: "true"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vByte", DataType: "Byte", Value: "255"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vSByte", DataType: "SByte", Value: "-128"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vInt16", DataType: "Int16", Value: "-32000"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vInt32", DataType: "Int32", Value: "42"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vInt64", DataType: "Int64", Value: "9000000000000"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vUInt32", DataType: "UInt32", Value: "4294967295"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vUInt64", DataType: "UInt64", Value: "9223372036854775807"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vSingle", DataType: "Single", Value: "3.5"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vDouble", DataType: "Double", Value: "3.1415926535"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vDecSmall", DataType: "Decimal", Value: "0.0000000123"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vDecWide", DataType: "Decimal", Value: "12345678901234567890.12345678"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vDec38", DataType: "Decimal", Value: "12345678901234567890123456789012345678"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vDateTime", DataType: "DateTime", Value: "2026-12-05T14:30:00.1234567"),
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vString", DataType: "String", Value: "O'Brien"),
+            new(SsisEnvSyncOpKind.SetVariableValue, "Fin's Folder", EnvironmentName: "Prod", VariableName: "vSecret", DataType: "String", Sensitive: true, Value: "SUPER_SECRET_NEVER_PRINT"),
+            new(SsisEnvSyncOpKind.BindParameterToEnvVar, "Fin's Folder", ProjectName: "SalesEtl", ObjectType: 20, ParameterName: "BatchSize", ReferencedVariableName: "vInt32"),
+            new(SsisEnvSyncOpKind.SetParameterLiteral, "Fin's Folder", ProjectName: "SalesEtl", ObjectType: 30, ObjectName: "Load.dtsx", ParameterName: "Label", DataType: "String", Value: "Run1"),
+        };
+
+        var gen = SsisEnvSyncScriptGenerator.Generate(all13Ops, catalogDatabase: "SSIS]DB");
+        check(gen.Refusals.Count == 0 && gen.OperationCount == all13Ops.Count && gen.SensitivePlaceholderCount == 1,
+            "sync generator produces valid script for all 13 SSISDB types + sensitive placeholder with 0 refusals");
+
+        check(gen.Script.Contains("USE [SSIS]]DB];", StringComparison.Ordinal)
+            && gen.Script.Contains("@folder_name = N'Fin''s Folder'", StringComparison.Ordinal)
+            && gen.Script.Contains("@environment_description = N'Prod''s Env'", StringComparison.Ordinal)
+            && !gen.Script.Contains("@folder_name = [", StringComparison.Ordinal),
+            "sync generator uses QUOTENAME strictly for identifiers and N'...' for string proc parameters");
+
+        check(gen.Script.Contains("DECLARE @v_1 sql_variant = CAST(1 AS bit);", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(255 AS tinyint)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(-128 AS smallint)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(-32000 AS smallint)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(42 AS int)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(9000000000000 AS bigint)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(4294967295 AS bigint)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(9223372036854775807 AS bigint)", StringComparison.Ordinal)
+            && gen.Script.Contains("AS real)", StringComparison.Ordinal)
+            && gen.Script.Contains("AS float)", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(0.0000000123 AS decimal(10, 10))", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(12345678901234567890.12345678 AS decimal(28, 8))", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(12345678901234567890123456789012345678 AS decimal(38, 0))", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(N'2026-12-05T14:30:00.1234567' AS datetime2(7))", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(N'O''Brien' AS nvarchar(4000))", StringComparison.Ordinal)
+            && gen.Script.Contains("CAST(N'vInt32' AS nvarchar(128))", StringComparison.Ordinal)
+            && gen.Script.Contains("@object_name = NULL, @value_type = 'R';", StringComparison.Ordinal)
+            && gen.Script.Contains("@object_name = N'Load.dtsx', @value_type = 'V';", StringComparison.Ordinal)
+            && !gen.Script.Contains("nvarchar(max)", StringComparison.OrdinalIgnoreCase)
+            && !Regex.IsMatch(gen.Script, @"EXEC\s+\[catalog\]\.[^\n]*CAST\(", RegexOptions.IgnoreCase),
+            "sync generator emits DECLARE @v_N sql_variant before EXEC, dynamic decimal(p, s), nvarchar(4000), nvarchar(128) for 'R', and never nvarchar(max) or inline CAST in EXEC");
+
+        check(gen.Script.Contains("-- TODO: supply sensitive value for vSecret", StringComparison.Ordinal)
+            && !gen.Script.Contains("SUPER_SECRET_NEVER_PRINT", StringComparison.Ordinal),
+            "sync generator emits -- TODO placeholder for sensitive variables and never writes plaintext secrets");
+
+        // 5. Refusal edge cases: > 4000-char string, UInt64 > Int64.MaxValue, Decimal > 38 digits, unsupported types
+        var refusedGen = SsisEnvSyncScriptGenerator.Generate(
+        [
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "TooLong", DataType: "String", Value: new string('a', 4_001)),
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "TooBigU64", DataType: "UInt64", Value: "9223372036854775808"),
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "TooWideDec", DataType: "Decimal", Value: "123456789012345678901234567890123456789"),
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "BadU16", DataType: "UInt16", Value: "10"),
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "BadChar", DataType: "Char", Value: "A"),
+        ]);
+        check(refusedGen.OperationCount == 0
+            && refusedGen.Refusals.Count == 5
+            && refusedGen.Refusals[0].Code == "STRING_TOO_LONG"
+            && refusedGen.Refusals[1].Code == "UINT64_OVERFLOW"
+            && refusedGen.Refusals[2].Code == "DECIMAL_OVERFLOW"
+            && refusedGen.Refusals[3].Code == "UNSUPPORTED_DATA_TYPE"
+            && refusedGen.Refusals[4].Code == "UNSUPPORTED_DATA_TYPE",
+            "sync generator explicitly refuses >4000-char strings, UInt64 > Int64.MaxValue, >38-digit decimals, UInt16, and Char");
+
+        // Exactly 4000-char string succeeds!
+        var exact4000 = SsisEnvSyncScriptGenerator.Generate(
+        [
+            new(SsisEnvSyncOpKind.CreateVariable, "F", EnvironmentName: "E", VariableName: "Exact4000", DataType: "String", Value: new string('x', 4_000)),
+        ]);
+        check(exact4000.Refusals.Count == 0 && exact4000.OperationCount == 1,
+            "sync generator accepts exactly 4,000-character String values");
+
+        // 6. Backend service offline gates: Workspace Trust, SensitiveMethods, LaneOf
+        using var sqlService = new SqlService(ResultStore.FromSystem(null, null), hooks: false, publish: null);
+        check(sqlService.Sensitive("ssisStudio.envMatrix.applySync")
+            && !sqlService.Sensitive("ssisStudio.envMatrix.load")
+            && !sqlService.Sensitive("ssisStudio.envMatrix.generateSyncScript")
+            && sqlService.LaneOf("ssisStudio.envMatrix.load") == RequestLane.SsisStudio
+            && sqlService.LaneOf("ssisStudio.envMatrix.generateSyncScript") == RequestLane.SsisStudio
+            && sqlService.LaneOf("ssisStudio.envMatrix.applySync") == RequestLane.SsisStudio,
+            "SqlService registers envMatrix RPCs on SsisStudio lane with applySync in SensitiveMethods");
+
+        var untrustedRefused = false;
+        try
+        {
+            await sqlService.DispatchAsync("ssisStudio.envMatrix.applySync", JsonSerializer.SerializeToElement(
+                new SsisStudioEnvApplySyncArgs(
+                    ConnectionId: Guid.NewGuid().ToString("D"),
+                    Trusted: false,
+                    Operations: [new SsisStudioEnvSyncOperationDto("createEnvironment", "Finance", EnvironmentName: "Prod")]), json), json);
+        }
+        catch (RequestException ex) when (ex.Code == "SSIS_UNTRUSTED_WORKSPACE")
+        {
+            untrustedRefused = true;
+        }
+        check(untrustedRefused, "ssisStudio.envMatrix.applySync refuses untrusted workspace with SSIS_UNTRUSTED_WORKSPACE");
+
+        var scriptRpc = (SsisStudioEnvSyncScriptResult)await sqlService.DispatchAsync("ssisStudio.envMatrix.generateSyncScript", JsonSerializer.SerializeToElement(
+            new SsisStudioEnvSyncScriptArgs(
+                Operations: [new SsisStudioEnvSyncOperationDto("createVariable", "Finance", EnvironmentName: "Prod", VariableName: "ApiSecret", DataType: "String", Sensitive: true, Value: "DO_NOT_LEAK_RPC")],
+                CatalogDatabase: "SSISDB"), json), json);
+        check(scriptRpc.SensitivePlaceholderCount == 1 && !scriptRpc.Script.Contains("DO_NOT_LEAK_RPC", StringComparison.Ordinal),
+            "ssisStudio.envMatrix.generateSyncScript strips sensitive values and emits -- TODO placeholder");
+    }
+}

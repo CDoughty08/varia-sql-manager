@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Varia.Backend.Ssis;
 using Varia.Ssis.Core;
 
 namespace Varia.Backend.SsisStudio;
@@ -32,6 +33,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.diagnostics.lintPackage",
         "ssisStudio.diagnostics.buildValidationProjectStream",
         "ssisStudio.diagnostics.readValidationProjectStreamChunk",
+        "ssisStudio.envMatrix.load",
+        "ssisStudio.envMatrix.generateSyncScript",
     };
 
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
@@ -43,7 +46,10 @@ internal sealed class SsisStudioDispatcher : IDisposable
         IEnumerable<ISsisStudioHandler>? extraHandlers = null,
         SsisConnectionTestService? connectionTestService = null,
         SsisMetadataRefreshService? metadataRefreshService = null,
-        SsisDeployService? deployService = null)
+        SsisDeployService? deployService = null,
+        ISsisHost? ssisHost = null,
+        SsisService? ssisService = null,
+        SsisEnvMatrixService? envMatrixService = null)
     {
         State = state ?? new SsisStudioWorkspaceState();
         Register(new OpenSolutionHandler(State));
@@ -86,11 +92,15 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new RefreshMetadataHandler(metadataRefreshService ?? new SsisMetadataRefreshService(State)));
         Register(new PlanSchemaPropagationHandler(State));
         Register(new ApplySchemaPropagationHandler(State));
-        var effectiveDeploy = deployService ?? new SsisDeployService(State);
+        var effectiveDeploy = deployService ?? new SsisDeployService(State, ssisHost, ssisService);
         Register(new BuildIspacHandler(effectiveDeploy));
         Register(new DiffDeployHandler(effectiveDeploy));
         Register(new DeployProjectHandler(effectiveDeploy));
         Register(new ImportProjectHandler(effectiveDeploy));
+        var effectiveEnvMatrix = envMatrixService ?? new SsisEnvMatrixService(State, ssisHost, ssisService);
+        Register(new LoadEnvMatrixHandler(effectiveEnvMatrix));
+        Register(new GenerateEnvSyncScriptHandler(effectiveEnvMatrix));
+        Register(new ApplyEnvSyncHandler(effectiveEnvMatrix));
         Register(new LintPackageHandler(State));
         Register(new BuildValidationProjectStreamHandler(State, validationStreamStore));
         Register(new ReadValidationProjectStreamChunkHandler(validationStreamStore));

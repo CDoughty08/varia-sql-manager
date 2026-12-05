@@ -2721,3 +2721,147 @@ internal sealed record SsisStudioSearchResultDto(
     long ElapsedMs,
     string? NormalizedSymbol = null,
     string? SymbolKind = null);
+
+// PR 7D: Live SSISDB Environment Matrix (Dev | QA | Prod vs. Project.params)
+internal sealed record SsisStudioEnvSelectionDto(
+    string FolderName,
+    string EnvironmentName);
+internal sealed record SsisStudioEnvMatrixLoadArgs(
+    string ConnectionId,
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string? FolderName = null,
+    string? ProjectName = null,
+    List<SsisStudioEnvSelectionDto>? SelectedEnvironments = null,
+    bool IncludePackageParameters = true);
+internal sealed record SsisStudioEnvCatalogProjectDto(
+    long ProjectId,
+    string Name);
+internal sealed record SsisStudioEnvCatalogFolderDto(
+    long FolderId,
+    string Name,
+    List<SsisStudioEnvCatalogProjectDto> Projects);
+internal sealed record SsisStudioEnvCatalogEnvironmentDto(
+    string FolderName,
+    long EnvironmentId,
+    string EnvironmentName,
+    string? Description,
+    int VariableCount);
+internal sealed record SsisStudioEnvMatrixColumnDto(
+    string ColumnId,
+    string FolderName,
+    string EnvironmentName,
+    string DisplayLabel,
+    bool IsReferenced,
+    string? ReferenceType,
+    long? ReferenceId,
+    bool ExistsInCatalog,
+    int VariableCount);
+internal sealed record SsisStudioEnvMatrixCellDto(
+    string ColumnId,
+    string FolderName,
+    string EnvironmentName,
+    string Status,
+    string? VariableName,
+    string? VariableDataType,
+    bool? VariableSensitive,
+    string? DisplayValue,
+    bool IsBoundReference,
+    bool HasVariable,
+    bool NeedsBinding,
+    string Detail);
+internal sealed record SsisStudioEnvMatrixRowDto(
+    string RowId,
+    string RowKind,
+    int ObjectType,
+    string ObjectName,
+    string ParameterName,
+    string DataType,
+    bool IsSupportedType,
+    bool Sensitive,
+    bool Required,
+    bool HasLocalDefinition,
+    bool HasRemoteDefinition,
+    string? LocalDisplayValue,
+    string? ReferencedVariableName,
+    string? RemoteValueType,
+    List<SsisStudioEnvMatrixCellDto> Cells);
+internal sealed record SsisStudioEnvMatrixSummaryDto(
+    int TotalParameterRows,
+    int TotalOrphanRows,
+    int MatchedCells,
+    int OverrideActiveCells,
+    int MissingRequiredCells,
+    int TypeMismatchCells,
+    int SensitivityMismatchCells,
+    int UnreferencedLocalParamCells,
+    int OrphanEnvVariableCells);
+internal sealed record SsisStudioEnvMatrixLoadResult(
+    bool CatalogAvailable,
+    string CatalogDatabase,
+    string LocalProjectName,
+    bool LocalLocked,
+    string AuthMode,
+    int EngineEdition,
+    bool WindowsAuthBlocked,
+    string? WindowsAuthMessage,
+    string? CatalogError,
+    string? CatalogErrorCode,
+    string FolderName,
+    string ProjectName,
+    bool ProjectDeployed,
+    List<SsisStudioEnvCatalogFolderDto> Folders,
+    List<SsisStudioEnvCatalogEnvironmentDto> Environments,
+    List<SsisStudioEnvMatrixColumnDto> Columns,
+    List<SsisStudioEnvMatrixRowDto> Rows,
+    SsisStudioEnvMatrixSummaryDto Summary,
+    List<string> Warnings);
+internal sealed record SsisStudioEnvSyncOperationDto(
+    string Kind,
+    string FolderName,
+    string? EnvironmentName = null,
+    string? EnvironmentDescription = null,
+    string? VariableName = null,
+    string? DataType = null,
+    bool Sensitive = false,
+    string? Value = null,
+    string? Description = null,
+    int? ObjectType = null,
+    string? ProjectName = null,
+    string? ObjectName = null,
+    string? ParameterName = null,
+    string? ReferencedVariableName = null);
+internal sealed record SsisStudioEnvSyncScriptArgs(
+    List<SsisStudioEnvSyncOperationDto> Operations,
+    string? CatalogDatabase = null);
+internal sealed record SsisStudioEnvSyncRefusalDto(
+    int OperationIndex,
+    string Code,
+    string Message);
+internal sealed record SsisStudioEnvSyncScriptResult(
+    string Script,
+    string CatalogDatabase,
+    int OperationCount,
+    int SensitivePlaceholderCount,
+    List<string> Warnings,
+    List<SsisStudioEnvSyncRefusalDto> Refusals);
+internal sealed record SsisStudioEnvApplySyncArgs(
+    string ConnectionId,
+    bool Trusted,
+    List<SsisStudioEnvSyncOperationDto> Operations);
+internal sealed record SsisStudioEnvApplyStepResultDto(
+    int OperationIndex,
+    string Kind,
+    string Label,
+    bool Ok,
+    string? ErrorCode = null,
+    string? ErrorMessage = null);
+internal sealed record SsisStudioEnvApplySyncResult(
+    bool Ok,
+    int AppliedCount,
+    long ElapsedMs,
+    List<SsisStudioEnvApplyStepResultDto> Steps,
+    string? ErrorCode = null,
+    string? ErrorMessage = null);

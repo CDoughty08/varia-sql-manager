@@ -1,0 +1,1314 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { environmentTag } from '../../../shared/environments'
+import {
+  ssisEnvMatrixLimits,
+  type SsisEnvApplySyncInput,
+  type SsisEnvApplySyncView,
+  type SsisEnvCellStatus,
+  type SsisEnvGenerateSyncScriptInput,
+  type SsisEnvGenerateSyncScriptView,
+  type SsisEnvMatrixLoadInput,
+  type SsisEnvMatrixLoadView,
+  type SsisEnvSyncOperationInput
+} from '../../../shared/ssis-studio/env-matrix'
+import type { Disposable } from '../core/types'
+import { isLiveConnection } from '../services/connection-availability'
+import type { LiveConnection } from '../services/connections'
+import Icon from '../Icon'
+import TrustBanner from './TrustBanner'
+import {
+  buildProjectEnvPreview,
+  groupServerColumnSpecs,
+  makeLoadGroupKey,
+  makeServerColumnKey,
+  mergeMultiServerEnvMatrices,
+  type SsisEnvServerColumnSpec,
+  type SsisMultiServerCellView,
+  type SsisMultiServerMatrixView,
+  type SsisMultiServerRowView,
+  type SsisProjectEnvPreview
+} from './env-matrix-merge'
+
+export interface EnvMatrixTabProps {
+  readonly projectId: string
+  readonly projectName: string
+  readonly trusted: boolean
+  readonly connections: readonly LiveConnection[]
+  readonly cachedMatrix?: SsisEnvMatrixLoadView
+  readonly initialColumns?: readonly SsisEnvServerColumnSpec[]
+  readonly initialResultsByGroup?: Readonly<Record<string, SsisEnvMatrixLoadView>>
+  readonly activePreviewColumnKey?: string
+  readonly onLoadMatrix: (input: SsisEnvMatrixLoadInput) => Promise<SsisEnvMatrixLoadView>
+  readonly onGenerateSyncScript: (input: SsisEnvGenerateSyncScriptInput) => Promise<SsisEnvGenerateSyncScriptView>
+  readonly onApplySync: (input: SsisEnvApplySyncInput) => Promise<SsisEnvApplySyncView>
+  readonly onOpenSqlScript: (script: string, title: string, connectionId: string, database: string) => void
+  readonly onTrustWorkspace: (projectId: string) => void
+  readonly onPinEnvPreview: (projectId: string, preview: SsisProjectEnvPreview) => void
+  readonly onBeginLongRun?: (connectionId: string, server: string, onRefused: (message: string) => void) => Disposable
+}
+
+interface QueuedCellSync {
+  readonly key: string
+  readonly row: SsisMultiServerRowView
+  readonly cell: SsisMultiServerCellView
+  readonly actionKind: 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar'
+  readonly draftValue: string
+}
+
+interface TargetSyncPlan {
+  readonly connectionId: string
+  readonly serverLabel: string
+  readonly catalogDatabase: string
+  readonly windowsAuthBlocked: boolean
+  readonly windowsAuthMessage?: string | null
+  readonly queuedItems: readonly QueuedCellSync[]
+  readonly operations: readonly SsisEnvSyncOperationInput[]
+}
+
+function statusMeta(status: SsisEnvCellStatus): {
+  readonly label: string
+  readonly shortLabel: string
+  readonly tone: 'ok' | 'accent' | 'error' | 'warn' | 'info' | 'neutral'
+  readonly icon: 'pass' | 'sync' | 'error' | 'warning' | 'info' | 'circle-outline'
+} {
+  switch (status) {
+    case 'Matched':
+      return { label: 'Matched', shortLabel: 'Matched', tone: 'ok', icon: 'pass' }
+    case 'OverrideActive':
+      return { label: 'Override Active', shortLabel: 'Override', tone: 'accent', icon: 'sync' }
+    case 'MissingRequired':
+      return { label: 'Missing Required', shortLabel: 'Missing Req', tone: 'error', icon: 'error' }
+    case 'TypeMismatch':
+      return { label: 'Type Mismatch', shortLabel: 'Type Mismatch', tone: 'error', icon: 'error' }
+    case 'SensitivityMismatch':
+      return { label: 'Sensitivity Mismatch', shortLabel: 'Sens. Mismatch', tone: 'warn', icon: 'warning' }
+    case 'UnreferencedLocalParam':
+      return { label: 'Unreferenced Local', shortLabel: 'Unreferenced', tone: 'neutral', icon: 'circle-outline' }
+    case 'OrphanEnvVariable':
+      return { label: 'Orphan Variable', shortLabel: 'Orphan Var', tone: 'info', icon: 'info' }
+  }
+}
+
+function envTagTone(tone: string): 'error' | 'info' | 'neutral' {
+  if (tone === 'critical') return 'error'
+  if (tone === 'info') return 'info'
+  return 'neutral'
+}
+
+function cellSyncKey(rowId: string, columnKey: string): string {
+  return `${rowId}::${columnKey}`
+}
+
+function defaultActionForCell(
+  row: SsisMultiServerRowView,
+  cell: SsisMultiServerCellView
+): 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar' | null {
+  if (cell.unavailableReason) return null
+  if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
+  if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
+  if (!cell.hasVariable) return 'createVariable'
+  if (cell.needsBinding) return 'bindParameterToEnvVar'
+  if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
+  return null
+}
+
+function actionLabel(kind: SsisEnvSyncOperationInput['kind']): string {
+  switch (kind) {
+    case 'createEnvironment': return 'create_environment'
+    case 'createVariable': return 'create_environment_variable'
+    case 'setVariableValue': return 'set_environment_variable_value'
+    case 'bindParameterToEnvVar': return 'set_object_parameter_value (R)'
+    case 'setParameterLiteral': return 'set_object_parameter_value (V)'
+  }
+}
+
+function serverLabelOf(conn: LiveConnection): string {
+  return conn.displayName || conn.options.displayName || conn.server
+}
+
+function serverEnvOf(conn: LiveConnection): string | undefined {
+  return conn.environment ?? conn.options.environment
+}
+
+function buildSyncOperationsForItems(
+  queued: readonly QueuedCellSync[],
+  localProjectName: string,
+  sensitiveValues?: Readonly<Record<string, string>>
+): SsisEnvSyncOperationInput[] {
+  const ops: SsisEnvSyncOperationInput[] = []
+  const boundKeys = new Set<string>()
+
+  for (const item of queued) {
+    const { row, cell, actionKind } = item
+    const varName = row.referencedVariableName || cell.variableName || row.parameterName
+    const effectiveValue = row.sensitive
+      ? sensitiveValues?.[item.key]
+      : item.draftValue
+
+    if (actionKind === 'createVariable') {
+      ops.push({
+        kind: 'createVariable',
+        folderName: cell.folderName,
+        environmentName: cell.environmentName,
+        variableName: varName,
+        dataType: row.dataType,
+        sensitive: row.sensitive,
+        ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
+        description: `Synced from ${localProjectName}`
+      })
+      if (cell.projectDeployed && cell.needsBinding && !row.referencedVariableName) {
+        const bindKey = `${cell.connectionId}::${cell.folderName}::${cell.projectName}::${row.rowId}::${varName}`
+        if (!boundKeys.has(bindKey)) {
+          boundKeys.add(bindKey)
+          ops.push({
+            kind: 'bindParameterToEnvVar',
+            folderName: cell.folderName,
+            projectName: cell.projectName,
+            objectType: row.objectType === 30 ? 30 : 20,
+            ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
+            parameterName: row.parameterName,
+            referencedVariableName: varName
+          })
+        }
+      }
+    } else if (actionKind === 'setVariableValue') {
+      ops.push({
+        kind: 'setVariableValue',
+        folderName: cell.folderName,
+        environmentName: cell.environmentName,
+        variableName: varName,
+        dataType: row.dataType,
+        sensitive: row.sensitive,
+        ...(effectiveValue !== undefined ? { value: effectiveValue } : {})
+      })
+    } else if (actionKind === 'bindParameterToEnvVar' && cell.projectDeployed) {
+      const bindKey = `${cell.connectionId}::${cell.folderName}::${cell.projectName}::${row.rowId}::${varName}`
+      if (!boundKeys.has(bindKey)) {
+        boundKeys.add(bindKey)
+        ops.push({
+          kind: 'bindParameterToEnvVar',
+          folderName: cell.folderName,
+          projectName: cell.projectName,
+          objectType: row.objectType === 30 ? 30 : 20,
+          ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
+          parameterName: row.parameterName,
+          referencedVariableName: varName
+        })
+      }
+    }
+  }
+
+  return ops
+}
+
+function buildTargetSyncPlans(
+  queuedList: readonly QueuedCellSync[],
+  localProjectName: string,
+  sensitiveValues?: Readonly<Record<string, string>>
+): readonly TargetSyncPlan[] {
+  const byConn = new Map<string, QueuedCellSync[]>()
+  for (const item of queuedList) {
+    const arr = byConn.get(item.cell.connectionId) ?? []
+    arr.push(item)
+    byConn.set(item.cell.connectionId, arr)
+  }
+
+  const plans: TargetSyncPlan[] = []
+  for (const [connectionId, items] of byConn.entries()) {
+    const first = items[0]!.cell
+    const operations = buildSyncOperationsForItems(items, localProjectName, sensitiveValues)
+    if (operations.length === 0) continue
+    plans.push({
+      connectionId,
+      serverLabel: first.serverLabel,
+      catalogDatabase: first.catalogDatabase,
+      windowsAuthBlocked: first.windowsAuthBlocked,
+      windowsAuthMessage: first.windowsAuthMessage,
+      queuedItems: items,
+      operations
+    })
+  }
+  return plans
+}
+
+export default function EnvMatrixTab({
+  projectId,
+  projectName,
+  trusted,
+  connections,
+  cachedMatrix,
+  initialColumns,
+  initialResultsByGroup,
+  activePreviewColumnKey,
+  onLoadMatrix,
+  onGenerateSyncScript,
+  onApplySync,
+  onOpenSqlScript,
+  onTrustWorkspace,
+  onPinEnvPreview,
+  onBeginLongRun
+}: EnvMatrixTabProps) {
+  const sqlConnections = useMemo(
+    () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
+    [connections]
+  )
+
+  const [columnSpecs, setColumnSpecs] = useState<readonly SsisEnvServerColumnSpec[]>(() => {
+    if (initialColumns && initialColumns.length > 0) return initialColumns
+    if (cachedMatrix?.catalogAvailable && cachedMatrix.columns.length > 0 && sqlConnections[0]) {
+      const conn = sqlConnections[0]
+      return cachedMatrix.columns.map(col => ({
+        key: makeServerColumnKey(conn.id, col.folderName, col.environmentName),
+        connectionId: conn.id,
+        serverLabel: serverLabelOf(conn),
+        serverEnvironment: serverEnvOf(conn),
+        serverColor: conn.color,
+        folderName: col.folderName,
+        projectName: cachedMatrix.projectName || projectName,
+        environmentName: col.environmentName
+      }))
+    }
+    return []
+  })
+
+  const [resultsByGroup, setResultsByGroup] = useState<Readonly<Record<string, SsisEnvMatrixLoadView>>>(() => {
+    if (initialResultsByGroup) return initialResultsByGroup
+    if (cachedMatrix?.catalogAvailable && sqlConnections[0]) {
+      const groupKey = makeLoadGroupKey(sqlConnections[0].id, cachedMatrix.folderName, cachedMatrix.projectName || projectName)
+      return { [groupKey]: cachedMatrix }
+    }
+    return {}
+  })
+
+  // Cached catalog metadata per connectionId for the "+ Add Server / Environment" picker.
+  const [catalogByConn, setCatalogByConn] = useState<Readonly<Record<string, SsisEnvMatrixLoadView>>>(() => {
+    if (cachedMatrix && sqlConnections[0]) return { [sqlConnections[0].id]: cachedMatrix }
+    return {}
+  })
+
+  const [includePackageParams, setIncludePackageParams] = useState(true)
+  const [loading, setLoading] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerConnId, setPickerConnId] = useState<string>(() => sqlConnections[0]?.id ?? '')
+  const [pickerFolder, setPickerFolder] = useState<string>('')
+  const [pickerProject, setPickerProject] = useState<string>(projectName)
+  const [pickerEnv, setPickerEnv] = useState<string>('')
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [statusFilter, setStatusFilter] = useState<SsisEnvCellStatus | 'all'>('all')
+  const [searchFilter, setSearchFilter] = useState('')
+  const [queuedMap, setQueuedMap] = useState<Readonly<Record<string, QueuedCellSync>>>({})
+  const [scripting, setScripting] = useState(false)
+  const [applyModalOpen, setApplyModalOpen] = useState(false)
+  const [applying, setApplying] = useState(false)
+  const [applyResultsByConn, setApplyResultsByConn] = useState<Readonly<Record<string, SsisEnvApplySyncView>>>({})
+  const [sensitiveDrafts, setSensitiveDrafts] = useState<Readonly<Record<string, string>>>({})
+  const loadSeqRef = useRef(0)
+  const pickerSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  const onLoadMatrixRef = useRef(onLoadMatrix)
+  onLoadMatrixRef.current = onLoadMatrix
+  const onPinEnvPreviewRef = useRef(onPinEnvPreview)
+  onPinEnvPreviewRef.current = onPinEnvPreview
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (!pickerConnId && sqlConnections.length > 0) {
+      setPickerConnId(sqlConnections[0]!.id)
+    } else if (pickerConnId && sqlConnections.length > 0 && !sqlConnections.some(c => c.id === pickerConnId)) {
+      setPickerConnId(sqlConnections[0]!.id)
+    }
+  }, [pickerConnId, sqlConnections])
+
+  const loadColumns = useCallback(async (
+    specs: readonly SsisEnvServerColumnSpec[],
+    includePkg: boolean
+  ) => {
+    if (specs.length === 0) return
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setError('')
+    try {
+      const groups = groupServerColumnSpecs(specs)
+      const entries = await Promise.all(groups.map(async group => {
+        const res = await onLoadMatrixRef.current({
+          connectionId: group.connectionId,
+          projectId,
+          folderName: group.folderName,
+          projectName: group.projectName,
+          selectedEnvironments: group.selectedEnvironments,
+          includePackageParameters: includePkg
+        })
+        return [group.groupKey, group.connectionId, res] as const
+      }))
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      const nextResults: Record<string, SsisEnvMatrixLoadView> = {}
+      for (const [groupKey, , res] of entries) {
+        nextResults[groupKey] = res
+      }
+      setResultsByGroup(nextResults)
+      setCatalogByConn(prev => {
+        const nextCatalog: Record<string, SsisEnvMatrixLoadView> = { ...prev }
+        for (const [, connId, res] of entries) {
+          nextCatalog[connId] = res
+        }
+        return nextCatalog
+      })
+      setQueuedMap({})
+      setApplyResultsByConn({})
+    } catch (err) {
+      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      setError(err instanceof Error ? err.message : 'Failed to load SSISDB Environment Matrix.')
+    } finally {
+      if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+    }
+  }, [projectId])
+
+  // Initial discovery across open SQL Server connections when no columns have been configured yet.
+  const autoDiscoveredKeyRef = useRef<string>('')
+  const sqlConnKey = useMemo(() => sqlConnections.map(c => c.id).join(','), [sqlConnections])
+  const sqlConnectionsRef = useRef(sqlConnections)
+  sqlConnectionsRef.current = sqlConnections
+
+  useEffect(() => {
+    if (initialColumns && initialColumns.length > 0) return
+    if (columnSpecs.length > 0 || !sqlConnKey) return
+    if (autoDiscoveredKeyRef.current === sqlConnKey) return
+    autoDiscoveredKeyRef.current = sqlConnKey
+
+    const discover = async () => {
+      const seq = ++loadSeqRef.current
+      setLoading(true)
+      setError('')
+      try {
+        // Probe up to 8 open SQL Server connections in parallel to seed multi-server columns automatically.
+        const probeConns = sqlConnectionsRef.current.slice(0, ssisEnvMatrixLimits.maxSelectedEnvironments)
+        const probed = await Promise.all(probeConns.map(async conn => {
+          const res = await onLoadMatrixRef.current({
+            connectionId: conn.id,
+            projectId,
+            projectName,
+            includePackageParameters: includePackageParams
+          })
+          return { conn, res }
+        }))
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
+
+        const nextSpecs: SsisEnvServerColumnSpec[] = []
+        const nextResults: Record<string, SsisEnvMatrixLoadView> = {}
+        const nextCatalog: Record<string, SsisEnvMatrixLoadView> = {}
+        const seenKeys = new Set<string>()
+        const multiServer = probed.length > 1
+
+        for (const { conn, res } of probed) {
+          nextCatalog[conn.id] = res
+          const groupKey = makeLoadGroupKey(conn.id, res.folderName, res.projectName || projectName)
+          nextResults[groupKey] = res
+          if (!res.catalogAvailable) continue
+          // When multiple servers are open, take up to 2 primary environments per server (first referenced) so all servers fit within 8 columns;
+          // when a single server is open, show all returned columns (up to 8).
+          const colsToTake = multiServer
+            ? res.columns.slice(0, Math.max(1, Math.floor(ssisEnvMatrixLimits.maxSelectedEnvironments / probed.length)))
+            : res.columns
+          for (const col of colsToTake) {
+            if (nextSpecs.length >= ssisEnvMatrixLimits.maxSelectedEnvironments) break
+            const key = makeServerColumnKey(conn.id, col.folderName, col.environmentName)
+            if (seenKeys.has(key)) continue
+            seenKeys.add(key)
+            nextSpecs.push({
+              key,
+              connectionId: conn.id,
+              serverLabel: serverLabelOf(conn),
+              serverEnvironment: serverEnvOf(conn),
+              serverColor: conn.color,
+              folderName: col.folderName,
+              projectName: res.projectName || projectName,
+              environmentName: col.environmentName
+            })
+          }
+        }
+
+        setCatalogByConn(nextCatalog)
+        setResultsByGroup(nextResults)
+        setColumnSpecs(nextSpecs)
+      } catch (err) {
+        if (mountedRef.current && loadSeqRef.current === seq) {
+          setError(err instanceof Error ? err.message : 'Failed to inspect SSISDB environments.')
+        }
+      } finally {
+        if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+      }
+    }
+    void discover()
+  }, [columnSpecs.length, includePackageParams, initialColumns, projectId, projectName, sqlConnKey])
+
+  const mergedMatrix: SsisMultiServerMatrixView | null = useMemo(() => {
+    if (columnSpecs.length === 0) return null
+    return mergeMultiServerEnvMatrices(columnSpecs, resultsByGroup)
+  }, [columnSpecs, resultsByGroup])
+
+  // Auto-publish the first valid column preview to Project.params when none is pinned yet.
+  const autoPinnedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!mergedMatrix || mergedMatrix.columns.length === 0) return
+    const currentKey = activePreviewColumnKey && mergedMatrix.columns.some(c => c.key === activePreviewColumnKey)
+      ? activePreviewColumnKey
+      : mergedMatrix.columns[0]!.key
+    if (autoPinnedRef.current === `${currentKey}:${mergedMatrix.rows.length}`) return
+    const preview = buildProjectEnvPreview(mergedMatrix, currentKey)
+    if (preview) {
+      autoPinnedRef.current = `${currentKey}:${mergedMatrix.rows.length}`
+      onPinEnvPreviewRef.current(projectId, preview)
+    }
+  }, [activePreviewColumnKey, mergedMatrix, projectId])
+
+  const inspectPickerConnection = useCallback(async (connId: string) => {
+    if (!connId) return
+    const cached = catalogByConn[connId]
+    if (cached?.catalogAvailable) {
+      const folder = cached.folderName || cached.folders[0]?.name || ''
+      setPickerFolder(folder)
+      setPickerProject(cached.projectName || projectName)
+      const firstEnv = cached.environments.find(e => e.folderName.toLowerCase() === folder.toLowerCase()) ?? cached.environments[0]
+      setPickerEnv(firstEnv?.environmentName ?? '')
+      return
+    }
+    const seq = ++pickerSeqRef.current
+    setPickerLoading(true)
+    try {
+      const res = await onLoadMatrixRef.current({
+        connectionId: connId,
+        projectId,
+        projectName,
+        includePackageParameters: false
+      })
+      if (!mountedRef.current || pickerSeqRef.current !== seq) return
+      setCatalogByConn(prev => ({ ...prev, [connId]: res }))
+      const folder = res.folderName || res.folders[0]?.name || ''
+      setPickerFolder(folder)
+      setPickerProject(res.projectName || projectName)
+      const firstEnv = res.environments.find(e => e.folderName.toLowerCase() === folder.toLowerCase()) ?? res.environments[0]
+      setPickerEnv(firstEnv?.environmentName ?? '')
+    } catch (err) {
+      if (mountedRef.current && pickerSeqRef.current === seq) {
+        setError(err instanceof Error ? err.message : 'Could not inspect SQL Server SSISDB catalog.')
+      }
+    } finally {
+      if (mountedRef.current && pickerSeqRef.current === seq) setPickerLoading(false)
+    }
+  }, [catalogByConn, projectId, projectName])
+
+  const openPicker = () => {
+    const nextOpen = !pickerOpen
+    setPickerOpen(nextOpen)
+    if (nextOpen && pickerConnId) {
+      void inspectPickerConnection(pickerConnId)
+    }
+  }
+
+  const handleAddServerColumn = () => {
+    if (columnSpecs.length >= ssisEnvMatrixLimits.maxSelectedEnvironments) {
+      setNotice(`At most ${ssisEnvMatrixLimits.maxSelectedEnvironments} columns can be compared side by side.`)
+      return
+    }
+    const conn = sqlConnections.find(c => c.id === pickerConnId)
+    if (!conn || !pickerFolder.trim() || !pickerEnv.trim()) return
+    const key = makeServerColumnKey(conn.id, pickerFolder, pickerEnv)
+    if (columnSpecs.some(c => c.key === key)) {
+      setNotice(`${serverLabelOf(conn)} · ${pickerFolder}/${pickerEnv} is already in the matrix.`)
+      return
+    }
+    const nextSpec: SsisEnvServerColumnSpec = {
+      key,
+      connectionId: conn.id,
+      serverLabel: serverLabelOf(conn),
+      serverEnvironment: serverEnvOf(conn),
+      serverColor: conn.color,
+      folderName: pickerFolder.trim(),
+      projectName: pickerProject.trim() || projectName,
+      environmentName: pickerEnv.trim()
+    }
+    const nextSpecs = [...columnSpecs, nextSpec]
+    setColumnSpecs(nextSpecs)
+    setPickerOpen(false)
+    void loadColumns(nextSpecs, includePackageParams)
+  }
+
+  const removeColumn = (columnKey: string) => {
+    if (columnSpecs.length <= 1) return
+    const nextSpecs = columnSpecs.filter(c => c.key !== columnKey)
+    setColumnSpecs(nextSpecs)
+    setQueuedMap(prev => {
+      const next: Record<string, QueuedCellSync> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (v.cell.columnKey !== columnKey) next[k] = v
+      }
+      return next
+    })
+  }
+
+  const toggleCellQueue = (row: SsisMultiServerRowView, cell: SsisMultiServerCellView) => {
+    const actionKind = defaultActionForCell(row, cell)
+    if (!actionKind) return
+    const key = cellSyncKey(row.rowId, cell.columnKey)
+    setQueuedMap(prev => {
+      if (prev[key]) {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      const initialDraft = row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
+      return {
+        ...prev,
+        [key]: { key, row, cell, actionKind, draftValue: initialDraft }
+      }
+    })
+  }
+
+  const updateDraftValue = (key: string, value: string) => {
+    setQueuedMap(prev => {
+      const existing = prev[key]
+      if (!existing) return prev
+      return { ...prev, [key]: { ...existing, draftValue: value } }
+    })
+  }
+
+  const selectAllSyncableIssues = () => {
+    if (!mergedMatrix) return
+    const next: Record<string, QueuedCellSync> = {}
+    for (const row of mergedMatrix.rows) {
+      if (row.rowKind !== 'parameter' || !row.isSupportedType) continue
+      for (const cell of row.cells) {
+        if (cell.unavailableReason) continue
+        if (cell.status !== 'MissingRequired' && cell.status !== 'UnreferencedLocalParam' && !cell.needsBinding) continue
+        const actionKind = defaultActionForCell(row, cell)
+        if (!actionKind) continue
+        const key = cellSyncKey(row.rowId, cell.columnKey)
+        next[key] = {
+          key,
+          row,
+          cell,
+          actionKind,
+          draftValue: row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
+        }
+      }
+    }
+    setQueuedMap(next)
+  }
+
+  const queuedList = useMemo(() => Object.values(queuedMap), [queuedMap])
+  const targetSyncPlans = useMemo(
+    () => buildTargetSyncPlans(queuedList, projectName),
+    [projectName, queuedList]
+  )
+  const totalQueuedOperations = useMemo(
+    () => targetSyncPlans.reduce((sum, plan) => sum + plan.operations.length, 0),
+    [targetSyncPlans]
+  )
+  const sensitiveQueuedItems = useMemo(
+    () => queuedList.filter(item => item.row.sensitive && item.actionKind !== 'bindParameterToEnvVar'),
+    [queuedList]
+  )
+
+  const handleGenerateScripts = async (onlyConnectionId?: string) => {
+    const plans = onlyConnectionId
+      ? targetSyncPlans.filter(p => p.connectionId === onlyConnectionId)
+      : targetSyncPlans
+    if (plans.length === 0) return
+    setScripting(true)
+    setError('')
+    setNotice('')
+    try {
+      const openedTitles: string[] = []
+      let totalOps = 0
+      let totalPlaceholders = 0
+      for (const plan of plans) {
+        const result = await onGenerateSyncScript({
+          operations: plan.operations,
+          catalogDatabase: plan.catalogDatabase
+        })
+        if (result.refusals.length > 0 && result.operationCount === 0) {
+          setError(`${plan.serverLabel}: ${result.refusals.map(r => r.message).join(' ')}`)
+          return
+        }
+        const safeServer = plan.serverLabel.replace(/[^A-Za-z0-9._-]+/g, '_')
+        const title = `Sync_${projectName}_${safeServer}.sql`
+        onOpenSqlScript(result.script, title, plan.connectionId, result.catalogDatabase)
+        openedTitles.push(title)
+        totalOps += result.operationCount
+        totalPlaceholders += result.sensitivePlaceholderCount
+      }
+      const placeholderNote = totalPlaceholders > 0
+        ? ` — ${totalPlaceholders} sensitive TODO placeholder(s) included`
+        : ''
+      setNotice(`Opened ${openedTitles.join(', ')} in SQL Workbench (${totalOps} operations${placeholderNote}).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.')
+    } finally {
+      setScripting(false)
+    }
+  }
+
+  const closeApplyModal = () => {
+    setApplyModalOpen(false)
+    // Clear write-only sensitive drafts immediately so secrets never linger in React state.
+    setSensitiveDrafts({})
+  }
+
+  const handleApplyPlans = async (onlyConnectionId?: string) => {
+    if (!trusted) return
+    const plansToRun = (onlyConnectionId
+      ? targetSyncPlans.filter(p => p.connectionId === onlyConnectionId)
+      : targetSyncPlans
+    ).filter(p => !p.windowsAuthBlocked)
+    if (plansToRun.length === 0) return
+
+    const neededSensitive = plansToRun.flatMap(p =>
+      p.queuedItems.filter(item => item.row.sensitive && item.actionKind !== 'bindParameterToEnvVar')
+    )
+    const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
+    if (missingSensitive.length > 0) {
+      setError(`Supply write-only secret values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
+      return
+    }
+
+    const hydratedPlans = buildTargetSyncPlans(
+      plansToRun.flatMap(p => p.queuedItems),
+      projectName,
+      sensitiveDrafts
+    )
+    // Scrub write-only drafts immediately before IPC dispatch.
+    setSensitiveDrafts({})
+    setApplying(true)
+    setError('')
+
+    const nextResults: Record<string, SsisEnvApplySyncView> = { ...applyResultsByConn }
+    let appliedTotal = 0
+    let allSucceeded = true
+    const succeededKeys = new Set<string>()
+
+    try {
+      for (const plan of hydratedPlans) {
+        const runHandle = onBeginLongRun?.(plan.connectionId, plan.serverLabel, msg => setNotice(msg))
+        try {
+          const res = await onApplySync({
+            connectionId: plan.connectionId,
+            projectId,
+            operations: plan.operations
+          })
+          nextResults[plan.connectionId] = res
+          if (res.ok) {
+            appliedTotal += res.appliedCount
+            for (const item of plan.queuedItems) succeededKeys.add(item.key)
+          } else {
+            allSucceeded = false
+            setError(`${plan.serverLabel}: ${res.errorMessage || 'SSISDB environment sync failed.'}`)
+          }
+        } catch (err) {
+          allSucceeded = false
+          setError(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to apply sync.'}`)
+        } finally {
+          runHandle?.dispose()
+        }
+      }
+
+      setApplyResultsByConn(nextResults)
+      if (succeededKeys.size > 0) {
+        setQueuedMap(prev => {
+          const next: Record<string, QueuedCellSync> = {}
+          for (const [k, v] of Object.entries(prev)) {
+            if (!succeededKeys.has(k)) next[k] = v
+          }
+          return next
+        })
+      }
+
+      if (allSucceeded && appliedTotal > 0) {
+        setNotice(`Applied ${appliedTotal} SSISDB environment sync ${appliedTotal === 1 ? 'operation' : 'operations'} across ${hydratedPlans.length} ${hydratedPlans.length === 1 ? 'server' : 'servers'}.`)
+        if (!onlyConnectionId || targetSyncPlans.length === 1) {
+          setApplyModalOpen(false)
+        }
+        await loadColumns(columnSpecs, includePackageParams)
+      }
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  const filteredRows = useMemo(() => {
+    if (!mergedMatrix) return []
+    const q = searchFilter.trim().toLowerCase()
+    return mergedMatrix.rows.filter(row => {
+      if (statusFilter !== 'all' && !row.cells.some(c => !c.unavailableReason && c.status === statusFilter && (row.rowKind !== 'orphanEnvVariable' || c.hasVariable))) {
+        return false
+      }
+      if (!q) return true
+      return row.parameterName.toLowerCase().includes(q)
+        || row.objectName.toLowerCase().includes(q)
+        || row.dataType.toLowerCase().includes(q)
+        || (row.localDisplayValue?.toLowerCase().includes(q) ?? false)
+        || row.cells.some(c =>
+          c.serverLabel.toLowerCase().includes(q)
+          || (c.displayValue?.toLowerCase().includes(q) ?? false)
+          || c.detail.toLowerCase().includes(q)
+        )
+    })
+  }, [mergedMatrix, searchFilter, statusFilter])
+
+  const pickerCatalog = pickerConnId ? catalogByConn[pickerConnId] : undefined
+  const pickerFolderObj = pickerCatalog?.folders.find(f => f.name.toLowerCase() === pickerFolder.toLowerCase())
+  const pickerEnvsForFolder = useMemo(() => {
+    if (!pickerCatalog) return []
+    const inFolder = pickerCatalog.environments.filter(e => e.folderName.toLowerCase() === pickerFolder.toLowerCase())
+    return inFolder.length > 0 ? inFolder : pickerCatalog.environments
+  }, [pickerCatalog, pickerFolder])
+
+  const distinctServerCount = useMemo(
+    () => new Set(columnSpecs.map(c => c.connectionId)).size,
+    [columnSpecs]
+  )
+  const blockedServerColumns = useMemo(
+    () => (mergedMatrix?.columns ?? []).filter(c => c.windowsAuthBlocked),
+    [mergedMatrix]
+  )
+  const readyPlansCount = useMemo(
+    () => targetSyncPlans.filter(p => !p.windowsAuthBlocked).length,
+    [targetSyncPlans]
+  )
+  const summary = mergedMatrix?.summary
+
+  return <section className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
+    <div className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
+      <button
+        type="button"
+        className="ui-button primary"
+        disabled={loading || sqlConnections.length === 0 || columnSpecs.length >= ssisEnvMatrixLimits.maxSelectedEnvironments}
+        onClick={openPicker}
+      >
+        <Icon name="add" />
+        <span>Add Server / Environment</span>
+      </button>
+
+      <span className="ssis-pill neutral" title="Active comparison columns (max 8 across any open SQL Server connections)">
+        {columnSpecs.length}/{ssisEnvMatrixLimits.maxSelectedEnvironments} cols · {distinctServerCount} {distinctServerCount === 1 ? 'server' : 'servers'}
+      </span>
+
+      <span className="ssis-toolbar-sep" aria-hidden="true" />
+
+      <label className="ssis-sys-toggle">
+        <input
+          type="checkbox"
+          checked={includePackageParams}
+          disabled={loading}
+          onChange={event => {
+            const next = event.target.checked
+            setIncludePackageParams(next)
+            void loadColumns(columnSpecs, next)
+          }}
+        />
+        <span>Package Params</span>
+      </label>
+
+      <button
+        type="button"
+        className="ui-button icon-button"
+        title="Refresh all server columns"
+        aria-label="Refresh SSISDB Environment Matrix"
+        disabled={loading || columnSpecs.length === 0}
+        onClick={() => { void loadColumns(columnSpecs, includePackageParams) }}
+      >
+        <Icon name="refresh" />
+      </button>
+
+      {mergedMatrix && <button type="button" className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
+        Select Syncable
+      </button>}
+      {queuedList.length > 0 && <button type="button" className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => setQueuedMap({})}>
+        Clear ({queuedList.length})
+      </button>}
+
+      <div className="ssis-toolbar-grow" />
+
+      <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={scripting || totalQueuedOperations === 0}
+        onClick={() => { void handleGenerateScripts() }}
+      >
+        <Icon name="code" />
+        <span>{scripting ? 'Generating…' : `Generate Sync T-SQL${queuedList.length > 0 ? ` (${queuedList.length})` : ''}`}</span>
+      </button>
+
+      <button
+        type="button"
+        className="ui-button primary"
+        disabled={totalQueuedOperations === 0 || !mergedMatrix}
+        onClick={() => { setApplyResultsByConn({}); setApplyModalOpen(true) }}
+      >
+        <Icon name="sync" />
+        <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
+      </button>
+    </div>
+
+    {pickerOpen && sqlConnections.length > 0 && <div className="ssis-env-picker-bar" role="region" aria-label="Add Server and Environment column">
+      <label className="ssis-toolbar-field">
+        <Icon name="server" />
+        <span>Connection</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Target SQL Server connection"
+          value={pickerConnId}
+          disabled={pickerLoading}
+          onChange={event => {
+            const nextId = event.target.value
+            setPickerConnId(nextId)
+            void inspectPickerConnection(nextId)
+          }}
+        >
+          {sqlConnections.map(conn => {
+            const envLabel = serverEnvOf(conn)
+            return <option key={conn.id} value={conn.id}>
+              {serverLabelOf(conn)}{envLabel ? ` [${envLabel}]` : ''}
+            </option>
+          })}
+        </select>
+      </label>
+
+      <label className="ssis-toolbar-field">
+        <Icon name="folder" />
+        <span>Folder</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Target SSISDB Folder"
+          value={pickerFolder}
+          disabled={pickerLoading || !pickerCatalog?.catalogAvailable}
+          onChange={event => {
+            const nextFolder = event.target.value
+            setPickerFolder(nextFolder)
+            const firstEnv = pickerCatalog?.environments.find(e => e.folderName.toLowerCase() === nextFolder.toLowerCase())
+            setPickerEnv(firstEnv?.environmentName ?? '')
+          }}
+        >
+          {(pickerCatalog?.folders ?? []).length === 0
+            ? <option value="">{pickerLoading ? 'Loading…' : '(No folders)'}</option>
+            : pickerCatalog!.folders.map(f => <option key={f.folderId} value={f.name}>{f.name}</option>)}
+        </select>
+      </label>
+
+      <label className="ssis-toolbar-field">
+        <Icon name="ssis-environment" />
+        <span>Environment</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Target SSISDB Environment"
+          value={pickerEnv}
+          disabled={pickerLoading || pickerEnvsForFolder.length === 0}
+          onChange={event => setPickerEnv(event.target.value)}
+        >
+          {pickerEnvsForFolder.length === 0
+            ? <option value="">(No environments)</option>
+            : pickerEnvsForFolder.map(e => <option key={`${e.folderName}/${e.environmentName}`} value={e.environmentName}>
+              {e.environmentName} ({e.variableCount})
+            </option>)}
+        </select>
+      </label>
+
+      <label className="ssis-toolbar-field">
+        <Icon name="ssis-package" />
+        <span>Project</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Target SSISDB Project"
+          value={pickerProject}
+          disabled={pickerLoading || !pickerCatalog?.catalogAvailable}
+          onChange={event => setPickerProject(event.target.value)}
+        >
+          <option value={projectName}>{projectName}</option>
+          {(pickerFolderObj?.projects ?? [])
+            .filter(p => p.name.toLowerCase() !== projectName.toLowerCase())
+            .map(p => <option key={p.projectId} value={p.name}>{p.name}</option>)}
+        </select>
+      </label>
+
+      <button
+        type="button"
+        className="ui-button primary ssis-mini-btn"
+        disabled={pickerLoading || !pickerFolder || !pickerEnv}
+        onClick={handleAddServerColumn}
+      >
+        <Icon name="add" />
+        <span>Add Column</span>
+      </button>
+      <button type="button" className="ui-button icon-button" aria-label="Close Add Column picker" onClick={() => setPickerOpen(false)}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {mergedMatrix && summary && <div className="ssis-env-filter-bar" role="region" aria-label="Matrix status filters">
+      <button type="button" className={`ssis-filter-pill${statusFilter === 'all' ? ' is-active' : ''}`} onClick={() => setStatusFilter('all')}>
+        All ({summary.totalParameterRows + summary.totalOrphanRows})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-ok${statusFilter === 'Matched' ? ' is-active' : ''}`} onClick={() => setStatusFilter('Matched')}>
+        Matched ({summary.matchedCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-accent${statusFilter === 'OverrideActive' ? ' is-active' : ''}`} onClick={() => setStatusFilter('OverrideActive')}>
+        Override ({summary.overrideActiveCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-error${statusFilter === 'MissingRequired' ? ' is-active' : ''}`} onClick={() => setStatusFilter('MissingRequired')}>
+        Missing Req ({summary.missingRequiredCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-error${statusFilter === 'TypeMismatch' ? ' is-active' : ''}`} onClick={() => setStatusFilter('TypeMismatch')}>
+        Type Mismatch ({summary.typeMismatchCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-warn${statusFilter === 'SensitivityMismatch' ? ' is-active' : ''}`} onClick={() => setStatusFilter('SensitivityMismatch')}>
+        Sens. Mismatch ({summary.sensitivityMismatchCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-neutral${statusFilter === 'UnreferencedLocalParam' ? ' is-active' : ''}`} onClick={() => setStatusFilter('UnreferencedLocalParam')}>
+        Unreferenced ({summary.unreferencedLocalParamCells})
+      </button>
+      <button type="button" className={`ssis-filter-pill tone-info${statusFilter === 'OrphanEnvVariable' ? ' is-active' : ''}`} onClick={() => setStatusFilter('OrphanEnvVariable')}>
+        Orphan Vars ({summary.totalOrphanRows})
+      </button>
+      <div className="ssis-toolbar-grow" />
+      <div className="ssis-search-box ssis-toolbar-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label="Filter environment matrix rows"
+          placeholder="Filter parameters…"
+          value={searchFilter}
+          onChange={event => setSearchFilter(event.target.value)}
+        />
+      </div>
+    </div>}
+
+    {!trusted && <TrustBanner
+      folderLabel={projectName}
+      busy={false}
+      onTrust={() => onTrustWorkspace(projectId)}
+    />}
+
+    {blockedServerColumns.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
+      <Icon name="warning" />
+      <span>
+        Direct Apply Sync requires Windows Authentication (Error 27123) on {[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.
+      </span>
+    </div>}
+
+    {mergedMatrix?.warnings.map((w, idx) => <div key={idx} className="ssis-inline-banner is-info" role="status">
+      <Icon name="info" />
+      <span>{w}</span>
+    </div>)}
+
+    {error && <div className="ssis-inline-banner is-error" role="alert">
+      <Icon name="error" />
+      <span>{error}</span>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {notice && !error && <div className="ssis-inline-banner is-info" role="status">
+      <Icon name="info" />
+      <span>{notice}</span>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {sqlConnections.length === 0 ? <div className="ssis-empty-state">
+      <Icon name="server" />
+      <div>
+        <strong>Connect to one or more SQL Servers with SSISDB</strong>
+        <p>Open live SQL Server connections in SQL Workbench (e.g., SQL-DEV, SQL-QA, SQL-PROD) to compare {projectName} across servers and environments side by side.</p>
+      </div>
+    </div> : <div className="ssis-grid-scroll">
+      <table className="ssis-studio-grid ssis-env-matrix-grid" aria-label="SSISDB Environment Matrix grid">
+        <thead>
+          <tr>
+            <th className="ssis-env-sticky-param">Parameter</th>
+            <th>Scope</th>
+            <th>Type</th>
+            <th>Local Design Default</th>
+            {(mergedMatrix?.columns ?? []).map(col => {
+              const isPinned = activePreviewColumnKey === col.key
+              const tag = environmentTag(col.serverEnvironment)
+              return <th key={col.key} className="ssis-env-col-header">
+                <div className="ssis-env-col-header-stack">
+                  <div className="ssis-env-col-header-inner">
+                    <div className="ssis-env-col-title-row">
+                      <Icon name="server" />
+                      <span className="ssis-env-col-server" title={col.serverLabel}>{col.serverLabel}</span>
+                      {tag && <span className={`ssis-pill ${envTagTone(tag.tone)}`} title={tag.description}>{tag.text}</span>}
+                    </div>
+                    <div className="ssis-env-col-actions">
+                      <button
+                        type="button"
+                        className={`ui-button icon-button ssis-env-pin-btn${isPinned ? ' is-pinned' : ''}`}
+                        title={isPinned ? `Previewing ${col.serverLabel} · ${col.folderName}/${col.environmentName} in Project.params` : `Preview ${col.serverLabel} · ${col.folderName}/${col.environmentName} in Project.params`}
+                        aria-label={`Preview ${col.serverLabel} ${col.folderName}/${col.environmentName} in Project.params`}
+                        onClick={() => {
+                          if (!mergedMatrix) return
+                          const preview = buildProjectEnvPreview(mergedMatrix, col.key)
+                          if (preview) onPinEnvPreview(projectId, preview)
+                        }}
+                      >
+                        <Icon name={isPinned ? 'pinned' : 'pin'} />
+                      </button>
+                      {columnSpecs.length > 1 && <button
+                        type="button"
+                        className="ui-button icon-button ssis-env-pin-btn"
+                        title={`Remove ${col.serverLabel} · ${col.folderName}/${col.environmentName}`}
+                        aria-label={`Remove column ${col.serverLabel} ${col.folderName}/${col.environmentName}`}
+                        onClick={() => removeColumn(col.key)}
+                      >
+                        <Icon name="close" />
+                      </button>}
+                    </div>
+                  </div>
+                  <div className="ssis-env-col-subtitle">
+                    <Icon name="ssis-environment" />
+                    <span className="ssis-env-col-env-path" title={`${col.folderName}/${col.environmentName} (${col.projectName})`}>
+                      {col.folderName} / {col.environmentName}
+                    </span>
+                    {col.isReferenced && col.referenceType && <span className="ssis-pill info" title={col.referenceType === 'A' ? `Absolute reference to ${col.folderName}` : 'Relative reference (same folder)'}>
+                      {col.referenceType === 'A' ? 'Abs' : 'Rel'}
+                    </span>}
+                  </div>
+                </div>
+              </th>
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {loading && !mergedMatrix ? <tr>
+            <td colSpan={4} className="ssis-grid-empty">Loading SSISDB Environment Matrix…</td>
+          </tr> : filteredRows.length === 0 ? <tr>
+            <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty">
+              {columnSpecs.length === 0
+                ? 'Click Add Server / Environment to select SSISDB environments to compare.'
+                : mergedMatrix?.rows.length === 0
+                  ? 'No parameters or environment variables found for this project.'
+                  : 'No rows match the current filter.'}
+            </td>
+          </tr> : filteredRows.map(row => <tr key={row.rowId} className={row.rowKind === 'orphanEnvVariable' ? 'is-orphan-row' : undefined}>
+            <td className="ssis-cell-mono ssis-env-sticky-param">
+              <div className="ssis-env-param-cell">
+                <span className="ssis-env-param-name">{row.parameterName}</span>
+                {row.sensitive && <span className="ssis-pill warn" title="Sensitive parameter — plaintext never leaves backend"><Icon name="lock" /><span>Sensitive</span></span>}
+                {row.required && <span className="ssis-pill accent">Required</span>}
+                {row.referencedVariableName && row.referencedVariableName !== row.parameterName && <span className="ssis-pill neutral" title={`Bound to SSISDB variable ${row.referencedVariableName}`}>
+                  <Icon name="link" />
+                  <span>{row.referencedVariableName}</span>
+                </span>}
+              </div>
+            </td>
+            <td>
+              {row.rowKind === 'orphanEnvVariable'
+                ? <span className="ssis-pill info">Orphan Var</span>
+                : row.objectType === 20
+                  ? <span className="ssis-pill neutral">$Project</span>
+                  : <span className="ssis-pill neutral" title={row.objectName}>{row.objectName}</span>}
+            </td>
+            <td className="ssis-cell-mono">
+              <span className={row.isSupportedType ? undefined : 'ssis-pill error'}>{row.dataType}</span>
+            </td>
+            <td className="ssis-cell-mono">
+              {row.rowKind === 'orphanEnvVariable'
+                ? <span className="ssis-muted-cell">(Not in project)</span>
+                : row.sensitive
+                  ? <span className="ssis-pill warn"><Icon name="lock" /><span>{row.localDisplayValue || '[Sensitive]'}</span></span>
+                  : row.hasLocalDefinition
+                    ? <span className="ssis-env-value-text" title={row.localDisplayValue ?? ''}>{row.localDisplayValue || '(empty)'}</span>
+                    : <span className="ssis-muted-cell">(Remote only)</span>}
+            </td>
+            {row.cells.map(cell => {
+              if (cell.unavailableReason) {
+                return <td key={cell.columnKey} className="ssis-env-cell tone-warn" title={cell.unavailableReason}>
+                  <span className="ssis-pill warn"><Icon name="warning" /><span>Unavailable</span></span>
+                </td>
+              }
+              const meta = statusMeta(cell.status)
+              const key = cellSyncKey(row.rowId, cell.columnKey)
+              const queued = queuedMap[key]
+              const syncAction = defaultActionForCell(row, cell)
+              const isAbsentOrphan = row.rowKind === 'orphanEnvVariable' && !cell.hasVariable
+
+              return <td key={cell.columnKey} className={`ssis-env-cell tone-${isAbsentOrphan ? 'empty' : meta.tone}`} title={cell.detail}>
+                {isAbsentOrphan ? <span className="ssis-muted-cell">-</span> : <div className="ssis-env-cell-inner">
+                  <div className="ssis-env-cell-top">
+                    <span className={`ssis-pill ${meta.tone}`}>
+                      <Icon name={meta.icon} />
+                      <span>{meta.shortLabel}</span>
+                    </span>
+                    {syncAction && <label className="ssis-env-sync-check" title={`Queue ${actionLabel(syncAction)} on ${cell.serverLabel}`}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Sync ${row.parameterName} on ${cell.serverLabel} ${cell.environmentName}`}
+                        checked={!!queued}
+                        onChange={() => toggleCellQueue(row, cell)}
+                      />
+                    </label>}
+                  </div>
+                  {cell.displayValue !== null && cell.displayValue !== undefined && <div className="ssis-env-cell-val">
+                    {cell.variableSensitive || row.sensitive
+                      ? <span className="ssis-muted-cell"><Icon name="lock" /> Masked</span>
+                      : <span className="ssis-env-value-text">{cell.displayValue || '(empty)'}</span>}
+                  </div>}
+                  {queued && !row.sensitive && queued.actionKind !== 'bindParameterToEnvVar' && <input
+                    type="text"
+                    className="ui-field ssis-env-draft-input"
+                    aria-label={`Sync value for ${row.parameterName} on ${cell.serverLabel} ${cell.environmentName}`}
+                    value={queued.draftValue}
+                    placeholder="Value to sync…"
+                    onChange={event => updateDraftValue(key, event.target.value)}
+                  />}
+                </div>}
+              </td>
+            })}
+          </tr>)}
+        </tbody>
+      </table>
+    </div>}
+
+    <footer className="ssis-studio-footer">
+      <span>{mergedMatrix ? `${mergedMatrix.summary.totalParameterRows} parameters · ${mergedMatrix.columns.length} columns across ${distinctServerCount} ${distinctServerCount === 1 ? 'server' : 'servers'}` : 'Ready'}</span>
+      {mergedMatrix && <>
+        <span className="ssis-footer-dot" aria-hidden="true">|</span>
+        <span>{mergedMatrix.summary.missingRequiredCells} missing required</span>
+        <span className="ssis-footer-dot" aria-hidden="true">|</span>
+        <span>{mergedMatrix.summary.typeMismatchCells + mergedMatrix.summary.sensitivityMismatchCells} mismatches</span>
+        <span className="ssis-footer-dot" aria-hidden="true">|</span>
+        <span>{mergedMatrix.summary.totalOrphanRows} orphan variables</span>
+      </>}
+      <div className="ssis-toolbar-grow" />
+      <span>Sensitive values never leave backend in clear</span>
+    </footer>
+
+    {applyModalOpen && mergedMatrix && <div className="dialog-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !applying) closeApplyModal() }}>
+      <div className="dialog ssis-modal ssis-env-apply-modal" role="dialog" aria-modal="true" aria-label="Apply SSISDB Environment Sync">
+        <div className="connection-heading">
+          <div className="ssis-modal-heading-group">
+            <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="sync" /></span>
+            <h2>Apply SSISDB Environment Sync</h2>
+          </div>
+          <button type="button" className="ui-button icon-button" aria-label="Close Apply Sync dialog" disabled={applying} onClick={closeApplyModal}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="ssis-modal-body">
+          {!trusted && <TrustBanner
+            folderLabel={projectName}
+            busy={applying}
+            onTrust={() => onTrustWorkspace(projectId)}
+          />}
+
+          <p className="ssis-env-apply-intro">
+            Review {totalQueuedOperations} planned catalog {totalQueuedOperations === 1 ? 'operation' : 'operations'} across {targetSyncPlans.length} target {targetSyncPlans.length === 1 ? 'server' : 'servers'}:
+          </p>
+
+          {targetSyncPlans.map(plan => {
+            const connRes = applyResultsByConn[plan.connectionId]
+            return <div key={plan.connectionId} className="ssis-env-target-group">
+              <div className="ssis-env-target-header">
+                <Icon name="server" />
+                <strong>{plan.serverLabel}</strong>
+                <code>{plan.catalogDatabase}</code>
+                <span className="ssis-pill neutral">{plan.operations.length} ops</span>
+                <div className="ssis-toolbar-grow" />
+                <button
+                  type="button"
+                  className="ui-button ssis-mini-btn"
+                  data-control-variant="secondary"
+                  disabled={applying || scripting}
+                  onClick={() => { closeApplyModal(); void handleGenerateScripts(plan.connectionId) }}
+                >
+                  <Icon name="code" />
+                  <span>Script Target</span>
+                </button>
+                {targetSyncPlans.length > 1 && <button
+                  type="button"
+                  className="ui-button primary ssis-mini-btn"
+                  disabled={applying || !trusted || plan.windowsAuthBlocked}
+                  onClick={() => { void handleApplyPlans(plan.connectionId) }}
+                >
+                  Apply Target
+                </button>}
+              </div>
+
+              {plan.windowsAuthBlocked && plan.windowsAuthMessage && <div className="ssis-inline-banner is-warn" role="alert">
+                <Icon name="warning" />
+                <span>{plan.windowsAuthMessage}</span>
+              </div>}
+
+              <ul className="ssis-env-op-list" aria-label={`Planned sync operations for ${plan.serverLabel}`}>
+                {plan.operations.map((op, idx) => <li key={idx} className="ssis-env-op-item">
+                  <span className="ssis-pill info">{actionLabel(op.kind)}</span>
+                  <span className="ssis-cell-mono">
+                    {op.kind === 'bindParameterToEnvVar'
+                      ? `${op.folderName}/${op.projectName} :: ${op.parameterName} = Ref(${op.referencedVariableName})`
+                      : `${op.folderName}/${op.environmentName} :: ${op.variableName ?? op.parameterName} (${op.dataType ?? 'String'})`}
+                  </span>
+                  {op.sensitive && <span className="ssis-pill warn"><Icon name="lock" /><span>Sensitive</span></span>}
+                </li>)}
+              </ul>
+
+              {connRes && !connRes.ok && <div className="ssis-inline-banner is-error" role="alert">
+                <Icon name="error" />
+                <span>{connRes.errorMessage || 'Apply failed.'}</span>
+              </div>}
+            </div>
+          })}
+
+          {sensitiveQueuedItems.length > 0 && <div className="ssis-env-sensitive-inputs">
+            <strong>Write-only sensitive values (cleared immediately after send)</strong>
+            {sensitiveQueuedItems.map(item => <label key={item.key} className="ssis-env-sensitive-row">
+              <span>{item.cell.serverLabel} · {item.cell.folderName}/{item.cell.environmentName} / {item.row.parameterName} ({item.row.dataType})</span>
+              <input
+                type="password"
+                className="ui-field"
+                autoComplete="new-password"
+                aria-label={`Secret value for ${item.row.parameterName} on ${item.cell.serverLabel} ${item.cell.environmentName}`}
+                placeholder="Write-only secret…"
+                disabled={applying}
+                value={sensitiveDrafts[item.key] ?? ''}
+                onChange={event => setSensitiveDrafts(prev => ({ ...prev, [item.key]: event.target.value }))}
+              />
+            </label>)}
+          </div>}
+        </div>
+        <div className="dialog-footer">
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying || scripting}
+            onClick={() => { closeApplyModal(); void handleGenerateScripts() }}
+          >
+            <Icon name="code" />
+            <span>Open T-SQL in Workbench</span>
+          </button>
+          <div className="ssis-toolbar-grow" />
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={applying} onClick={closeApplyModal}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="ui-button primary"
+            disabled={applying || !trusted || readyPlansCount === 0}
+            onClick={() => { void handleApplyPlans() }}
+          >
+            <Icon name="sync" />
+            <span>{applying ? 'Applying…' : `Apply Ready (${readyPlansCount} ${readyPlansCount === 1 ? 'Server' : 'Servers'})`}</span>
+          </button>
+        </div>
+      </div>
+    </div>}
+  </section>
+}
