@@ -6,15 +6,22 @@ import {
   type SsisConnectionManagerView,
   type SsisTestConnectionResult
 } from '../../../shared/ssis-studio/connections'
+import {
+  buildExtensionIconIndex,
+  resolveExtensionConnectionIcon,
+  type SsisExtensionsCatalogResult
+} from '../../../shared/ssis-studio/extensions'
 import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTabProps {
   readonly project: SsisProjectSummary | undefined
   readonly isStandalone?: boolean
   readonly standalonePackage?: SsisPackageNode
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly extensions?: SsisExtensionsCatalogResult | null
   readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
@@ -71,6 +78,7 @@ export default function ConnectionManagersTab({
   isStandalone = false,
   standalonePackage,
   connections,
+  extensions,
   testResults,
   testingIds,
   trusted,
@@ -93,6 +101,7 @@ export default function ConnectionManagersTab({
   const [query, setQuery] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [demotePickerId, setDemotePickerId] = useState<string | null>(null)
+  const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
 
   const packages = useMemo<readonly SsisPackageNode[]>(
     () => (isStandalone && standalonePackage ? [standalonePackage] : project?.packages ?? []),
@@ -220,11 +229,12 @@ export default function ConnectionManagersTab({
           const badge = formatTestBadge(result, testing)
           const canDemote = !isStandalone && conn.scope === 'project' && packages.length > 0
           const canPromote = !isStandalone && conn.scope === 'package'
+          const customIconUrl = resolveExtensionConnectionIcon(iconIndex, conn)
 
           return <article key={conn.id} className="ssis-cm-card" data-connection-id={conn.id}>
             <div className="ssis-cm-card-top">
               <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
-                <Icon name={kindIcon(conn.kind)} />
+                <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
               </span>
               <span className="ssis-cm-card-name" title={conn.name}>{conn.name}</span>
               <span className={`ssis-pill ${conn.scope === 'project' ? 'accent' : 'neutral'}`}>

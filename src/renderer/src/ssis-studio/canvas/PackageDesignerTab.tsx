@@ -44,10 +44,15 @@ import {
   type PackageDesignerModel,
   type Point
 } from './ControlFlowGraph'
-import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
+import {
+  buildExtensionIconIndex,
+  resolveExtensionTaskIcon,
+  type SsisExtensionTaskView
+} from '../../../../shared/ssis-studio/extensions'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
+import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import RunBar, { ExecutionOutputDock } from '../RunBar'
 import {
@@ -891,6 +896,15 @@ export default function PackageDesignerTab({
       ...(forceRefresh ? { forceRefresh: true } : {})
     }).catch(() => {})
   }, [ssisStudio, projectId])
+
+  const extensionIconIndex = useMemo(
+    () => buildExtensionIconIndex(studioState.extensions),
+    [studioState.extensions]
+  )
+  const resolveTaskIcon = useCallback(
+    (exec: SsisExecutableDto) => resolveExtensionTaskIcon(extensionIconIndex, exec),
+    [extensionIconIndex]
+  )
   const winFormsDisabledReason = !winFormsSupported
     ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
@@ -1366,7 +1380,11 @@ export default function PackageDesignerTab({
     {subTab !== 'dataFlow' && (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected item properties">
       {selectedSingleExec && <>
         <span className="ssis-sel-icon" aria-hidden="true">
-          <Icon name={toolboxItemForKind(selectedSingleExec.kind).icon} />
+          <SsisComponentIcon
+            iconDataUrl={resolveTaskIcon(selectedSingleExec)}
+            fallback={toolboxItemForKind(selectedSingleExec.kind).icon}
+            size={16}
+          />
         </span>
         {renamingNodeId === selectedSingleExec.id ? <form
           className="ssis-inline-rename"
@@ -1556,6 +1574,7 @@ export default function PackageDesignerTab({
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
           onDropExtensionTask={handleDropExtensionTask}
+          resolveTaskIcon={resolveTaskIcon}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())
@@ -1592,6 +1611,7 @@ export default function PackageDesignerTab({
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
           onDropExtensionTask={handleDropExtensionTask}
+          resolveTaskIcon={resolveTaskIcon}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId, { forceModal: true })}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())

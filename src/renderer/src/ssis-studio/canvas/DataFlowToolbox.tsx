@@ -13,6 +13,7 @@ import type {
   SsisExtensionsCatalogResult
 } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
+import SsisComponentIcon from '../SsisComponentIcon'
 
 export const SSIS_DF_TOOLBOX_MIME = 'application/x-varia-ssis-df-toolbox'
 export const SSIS_DF_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-df-ext-comp'
@@ -247,7 +248,8 @@ export default function DataFlowToolbox({
               title={`Drag onto Data Flow canvas or click to add ${ext.name}${ext.description ? ` — ${ext.description}` : ''}`}
               onDragStart={event => {
                 if (!canInsert) { event.preventDefault(); return }
-                event.dataTransfer.setData(SSIS_DF_TOOLBOX_EXT_MIME, JSON.stringify(ext))
+                const { iconDataUrl: _icon, ...dragPayload } = ext
+                event.dataTransfer.setData(SSIS_DF_TOOLBOX_EXT_MIME, JSON.stringify(dragPayload))
                 event.dataTransfer.setData('text/plain', ext.name)
                 event.dataTransfer.effectAllowed = 'copy'
               }}
@@ -260,7 +262,7 @@ export default function DataFlowToolbox({
               }}
             >
               <span className={`ssis-toolbox-ic tone-${tone}`} aria-hidden="true">
-                <Icon name={extensionCompIcon(ext)} />
+                <SsisComponentIcon iconDataUrl={ext.iconDataUrl} fallback={extensionCompIcon(ext)} size={16} />
               </span>
               <span className="ssis-toolbox-copy">
                 <span className="ssis-toolbox-ext-head">

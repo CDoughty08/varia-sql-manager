@@ -433,6 +433,8 @@ function handleRequest(id, envelope) {
       }
       const resolvedBand = band ?? (mode === 'only-17' ? '17.0' : '17.0')
       const sqlVersion = resolvedBand === '15.0' ? '2019' : resolvedBand === '16.0' ? '2022' : '2025'
+      // Tiny valid 1x1 blue PNG for exercising component-registered icon rendering in mock tests.
+      const mockPngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
       respondOk(id, {
         supported: true,
         installed: true,
@@ -447,7 +449,8 @@ function handleRequest(id, envelope) {
             uiTypeName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileTask.UI.ExtensibleFileTaskUI, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileTask.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
             taskContact: 'Extensible File Task; Microsoft Corporation',
             isThirdParty: true,
-            vendor: 'Azure Feature Pack'
+            vendor: 'Azure Feature Pack',
+            iconDataUrl: mockPngDataUrl
           },
           {
             id: 'Microsoft.SqlServer.IntegrationService.DwTasks.CopyToDwTask',
@@ -468,7 +471,8 @@ function handleRequest(id, envelope) {
             description: 'Extracts data from Text, Avro, Orc, and Parquet files in Azure Storage.',
             uiTypeName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileComponents.UI.ExtensibleFileSrcUI, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileComponents.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
             isThirdParty: true,
-            vendor: 'Azure Feature Pack'
+            vendor: 'Azure Feature Pack',
+            iconDataUrl: mockPngDataUrl
           },
           {
             id: 'Microsoft.SqlServer.IntegrationService.CloudComponents.Destination.AzBlobDest',

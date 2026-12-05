@@ -108,11 +108,16 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
 
     private readonly IManagedDtsLocator locator;
     private readonly RuntimeAssemblyLoader runtimeLoader;
+    private readonly int maxTotalIconPayloadBytes;
 
-    public ExtensionDiscoveryHandler(IManagedDtsLocator locator, RuntimeAssemblyLoader runtimeLoader)
+    public ExtensionDiscoveryHandler(
+        IManagedDtsLocator locator,
+        RuntimeAssemblyLoader runtimeLoader,
+        int maxTotalIconPayloadBytes = ComponentIconExtractor.MaxTotalIconPayloadBytes)
     {
         this.locator = locator ?? throw new ArgumentNullException(nameof(locator));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
+        this.maxTotalIconPayloadBytes = Math.Max(0, maxTotalIconPayloadBytes);
     }
 
     public string Method => MethodName;
@@ -186,9 +191,15 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
         }
 
         var truncated = false;
-        var tasks = EnumerateTasks(app, includeBuiltIn, ref truncated);
-        var components = EnumerateComponents(app, includeBuiltIn, ref truncated);
-        var connections = EnumerateConnections(app, includeBuiltIn, ref truncated);
+        var taskItems = EnumerateTasks(app, includeBuiltIn, ref truncated);
+        var componentItems = EnumerateComponents(app, includeBuiltIn, ref truncated);
+        var connectionItems = EnumerateConnections(app, includeBuiltIn, ref truncated);
+
+        PopulateIcons(taskItems, componentItems, connectionItems, context.Token);
+
+        var tasks = ToOutputList(taskItems);
+        var components = ToOutputList(componentItems);
+        var connections = ToOutputList(connectionItems);
 
         var result = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -215,9 +226,74 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
         return null;
     }
 
-    private static List<object?> EnumerateTasks(object app, bool includeBuiltIn, ref bool truncated)
+    private readonly struct DiscoveredItem
     {
-        var items = new List<(bool IsThirdParty, string Name, Dictionary<string, object?> Entry)>();
+        public DiscoveredItem(bool isThirdParty, string name, object sourceInfo, Dictionary<string, object?> entry)
+        {
+            IsThirdParty = isThirdParty;
+            Name = name;
+            SourceInfo = sourceInfo;
+            Entry = entry;
+        }
+
+        public bool IsThirdParty { get; }
+        public string Name { get; }
+        public object SourceInfo { get; }
+        public Dictionary<string, object?> Entry { get; }
+    }
+
+    private void PopulateIcons(
+        List<DiscoveredItem> tasks,
+        List<DiscoveredItem> components,
+        List<DiscoveredItem> connections,
+        System.Threading.CancellationToken token)
+    {
+        if (maxTotalIconPayloadBytes <= 0) return;
+
+        var extractor = new ComponentIconExtractor();
+        var budget = new IconPayloadBudget(maxTotalIconPayloadBytes);
+
+        // Pass 1: Prioritize 3rd-party / Feature Pack extensions across all categories so they never starve behind stock items.
+        ExtractPass(tasks, thirdPartyOnly: true, extractor, budget, token);
+        ExtractPass(components, thirdPartyOnly: true, extractor, budget, token);
+        ExtractPass(connections, thirdPartyOnly: true, extractor, budget, token);
+
+        // Pass 2: Extract icons for remaining discovered stock/extended items within remaining response budget.
+        ExtractPass(tasks, thirdPartyOnly: false, extractor, budget, token);
+        ExtractPass(components, thirdPartyOnly: false, extractor, budget, token);
+        ExtractPass(connections, thirdPartyOnly: false, extractor, budget, token);
+    }
+
+    private static void ExtractPass(
+        List<DiscoveredItem> items,
+        bool thirdPartyOnly,
+        ComponentIconExtractor extractor,
+        IconPayloadBudget budget,
+        System.Threading.CancellationToken token)
+    {
+        foreach (var item in items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item.IsThirdParty != thirdPartyOnly) continue;
+            if (budget.RemainingBytes <= 0) return;
+
+            var iconDataUrl = extractor.TryExtractDataUrl(item.SourceInfo, budget);
+            if (!string.IsNullOrEmpty(iconDataUrl))
+                item.Entry["iconDataUrl"] = iconDataUrl;
+        }
+    }
+
+    private static List<object?> ToOutputList(List<DiscoveredItem> items)
+    {
+        var output = new List<object?>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+            output.Add(items[i].Entry);
+        return output;
+    }
+
+    private static List<DiscoveredItem> EnumerateTasks(object app, bool includeBuiltIn, ref bool truncated)
+    {
+        var items = new List<DiscoveredItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (ReadProperty(app, "TaskInfos") is IEnumerable infos)
@@ -259,16 +335,16 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
                 if (!string.IsNullOrWhiteSpace(taskContact)) entry["taskContact"] = taskContact;
                 if (!string.IsNullOrWhiteSpace(vendor)) entry["vendor"] = vendor;
 
-                items.Add((isThirdParty, name!, entry));
+                items.Add(new DiscoveredItem(isThirdParty, name!, info, entry));
             }
         }
 
         return SortAndCap(items, ref truncated);
     }
 
-    private static List<object?> EnumerateComponents(object app, bool includeBuiltIn, ref bool truncated)
+    private static List<DiscoveredItem> EnumerateComponents(object app, bool includeBuiltIn, ref bool truncated)
     {
-        var items = new List<(bool IsThirdParty, string Name, Dictionary<string, object?> Entry)>();
+        var items = new List<DiscoveredItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (ReadProperty(app, "PipelineComponentInfos") is IEnumerable infos)
@@ -311,16 +387,16 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
                 if (!string.IsNullOrWhiteSpace(uiTypeName)) entry["uiTypeName"] = uiTypeName;
                 if (!string.IsNullOrWhiteSpace(vendor)) entry["vendor"] = vendor;
 
-                items.Add((isThirdParty, name!, entry));
+                items.Add(new DiscoveredItem(isThirdParty, name!, info, entry));
             }
         }
 
         return SortAndCap(items, ref truncated);
     }
 
-    private static List<object?> EnumerateConnections(object app, bool includeBuiltIn, ref bool truncated)
+    private static List<DiscoveredItem> EnumerateConnections(object app, bool includeBuiltIn, ref bool truncated)
     {
-        var items = new List<(bool IsThirdParty, string Name, Dictionary<string, object?> Entry)>();
+        var items = new List<DiscoveredItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (ReadProperty(app, "ConnectionInfos") is IEnumerable infos)
@@ -362,14 +438,14 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
                 if (!string.IsNullOrWhiteSpace(uiTypeName)) entry["uiTypeName"] = uiTypeName;
                 if (!string.IsNullOrWhiteSpace(vendor)) entry["vendor"] = vendor;
 
-                items.Add((isThirdParty, name!, entry));
+                items.Add(new DiscoveredItem(isThirdParty, name!, info, entry));
             }
         }
 
         return SortAndCap(items, ref truncated);
     }
 
-    private static List<object?> SortAndCap(List<(bool IsThirdParty, string Name, Dictionary<string, object?> Entry)> items, ref bool truncated)
+    private static List<DiscoveredItem> SortAndCap(List<DiscoveredItem> items, ref bool truncated)
     {
         items.Sort((a, b) =>
         {
@@ -383,13 +459,10 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
         if (count > MaxEntriesPerCategory)
         {
             truncated = true;
-            count = MaxEntriesPerCategory;
+            items.RemoveRange(MaxEntriesPerCategory, count - MaxEntriesPerCategory);
         }
 
-        var output = new List<object?>(count);
-        for (var i = 0; i < count; i++)
-            output.Add(items[i].Entry);
-        return output;
+        return items;
     }
 
     private static bool IsBuiltInTask(string creationName, string name)

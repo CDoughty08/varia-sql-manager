@@ -14,6 +14,7 @@ import {
   type SsisHostState,
   type SsisHostTargetBand
 } from '../../shared/ssis-host/methods'
+import { ssisExtensionIconDataUrlSchema } from '../../shared/ssis-studio/extensions'
 import { systemClock, type Clock } from '../backend/connection'
 import type { PowerMonitorLike, RestartPolicy } from '../backend/supervisor'
 import { SsisHostConnection, type SsisHostConnectionDeps, type SsisHostHello, type SsisHostLoss } from './connection'
@@ -169,7 +170,8 @@ const extensionTaskInfoSchema = z.object({
   uiTypeName: z.string().max(512).optional(),
   taskContact: z.string().max(1024).optional(),
   isThirdParty: z.boolean(),
-  vendor: z.string().max(128).optional()
+  vendor: z.string().max(128).optional(),
+  iconDataUrl: ssisExtensionIconDataUrlSchema.optional()
 }).strict()
 
 const extensionComponentInfoSchema = z.object({
@@ -180,7 +182,8 @@ const extensionComponentInfoSchema = z.object({
   description: z.string().max(1024).optional(),
   uiTypeName: z.string().max(512).optional(),
   isThirdParty: z.boolean(),
-  vendor: z.string().max(128).optional()
+  vendor: z.string().max(128).optional(),
+  iconDataUrl: ssisExtensionIconDataUrlSchema.optional()
 }).strict()
 
 const extensionConnectionInfoSchema = z.object({
@@ -191,7 +194,8 @@ const extensionConnectionInfoSchema = z.object({
   description: z.string().max(1024).optional(),
   uiTypeName: z.string().max(512).optional(),
   isThirdParty: z.boolean(),
-  vendor: z.string().max(128).optional()
+  vendor: z.string().max(128).optional(),
+  iconDataUrl: ssisExtensionIconDataUrlSchema.optional()
 }).strict()
 
 const extensionsListResultSchema = z.object({

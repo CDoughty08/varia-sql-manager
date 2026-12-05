@@ -1,10 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Resources;
 using Varia.SsisHost;
 using Varia.SsisHost.Handlers;
 using Varia.SsisHost.Protocol;
@@ -22,6 +25,7 @@ public static class ExtensionDiscoveryChecks
         CheckBoundsCapAndTruncation(check);
         CheckPackageLoadFromXmlAndConnectionBaseService(check);
         CheckComInterfaceReflectorAndBadImageMessage(check);
+        CheckComponentIconExtractionAndBudgets(check);
     }
 
     private static void CheckDiscoveryFilteringSortingAndNoPathLeak(Action<bool, string> check)
@@ -294,6 +298,290 @@ public static class ExtensionDiscoveryChecks
             "ExtensionDiscoveryHandler BadImageFormatException message is path-free");
     }
 
+    private sealed class DtsTaskAttribute : Attribute
+    {
+        public string? IconResource { get; set; }
+    }
+
+    [DtsTask(IconResource = "AttrIcon.png")]
+    private sealed class MockAttributedTask { }
+
+    private sealed class MockIconAssembly : Assembly
+    {
+        private readonly string fullName;
+        private readonly string simpleName;
+        private readonly Dictionary<string, byte[]> resources;
+        private readonly Dictionary<string, Type> types;
+
+        public MockIconAssembly(string simpleName, Dictionary<string, byte[]> resources, Dictionary<string, Type>? types = null)
+        {
+            this.simpleName = simpleName;
+            fullName = $"{simpleName}, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+            this.resources = resources;
+            this.types = types ?? new Dictionary<string, Type>(StringComparer.Ordinal);
+        }
+
+        public override string FullName => fullName;
+        public override AssemblyName GetName() => new(simpleName);
+        public override string[] GetManifestResourceNames() => resources.Keys.ToArray();
+
+        public override Stream? GetManifestResourceStream(string name)
+        {
+            return resources.TryGetValue(name, out var bytes) ? new MemoryStream(bytes, writable: false) : null;
+        }
+
+        public override Type? GetType(string name, bool throwOnError, bool ignoreCase)
+        {
+            if (types.TryGetValue(name, out var t)) return t;
+            return null;
+        }
+    }
+
+    private sealed class MockThrowingIconInfo
+    {
+        public string Name => "Broken Icon Task";
+        public string CreationName => "Broken.Task, BrokenAsm, Version=1.0.0.0, Culture=neutral, PublicKeyToken=1111111111111111";
+        public object Icon => throw new InvalidOperationException("Simulated GDI/reflection fault");
+    }
+
+    private sealed class MockDirectBitmapInfo
+    {
+        public MockDirectBitmapInfo(Bitmap bitmap) => Icon = bitmap;
+        public Bitmap Icon { get; }
+    }
+
+    private sealed class MockDirectIconInfo
+    {
+        public MockDirectIconInfo(Icon icon) => Icon = icon;
+        public Icon Icon { get; }
+    }
+
+    private sealed class MockResourceIconInfo
+    {
+        public string? CreationName { get; set; }
+        public string? IconResource { get; set; }
+        public string? IconFile { get; set; }
+        public string? UITypeName { get; set; }
+    }
+
+    private static Bitmap CreateColoredBitmap(Color color, int size = 24)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.Transparent);
+        using var brush = new SolidBrush(color);
+        g.FillEllipse(brush, 2, 2, size - 4, size - 4);
+        return bmp;
+    }
+
+    private static byte[] EncodeBitmapAsPngBytes(Bitmap bmp)
+    {
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSingleFrameIcoBytes(Bitmap bmp)
+    {
+        var pngBytes = EncodeBitmapAsPngBytes(bmp);
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        // ICONDIR header (6 bytes)
+        bw.Write((ushort)0); // reserved
+        bw.Write((ushort)1); // type = icon
+        bw.Write((ushort)1); // count = 1
+        // ICONDIRENTRY (16 bytes)
+        bw.Write((byte)(bmp.Width >= 256 ? 0 : bmp.Width));
+        bw.Write((byte)(bmp.Height >= 256 ? 0 : bmp.Height));
+        bw.Write((byte)0); // palette
+        bw.Write((byte)0); // reserved
+        bw.Write((ushort)1); // planes
+        bw.Write((ushort)32); // bpp
+        bw.Write((uint)pngBytes.Length);
+        bw.Write((uint)22); // offset = 6 + 16
+        bw.Write(pngBytes);
+        bw.Flush();
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildDotResourcesBytes(string key, Bitmap bmp)
+    {
+        using var ms = new MemoryStream();
+        using (var rw = new ResourceWriter(ms))
+        {
+            rw.AddResource(key, EncodeBitmapAsPngBytes(bmp));
+            rw.Generate();
+        }
+        return ms.ToArray();
+    }
+
+    private static void CheckComponentIconExtractionAndBudgets(Action<bool, string> check)
+    {
+        using var blueBmp = CreateColoredBitmap(Color.CornflowerBlue, 24);
+        using var greenBmp = CreateColoredBitmap(Color.MediumSeaGreen, 16);
+        using var blankBmp = new Bitmap(24, 24, PixelFormat.Format32bppArgb);
+        var hIcon = blueBmp.GetHicon();
+        try
+        {
+            using var iconFromBmp = Icon.FromHandle(hIcon);
+            var extractor = new ComponentIconExtractor(allowNativeWin32Extraction: false);
+            var budget = new IconPayloadBudget();
+
+            // 1. Direct Bitmap & Icon properties normalize cleanly to 32x32 PNG data URIs.
+            var bmpUrl = extractor.TryExtractDataUrl(new MockDirectBitmapInfo(blueBmp), budget);
+            check(ComponentIconExtractor.IsValidPngDataUrl(bmpUrl), "Direct Bitmap Icon property extracts valid PNG data URI");
+            var decodedPng = Convert.FromBase64String(bmpUrl!.Substring("data:image/png;base64,".Length));
+            using (var checkMs = new MemoryStream(decodedPng))
+            using (var checkImg = Image.FromStream(checkMs))
+            {
+                check(checkImg.Width == ComponentIconExtractor.TargetIconSize && checkImg.Height == ComponentIconExtractor.TargetIconSize,
+                    $"Extracted icon normalized to {ComponentIconExtractor.TargetIconSize}x{ComponentIconExtractor.TargetIconSize} (got {checkImg.Width}x{checkImg.Height})");
+            }
+
+            var icoUrl = extractor.TryExtractDataUrl(new MockDirectIconInfo(iconFromBmp), budget);
+            check(ComponentIconExtractor.IsValidPngDataUrl(icoUrl), "Direct System.Drawing.Icon property extracts valid PNG data URI");
+
+            // 2. Fully transparent / empty bitmap is rejected cleanly.
+            var blankUrl = extractor.TryExtractDataUrl(new MockDirectBitmapInfo(blankBmp), budget);
+            check(blankUrl is null, "Empty / transparent-only bitmap is rejected cleanly");
+
+            // 3. Managed assembly extraction: exact manifest .ico, case-insensitive suffix .png, [DtsTask] attribute, UI assembly, and .resources stream.
+            var icoBytes = BuildSingleFrameIcoBytes(blueBmp);
+            var pngBytes = EncodeBitmapAsPngBytes(greenBmp);
+            var dotResourcesBytes = BuildDotResourcesBytes("ResTableIcon", blueBmp);
+
+            var mainAsm = new MockIconAssembly(
+                "Vendor.Tasks",
+                new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    ["Vendor.Tasks.Exact.ico"] = icoBytes,
+                    ["Vendor.Tasks.Icons.AttrIcon.png"] = pngBytes,
+                    ["Vendor.Tasks.Properties.Resources.resources"] = dotResourcesBytes,
+                    ["Vendor.Tasks.Corrupt.ico"] = new byte[] { 0x00, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF }
+                },
+                new Dictionary<string, Type>(StringComparer.Ordinal)
+                {
+                    ["Vendor.Tasks.AttributedTask"] = typeof(MockAttributedTask)
+                });
+            var uiAsm = new MockIconAssembly(
+                "Vendor.Tasks.UI",
+                new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    ["Vendor.Tasks.UI.UiOnly.png"] = pngBytes
+                });
+
+            var asmMap = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Vendor.Tasks"] = mainAsm,
+                ["Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"] = mainAsm,
+                ["Vendor.Tasks.UI"] = uiAsm,
+                ["Vendor.Tasks.UI, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"] = uiAsm
+            };
+            var managedExtractor = new ComponentIconExtractor(
+                assemblyLoader: name => asmMap.TryGetValue(name.Trim(), out var found) ? found : null,
+                allowNativeWin32Extraction: false);
+
+            var exactUrl = managedExtractor.TryExtractDataUrl(new MockResourceIconInfo
+            {
+                CreationName = "Vendor.Tasks.SomeTask, Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                IconResource = "Vendor.Tasks.Exact.ico"
+            }, new IconPayloadBudget());
+            check(ComponentIconExtractor.IsValidPngDataUrl(exactUrl), "Exact embedded .ico manifest resource extracted");
+
+            var attrUrl = managedExtractor.TryExtractDataUrl(new MockResourceIconInfo
+            {
+                CreationName = "Vendor.Tasks.AttributedTask, Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                IconResource = null
+            }, new IconPayloadBudget());
+            check(ComponentIconExtractor.IsValidPngDataUrl(attrUrl), "[DtsTask(IconResource = ...)] custom attribute + suffix match extracted");
+
+            var resTableUrl = managedExtractor.TryExtractDataUrl(new MockResourceIconInfo
+            {
+                CreationName = "Vendor.Tasks.SomeTask, Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                IconResource = "ResTableIcon"
+            }, new IconPayloadBudget());
+            check(ComponentIconExtractor.IsValidPngDataUrl(resTableUrl), "Embedded .resources ResourceReader entry extracted");
+
+            var uiFallbackUrl = managedExtractor.TryExtractDataUrl(new MockResourceIconInfo
+            {
+                CreationName = "Vendor.Tasks.SomeTask, Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                UITypeName = "Vendor.Tasks.UI.SomeUI, Vendor.Tasks.UI, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                IconResource = "UiOnly.png"
+            }, new IconPayloadBudget());
+            check(ComponentIconExtractor.IsValidPngDataUrl(uiFallbackUrl), "UITypeName assembly fallback extracted icon resource");
+
+            var corruptUrl = managedExtractor.TryExtractDataUrl(new MockResourceIconInfo
+            {
+                CreationName = "Vendor.Tasks.SomeTask, Vendor.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                IconResource = "Vendor.Tasks.Corrupt.ico"
+            }, new IconPayloadBudget());
+            check(corruptUrl is null, "Corrupt .ico resource isolated and returns null");
+
+            // 4. Per-component exception isolation & budget cap enforcement.
+            var faultUrl = extractor.TryExtractDataUrl(new MockThrowingIconInfo(), new IconPayloadBudget());
+            check(faultUrl is null, "Throwing Icon property is isolated and returns null");
+
+            var tinyBudget = new IconPayloadBudget(bmpUrl.Length + 10);
+            var firstBudgeted = extractor.TryExtractDataUrl(new MockDirectBitmapInfo(blueBmp), tinyBudget);
+            var secondBudgeted = extractor.TryExtractDataUrl(new MockDirectBitmapInfo(greenBmp), tinyBudget);
+            check(firstBudgeted is not null && secondBudgeted is null, "IconPayloadBudget stops emitting icons once total budget is reached");
+
+            // 5. Validation guards & native Win32 safety checks (resource ID bounds + strict local path containment).
+            check(!ComponentIconExtractor.IsValidPngDataUrl("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), "Rejects SVG data URI");
+            check(!ComponentIconExtractor.IsValidPngDataUrl("javascript:alert(1)"), "Rejects javascript: URI");
+            check(!ComponentIconExtractor.IsValidPngDataUrl("data:image/png;base64," + Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 })), "Rejects non-PNG magic bytes");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(@"C:\does-not-exist\missing.dll", -201) is null, "Missing native DLL returns null cleanly");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, int.MinValue) is null, "int.MinValue native resource ID guarded cleanly");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, -70000) is null, "Negative Win32 resource ID < -65535 guarded cleanly (no pointer deref)");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, 9999) is null, "Out-of-range native icon index returns null (no generic shell icon)");
+
+            // Strict local file path checks: reject UNC, NT/Win32 device paths, relative paths, ADS, and '..' traversal.
+            check(ComponentIconExtractor.IsSafeLocalFilePath(@"C:\Program Files\Microsoft SQL Server\170\DTS\Binn\DTS.dll"), "Accepts rooted local drive path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\evil-server\share\icon.dll"), "Rejects UNC share path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath("//evil-server/share/icon.dll"), "Rejects forward-slash UNC path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\?\C:\Windows\System32\shell32.dll"), "Rejects Win32 extended device path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\.\PhysicalDrive0"), "Rejects Win32 device namespace path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\??\C:\Windows\System32\shell32.dll"), "Rejects NT device path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath("shell32.dll"), "Rejects bare/relative DLL path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"..\icon.ico"), "Rejects relative traversal path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"C:\temp\..\Windows\System32\shell32.dll"), "Rejects rooted path with '..' segment");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"C:\temp\icon.dll:ads"), "Rejects NTFS alternate data stream path");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(@"\\evil-server\share\icon.dll", -201) is null, "TryExtractFromNativeModule refuses UNC path");
+            check(ComponentIconExtractor.TryExtractFromNativeModule("shell32.dll", 0) is null, "TryExtractFromNativeModule refuses relative DLL path");
+            check(ComponentIconExtractor.TryExtractFromImageFile(@"\\evil-server\share\icon.ico") is null, "TryExtractFromImageFile refuses UNC path");
+
+            // 6. End-to-end ExtensionDiscoveryHandler icon population & 3rd-party priority under tight budget.
+            MockCatalogStore.Reset();
+            MockCatalogStore.TaskInfos.Add(new MockTaskInfo(
+                "Stock Bulk Insert",
+                "Microsoft.SqlServer.Dts.Tasks.BulkInsertTask.BulkInsertTask, Microsoft.SqlServer.BulkInsertTask, Version=17.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91",
+                "Stock task", "BulkUI", "Microsoft", "{101}", @"C:\secret\Bulk.dll", icon: greenBmp));
+            MockCatalogStore.ComponentInfos.Add(new MockComponentInfo(
+                "Azure Blob Source",
+                "Microsoft.SqlServer.IntegrationService.CloudComponents.Source.AzBlobSrc, Microsoft.SqlServer.IntegrationService.CloudComponents, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35",
+                "SourceAdapter", "Azure Blob source", "AzBlobSrcUI", "{102}", @"C:\secret\Cloud.dll", icon: blueBmp));
+
+            var mockAsm = BuildMockExtensionAssembly();
+            var tightLocator = new MultiBandMockLocator(new Dictionary<string, Assembly> { ["17.0"] = mockAsm });
+            var tightHandler = new ExtensionDiscoveryHandler(tightLocator, new RuntimeAssemblyLoader(tightLocator), maxTotalIconPayloadBytes: bmpUrl.Length + 8);
+            using var tightCtx = new RequestContext(101, ExtensionDiscoveryHandler.MethodName, 10_000);
+            var tightRes = tightHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal), tightCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+            var tightTasks = (tightRes!["tasks"] as List<object?>)!.Cast<Dictionary<string, object?>>().ToList();
+            var tightComps = (tightRes["components"] as List<object?>)!.Cast<Dictionary<string, object?>>().ToList();
+            check(tightComps.Count == 1 && ComponentIconExtractor.IsValidPngDataUrl(tightComps[0].TryGetValue("iconDataUrl", out var compIc) ? compIc as string : null),
+                "ExtensionDiscoveryHandler prioritizes 3rd-party component icon under tight response budget");
+            check(tightTasks.Count == 1 && !tightTasks[0].ContainsKey("iconDataUrl"),
+                "ExtensionDiscoveryHandler omits lower-priority stock icon cleanly once budget is exhausted");
+        }
+        finally
+        {
+            if (hIcon != IntPtr.Zero) DestroyTestIcon(hIcon);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "DestroyIcon", SetLastError = true)]
+    private static extern bool DestroyTestIcon(IntPtr hIcon);
+
     public sealed class FakeConnItem
     {
         public FakeConnItem(string name, string creationName) { Name = name; CreationName = creationName; }
@@ -312,7 +600,7 @@ public static class ExtensionDiscoveryChecks
 
     public sealed class MockTaskInfo
     {
-        public MockTaskInfo(string name, string creationName, string description, string uiTypeName, string taskContact, string id, string fileName)
+        public MockTaskInfo(string name, string creationName, string description, string uiTypeName, string taskContact, string id, string fileName, Image? icon = null)
         {
             Name = name;
             CreationName = creationName;
@@ -321,6 +609,7 @@ public static class ExtensionDiscoveryChecks
             TaskContact = taskContact;
             ID = id;
             FileName = fileName;
+            Icon = icon;
         }
         public string Name { get; }
         public string CreationName { get; }
@@ -329,11 +618,12 @@ public static class ExtensionDiscoveryChecks
         public string TaskContact { get; }
         public string ID { get; }
         public string FileName { get; }
+        public Image? Icon { get; }
     }
 
     public sealed class MockComponentInfo
     {
-        public MockComponentInfo(string name, string creationName, string componentType, string description, string uiTypeName, string id, string fileName)
+        public MockComponentInfo(string name, string creationName, string componentType, string description, string uiTypeName, string id, string fileName, Image? icon = null)
         {
             Name = name;
             CreationName = creationName;
@@ -342,6 +632,7 @@ public static class ExtensionDiscoveryChecks
             UITypeName = uiTypeName;
             ID = id;
             FileName = fileName;
+            Icon = icon;
         }
         public string Name { get; }
         public string CreationName { get; }
@@ -350,6 +641,7 @@ public static class ExtensionDiscoveryChecks
         public string UITypeName { get; }
         public string ID { get; }
         public string FileName { get; }
+        public Image? Icon { get; }
     }
 
     public sealed class MockConnectionInfo

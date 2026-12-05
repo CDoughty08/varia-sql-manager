@@ -13,9 +13,15 @@ import {
   type SsisRefreshMetadataResult
 } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
-import { parseExtensionComponentDragPayload, type SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
+import {
+  buildExtensionIconIndex,
+  parseExtensionComponentDragPayload,
+  resolveExtensionComponentIcon,
+  type SsisExtensionComponentView
+} from '../../../../shared/ssis-studio/extensions'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import SsisComponentIcon from '../SsisComponentIcon'
 import type { SsisCanvasTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
@@ -473,6 +479,15 @@ export default function DataFlowView({
     handleDropExtensionComponent(extension, computeNextToolboxPos())
   }, [computeNextToolboxPos, handleDropExtensionComponent])
 
+  const extensionIconIndex = useMemo(
+    () => buildExtensionIconIndex(studioState.extensions),
+    [studioState.extensions]
+  )
+  const resolveComponentIcon = useCallback(
+    (comp: SsisDataFlowComponentDto) => resolveExtensionComponentIcon(extensionIconIndex, comp),
+    [extensionIconIndex]
+  )
+
   // Lazy non-blocking scan of installed SSIS extensions when opening Data Flow on a Trusted Windows workspace
   // (re-scans if active project targets a different SQL Server version band).
   const ownerProjectTargetVersion = useMemo(
@@ -795,6 +810,7 @@ export default function DataFlowView({
     activeTrace,
     activeLineageId,
     pathRowCounts,
+    resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -811,6 +827,7 @@ export default function DataFlowView({
     activeTrace,
     activeLineageId,
     pathRowCounts,
+    resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -893,6 +910,7 @@ export default function DataFlowView({
           activeLineage: cur.activeTrace,
           selectedLineageId: cur.activeLineageId,
           pathRowCounts: cur.pathRowCounts,
+          resolveComponentIcon: cur.resolveComponentIcon,
           onSelectComponents: ids => {
             setSelectedComponents(ids)
             if (ids.size > 0) setSelectedPaths(new Set())
@@ -950,9 +968,10 @@ export default function DataFlowView({
       activeTrace,
       activeLineageId,
       interactionMode,
-      pathRowCounts
+      pathRowCounts,
+      resolveComponentIcon
     )
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -1253,7 +1272,11 @@ export default function DataFlowView({
     {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected Data Flow item">
       {selectedSingleComp && <>
         <span className="ssis-sel-icon" aria-hidden="true">
-          <Icon name={dataFlowToolboxItemForKind(selectedSingleComp.kind).icon} />
+          <SsisComponentIcon
+            iconDataUrl={resolveComponentIcon(selectedSingleComp)}
+            fallback={dataFlowToolboxItemForKind(selectedSingleComp.kind).icon}
+            size={16}
+          />
         </span>
         {renamingCompId === selectedSingleComp.id ? <form
           className="ssis-inline-rename"

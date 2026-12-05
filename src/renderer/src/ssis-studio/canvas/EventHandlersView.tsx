@@ -39,6 +39,7 @@ export interface EventHandlersViewProps {
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
   readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
+  readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera) => void
@@ -72,6 +73,7 @@ export default function EventHandlersView({
   onConnect,
   onDropToolboxItem,
   onDropExtensionTask,
+  resolveTaskIcon,
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
@@ -172,6 +174,7 @@ export default function EventHandlersView({
       onConnect={onConnect}
       onDropToolboxItem={onDropToolboxItem}
       onDropExtensionTask={onDropExtensionTask}
+      resolveTaskIcon={resolveTaskIcon}
       onDoubleClickNode={onDoubleClickNode}
       onDoubleClickConstraint={onDoubleClickConstraint}
       onViewportChanged={onViewportChanged}
