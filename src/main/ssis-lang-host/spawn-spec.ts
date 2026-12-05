@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { variaNetTargetFramework } from '../../shared/backend-tfm'
 
 export interface ScriptLangSpawnSpec {
   readonly command: string
@@ -48,6 +49,6 @@ export function scriptLangSpawnSpec(options: {
     const command = join(options.resourcesPath, 'backend', options.platform === 'win32' ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost')
     return { command, args: [], cwd: options.resourcesPath, env, packaged: true, requires: command }
   }
-  const dll = join(options.root, 'backend/Varia.Ssis.ScriptLangHost/bin', options.smokeTest ? 'Release' : 'Debug', 'net11.0/Varia.Ssis.ScriptLangHost.dll')
+  const dll = join(options.root, 'backend/Varia.Ssis.ScriptLangHost/bin', options.smokeTest ? 'Release' : 'Debug', `${variaNetTargetFramework}/Varia.Ssis.ScriptLangHost.dll`)
   return { command: 'dotnet', args: [dll], cwd: options.root, env, packaged: false, requires: dll }
 }

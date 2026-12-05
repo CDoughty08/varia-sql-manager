@@ -1,7 +1,18 @@
 // Shared contracts & validation schemas for SSIS Studio externalized scripts and Main-process Tier A builds.
 // Erasable TypeScript where imported by Node scripts.
 import { z } from 'zod'
+import {
+  formatDotNetTfmLabel,
+  variaScriptSdkDisplayName,
+  variaScriptSdkTargetFramework,
+  variaTierATargetFramework
+} from '../backend-tfm.ts'
 import { ssisStudioLimits, ssisTargetVersions, type SsisTargetServerVersion } from './contracts.ts'
+
+export const defaultTierBTargetFramework = variaScriptSdkTargetFramework
+export const defaultTierATargetFramework = variaTierATargetFramework
+export const defaultTierBDisplayName = variaScriptSdkDisplayName
+export { formatDotNetTfmLabel }
 
 export const ssisScriptKinds = ['scriptTask', 'scriptComponent'] as const
 export type SsisScriptKind = typeof ssisScriptKinds[number]

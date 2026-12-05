@@ -1,9 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error The script is plain JavaScript without declarations.
 import { backendLockFiles, lockedPackages } from '../scripts/package-licenses.mjs'
+
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
+  parseDirectoryBuildProps: () => { scriptSdkTfm: string }
+}
 
 interface Entry { id: string; version: string; license: string }
 const inventory = JSON.parse(readFileSync('backend/package-licenses.json', 'utf8')) as Entry[]
@@ -37,9 +42,10 @@ describe('backend package licenses', () => {
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptSdk/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptProxyShim/packages.lock.json')
     expect(lockFiles.some(file => file.includes('.Tests/'))).toBe(false)
+    const expectedSdkTfm = parseDirectoryBuildProps().scriptSdkTfm
     const sdkLock = JSON.parse(readFileSync('backend/Varia.Ssis.ScriptSdk/packages.lock.json', 'utf8')) as { dependencies: Record<string, Record<string, unknown>> }
-    expect(Object.keys(sdkLock.dependencies)).toEqual(['net8.0'])
-    expect(Object.keys(sdkLock.dependencies['net8.0'] ?? {})).toEqual([])
+    expect(Object.keys(sdkLock.dependencies)).toEqual([expectedSdkTfm])
+    expect(Object.keys(sdkLock.dependencies[expectedSdkTfm] ?? {})).toEqual([])
     const roslyn = inventory.filter(entry => entry.id.startsWith('Microsoft.CodeAnalysis.'))
     expect(roslyn.length).toBeGreaterThanOrEqual(4)
     expect(roslyn.every(entry => entry.license === 'MIT')).toBe(true)

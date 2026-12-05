@@ -434,7 +434,7 @@ static class SsisScriptLangChecks
         var sdkSession = await sdkEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
             ProjectName: "TierBProxyScript",
             Files: [new ScriptLangFileInput("ScriptMain.cs", sdkScript)],
-            TargetFramework: "net8.0",
+            TargetFramework: SdkRefsProvider.DefaultSdkTargetFramework,
             Tier: "tierB"));
         check(sdkSession.ReferenceNames.Contains("Varia.Ssis.ScriptSdk.dll"), "CompositeScriptReferenceProvider supplies pluggable PR 4B SDK reference");
         var sdkDiags = await sdkEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sdkSession.SessionId));
@@ -543,7 +543,7 @@ static class SsisScriptLangChecks
             }
             """);
         var bclRefs = new DefaultScriptReferenceProvider()
-            .ResolveReferences(new ScriptReferenceRequest("tierB", "net8.0", null, []))
+            .ResolveReferences(new ScriptReferenceRequest("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []))
             .References;
         var compilation = CSharpCompilation.Create(
             assemblyName: "Varia.Ssis.ScriptSdk",

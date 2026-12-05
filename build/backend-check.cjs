@@ -1,5 +1,6 @@
 const { existsSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
+const { resolveProjectFramework } = require('./backend-tfm.cjs')
 
 // electron-builder only warns when an extraResources folder is missing, so `npm run package` without the self-contained
 // dual-apphost publish (Varia.Backend + Varia.Ssis.ScriptLangHost) built an app that failed at launch with ENOENT.
@@ -9,9 +10,9 @@ const folder = ['artifacts', 'release-backend']
 
 const read = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
-/** The backend project's .NET version (11.0), or undefined when its csproj is missing or not one plain TargetFramework. */
+/** The backend project's .NET version (e.g. 11.0), resolved from Varia.Backend.csproj / backend/Directory.Build.props. */
 function backendFramework(projectDir) {
-  try { return /<TargetFramework>net(\d+\.\d+)<\/TargetFramework>/.exec(readFileSync(join(projectDir, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), 'utf8'))?.[1] } catch { return undefined }
+  return resolveProjectFramework(join(projectDir, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), projectDir)
 }
 
 function parseLibraryKey(key) {

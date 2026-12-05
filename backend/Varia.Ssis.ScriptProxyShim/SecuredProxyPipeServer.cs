@@ -9,7 +9,7 @@ namespace Varia.Ssis.ScriptProxyShim
 {
     /// <summary>
     /// Creates Windows default-deny DACL secured <see cref="NamedPipeServerStream"/> instances for Tier B
-    /// <c>net472</c> -&gt; <c>.NET 8+</c> Script Proxy IPC.
+    /// <c>net472</c> -&gt; modern <c>.NET</c> Script Proxy IPC.
     /// <para>
     /// Security invariants:
     /// - 256-bit CSPRNG pipe name (passed to child exclusively via env/stdin — NEVER CLI args).

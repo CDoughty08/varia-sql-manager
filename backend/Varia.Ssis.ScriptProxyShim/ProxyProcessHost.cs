@@ -47,7 +47,7 @@ namespace Varia.Ssis.ScriptProxyShim
     }
 
     /// <summary>
-    /// Launches and supervises the out-of-process Tier B <c>.NET 8+</c> script proxy child process from <c>net472</c>:
+    /// Launches and supervises the out-of-process Tier B modern <c>.NET</c> script proxy child process from <c>net472</c>:
     /// <list type="bullet">
     /// <item>Opens a default-deny CurrentUser-only <see cref="SecuredProxyPipeServer"/> with a CSPRNG pipe name.</item>
     /// <item>Passes the pipe name and parent PID exclusively via environment variables (NEVER CLI args).</item>

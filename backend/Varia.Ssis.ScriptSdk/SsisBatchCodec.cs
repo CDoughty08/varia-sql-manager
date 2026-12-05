@@ -5,7 +5,7 @@ namespace Varia.Ssis.ScriptSdk;
 
 /// <summary>
 /// Frame message kinds exchanged between the <c>net472</c> <c>Varia.Ssis.ScriptProxyShim</c> host
-/// and the <c>net8.0+</c> <c>Varia.Ssis.ScriptSdk</c> worker over the secured Named Pipe.
+/// and the modern <c>.NET</c> <c>Varia.Ssis.ScriptSdk</c> worker over the secured Named Pipe.
 /// </summary>
 public enum ProxyMessageKind : byte
 {

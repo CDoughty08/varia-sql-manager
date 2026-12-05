@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace Varia.Ssis.ScriptSdk;
 
 /// <summary>
-/// Handles <c>--wait-for-debugger</c> startup coordination for Tier B (.NET 8+) Script Proxy workers,
+/// Handles <c>--wait-for-debugger</c> startup coordination for Tier B (modern .NET) Script Proxy workers,
 /// emitting a structured JSON PID payload so Varia SSIS Studio / Rider / VS Code / Visual Studio can attach cleanly.
 /// </summary>
 public static class DebuggerWaitHost
@@ -68,7 +68,7 @@ public static class DebuggerWaitHost
 }
 
 /// <summary>
-/// Out-of-process .NET 8+ worker host that connects to the parent <c>net472</c> <c>ScriptProxyShim</c>
+/// Out-of-process modern .NET worker host that connects to the parent <c>net472</c> <c>ScriptProxyShim</c>
 /// over its secured Named Pipe (<see cref="TokenImpersonationLevel.None"/>, pipe name supplied exclusively via
 /// environment variable or stdin — never CLI args), watches parent process liveness, and dispatches
 /// <see cref="VariaScriptTask"/> or Data Flow component batches.

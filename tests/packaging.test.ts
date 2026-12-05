@@ -2,10 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { asarProblems, bareImports, builtScripts, isReadyToRun, readAsar, readyToRunAssemblies } from '../scripts/packaged-contents.mjs'
 // @ts-expect-error The script is plain JavaScript without declarations.
 import { mergeDualApphosts } from '../scripts/package-prepare.mjs'
+
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
+  parseDirectoryBuildProps: () => { netTfm: string; netVersion: string; netMajor: number; scriptSdkTfm: string }
+}
+const backendTfms = parseDirectoryBuildProps()
 
 /** An archive as electron-builder writes one: the header's size, the JSON header (both Chromium pickles), then the files. */
 function asar(files: Record<string, string>): Buffer {
@@ -106,7 +112,7 @@ describe('Packaging (issue #163)', () => {
     expect(rids).toEqual(['linux-x64', 'osx-arm64', 'win-x64'])
     expect(/<RuntimeIdentifiers>([^<]+)<\/RuntimeIdentifiers>/.exec(project)?.[1].split(';').sort()).toEqual(rids)
     const lock = JSON.parse(await readFile('backend/Varia.Backend/packages.lock.json', 'utf8'))
-    for (const rid of rids) expect(Object.keys(lock.dependencies), rid).toContain(`net11.0/${rid}`)
+    for (const rid of rids) expect(Object.keys(lock.dependencies), rid).toContain(`${backendTfms.netTfm}/${rid}`)
     // Without locked mode, the RID's restore re-resolves packages silently instead of using the lock file.
     const prepare = await readFile('scripts/package-prepare.mjs', 'utf8')
     expect(pack).toContain('node scripts/package-prepare.mjs --rid ${{ inputs.rid }}')
@@ -130,7 +136,7 @@ describe('Packaging (issue #163)', () => {
     const shared = join(folder, version)
     expect(isReadyToRun(join(shared, 'System.Text.Json.dll'))).toBe(true)
     const refs = join(dirname(dirname(folder)), 'packs', 'Microsoft.NETCore.App.Ref')
-    const ref = join(refs, readdirSync(refs).filter(name => name.startsWith('11.')).sort().at(-1)!, 'ref', 'net11.0', 'System.Text.Json.dll')
+    const ref = join(refs, readdirSync(refs).filter(name => name.startsWith(`${backendTfms.netMajor}.`)).sort().at(-1)!, 'ref', backendTfms.netTfm, 'System.Text.Json.dll')
     expect(isReadyToRun(ref)).toBe(false)
     expect(isReadyToRun(join(shared, 'Microsoft.NETCore.App.deps.json'))).toBe(false)
   })
@@ -160,7 +166,7 @@ describe('Packaging (issue #163)', () => {
     const project = await readFile('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'utf8')
     const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
     expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj')
-    expect(project).toContain('<TargetFramework>net11.0</TargetFramework>')
+    expect(project).toContain('<TargetFramework>$(VariaNetTargetFramework)</TargetFramework>')
     expect(project).toContain('<PublishReadyToRun>false</PublishReadyToRun>')
     expect(project).toContain('<SatelliteResourceLanguages>en</SatelliteResourceLanguages>')
     expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
@@ -227,7 +233,7 @@ describe('Packaging (issue #163)', () => {
     await writeFile(join(langHostDir, 'coreclr.dll'), 'MISMATCHED-NATIVE-CORECLR')
     expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost file collision[\s\S]*coreclr\.dll/)
   })
-  it('isolates Tier B Varia.Ssis.ScriptSdk (net8.0, zero NuGet deps) and Varia.Ssis.ScriptProxyShim (net472, zero SSIS refs) and wires offline resources/ssis-sdk packaging', async () => {
+  it('isolates Tier B Varia.Ssis.ScriptSdk (single-source modern .NET, zero NuGet deps) and Varia.Ssis.ScriptProxyShim (net472, zero SSIS refs) and wires offline resources/ssis-sdk packaging', async () => {
     const sdkCsproj = await readFile('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj', 'utf8')
     const shimCsproj = await readFile('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj', 'utf8')
     const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
@@ -238,7 +244,8 @@ describe('Packaging (issue #163)', () => {
     expect(hostSlnx).toContain('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj')
 
     const sdkStripped = sdkCsproj.replace(/<!--[\s\S]*?-->/g, '')
-    expect(sdkStripped).toContain('<TargetFramework>net8.0</TargetFramework>')
+    expect(sdkStripped).toContain('<TargetFramework>$(VariaScriptSdkTargetFramework)</TargetFramework>')
+    expect(backendTfms.scriptSdkTfm).toBe(backendTfms.netTfm)
     expect(sdkStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
     expect(sdkStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
     expect(sdkStripped).not.toContain('<PackageReference')

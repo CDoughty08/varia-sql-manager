@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>$(VariaScriptSdkTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -12,9 +12,9 @@
     <PackageId>Varia.Ssis.ScriptSdk</PackageId>
     <Version>1.0.0</Version>
     <Authors>Varia SQL Manager</Authors>
-    <Description>Varia SSIS Studio Tier B (.NET 8+) Script Task and Script Component SDK with deterministic binary batch IPC codec.</Description>
+    <Description>Varia SSIS Studio Tier B (modern .NET) Script Task and Script Component SDK with deterministic binary batch IPC codec.</Description>
     <PackageTags>ssis;varia;script-task;script-component;etl</PackageTags>
   </PropertyGroup>
-  <!-- ZERO third-party NuGet dependencies so no net11.0 transitive pin leaks into the .nupkg nuspec;
-       consumable by .NET 8 LTS, .NET 10 LTS, and .NET 11 user scripts. -->
+  <!-- ZERO third-party NuGet dependencies so no backend transitive pin leaks into the .nupkg nuspec;
+       target framework is inherited from backend/Directory.Build.props ($(VariaScriptSdkTargetFramework)). -->
 </Project>
