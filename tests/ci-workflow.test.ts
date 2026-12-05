@@ -153,12 +153,20 @@ describe('CI workflow', () => {
     expect(readFileSync('scripts/ci-docker.mjs', 'utf8')).toContain('mcr.microsoft.com/mssql/server:2022-latest')
     expect(job).toContain('VARIA_TEST_SQL_USER: sa')
   })
-  it('runs SQL Server Agent in the live and Linux smoke containers, not the benchmarks\', and requires it in the live job', () => {
+  it('runs SQL Server Agent in the live and Linux smoke containers, requires it in live, and requires live SQL in Linux smoke', () => {
     const yaml = readFileSync('.github/workflows/ci.yml', 'utf8'), slice = (from: string, to: string) => yaml.slice(yaml.indexOf(`  ${from}:`), yaml.indexOf(`  ${to}:`))
     for (const job of [slice('live', 'smoke-linux'), slice('smoke-linux', 'smoke-windows')]) expect(job).toContain('--agent')
     expect(slice('bench-linux', 'regressions')).not.toContain('--agent')
     expect(slice('live', 'smoke-linux')).toContain("VARIA_TEST_SQL_AGENT: '1'")
+    expect(slice('smoke-linux', 'smoke-windows')).toContain("VARIA_REQUIRE_LIVE_SQL: '1'")
+    expect(slice('smoke-windows', 'bench-linux')).not.toContain('VARIA_REQUIRE_LIVE_SQL')
     expect(readFileSync('.claude/hooks/session-start.sh', 'utf8')).toMatch(/-e MSSQL_AGENT_ENABLED=true[\s\S]*export VARIA_TEST_SQL_AGENT=1/)
+    // sql-matrix.yml runs weekly on main and by hand (never on PRs), with SQL Server Agent enabled and required.
+    const matrix = readFileSync('.github/workflows/sql-matrix.yml', 'utf8'), matrixOn = matrix.slice(matrix.indexOf('\non:'), matrix.indexOf('\npermissions:'))
+    expect(matrixOn).not.toContain('pull_request:')
+    expect(matrixOn).toMatch(/\n {2}schedule:\n {4}- cron: '[^']+'\n {2}workflow_dispatch:/)
+    expect(matrix).toContain("MSSQL_AGENT_ENABLED: 'true'")
+    expect(matrix).toContain("VARIA_TEST_SQL_AGENT: '1'")
   })
   it('runs every platform on every code-changing pull request, drafts included, in at most 12 validation jobs', () => {
     expect([...workflow.values()].map(job => job.if ?? '').filter(condition => /draft/.test(condition))).toEqual([])
@@ -190,16 +198,18 @@ describe('CI workflow', () => {
   })
   // npm audit ran nowhere in CI, so dompurify and undici sat on critical and high advisories with fixes available (#267).
   // Then it ran as a step of Check (ubuntu), where an endpoint outage or an unrelated new advisory failed every pull request (#310).
-  it('audits the lockfile in a workflow of its own: where the dependencies change and daily, never in a CI job', () => {
-    for (const [name, job] of workflow) expect(job.steps.filter(step => /\bnpm audit\b|audit\.mjs/.test(step.run)), name).toEqual([])
+  // NuGet audit warnings had the same problem under TreatWarningsAsErrors, so Directory.Build.props keeps NU1900-NU1904 as warnings
+  // and audit.yml enforces high/critical advisories for both npm and NuGet.
+  it('audits npm and NuGet dependencies in a workflow of its own: where dependencies change and daily, never in a CI job', () => {
+    for (const [name, job] of workflow) expect(job.steps.filter(step => /\bnpm audit\b|audit(?:-nuget)?\.mjs/.test(step.run)), name).toEqual([])
     const check = workflow.get('check')!
     const at = (pattern: RegExp) => check.steps.findIndex(step => pattern.test(step.run))
     expect(at(/^npm ci\b/)).toBeLessThan(at(/\bnpm run check\b/))
     expect(check.steps[at(/\bnpm run check\b/)].if).toBeUndefined()
 
     const yaml = readFileSync('.github/workflows/audit.yml', 'utf8'), on = yaml.slice(yaml.indexOf('\non:'), yaml.indexOf('\nconcurrency:'))
-    const paths = '[package.json, package-lock.json, scripts/audit.mjs, .github/workflows/audit.yml]'
-    // A pull request or main push that leaves the dependencies alone starts nothing; the daily run reports advisories published since.
+    const paths = "[package.json, package-lock.json, scripts/audit.mjs, scripts/audit-nuget.mjs, 'backend/**/*.csproj', 'backend/**/packages.lock.json', backend/Directory.Build.props, global.json, .github/workflows/audit.yml]"
+    // A pull request or main push that leaves dependencies alone starts nothing; the daily run reports advisories published since.
     expect(on).toBe(`\non:\n  pull_request:\n    types: [opened, synchronize, reopened]\n    paths: ${paths}\n  push:\n    branches: [main]\n    paths: ${paths}\n  schedule:\n    - cron: '43 6 * * *'\n  workflow_dispatch:\n`)
     expect(yaml).toContain("group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}")
     expect(yaml).toMatch(/\n {2}cancel-in-progress: true\n/)
@@ -207,12 +217,17 @@ describe('CI workflow', () => {
     expect([...audit.keys()]).toEqual(['audit'])
     const job = audit.get('audit')!
     expect(job.runsOn).toBe('ubuntu-24.04')
-    // The lockfile alone is audited: no install. The script separates an endpoint outage from an advisory (tests/audit.test.ts).
-    expect(job.steps.map(step => step.run).filter(Boolean)).toEqual(['node scripts/audit.mjs'])
-    const step = job.steps.find(step => step.run)!
-    expect(step.timeout).toBeGreaterThan(0)
-    expect(job.timeout).toBeGreaterThan(step.timeout!)
+    // Both scripts separate an endpoint outage from an advisory (tests/audit.test.ts).
+    expect(job.steps.map(step => step.run).filter(Boolean)).toEqual(['node scripts/audit.mjs', 'node scripts/audit-nuget.mjs'])
+    expect(job.steps.find(step => step.run === 'node scripts/audit-nuget.mjs')?.if).toBe('success() || failure()')
+    const stepTimeouts = job.steps.reduce((total, step) => total + (step.timeout ?? 0), 0)
+    expect(stepTimeouts).toBeGreaterThan(0)
+    expect(job.timeout).toBeGreaterThan(stepTimeouts)
     expect(readFileSync('scripts/audit.mjs', 'utf8')).toContain("'npm audit --package-lock-only --json --audit-level=high'")
+    expect(readFileSync('backend/Directory.Build.props', 'utf8')).toContain('<WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>')
+    for (const csproj of ['backend/Varia.Backend/Varia.Backend.csproj', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', 'backend/Varia.Updater/Varia.Updater.csproj']) {
+      expect(readFileSync(csproj, 'utf8'), csproj).toContain('<TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+    }
   })
   it('type-checks on Linux in every full run, scopes Windows/macOS Check to OS-sensitive checks, and states its job count truly', () => {
     const yaml = readFileSync('.github/workflows/ci.yml', 'utf8')

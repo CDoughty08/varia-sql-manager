@@ -21,7 +21,8 @@ the Measurements below with the new baseline.
     (`--bigquery-emulator-live`, the image pinned by digest: about 2 s of checks after the pull on a developer machine).
     Slot 2 starts two SQL Server containers (ports 1433 and 1434, 3 GB memory cap each) and runs groups `2/3` and `3/3`
     concurrently after one Release build (`scripts/ci-live-pair.mjs`), skipping `setup-node` and `npm ci`.
-  - The smoke suites in three shards on Linux (sandboxed, under xvfb, with SQL Server; the pinned BigQuery emulator is
+  - The smoke suites in three shards on Linux (sandboxed, under xvfb, with SQL Server and `VARIA_REQUIRE_LIVE_SQL=1` so
+    missing SQL configuration fails loudly instead of silently skipping live slices; the pinned BigQuery emulator is
     started only in the shard that owns `connections-smoke.mjs`) and three on Windows (`scripts/smoke-shards.mjs`, which
     splits `test:smoke` by each platform's times in its `suiteSeconds`). The other BigQuery suites (results, Explorer,
     Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS skips the smoke tests
@@ -37,7 +38,7 @@ the Measurements below with the new baseline.
   Release builds: run them by hand then. The Windows package also publishes the update helper (NativeAOT), builds the
   archive installed copies stage from, and its installer smoke stages and swaps that archive into the installation it
   made. Every workflow a pull request triggers cancels its superseded runs.
-- `sql-matrix.yml` (manual runs only) repeats the .NET checks against SQL Server 2017, 2019, 2022 and 2025.
+- `sql-matrix.yml` (weekly on main and by hand) repeats the .NET checks (with SQL Server Agent enabled) against SQL Server 2017, 2019, 2022 and 2025.
 - `agent-service.yml` (held by `tests/agent-service-workflow.test.ts`) installs SQL Server 2022 Developer as the named
   instance `VARIA` on a Windows runner and runs the `Agent` and `AgentService` live suites, which stop, start and restart
   its real SQL Server Agent through the Service Control Manager (docs/sql-server-agent.md). It runs on pull requests that
@@ -110,7 +111,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   unselected jobs. CI has no workflow-level `paths-ignore`, so the required check always reports.
 - Docs-only skipping applies to PRs only. Every main push runs full CI and packaging, so cancelling a superseded main
   run is safe: the surviving run repeats the complete workload (installers, packaged smoke, 1024x768 repeats). Tag
-  publication requires both packaging jobs to succeed.
+  publication requires all three packaging jobs to succeed, a completed successful `CI result` check run on the tagged
+  commit (excluding `Manual CI result`), and—for stable tags without a prerelease suffix—that the tagged commit is an
+  ancestor of `origin/main` (`scripts/release-gate.mjs`).
 
 ## Measurements
 
@@ -221,7 +224,7 @@ Considered and rejected (do not re-propose without new numbers):
 - **Path-filtering the live or smoke jobs.** A safe filter (anything under `src/`) skipped 0 of 40 recent PRs.
 - **SQL Server 2017 and 2019 in the live job.** CI already runs every live suite on 2022, the low-privilege index checks
   included. Each further version is another job and SQL container on every push (setup plus about 23 s for the container,
-  then the suites), past the 12-job budget, for SQL that changes in few PRs. They run by hand instead: on GitHub through
+  then the suites), past the 12-job budget, for SQL that changes in few PRs. They run weekly on main and by hand instead: on GitHub through
   `sql-matrix.yml`, or locally through `npm run test:live:matrix` ([testing.md](testing.md#version-matrix)), for such
   changes and before a release.
 
@@ -231,14 +234,19 @@ Considered and rejected (do not re-propose without new numbers):
   plus the two short Linux scope and result jobs, which do not overlap their validation jobs (`tests/ci-workflow.test.ts`),
   plus at most 3 packaging jobs, only when it changes packaging (`tests/release-workflow.test.ts`). A PR over 3,000
   changed files may skip Release builds silently: run them by hand (`workflow_dispatch`) when it touches packaging.
-- **Audit gate.** `npm audit` runs in its own workflow (`audit.yml`: one job that installs nothing), not in CI, where an
-  advisory-endpoint outage or a new advisory failed every PR whatever it changed. It runs on PRs and main pushes that
-  change `package.json`, `package-lock.json`, `scripts/audit.mjs` or `.github/workflows/audit.yml`, and daily on main. `scripts/audit.mjs` retries an endpoint that gives no
-  report, then warns without failing. Its paths filter means it must never be a required check (a PR it skips would wait
-  forever), so look at it before merging a dependency change. A high or critical advisory fails the job: upgrade or
-  override the package and add its floor to `tests/dependency-floors.test.ts`. Moderate and low ones only report
-  (minimatch's GHSA-g3hv-75wg-m249 has no fix below 11.0.1, a major version under electron-builder, and its patterns come
-  only from Varia's build configuration).
+- **Audit gate.** Dependency audits run in their own workflow (`audit.yml`: one job that audits npm's lockfile via
+  `scripts/audit.mjs` without installing packages, and the backend's NuGet package graphs via `scripts/audit-nuget.mjs`),
+  not in CI or tag builds, where an advisory-endpoint outage or a new transitive advisory failed every PR and release
+  whatever it changed (`backend/Directory.Build.props` keeps `NU1900`–`NU1904` as non-fatal warnings while preserving
+  `TreatWarningsAsErrors` in every `.csproj`). It runs on PRs and main pushes that change npm or NuGet dependency files
+  (`package.json`, `package-lock.json`, `backend/**/*.csproj`, `backend/**/packages.lock.json`,
+  `backend/Directory.Build.props`, `global.json`, the audit scripts or `.github/workflows/audit.yml`), and daily on main.
+  Both scripts retry an endpoint that gives no report, then warn without failing. Its paths filter means it must never be
+  a required check (a PR it skips would wait forever), so look at it before merging a dependency change. A high or critical
+  advisory fails the job: upgrade, pin or override the package (updating `tests/dependency-floors.test.ts` for npm or
+  `backend/Varia.Backend/packages.lock.json` for NuGet). Moderate and low ones only report (minimatch's
+  GHSA-g3hv-75wg-m249 has no fix below 11.0.1, a major version under electron-builder, and its patterns come only from
+  Varia's build configuration).
 - **Cancel superseded PR and main runs.** Every workflow a PR triggers has a concurrency group keyed by `github.ref` with
   `cancel-in-progress`; CI, Release builds and Audit also cancel superseded main runs. Tags and manual runs keep unique groups.
 - **Don't starve small runners.** CI's runners have 3 or 4 vCPUs; running every check lane at once there made tsc 13
