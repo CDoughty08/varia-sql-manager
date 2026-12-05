@@ -138,7 +138,8 @@ sign-in.
 
 ## Networks
 
-Requests use Chromium's network stack in their own session (no cookies or cache): system proxy settings (PAC included),
+Requests use Chromium's network stack in their own session (no cookies or cache): the Update checks route of Tools ›
+Options › Environment › Network ([Network and proxies](network.md); by default the system proxy settings, PAC included),
 Windows or Kerberos proxy sign-in, and the OS certificate store, so HTTPS-inspecting networks work once their certificate
 is installed. Allow `github.com` and `release-assets.githubusercontent.com` (older releases may redirect to
 `objects.githubusercontent.com`).

@@ -7,7 +7,7 @@ using Varia.Backend.Protocol;
 namespace Varia.Backend.BigQuery;
 
 /// <summary>
-/// The system proxy, except for cloud instance metadata: those requests are plain http on the instance's link-local
+/// A use's proxy (the system proxy until main configures a route), except for cloud instance metadata: those requests are plain http on the instance's link-local
 /// address and answer with credentials (an AWS role's keys, an Azure or Compute Engine token), so they never cross a proxy.
 /// </summary>
 internal sealed class MetadataDirectProxy(System.Net.IWebProxy inner) : System.Net.IWebProxy
@@ -21,10 +21,16 @@ internal sealed class MetadataDirectProxy(System.Net.IWebProxy inner) : System.N
         || string.Equals(uri.Host, "metadata.google.internal", StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>Google's HTTP client factory with instance metadata kept off the proxy and its answers capped
-/// (<see cref="MetadataResponseCap"/>), for the requests Varia makes and those the library makes itself.</summary>
-internal sealed class MetadataSafeHttpClientFactory() : HttpClientFactory(new MetadataDirectProxy(HttpClient.DefaultProxy))
+/// <summary>Google's HTTP client factory on the BigQuery route (Tools › Options › Environment › Network) with instance
+/// metadata kept off the proxy and its answers capped (<see cref="MetadataResponseCap"/>), for the requests Varia makes and
+/// those the library makes itself.</summary>
+internal sealed class MetadataSafeHttpClientFactory(System.Net.IWebProxy inner) : HttpClientFactory(new MetadataDirectProxy(inner))
 {
+    public MetadataSafeHttpClientFactory() : this(Network.NetworkRoutes.Shared.ProxyFor(Network.NetworkUse.BigQuery)) { }
+
+    /// <summary>The proxy inside the metadata guard (the checks look at it).</summary>
+    internal System.Net.IWebProxy Route => inner;
+
     protected override HttpMessageHandler CreateHandler(CreateHttpClientArgs args) => new MetadataResponseCap { InnerHandler = base.CreateHandler(args) };
 }
 
@@ -69,7 +75,7 @@ internal sealed class MetadataResponseCap : DelegatingHandler
 /// Where BigQuery requests go and how: Google's endpoint, or the emulator VARIA_TEST_BIGQUERY_ENDPOINT names (emulator mode:
 /// anonymous credentials, no connect probe and no sessions, faked estimates); the HTTP client factory every request and
 /// credential uses (the offline checks put their fake here); and the federation subject token rules. Storage Read goes
-/// to Google's gRPC endpoint through <see cref="Proxy"/> (the system proxy when null), or in emulator mode to the
+/// to Google's gRPC endpoint through <see cref="Proxy"/> (the Storage Read route when null), or in emulator mode to the
 /// emulator's plaintext gRPC port when VARIA_TEST_BIGQUERY_STORAGE_ENDPOINT names it (off otherwise); the offline checks
 /// replace the client with <see cref="Storage"/>.
 /// </summary>
@@ -86,7 +92,7 @@ internal sealed record BigQueryEnvironment(Uri? Endpoint, IHttpClientFactory Htt
     public IBigQueryStorageRead StorageClient(BigQueryConnection connection) => Storage?.Invoke(connection)
         ?? new GrpcStorageRead(StorageEndpoint ?? GrpcStorageRead.GoogleEndpoint, Emulator ? null : connection.Credential, Proxy);
 
-    /// <summary>Google's endpoint with the system proxy and certificate store (docs/bigquery.md, Packages).</summary>
+    /// <summary>Google's endpoint with the configured routes (docs/network.md) and the certificate store (docs/bigquery.md, Packages).</summary>
     public static BigQueryEnvironment Production() => new(null, new MetadataSafeHttpClientFactory(), SubjectTokens.FromEnvironment());
 
     /// <summary>The backend process's environment. Main passes VARIA_TEST_BIGQUERY_ENDPOINT only to unpackaged builds
