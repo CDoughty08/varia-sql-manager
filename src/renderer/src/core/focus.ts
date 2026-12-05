@@ -1,7 +1,7 @@
 import { dialogWindowKind } from '../../../shared/popouts'
 import type { DocumentService } from '../services/documents'
 import { modalOpen, openModal, transientSurfaces as transient } from './modal'
-import { afterModalUninerts, syncModalInert } from './modal-guard'
+import { afterModalUninerts } from './modal-guard'
 import { mainDocument, windows } from './windows'
 
 /** Where focus was before a menu or the quick input took it, and how to return there; the DOM version is `domFocusAdapter`. */
@@ -110,16 +110,20 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
   const blocking = [top, ...own && own !== top ? [own] : []].flatMap(doc => Array.from(doc?.querySelectorAll?.('[aria-modal="true"]') ?? []).reverse())
     .find(modal => isElement(modal) && !modal.closest(closing) && !(element && modal.contains(element)))
   if (isElement(blocking)) {
-    syncModalInert(blocking.ownerDocument)
-    // Its window comes forward, the main window too: closing a dialog opened from a popout leaves the OS to pick a window.
-    const view = blocking.ownerDocument.defaultView
-    if (view && !view.closed) view.focus()
-    // Where the user was in it (a document keeps its focused element while another window has the keyboard), else its
-    // first field rather than its heading's close button.
-    const active = blocking.ownerDocument.activeElement
-    const first = Array.from(blocking.querySelectorAll(focusable)).find(item => !item.closest('.connection-heading, .dialog-titlebar')) ?? blocking.querySelector(focusable)
-    const target = isElement(active) && active !== blocking && blocking.contains(active) ? active : first
-    ;(isElement(target) ? target : blocking).focus()
+    // The closing modal may still be mounted while React commits its unmount, leaving `blocking` inert until then.
+    afterModalUninerts(blocking.ownerDocument, blocking, () => {
+      if (!blocking.isConnected) return
+      // Its window comes forward, the main window too: closing a dialog opened from a popout leaves the OS to pick a window.
+      const view = blocking.ownerDocument.defaultView
+      if (view?.closed) return
+      if (view) view.focus()
+      // Where the user was in it (a document keeps its focused element while another window has the keyboard), else its
+      // first field rather than its heading's close button.
+      const active = blocking.ownerDocument.activeElement
+      const first = Array.from(blocking.querySelectorAll(focusable)).find(item => !item.closest('.connection-heading, .dialog-titlebar')) ?? blocking.querySelector(focusable)
+      const target = isElement(active) && active !== blocking && blocking.contains(active) ? active : first
+      ;(isElement(target) ? target : blocking).focus()
+    })
     return
   }
   if (element?.isConnected && !element.ownerDocument.defaultView?.closed) returnFocusTo(element, main)

@@ -4,11 +4,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReloadPins } from '../src/shared/contracts'
+import type { CommandId } from '../src/shared/commands/catalog'
+import type { OpenedFiles, ReloadPins } from '../src/shared/contracts'
 import { ShellErrorBoundary } from '../src/renderer/src/ShellFailure'
 import { CommandService } from '../src/renderer/src/core/commands'
-import { windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
+import { bindMainChannel, shellFaultAllowedCommands, windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
 import { DisconnectPromptService } from '../src/renderer/src/disconnect/DisconnectPromptService'
+import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
+import { MultiExecutePromptService } from '../src/renderer/src/services/multi-execute'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -187,9 +190,76 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
     }
   })
 
+  it('gates main commands to recovery/exit allowlist and releases opened files after a shell fault, and cancels cost/multi-execute prompts', async () => {
+    let commandListener: ((id: CommandId) => void) | undefined
+    let filesListener: ((opened: OpenedFiles) => void) | undefined
+    const execute = vi.fn(async (_id: CommandId, _args?: unknown, _source?: unknown) => true)
+    const adopt = vi.fn(async () => {})
+    const release = vi.fn(async () => {})
+    let faulted = false
+
+    const binding = bindMainChannel(
+      {
+        onFilesOpened: listener => { filesListener = listener; return () => { filesListener = undefined } },
+        onCommand: listener => { commandListener = listener; return () => { commandListener = undefined } }
+      },
+      { commands: { execute }, files: { adopt, release } },
+      () => faulted
+    )
+    try {
+      const opened: OpenedFiles = { files: [{ id: 'f1', name: 'a.sql', path: 'C:/a.sql', content: 'SELECT 1', eol: 'lf', mixedEol: false, encoding: 'utf8', readOnly: false }], errors: [] }
+      // Before fault: ordinary commands and file adoption run normally.
+      commandListener!('query.execute')
+      filesListener!(opened)
+      expect(execute).toHaveBeenCalledWith('query.execute', undefined, 'menu')
+      expect(adopt).toHaveBeenCalledWith(opened)
+      expect(release).not.toHaveBeenCalled()
+
+      execute.mockClear()
+      adopt.mockClear()
+
+      // After fault: only recovery/exit commands run; other menu commands are ignored and opened files are released.
+      faulted = true
+      commandListener!('query.execute')
+      commandListener!('file.new')
+      commandListener!('file.open')
+      expect(execute).not.toHaveBeenCalled()
+
+      for (const allowed of shellFaultAllowedCommands) commandListener!(allowed)
+      expect(execute.mock.calls.map(call => call[0])).toEqual([...shellFaultAllowedCommands])
+
+      filesListener!(opened)
+      expect(adopt).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledWith(opened.files)
+    } finally {
+      binding.dispose()
+    }
+
+    // Pending CostPromptService and MultiExecutePromptService prompts cancel cleanly on dispose (idempotent).
+    const costPrompts = new CostPromptService()
+    const costAnswer = costPrompts.ask(
+      { prompt: { kind: 'threshold', bytes: 20_000_000_000 }, connection: 'proj', thresholdBytes: 10_000_000_000, prices: true },
+      new AbortController().signal,
+      () => true
+    )
+    costPrompts.dispose()
+    await expect(costAnswer).resolves.toEqual({ run: false })
+    expect(() => costPrompts.dispose()).not.toThrow()
+
+    const multiPrompts = new MultiExecutePromptService()
+    const multiAnswer = multiPrompts.ask(
+      { tabId: 't1', provider: 'sqlserver', sql: 'SELECT 1', targets: [], prices: false },
+      new AbortController().signal
+    )
+    multiPrompts.dispose()
+    await expect(multiAnswer).resolves.toBeUndefined()
+    expect(() => multiPrompts.dispose()).not.toThrow()
+  })
+
   it('registers window.close, onFilesOpened, and onCommand in workbench lifetime rather than App.tsx', () => {
     const app = readFileSync(join('src', 'renderer', 'src', 'App.tsx'), 'utf8')
     const workbench = readFileSync(join('src', 'renderer', 'src', 'core', 'workbench.ts'), 'utf8')
+    const shell = readFileSync(join('src', 'renderer', 'src', 'contributions', 'shell.ts'), 'utf8')
     const start = readFileSync(join('src', 'renderer', 'src', 'start.tsx'), 'utf8')
 
     expect(app).not.toMatch(/window\.varia\.onCommand/)
@@ -197,10 +267,11 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
     expect(app).toMatch(/workbench\.attachLayoutHost\(/)
 
     expect(workbench).toMatch(/windowCloseContribution\(workbench,\s*\(\)\s*=>\s*layoutHost\)/)
-    expect(workbench).toMatch(/api\.onFilesOpened\(/)
-    expect(workbench).toMatch(/api\.onCommand\(/)
+    expect(workbench).toMatch(/bindMainChannel\(api,/)
+    expect(workbench).toMatch(/costPrompts\.dispose\(\)/)
+    expect(workbench).toMatch(/multiExecutePrompts\.dispose\(\)/)
     // onFilesOpened must subscribe before onCommand (main delivers launch/dropped files once commands subscribe).
-    expect(workbench.indexOf('api.onFilesOpened(')).toBeLessThan(workbench.indexOf('api.onCommand('))
+    expect(shell.indexOf('api.onFilesOpened(')).toBeLessThan(shell.indexOf('api.onCommand('))
 
     expect(start).toMatch(/onFault=\{\(\)\s*=>\s*workbench\.onShellFault\(\)\}/)
     expect(start).toMatch(/hotExit=/)

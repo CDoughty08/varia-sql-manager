@@ -1,3 +1,5 @@
+import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
+import type { VariaApi } from '../../../shared/contracts'
 import { canPopOut, outputPaneIds, type PaneId } from '../../../shared/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -85,6 +87,39 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
 
 const paneOf = (args?: CommandArgs): PaneId | undefined => args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
 const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { const pane = paneOf(args); if (pane) action(pane) }
+
+/** Commands still permitted from main after a shell render fault unmounts the React UI. */
+export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
+  'window.close',
+  'file.autoRecoverNow',
+  'developer.reloadWindow',
+  'developer.toggleDevTools',
+  'edit.copy',
+  'edit.selectAll'
+])
+
+/**
+ * Subscribes to main's file-open and command channels for the workbench's full lifetime (outside React) so a render
+ * fault never drops `rendererReady` or `window.close`. Once `isFaulted()` is true, only recovery/exit commands run
+ * and incoming dropped/CLI files are released rather than mutating the hidden workbench.
+ */
+export function bindMainChannel(
+  api: Pick<VariaApi, 'onFilesOpened' | 'onCommand'>,
+  { commands, files }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'> },
+  isFaulted: () => boolean
+): Disposable {
+  // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes first.
+  const stopFilesOpened = api.onFilesOpened(opened => {
+    if (isFaulted()) { void files.release(opened.files).catch(() => {}); return }
+    void files.adopt(opened)
+  })
+  const stopCommands = api.onCommand(id => {
+    if (!isCommandId(id)) return
+    if (isFaulted() && !shellFaultAllowedCommands.has(id)) return
+    void commands.execute(id, undefined, 'menu')
+  })
+  return { dispose: () => { stopCommands(); stopFilesOpened() } }
+}
 
 /**
  * Handles `window.close` for the workbench's full lifetime (outside React), so a render fault that unmounts App never

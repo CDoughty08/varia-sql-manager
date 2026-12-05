@@ -53,21 +53,31 @@ describe('number input wheel guard (fe-kit-menus-settings-3)', () => {
     expect(document.activeElement).toBe(numberInput)
   })
 
-  it('works across child DialogWindow / popout documents using ownerDocument and tagName without instanceof HTMLElement', () => {
+  it('works across child DialogWindow / popout documents using ownerDocument and tagName without instanceof HTMLElement, keeping focus on an enclosing modal', () => {
     // Stand-in for a cross-window element whose prototype is NOT window.HTMLElement.
     const childTarget = new EventTarget() as unknown as NumberWheelTarget & EventTarget
     const guard = guardNumberWheel(childTarget)
     cleanups.push(() => guard.dispose())
 
-    const childDoc = { activeElement: null as unknown }
+    const childBody = { nodeType: 1, tagName: 'BODY' }
+    const childDoc = { activeElement: childBody as unknown, body: childBody }
+    const childModal = {
+      nodeType: 1,
+      tagName: 'FORM',
+      tabIndex: -1,
+      hasAttribute: (name: string) => name === 'tabindex' || name === 'aria-modal',
+      contains: (other: unknown) => other === childModal || other === childInput,
+      closest: () => null,
+      focus: vi.fn(() => { childDoc.activeElement = childModal })
+    }
     const childInput = {
       nodeType: 1,
       tagName: 'INPUT',
       type: 'number',
       ownerDocument: childDoc,
       focus: vi.fn(() => { childDoc.activeElement = childInput }),
-      closest: vi.fn(() => null),
-      blur: vi.fn(() => { childDoc.activeElement = null })
+      closest: vi.fn((selector: string) => selector === '[aria-modal="true"]' ? childModal : null),
+      blur: vi.fn(() => { childDoc.activeElement = childBody })
     }
     childInput.focus()
     expect(childInput instanceof HTMLElement).toBe(false)
@@ -77,7 +87,8 @@ describe('number input wheel guard (fe-kit-menus-settings-3)', () => {
     childTarget.dispatchEvent(event)
 
     expect(childInput.blur).toHaveBeenCalledTimes(1)
-    expect(childDoc.activeElement).toBeNull()
+    expect(childModal.focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(childDoc.activeElement).toBe(childModal)
     expect(event.defaultPrevented).toBe(false)
   })
 

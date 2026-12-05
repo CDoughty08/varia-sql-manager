@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- **Shell fault close and recovery resilience:** A renderer UI error no longer tears down the window-close, hot-exit, or AutoRecover handlers; AutoRecover flushes immediately on a fault, the failure screen accurately states when Reload keeps open queries, and pending React-only prompts are cancelled so closing cannot hang.
+- **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
+- **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.
+- **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.

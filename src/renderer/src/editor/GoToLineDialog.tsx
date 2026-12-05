@@ -40,7 +40,7 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
   const close = () => {
     editorDialogs.closeGoToLine()
     if (returnFocus?.isConnected && returnFocus.ownerDocument === targetDoc && !targetDoc.defaultView?.closed) returnFocusTo(returnFocus)
-    else documents.focusActive()
+    else afterModalUninerts(targetDoc, null, () => documents.focusActive())
   }
   const ok = () => {
     if (line === undefined) return

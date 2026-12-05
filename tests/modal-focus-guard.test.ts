@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import { guardModals, syncModalInert } from '../src/renderer/src/core/modal-guard'
-import { returnFocusTo } from '../src/renderer/src/core/focus'
+import { returnFocusBeside, returnFocusTo } from '../src/renderer/src/core/focus'
+import GoToLineDialog from '../src/renderer/src/editor/GoToLineDialog'
 import { trapFocus } from '../src/renderer/src/trap-focus'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -187,6 +194,81 @@ describe('modal focus guard (fe-kit-menus-settings-2)', () => {
 
     modal.backdrop.remove()
     await vi.waitFor(() => expect(document.activeElement).toBe(shell.editorButton))
+    expect(shell.workbench.hasAttribute('inert')).toBe(false)
+  })
+
+  it('defers returnFocusBeside onto an underlying modal until the closing modal unmounts and un-inerts it', async () => {
+    const shell = buildAppShell()
+    const guard = guardModals(document)
+    cleanups.push(() => guard.dispose())
+
+    const underlying = makeModal('Connect')
+    const field = document.createElement('input')
+    underlying.dialog.prepend(field)
+    shell.app.append(underlying.backdrop)
+    syncModalInert(document)
+
+    const closing = makeModal('Options')
+    closing.dialog.setAttribute('data-options-dialog', '')
+    shell.app.append(closing.backdrop)
+    syncModalInert(document)
+    expect(underlying.backdrop.hasAttribute('inert')).toBe(true)
+
+    // Called before React removes the closing modal (as OptionsDialog.finishClose does): defers until un-inerted.
+    const otherwise = vi.fn()
+    returnFocusBeside(shell.editorButton, '[data-options-dialog]', otherwise)
+    expect(otherwise).not.toHaveBeenCalled()
+    expect(document.activeElement).not.toBe(field)
+
+    // Once the closing modal leaves the DOM, underlying un-inerts and its first field receives focus.
+    closing.backdrop.remove()
+    await vi.waitFor(() => expect(document.activeElement).toBe(field))
+    expect(underlying.backdrop.hasAttribute('inert')).toBe(false)
+    expect(shell.workbench.hasAttribute('inert')).toBe(true)
+  })
+
+  it('defers GoToLineDialog fallback documents.focusActive() until .workbench is no longer inert', async () => {
+    const shell = buildAppShell()
+    const guard = guardModals(document)
+    cleanups.push(() => guard.dispose())
+
+    const mountHost = document.createElement('div')
+    shell.app.append(mountHost)
+    const root = createRoot(mountHost)
+    cleanups.push(() => { act(() => root.unmount()); mountHost.remove() })
+
+    let inertAtFocusTime: boolean | undefined
+    const focusActive = vi.fn(() => { inertAtFocusTime = shell.workbench.hasAttribute('inert') })
+    const closeGoToLine = vi.fn(() => {
+      root.render(null)
+    })
+    const workbench = {
+      documents: {
+        editorOf: () => undefined,
+        activeModel: () => undefined,
+        focusActive,
+        boundEditor: undefined,
+        getSnapshot: () => ({ activeId: 'tab-1' })
+      },
+      editorDialogs: { closeGoToLine }
+    } as unknown as Workbench
+
+    // No active element (simulating palette/menu launch where returnFocus is null).
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(GoToLineDialog, { request: { tabId: 'tab-1', line: 5, lineCount: 20 } })
+      }))
+    })
+    await vi.waitFor(() => expect(shell.workbench.hasAttribute('inert')).toBe(true))
+
+    const cancelButton = [...mountHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')
+    expect(cancelButton).toBeDefined()
+    await act(async () => { cancelButton!.click() })
+
+    await vi.waitFor(() => expect(focusActive).toHaveBeenCalledTimes(1))
+    expect(inertAtFocusTime).toBe(false)
     expect(shell.workbench.hasAttribute('inert')).toBe(false)
   })
 

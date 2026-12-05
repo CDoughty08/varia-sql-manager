@@ -10,7 +10,7 @@ import { languagesContribution } from '../contributions/languages'
 import { EditorPeekService } from '../languages/EditorPeekService'
 import { indexDefinitionOpener } from '../languages/bigquery-definition'
 import type { ReloadPins, VariaApi } from '../../../shared/contracts'
-import { actsOnTab, isCommandId } from '../../../shared/commands/catalog'
+import { actsOnTab } from '../../../shared/commands/catalog'
 import { toPlatform, type Platform } from '../../../shared/commands/keybindings'
 import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
@@ -84,7 +84,7 @@ import { ReleaseNotesService } from '../release-notes/ReleaseNotesService'
 import { HelpService } from '../help/HelpService'
 import { editContribution } from '../contributions/edit'
 import { windowContribution } from '../contributions/window'
-import { windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
+import { bindMainChannel, windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { outputContribution } from '../contributions/output'
@@ -1020,6 +1020,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       shellFaulted = true
       designers.cancelPrompts()
       disconnectPrompts.cancelAll()
+      costPrompts.dispose()
+      multiExecutePrompts.dispose()
       void recovery.flush()
     },
     attachWindow: target => {
@@ -1193,11 +1195,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   ]
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes
   // first; both stay subscribed for the workbench's lifetime so a React render fault never drops rendererReady or window.close.
-  const stopFilesOpened = api.onFilesOpened(opened => { void files.adopt(opened) })
-  const stopCommands = api.onCommand(id => { if (isCommandId(id)) void commands.execute(id, undefined, 'menu') })
   // Capture on window runs before Monaco's own listeners and React's handlers.
   const listeners = [
-    { dispose: () => { stopCommands(); stopFilesOpened() } },
+    bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),
     menus.attach(window),
