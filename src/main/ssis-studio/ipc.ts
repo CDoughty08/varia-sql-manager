@@ -23,6 +23,7 @@ import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-st
 import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
 import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
+import { registerSsisStudioGraphIpc } from './graph'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -232,4 +233,5 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   if (deps.connections) {
     registerSsisConnectionsIpc({ register, connections: deps.connections })
   }
+  registerSsisStudioGraphIpc(deps)
 }

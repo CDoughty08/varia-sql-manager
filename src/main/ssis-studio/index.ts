@@ -19,3 +19,4 @@ export {
   type SsisHostConnectionTestClient,
   type SsisResolvedConnectionProject
 } from './connections'
+export { loadSsisPackageGraph, registerSsisStudioGraphIpc, saveSsisPackageGraph, saveSsisPackageLayout, type SsisStudioGraphIpcDeps } from './graph'

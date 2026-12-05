@@ -182,6 +182,22 @@ export type MenuTarget =
   | { readonly kind: 'agentStep'; readonly tabId: string; readonly key: string }
   /** A node in SSIS Studio's Solution Explorer tree (solution band, project row, folder, package, script, or sidecar). */
   | SsisExplorerTarget
+  /** An item or background on an SSIS Studio Control Flow / Event Handlers canvas. */
+  | SsisCanvasTarget
+
+export interface SsisCanvasTarget {
+  readonly kind: 'ssisCanvas'
+  readonly packageId: string
+  readonly scopeKey: string
+  readonly targetKind: 'canvas' | 'task' | 'container' | 'constraint'
+  readonly nodeId?: string
+  readonly constraintId?: string
+  readonly multiSelected?: boolean
+  readonly disabled?: boolean
+  readonly collapsed?: boolean
+  readonly constraintValue?: 'Success' | 'Failure' | 'Completion'
+  readonly constraintOr?: boolean
+}
 
 export interface SsisExplorerTarget {
   readonly kind: 'ssisExplorer'
@@ -195,13 +211,13 @@ export interface SsisExplorerTarget {
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
   editor: 'editor.context', explorer: 'explorer.context', explorerTools: 'explorer.tools', tableDesigner: 'tableDesigner.context', documentTab: 'documentTab.context', output: 'output.context', dockTab: 'dockTab.context', input: 'input.context',
-  ssisOperations: 'ssis.operation.context', ssisExplorer: 'ssisExplorer.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
+  ssisOperations: 'ssis.operation.context', ssisExplorer: 'ssisExplorer.context', ssisCanvas: 'ssisCanvas.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
   planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context', columnProfile: 'output.profile.context', cellPreview: 'output.preview.context'
 }
 /** Each context menu's accessible name. */
 export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'editor.context': 'Query editor', 'explorer.context': 'Object Explorer', 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
-  'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'ssisExplorer.context': 'SSIS Solution Explorer', 'bigquery.jobs.context': 'Job History',
+  'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'ssisExplorer.context': 'SSIS Solution Explorer', 'ssisCanvas.context': 'SSIS Control Flow canvas', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
   'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'
 }
@@ -249,7 +265,13 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     ssisNodeKind: target?.kind === 'ssisExplorer' ? target.nodeKind : '',
     ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
     ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,
-    ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted
+    ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted,
+    ssisCanvasTargetKind: target?.kind === 'ssisCanvas' ? target.targetKind : '',
+    ssisCanvasMultiSelected: target?.kind === 'ssisCanvas' && !!target.multiSelected,
+    ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,
+    ssisCanvasContainerCollapsed: target?.kind === 'ssisCanvas' && !!target.collapsed,
+    ssisCanvasConstraintValue: target?.kind === 'ssisCanvas' ? target.constraintValue ?? '' : '',
+    ssisCanvasConstraintOr: target?.kind === 'ssisCanvas' && !!target.constraintOr
   }
 }
 /**
@@ -280,6 +302,7 @@ const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: 
 /** The job step a Steps › Flow menu was opened for. */
 export const agentStepOf = (args: CommandArgs | undefined): { readonly tabId: string; readonly key: string } | undefined => args?.target?.kind === 'agentStep' ? args.target : undefined
 export const ssisExplorerOf = (args: CommandArgs | undefined): SsisExplorerTarget | undefined => args?.target?.kind === 'ssisExplorer' ? args.target : undefined
+export const ssisCanvasOf = (args: CommandArgs | undefined): SsisCanvasTarget | undefined => args?.target?.kind === 'ssisCanvas' ? args.target : undefined
 export const jobHistoryRowOf = (args: CommandArgs | undefined): number | undefined => args?.target?.kind === 'jobHistory' ? args.target.row : undefined
 export const peekPropertiesOf = (args: CommandArgs | undefined): PeekPropertiesTarget | undefined => args?.target?.kind === 'peekProperties' ? args.target : undefined
 export const planOutlineOf = (args: CommandArgs | undefined): PlanOutlineTarget | undefined => args?.target?.kind === 'planOutline' ? args.target : undefined

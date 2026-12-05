@@ -451,7 +451,8 @@ describe('menu state', () => {
       'document.goToQuery1', 'document.goToQuery2', 'document.goToQuery3', 'document.goToQuery4', 'document.goToQuery5', 'document.goToQuery6', 'document.goToQuery7', 'document.goToQuery8', 'document.goToLastQuery',
       'inspector.goToTab1', 'inspector.goToTab2', 'inspector.goToTab3', 'inspector.goToTab4', 'inspector.goToTab5', 'inspector.goToTab6', 'inspector.goToTab7', 'inspector.goToTab8', 'inspector.goToLastTab',
       'workspace.toggle',
-      'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.setStartupProject', 'ssisStudio.trustFolder', 'ssisStudio.revokeTrust']
+      'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.setStartupProject', 'ssisStudio.trustFolder', 'ssisStudio.revokeTrust',
+      'ssisCanvas.undo', 'ssisCanvas.redo', 'ssisCanvas.save', 'ssisCanvas.delete', 'ssisCanvas.selectAll', 'ssisCanvas.zoomFit', 'ssisCanvas.zoomIn', 'ssisCanvas.zoomOut', 'ssisCanvas.rename', 'ssisCanvas.disable', 'ssisCanvas.enable', 'ssisCanvas.collapseContainer', 'ssisCanvas.expandContainer', 'ssisCanvas.openEventHandlers', 'ssisCanvas.autoLayout', 'ssisCanvas.constraintSuccess', 'ssisCanvas.constraintFailure', 'ssisCanvas.constraintCompletion', 'ssisCanvas.constraintLogicalOr', 'ssisCanvas.constraintLogicalAnd']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

@@ -43,6 +43,7 @@ internal static class SsisStudioChecks
         await CheckRealGoldenEncryptedProjectsAsync(check, json);
         await CheckPathGuardDefenseInDepthAsync(check, json);
         await CheckConnectionsAndTestServiceAsync(check, json);
+        await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
     }
 
     private static void CheckLanesAndSensitivity(Action<bool, string> check)
@@ -62,7 +63,10 @@ internal static class SsisStudioChecks
             "ssisStudio.saveConnection",
             "ssisStudio.deleteConnection",
             "ssisStudio.moveConnectionScope",
-            "ssisStudio.testConnection"
+            "ssisStudio.testConnection",
+            "ssisStudio.loadPackageGraph",
+            "ssisStudio.savePackageGraph",
+            "ssisStudio.savePackageLayout"
         ];
         using var service = new SqlService();
         foreach (var method in methods)
@@ -76,6 +80,9 @@ internal static class SsisStudioChecks
         check(SqlService.SensitiveMethods.Contains("ssisStudio.setSecret"), "setSecret is Sensitive");
         check(!SqlService.SensitiveMethods.Contains("ssisStudio.openProject"), "openProject is not Sensitive");
         check(!SqlService.SensitiveMethods.Contains("ssisStudio.loadProject"), "loadProject is not Sensitive");
+        check(!SqlService.SensitiveMethods.Contains("ssisStudio.loadPackageGraph"), "loadPackageGraph is not Sensitive");
+        check(!SqlService.SensitiveMethods.Contains("ssisStudio.savePackageGraph"), "savePackageGraph is not Sensitive");
+        check(!SqlService.SensitiveMethods.Contains("ssisStudio.savePackageLayout"), "savePackageLayout is not Sensitive");
     }
 
     private static async Task CheckCreateOpenLoadUnloadCloseAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -842,6 +849,322 @@ internal static class SsisStudioChecks
                 "non-SQL disk-only password sets HostRequiresSessionPassword=true");
             check(!(oracleHostTest.HostSanitizedConnectionString ?? string.Empty).Contains("DiskOnlyOracle!", StringComparison.Ordinal),
                 "non-SQL disk-only password is never returned over backend stdout");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckPackageGraphAndCleanGitSeparationAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-graph-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            var pkgPath = Path.Combine(tempDir, "LoadWarehouse.dtsx");
+
+            // Seed a realistic .dtsx package with a 3rd-party unknown <DTS:ObjectData> payload,
+            // nested Sequence + Foreach containers, Success/Failure/Completion/fx/OR constraints, and an OnError Event Handler.
+            const string initialDtsx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:CreationName="Microsoft.Package" DTS:DTSID="{10000000-0000-0000-0000-000000000001}" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="LoadWarehouse" DTS:ProtectionLevel="0">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\Extract Sequence" DTS:CreationName="STOCK:SEQUENCE" DTS:DTSID="{20000000-0000-0000-0000-000000000001}" DTS:ExecutableType="STOCK:SEQUENCE" DTS:ObjectName="Extract Sequence">
+                      <DTS:Executables>
+                        <DTS:Executable DTS:refId="Package\Extract Sequence\Custom SQL Task" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{20000000-0000-0000-0000-000000000002}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Custom SQL Task">
+                          <DTS:ObjectData>
+                            <SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:SqlStatementSource="EXEC dbo.usp_TruncateStaging;" />
+                          </DTS:ObjectData>
+                        </DTS:Executable>
+                      </DTS:Executables>
+                    </DTS:Executable>
+                    <DTS:Executable DTS:refId="Package\Load Fact Sales" DTS:CreationName="Microsoft.Pipeline" DTS:DTSID="{20000000-0000-0000-0000-000000000003}" DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Load Fact Sales">
+                      <DTS:ObjectData>
+                        <pipeline version="1" />
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                  <DTS:PrecedenceConstraints>
+                    <DTS:PrecedenceConstraint DTS:refId="Package.PrecedenceConstraints[Constraint]" DTS:DTSID="{30000000-0000-0000-0000-000000000001}" DTS:EvalOp="3" DTS:Expression="@[User::RowCount] &gt; 0" DTS:From="Package\Extract Sequence" DTS:LogicalAnd="False" DTS:ObjectName="Constraint" DTS:To="Package\Load Fact Sales" DTS:Value="2" />
+                  </DTS:PrecedenceConstraints>
+                  <DTS:EventHandlers>
+                    <DTS:EventHandler DTS:refId="Package.EventHandlers[OnError]" DTS:CreationName="Microsoft.EventHandler" DTS:DTSID="{40000000-0000-0000-0000-000000000001}" DTS:EventName="OnError">
+                      <DTS:Executables>
+                        <DTS:Executable DTS:refId="Package.EventHandlers[OnError]\Log Error" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{40000000-0000-0000-0000-000000000002}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Log Error" />
+                      </DTS:Executables>
+                    </DTS:EventHandler>
+                  </DTS:EventHandlers>
+                </DTS:Executable>
+                """;
+            File.WriteAllText(pkgPath, initialDtsx, new System.Text.UTF8Encoding(false));
+            var originalBytes = File.ReadAllBytes(pkgPath);
+
+            // 1. Load package graph
+            var loadArgs = JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, pkgPath), json);
+            var loaded = (SsisStudioLoadPackageGraphResult)(await dispatcher.DispatchAsync("ssisStudio.loadPackageGraph", loadArgs, json, CancellationToken.None));
+            check(loaded.PackageName == "LoadWarehouse", "loadPackageGraph returns package name");
+            check(loaded.Executables.Count == 2 && loaded.Executables[0].IsContainer && loaded.Executables[0].Executables.Count == 1,
+                "loadPackageGraph loads nested containers and child tasks");
+            check(loaded.PrecedenceConstraints.Count == 1
+                && loaded.PrecedenceConstraints[0].Value == "Completion"
+                && loaded.PrecedenceConstraints[0].EvalOp == "ExpressionAndConstraint"
+                && !loaded.PrecedenceConstraints[0].LogicalAnd,
+                "loadPackageGraph maps Completion + ExpressionAndConstraint + LogicalAnd=false");
+            check(loaded.EventHandlers.Count == 1 && loaded.EventHandlers[0].EventName == "OnError" && loaded.EventHandlers[0].Executables.Count == 1,
+                "loadPackageGraph loads OnError event handler and its tasks");
+
+            // 2. Clean-Git Layout-only save: writes strictly to .varia/LoadWarehouse.dtsx.varia.json without touching .dtsx!
+            var updatedLayout = new SsisStudioLayoutSidecarDto(
+                SchemaVersion: 1,
+                PackageName: "LoadWarehouse",
+                SeededFromDesignTime: false,
+                ControlFlow: new SsisStudioCanvasLayoutDto(
+                    Nodes: new Dictionary<string, SsisStudioNodeGeometryDto>
+                    {
+                        ["Package\\Extract Sequence"] = new(120, 80, 320, 180, Collapsed: true),
+                        ["Package\\Load Fact Sales"] = new(160, 340, 228, 64, Collapsed: false),
+                    },
+                    Annotations: [],
+                    Viewport: new SsisStudioViewportDto(40, 20, 0.9)),
+                DataFlows: new(),
+                EventHandlers: new());
+
+            var layoutArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageLayoutArgs(tempDir, pkgPath, updatedLayout), json);
+            var layoutResult = (SsisStudioSavePackageLayoutResult)(await dispatcher.DispatchAsync("ssisStudio.savePackageLayout", layoutArgs, json, CancellationToken.None));
+            check(layoutResult.Saved, "savePackageLayout returns saved: true");
+
+            var sidecarPath = Path.Combine(tempDir, ".varia", "LoadWarehouse.dtsx.varia.json");
+            check(File.Exists(sidecarPath), "savePackageLayout creates .varia/<Package>.dtsx.varia.json");
+            check(File.ReadAllBytes(pkgPath).SequenceEqual(originalBytes), "Clean Git: savePackageLayout leaves .dtsx byte-for-byte untouched");
+
+            // Reload confirms collapsed container & viewport persisted in sidecar
+            var reloadedAfterLayout = (SsisStudioLoadPackageGraphResult)(await dispatcher.DispatchAsync("ssisStudio.loadPackageGraph", loadArgs, json, CancellationToken.None));
+            check(reloadedAfterLayout.Layout.ControlFlow.Nodes["Package\\Extract Sequence"].Collapsed == true,
+                "loadPackageGraph reads collapsed container state from .varia.json");
+            check(reloadedAfterLayout.Layout.ControlFlow.Viewport?.Zoom == 0.9,
+                "loadPackageGraph reads saved viewport zoom from .varia.json");
+
+            // 3. Logical graph save: add a new task + rename + preserve unknown <SQLTask:SqlTaskData> lossless!
+            var newTask = new SsisStudioExecutableDto(
+                Id: "{20000000-0000-0000-0000-000000000099}",
+                RefId: "Package\\Send Summary Email",
+                DtsId: "{20000000-0000-0000-0000-000000000099}",
+                ObjectName: "Send Summary Email",
+                CreationName: "Microsoft.SendMailTask",
+                ExecutableType: "Microsoft.SendMailTask",
+                Kind: "SendMail",
+                IsContainer: false,
+                Description: "Notify ETL team",
+                Disabled: false,
+                DelayValidation: false,
+                HasDataFlow: false,
+                DataFlowComponentCount: 0,
+                PropertyExpressions: [],
+                Executables: [],
+                PrecedenceConstraints: [],
+                EventHandlers: []);
+
+            var updatedExecs = new List<SsisStudioExecutableDto>(reloadedAfterLayout.Executables) { newTask };
+            var saveGraphArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                RootPath: tempDir,
+                PackagePath: pkgPath,
+                Executables: updatedExecs,
+                PrecedenceConstraints: reloadedAfterLayout.PrecedenceConstraints,
+                EventHandlers: reloadedAfterLayout.EventHandlers,
+                Layout: updatedLayout,
+                CleanGitMode: true), json);
+
+            var saveGraphRes = (SsisStudioSavePackageGraphResult)(await dispatcher.DispatchAsync("ssisStudio.savePackageGraph", saveGraphArgs, json, CancellationToken.None));
+            check(saveGraphRes.Saved && saveGraphRes.LayoutSaved && saveGraphRes.ExecutableCount == 3,
+                "savePackageGraph persists new executable and returns count");
+
+            var savedXml = File.ReadAllText(pkgPath);
+            check(savedXml.Contains("usp_TruncateStaging", StringComparison.Ordinal),
+                "savePackageGraph losslessly preserves existing <DTS:ObjectData> SQLTask payload");
+            check(savedXml.Contains("Send Summary Email", StringComparison.Ordinal),
+                "savePackageGraph writes newly added executable to canonical .dtsx");
+            check(savedXml.Contains("OnError", StringComparison.Ordinal),
+                "savePackageGraph preserves EventHandlers");
+
+            // 4. Path guard refuses escaping path on graph endpoints
+            var escapeCode = "";
+            try
+            {
+                var badArgs = JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, Path.Combine(tempDir, "..", "evil.dtsx")), json);
+                await dispatcher.DispatchAsync("ssisStudio.loadPackageGraph", badArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) { escapeCode = ex.Code; }
+            check(escapeCode == SsisErrorCodes.PathViolation, $"loadPackageGraph refuses path traversal (got '{escapeCode}')");
+
+            // 5. Fail-closed encryption on save/load:
+            // (a) EncryptSensitiveWithPassword (2) loads + saves encrypted round-trip when unlocked, and fails closed without password!
+            var pwd2PkgPath = Path.Combine(tempDir, "ProtectedSensPwd.dtsx");
+            File.WriteAllText(pwd2PkgPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="ProtectedSensPwd" DTS:ProtectionLevel="2">
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\SecretTask" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{30000000-0000-0000-0000-000000000001}" DTS:ObjectName="SecretTask">
+                      <DTS:ObjectData>
+                        <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>dGVzdA==</CipherValue></CipherData></EncryptedData>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """);
+            using var mockCryptoState = new SsisStudioWorkspaceState(new MockPasswordCrypto("s3cr3t!"));
+            using var mockDispatcher = new SsisStudioDispatcher(mockCryptoState);
+            mockCryptoState.SetProjectPassword("sess-1", "proj-1", "s3cr3t!");
+            var loadPwd2Args = JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(
+                RootPath: tempDir,
+                PackagePath: pwd2PkgPath,
+                SolutionSessionId: "sess-1",
+                ProjectKey: "proj-1"), json);
+            var loadedPwd2 = (SsisStudioLoadPackageGraphResult)(await mockDispatcher.DispatchAsync("ssisStudio.loadPackageGraph", loadPwd2Args, json, CancellationToken.None));
+            check(loadedPwd2.ProtectionLevel == "EncryptSensitiveWithPassword" && loadedPwd2.Executables.Count == 1,
+                "loadPackageGraph decrypts & loads EncryptSensitiveWithPassword (2) when unlocked");
+            var savePwd2Args = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                RootPath: tempDir,
+                PackagePath: pwd2PkgPath,
+                Executables: loadedPwd2.Executables,
+                PrecedenceConstraints: loadedPwd2.PrecedenceConstraints,
+                EventHandlers: loadedPwd2.EventHandlers,
+                SolutionSessionId: "sess-1",
+                ProjectKey: "proj-1"), json);
+            var savedPwd2 = (SsisStudioSavePackageGraphResult)(await mockDispatcher.DispatchAsync("ssisStudio.savePackageGraph", savePwd2Args, json, CancellationToken.None));
+            check(savedPwd2.Saved && savedPwd2.ExecutableCount == 1,
+                "savePackageGraph saves EncryptSensitiveWithPassword (2) round-trip when unlocked");
+
+            var pwdPkgPath = Path.Combine(tempDir, "Protected.dtsx");
+            File.WriteAllText(pwdPkgPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="Protected" DTS:ProtectionLevel="3">
+                  <DTS:Executables />
+                </DTS:Executable>
+                """);
+            var pwdSaveCode = "";
+            try
+            {
+                var pwdSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                    RootPath: tempDir,
+                    PackagePath: pwdPkgPath,
+                    Executables: [],
+                    PrecedenceConstraints: [],
+                    EventHandlers: []), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageGraph", pwdSaveArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) { pwdSaveCode = ex.Code; }
+            check(pwdSaveCode == SsisErrorCodes.InvalidPassword, $"savePackageGraph fails closed for password-protected package without password (got '{pwdSaveCode}')");
+
+            // (b) EncryptAllWithUserKey (4) fails closed with UnsupportedProtectionLevel on BOTH load and save
+            var userKey4PkgPath = Path.Combine(tempDir, "UserKeyAll.dtsx");
+            File.WriteAllText(userKey4PkgPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="UserKeyAll" DTS:ProtectionLevel="4">
+                  <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>dGVzdA==</CipherValue></CipherData></EncryptedData>
+                </DTS:Executable>
+                """);
+            var uk4LoadCode = "";
+            try
+            {
+                var uk4LoadArgs = JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, userKey4PkgPath), json);
+                await dispatcher.DispatchAsync("ssisStudio.loadPackageGraph", uk4LoadArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) { uk4LoadCode = ex.Code; }
+            check(uk4LoadCode == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"loadPackageGraph fails closed for EncryptAllWithUserKey (4) (got '{uk4LoadCode}')");
+
+            var userKey4PlainPath = Path.Combine(tempDir, "UserKeyAllPlain.dtsx");
+            File.WriteAllText(userKey4PlainPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="UserKeyAllPlain" DTS:ProtectionLevel="4">
+                  <DTS:Executables />
+                </DTS:Executable>
+                """);
+            var uk4SaveCode = "";
+            try
+            {
+                var uk4SaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                    RootPath: tempDir,
+                    PackagePath: userKey4PlainPath,
+                    Executables: [],
+                    PrecedenceConstraints: [],
+                    EventHandlers: []), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageGraph", uk4SaveArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) { uk4SaveCode = ex.Code; }
+            check(uk4SaveCode == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"savePackageGraph fails closed for EncryptAllWithUserKey (4) (got '{uk4SaveCode}')");
+
+            // 6. Duplicate DtsId / self-nesting rejected cleanly with INVALID_PARAMS
+            var dupTarget = reloadedAfterLayout.Executables[0];
+            var cyclicContainer = dupTarget with { Executables = [dupTarget] };
+            var dupCode = "";
+            try
+            {
+                var dupArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                    RootPath: tempDir,
+                    PackagePath: pkgPath,
+                    Executables: [cyclicContainer],
+                    PrecedenceConstraints: [],
+                    EventHandlers: []), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageGraph", dupArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) { dupCode = ex.Code; }
+            check(dupCode == "INVALID_PARAMS", $"savePackageGraph rejects duplicate/cyclic executable DtsId (got '{dupCode}')");
+
+            // 7. Mixed-Team preservation: omitting cleanGitMode preserves existing <DTS:DesignTimeProperties>
+            var mixedPkgPath = Path.Combine(tempDir, "MixedTeam.dtsx");
+            File.WriteAllText(mixedPkgPath, """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="MixedTeam" DTS:ProtectionLevel="0">
+                  <DTS:Executables />
+                  <DTS:DesignTimeProperties><![CDATA[<LayoutInfo>KEEP_ME</LayoutInfo>]]></DTS:DesignTimeProperties>
+                </DTS:Executable>
+                """);
+            var mixedSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                RootPath: tempDir,
+                PackagePath: mixedPkgPath,
+                Executables: [],
+                PrecedenceConstraints: [],
+                EventHandlers: []), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageGraph", mixedSaveArgs, json, CancellationToken.None);
+            check(File.ReadAllText(mixedPkgPath).Contains("KEEP_ME", StringComparison.Ordinal),
+                "savePackageGraph preserves <DTS:DesignTimeProperties> when cleanGitMode is omitted");
+
+            // 8. Sidecar unknown-section & dataFlows preservation across savePackageLayout
+            var preservedSidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(tempDir, mixedPkgPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(preservedSidecarPath)!);
+            File.WriteAllText(preservedSidecarPath, """
+                {
+                  "schemaVersion": 1,
+                  "packageName": "MixedTeam",
+                  "seededFromDesignTime": false,
+                  "controlFlow": { "nodes": {}, "annotations": [] },
+                  "dataFlows": { "Package\\DF1": { "nodes": { "Src": { "x": 10, "y": 20, "width": 180, "height": 50 } }, "annotations": [] } },
+                  "eventHandlers": {},
+                  "scripts": { "ScriptTask1": { "sourcePath": "scripts/MixedTeam/ScriptTask1/" } }
+                }
+                """);
+            var preserveLayoutArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageLayoutArgs(
+                RootPath: tempDir,
+                PackagePath: mixedPkgPath,
+                Layout: new SsisStudioLayoutSidecarDto(
+                    SchemaVersion: 1,
+                    PackageName: "MixedTeam",
+                    SeededFromDesignTime: false,
+                    ControlFlow: new SsisStudioCanvasLayoutDto(
+                        Nodes: new Dictionary<string, SsisStudioNodeGeometryDto>(),
+                        Annotations: [],
+                        Viewport: new SsisStudioViewportDto(12, 34, 1.0)),
+                    DataFlows: new Dictionary<string, SsisStudioCanvasLayoutDto>(),
+                    EventHandlers: new Dictionary<string, SsisStudioCanvasLayoutDto>())), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageLayout", preserveLayoutArgs, json, CancellationToken.None);
+            var preservedJson = File.ReadAllText(preservedSidecarPath);
+            check(preservedJson.Contains("\"scripts\"", StringComparison.Ordinal) && preservedJson.Contains("scripts/MixedTeam/ScriptTask1/", StringComparison.Ordinal),
+                "savePackageLayout preserves unknown top-level sidecar sections (e.g. PR 4A-1 scripts)");
+            check(preservedJson.Contains("Package\\\\DF1", StringComparison.Ordinal),
+                "savePackageLayout preserves existing dataFlows sidecar section when incoming dataFlows is empty");
         }
         finally
         {

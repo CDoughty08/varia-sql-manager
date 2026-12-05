@@ -262,6 +262,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.deleteConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.moveConnectionScope': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.testConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.loadPackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.savePackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.savePackageLayout': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -276,7 +279,8 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.getProjectParams', 'ssisStudio.saveProjectParams', 'ssisStudio.getPackageVariables',
   'ssisStudio.savePackageVariables', 'ssisStudio.evaluateExpression',
   'ssisStudio.listConnections', 'ssisStudio.saveConnection', 'ssisStudio.deleteConnection',
-  'ssisStudio.moveConnectionScope', 'ssisStudio.testConnection'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.moveConnectionScope', 'ssisStudio.testConnection',
+  'ssisStudio.loadPackageGraph', 'ssisStudio.savePackageGraph', 'ssisStudio.savePackageLayout'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

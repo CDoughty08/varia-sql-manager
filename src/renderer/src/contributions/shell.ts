@@ -6,6 +6,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
 import type { PaneLocation } from '../services/panes'
+import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import { serverItems } from './query'
 
 /** What the shell commands need from the React app: the dock workspace, the Connect dialog, and Object Explorer. */
@@ -67,6 +68,14 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
     if (textInput && !focused.closest('.monaco-editor')) {
       if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
       return
+    }
+    if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"]')) {
+      const ssisCanvas = getSsisCanvasController()
+      if (ssisCanvas) {
+        if (command === 'undo') ssisCanvas.undo()
+        else ssisCanvas.redo()
+        return
+      }
     }
   }
   // A table designer has no text to undo: its fields undo their own text above.

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react'
+import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from 'dockview-react'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
@@ -12,6 +12,7 @@ import ConnectionManagersTray from './ConnectionManagersTray'
 import ExpressionEditorModal from './ExpressionEditorModal'
 import NewProjectModal from './NewProjectModal'
 import ProjectParamsTab from './ProjectParamsTab'
+import PackageDesignerTab from './canvas/PackageDesignerTab'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
@@ -57,6 +58,7 @@ interface SsisShellState {
   readonly manageVault: () => void
   readonly openProjectParams: (projectId: string) => void
   readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
+  readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -99,6 +101,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onTrustWorkspace={shell.trustWorkspace}
     onManageVault={shell.manageVault}
     onDismissError={() => ssisStudio.clearError()}
+    onOpenPackage={shell.openPackage}
   />
 }
 
@@ -197,6 +200,16 @@ function SsisWorkspaceOverview() {
             <p className="ssis-project-card-meta">
               {workspace.standalonePackage.executableCount} control flow executables · {workspace.standalonePackage.hasLayoutSidecar ? 'Has .varia.json sidecar' : 'Canonical XML layout'}
             </p>
+            <div className="ssis-project-card-actions">
+              <button type="button" className="ui-button primary" onClick={() => shell.openPackage({ id: workspace.standalonePackage!.id, name: workspace.standalonePackage!.name })}>
+                <Icon name="ssis-controlflow" />
+                <span>Open Control Flow Designer</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openPackageVariables(undefined, workspace.standalonePackage!.id, workspace.standalonePackage!.name)}>
+                <Icon name="ssis-expression" />
+                <span>Variables</span>
+              </button>
+            </div>
           </article>
         </div>
       </section> : <section className="ssis-start-section" aria-label="Projects in solution">
@@ -237,11 +250,21 @@ function SsisWorkspaceOverview() {
                 <Icon name="circle-slash" />
                 <span>Unload</span>
               </button>}
+              {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => {
+                const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
+                shell.openPackage({ id: entry.id, name: entry.name, projectId: project.id })
+              }}>
+                <Icon name="ssis-controlflow" />
+                <span>Open {(project.packages.find(p => p.entryPoint) ?? project.packages[0]!).name}</span>
+              </button>}
               {project.state === 'loaded' && project.hasProjectParams && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openProjectParams(project.id)}>
                 <Icon name="ssis-parameters" />
                 <span>Project.params</span>
               </button>}
-              {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openPackageVariables(project.id, project.packages[0].id, project.packages[0].name)}>
+              {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => {
+                const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
+                shell.openPackageVariables(project.id, entry.id, entry.name)
+              }}>
                 <Icon name="ssis-expression" />
                 <span>Variables</span>
               </button>}
@@ -494,11 +517,47 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
   />
 }
 
+function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string }>) {
+  return <PackageDesignerTab
+    packageId={params.packageId}
+    packageName={params.packageName}
+    projectId={params.projectId}
+  />
+}
+
+function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly packageId: string; readonly packageName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  const dirty = state.dirtyDocuments.some(doc => doc.id === `pkg:${params.packageId}`)
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{api.title ?? params.packageName}</span>
+    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved logical .dtsx changes" aria-label="Unsaved changes" />}
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${params.packageName}`}
+      title={`Close ${params.packageName}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        void ssisStudio.closePackageGuarded(params.packageId)
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
   ssisProjectParams: SsisProjectParamsPanel,
-  ssisVariables: SsisVariablesPanel
+  ssisVariables: SsisVariablesPanel,
+  ssisPackage: SsisPackagePanel
+}
+
+const tabComponents = {
+  ssisPackageTab: SsisPackageTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
@@ -669,6 +728,8 @@ export default function SsisStudioShell({
     if (key.startsWith('params:')) {
       const projectId = key.slice('params:'.length)
       openProjectParams(projectId)
+    } else if (key.includes(':connections') || key.startsWith('conn:')) {
+      dockApiRef.current?.getPanel('ssis-start')?.api.setActive()
     } else if (key.startsWith('pkg:')) {
       const rest = key.slice('pkg:'.length)
       const sep = rest.indexOf(':')
@@ -677,12 +738,16 @@ export default function SsisStudioShell({
         const pkgId = rest.slice(sep + 1)
         const project = ws.projects.find(p => p.id === projectId)
         const pkg = project?.packages.find(p => p.id === pkgId)
-        if (pkg) openPackageVariables(projectId, pkg.id, pkg.name)
+        if (pkg) {
+          ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId })
+          openPackageVariables(projectId, pkg.id, pkg.name)
+        }
       } else if (ws.standalonePackage?.id === rest) {
+        ssisStudio.openPackage({ id: rest, name: ws.standalonePackage.name })
         openPackageVariables(undefined, rest, ws.standalonePackage.name)
       }
     }
-  }, [openPackageVariables, openProjectParams, studioState.selectedNodeKey])
+  }, [openPackageVariables, openProjectParams, ssisStudio, studioState.selectedNodeKey])
 
   // Remove stale project params & variables panels when the solution closes.
   useEffect(() => {
@@ -722,7 +787,8 @@ export default function SsisStudioShell({
     trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
     manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
     openProjectParams,
-    openPackageVariables
+    openPackageVariables,
+    openPackage: pkg => { ssisStudio.openPackage(pkg) }
   }), [
     platform,
     studioState.workspace,
@@ -742,6 +808,38 @@ export default function SsisStudioShell({
     ssisStudio
   ])
 
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    const desiredIds = new Set(studioState.openPackages.map(pkg => `ssis-pkg-${pkg.id}`))
+    // Close panels whose package is no longer open
+    for (const panel of [...api.panels]) {
+      if (panel.id.startsWith('ssis-pkg-') && !desiredIds.has(panel.id)) {
+        panel.api.close()
+      }
+    }
+    // Open panels for newly opened packages
+    for (const pkg of studioState.openPackages) {
+      const panelId = `ssis-pkg-${pkg.id}`
+      if (!api.getPanel(panelId)) {
+        const ref = api.getPanel('ssis-start')
+        api.addPanel({
+          id: panelId,
+          title: pkg.name,
+          component: 'ssisPackage',
+          tabComponent: 'ssisPackageTab',
+          renderer: 'always',
+          params: { packageId: pkg.id, packageName: pkg.name, projectId: pkg.projectId },
+          ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+        })
+      }
+    }
+    if (studioState.activePackageId) {
+      api.getPanel(`ssis-pkg-${studioState.activePackageId}`)?.api.setActive()
+    }
+    syncSinglePanelHeaders(api)
+  }, [studioState.openPackages, studioState.activePackageId])
+
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
@@ -760,13 +858,18 @@ export default function SsisStudioShell({
       position: { referencePanel: 'ssis-start', direction: 'left' }
     })
     syncSinglePanelHeaders(api)
+    const removed = api.onDidRemovePanel(panel => {
+      if (panel.id.startsWith('ssis-pkg-')) {
+        ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
+      }
+    })
     const layout = api.onDidLayoutChange(() => {
       if (!activeRef.current || api.width <= 0 || api.height <= 0) return
       syncSinglePanelHeaders(api)
       onLayoutRef.current?.()
     })
-    subscriptionRef.current = { dispose: () => { layout.dispose() } }
-  }, [])
+    subscriptionRef.current = { dispose: () => { removed.dispose(); layout.dispose() } }
+  }, [ssisStudio])
 
   const unlockProject = studioState.unlockModalProjectId
     ? studioState.workspace.projects.find(project => project.id === studioState.unlockModalProjectId)
@@ -781,6 +884,7 @@ export default function SsisStudioShell({
         className="dock-workbench ssis-dock"
         theme={dockThemes[themeType]}
         components={components}
+        tabComponents={tabComponents}
         defaultRenderer="always"
         disableFloatingGroups
         dndStrategy="pointer"

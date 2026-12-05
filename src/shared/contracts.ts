@@ -79,6 +79,13 @@ import type {
   SsisTestConnectionInput,
   SsisTestConnectionResult
 } from './ssis-studio/connections.ts'
+import type {
+  SsisPackageGraphDto,
+  SsisSavePackageGraphInput,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutInput,
+  SsisSavePackageLayoutResult
+} from './ssis-studio/graph.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1533,6 +1540,9 @@ export interface SsisStudioApi {
   moveConnectionScope?(input: SsisMoveConnectionScopeInput): Promise<ApiResult<SsisConnectionManagerView>>
   testConnection?(input: SsisTestConnectionInput): Promise<ApiResult<SsisTestConnectionResult>>
   openInSqlWorkbench?(input: SsisOpenInSqlWorkbenchInput): Promise<ApiResult<SsisSqlWorkbenchBridgePlan>>
+  loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
+  savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
+  savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

@@ -1,0 +1,1332 @@
+// Pure Control Flow layout, container auto-sizing, constraint routing, hit-testing, and Undo/Redo engine (PR 3A).
+// Zero DOM / PixiJS imports so every algorithm is fast and deterministic in Vitest.
+
+import {
+  isContainerKind,
+  toolboxItemForKind,
+  type SsisCanvasLayoutDto,
+  type SsisConstraintEvalOp,
+  type SsisConstraintValue,
+  type SsisEventHandlerDto,
+  type SsisExecutableDto,
+  type SsisExecutableKind,
+  type SsisLayoutSidecarDto,
+  type SsisNodeGeometryDto,
+  type SsisPrecedenceConstraintDto
+} from '../../../../shared/ssis-studio/graph.ts'
+import type { Rect } from '../../plans/geometry'
+
+export const TASK_WIDTH = 228
+export const TASK_HEIGHT = 64
+export const CONTAINER_HEADER_HEIGHT = 32
+export const CONTAINER_PAD_X = 24
+export const CONTAINER_PAD_TOP = 46
+export const CONTAINER_PAD_BOTTOM = 24
+export const CONTAINER_MIN_WIDTH = 280
+export const CONTAINER_MIN_HEIGHT = 128
+export const CONTAINER_COLLAPSED_WIDTH = 240
+export const CONTAINER_COLLAPSED_HEIGHT = 44
+export const PORT_RADIUS = 6
+export const COLLAPSE_BTN_SIZE = 18
+
+export interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+export interface PlacedControlFlowNode extends Rect {
+  readonly id: string
+  readonly refId: string
+  readonly parentId: string | null
+  readonly scopeKey: string
+  readonly depth: number
+  readonly executable: SsisExecutableDto
+  readonly isContainer: boolean
+  readonly collapsed: boolean
+  readonly descendantCount: number
+  readonly inputPort: Point
+  readonly outputPort: Point
+  readonly collapseButtonRect?: Rect
+}
+
+export interface PlacedConstraint {
+  readonly id: string
+  readonly scopeKey: string
+  readonly constraint: SsisPrecedenceConstraintDto
+  readonly fromId: string
+  readonly toId: string
+  readonly p0: Point
+  readonly cp1: Point
+  readonly cp2: Point
+  readonly p3: Point
+  readonly samples: readonly Point[]
+  readonly mid: Point
+  readonly endAngle: number
+  readonly badgeText: string
+  readonly bounds: Rect
+}
+
+export interface ControlFlowScene {
+  readonly nodes: readonly PlacedControlFlowNode[]
+  readonly nodeById: ReadonlyMap<string, PlacedControlFlowNode>
+  readonly nodeByRefId: ReadonlyMap<string, PlacedControlFlowNode>
+  readonly constraints: readonly PlacedConstraint[]
+  readonly constraintById: ReadonlyMap<string, PlacedConstraint>
+  readonly bounds: Rect
+}
+
+export type CanvasHitTarget =
+  | { readonly kind: 'collapseButton'; readonly nodeId: string }
+  | { readonly kind: 'port'; readonly nodeId: string; readonly port: 'in' | 'out' }
+  | { readonly kind: 'node'; readonly nodeId: string; readonly isContainer: boolean }
+  | { readonly kind: 'constraint'; readonly constraintId: string }
+  | { readonly kind: 'canvas' }
+
+/** Stable layout key for a node in `.varia.json` (prefers RefId for SSDT seeding compatibility, falls back to id). */
+export function layoutKeyOf(exec: Pick<SsisExecutableDto, 'refId' | 'id'>): string {
+  return exec.refId || exec.id
+}
+
+function findGeometry(
+  exec: Pick<SsisExecutableDto, 'refId' | 'id' | 'dtsId'>,
+  nodes: Readonly<Record<string, SsisNodeGeometryDto>>
+): SsisNodeGeometryDto | undefined {
+  if (exec.refId && nodes[exec.refId]) return nodes[exec.refId]
+  if (exec.dtsId && nodes[exec.dtsId]) return nodes[exec.dtsId]
+  if (exec.id && nodes[exec.id]) return nodes[exec.id]
+  return undefined
+}
+
+function countDescendants(exec: SsisExecutableDto): number {
+  let count = 0
+  for (const child of exec.executables) {
+    count += 1 + countDescendants(child)
+  }
+  return count
+}
+
+/** Deterministic layered auto-layout positions for a sibling list of executables + constraints. */
+export function computeAutoPositions(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>,
+  originX = 48,
+  originY = 48
+): Map<string, Point> {
+  const positions = new Map<string, Point>()
+  if (executables.length === 0) return positions
+
+  const byRef = new Map<string, SsisExecutableDto>()
+  for (const exec of executables) {
+    byRef.set(exec.refId || exec.id, exec)
+    byRef.set(exec.id, exec)
+  }
+
+  const incoming = new Map<string, number>()
+  const outgoing = new Map<string, string[]>()
+  for (const exec of executables) {
+    incoming.set(exec.id, 0)
+    outgoing.set(exec.id, [])
+  }
+
+  for (const pc of constraints) {
+    const from = byRef.get(pc.fromRefId)
+    const to = byRef.get(pc.toRefId)
+    if (!from || !to || from.id === to.id) continue
+    outgoing.get(from.id)!.push(to.id)
+    incoming.set(to.id, (incoming.get(to.id) ?? 0) + 1)
+  }
+
+  // Kahn's topological layering with cycle fallback.
+  const layer = new Map<string, number>()
+  const queue: string[] = []
+  for (const exec of executables) {
+    if ((incoming.get(exec.id) ?? 0) === 0) {
+      layer.set(exec.id, 0)
+      queue.push(exec.id)
+    }
+  }
+  const visited = new Set<string>(queue)
+  let head = 0
+  while (head < queue.length) {
+    const cur = queue[head++]!
+    const curLayer = layer.get(cur) ?? 0
+    for (const next of outgoing.get(cur) ?? []) {
+      layer.set(next, Math.max(layer.get(next) ?? 0, curLayer + 1))
+      const rem = (incoming.get(next) ?? 1) - 1
+      incoming.set(next, rem)
+      if (rem <= 0 && !visited.has(next)) {
+        visited.add(next)
+        queue.push(next)
+      }
+    }
+  }
+  // Any cycle nodes go on the next layer.
+  let maxLayer = 0
+  for (const l of layer.values()) maxLayer = Math.max(maxLayer, l)
+  for (const exec of executables) {
+    if (!layer.has(exec.id)) {
+      maxLayer += 1
+      layer.set(exec.id, maxLayer)
+    }
+  }
+
+  const rows = new Map<number, SsisExecutableDto[]>()
+  for (const exec of executables) {
+    const l = layer.get(exec.id) ?? 0
+    const list = rows.get(l) ?? []
+    list.push(exec)
+    rows.set(l, list)
+  }
+
+  const gapX = 48
+  const gapY = 56
+  const sortedLayers = [...rows.keys()].sort((a, b) => a - b)
+
+  // Compute max row width so shorter rows stay centered nicely.
+  const rowWidths = new Map<number, number>()
+  let widest = 0
+  for (const l of sortedLayers) {
+    const items = rows.get(l)!
+    let w = 0
+    items.forEach((item, idx) => {
+      const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+      w += sz.width + (idx > 0 ? gapX : 0)
+    })
+    rowWidths.set(l, w)
+    widest = Math.max(widest, w)
+  }
+
+  let y = originY
+  for (const l of sortedLayers) {
+    const items = rows.get(l)!
+    const rowWidth = rowWidths.get(l) ?? 0
+    let x = originX + Math.max(0, Math.round((widest - rowWidth) / 2))
+    let maxH = 0
+    for (const item of items) {
+      const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+      positions.set(item.id, { x, y })
+      x += sz.width + gapX
+      maxH = Math.max(maxH, sz.height)
+    }
+    y += maxH + gapY
+  }
+
+  return positions
+}
+
+/** Evaluates a cubic Bezier at parameter t in [0, 1]. */
+export function cubicPoint(p0: Point, cp1: Point, cp2: Point, p3: Point, t: number): Point {
+  const u = 1 - t
+  const tt = t * t
+  const uu = u * u
+  const uuu = uu * u
+  const ttt = tt * t
+  return {
+    x: uuu * p0.x + 3 * uu * t * cp1.x + 3 * u * tt * cp2.x + ttt * p3.x,
+    y: uuu * p0.y + 3 * uu * t * cp1.y + 3 * u * tt * cp2.y + ttt * p3.y
+  }
+}
+
+export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'logicalAnd'>): string {
+  const hasFx = pc.evalOp !== 'Constraint'
+  const isOr = !pc.logicalAnd
+  if (hasFx && isOr) return 'fx · OR'
+  if (hasFx) return 'fx'
+  if (isOr) return 'OR'
+  return ''
+}
+
+function routeConstraint(
+  pc: SsisPrecedenceConstraintDto,
+  scopeKey: string,
+  from: PlacedControlFlowNode,
+  to: PlacedControlFlowNode,
+  parallelIndex: number,
+  parallelCount: number
+): PlacedConstraint {
+  const offset = parallelCount > 1 ? (parallelIndex - (parallelCount - 1) / 2) * 24 : 0
+  const dx = (to.x + to.width / 2) - (from.x + from.width / 2)
+  const dy = to.y - (from.y + from.height)
+
+  let p0: Point
+  let p3: Point
+  let cp1: Point
+  let cp2: Point
+
+  if (dy >= -16) {
+    // Top-to-bottom natural flow
+    p0 = { x: from.outputPort.x + offset * 0.4, y: from.outputPort.y }
+    p3 = { x: to.inputPort.x + offset * 0.4, y: to.inputPort.y }
+    const bend = Math.max(36, Math.min(140, Math.abs(p3.y - p0.y) * 0.55 + Math.abs(p3.x - p0.x) * 0.15))
+    cp1 = { x: p0.x + offset, y: p0.y + bend }
+    cp2 = { x: p3.x + offset, y: p3.y - bend }
+  } else if (Math.abs(dx) >= from.width * 0.65) {
+    // Side-to-side horizontal flow when target is beside/above source
+    const goingRight = dx >= 0
+    p0 = { x: goingRight ? from.x + from.width : from.x, y: from.y + from.height / 2 + offset * 0.4 }
+    p3 = { x: goingRight ? to.x : to.x + to.width, y: to.y + to.height / 2 + offset * 0.4 }
+    const bend = Math.max(44, Math.min(140, Math.abs(p3.x - p0.x) * 0.45))
+    cp1 = { x: p0.x + (goingRight ? bend : -bend), y: p0.y }
+    cp2 = { x: p3.x + (goingRight ? -bend : bend), y: p3.y }
+  } else {
+    // Back-edge loop around the side
+    const side = offset < 0 ? -1 : 1
+    p0 = { x: from.outputPort.x, y: from.outputPort.y }
+    p3 = { x: to.inputPort.x, y: to.inputPort.y }
+    const detourX = (side > 0 ? Math.max(from.x + from.width, to.x + to.width) + 56 : Math.min(from.x, to.x) - 56) + offset
+    cp1 = { x: detourX, y: p0.y + 44 }
+    cp2 = { x: detourX, y: p3.y - 44 }
+  }
+
+  const steps = 20
+  const samples: Point[] = []
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (let i = 0; i <= steps; i++) {
+    const pt = cubicPoint(p0, cp1, cp2, p3, i / steps)
+    samples.push(pt)
+    minX = Math.min(minX, pt.x)
+    minY = Math.min(minY, pt.y)
+    maxX = Math.max(maxX, pt.x)
+    maxY = Math.max(maxY, pt.y)
+  }
+
+  const mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+  const prev = samples[samples.length - 2] ?? p0
+  const endAngle = Math.atan2(p3.y - prev.y, p3.x - prev.x)
+
+  return {
+    id: pc.id,
+    scopeKey,
+    constraint: pc,
+    fromId: from.id,
+    toId: to.id,
+    p0,
+    cp1,
+    cp2,
+    p3,
+    samples,
+    mid,
+    endAngle,
+    badgeText: constraintBadgeText(pc),
+    bounds: { x: minX - 10, y: minY - 10, width: Math.max(20, maxX - minX + 20), height: Math.max(20, maxY - minY + 20) }
+  }
+}
+
+/**
+ * Builds the complete placed Control Flow scene (recursively auto-sizing expanded containers to enclose children,
+ * shrinking collapsed containers and hiding internal descendants, and routing all visible precedence constraints).
+ */
+export function buildControlFlowScene(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  rootScopeKey = 'Package',
+  collapsedOverride?: ReadonlySet<string>
+): ControlFlowScene {
+  const placedList: PlacedControlFlowNode[] = []
+  const nodeById = new Map<string, PlacedControlFlowNode>()
+  const nodeByRefId = new Map<string, PlacedControlFlowNode>()
+  const placedConstraints: PlacedConstraint[] = []
+  const constraintById = new Map<string, PlacedConstraint>()
+
+  // Step 1: Measure desired sizes bottom-up so auto-layout knows container footprints.
+  const measuredSizes = new Map<string, { width: number; height: number }>()
+  const measureSubtree = (list: readonly SsisExecutableDto[], siblingConstraints: readonly SsisPrecedenceConstraintDto[]) => {
+    for (const exec of list) {
+      const geom = findGeometry(exec, layout.nodes)
+      const isContainer = exec.isContainer || isContainerKind(exec.kind)
+      if (!isContainer) {
+        measuredSizes.set(exec.id, {
+          width: geom && geom.width >= 140 ? geom.width : TASK_WIDTH,
+          height: geom && geom.height >= 44 ? geom.height : TASK_HEIGHT
+        })
+        continue
+      }
+      const collapsed = collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed
+      if (collapsed) {
+        measuredSizes.set(exec.id, { width: CONTAINER_COLLAPSED_WIDTH, height: CONTAINER_COLLAPSED_HEIGHT })
+        continue
+      }
+      measureSubtree(exec.executables, exec.precedenceConstraints)
+      if (exec.executables.length === 0) {
+        measuredSizes.set(exec.id, {
+          width: Math.max(CONTAINER_MIN_WIDTH, geom?.width ?? CONTAINER_MIN_WIDTH),
+          height: Math.max(CONTAINER_MIN_HEIGHT, geom?.height ?? CONTAINER_MIN_HEIGHT)
+        })
+      } else {
+        // Compute natural child footprint
+        const childPositions = computeAutoPositions(exec.executables, exec.precedenceConstraints, measuredSizes, 0, 0)
+        let maxR = 0
+        let maxB = 0
+        for (const child of exec.executables) {
+          const pos = childPositions.get(child.id) ?? { x: 0, y: 0 }
+          const sz = measuredSizes.get(child.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+          maxR = Math.max(maxR, pos.x + sz.width)
+          maxB = Math.max(maxB, pos.y + sz.height)
+        }
+        measuredSizes.set(exec.id, {
+          width: Math.max(CONTAINER_MIN_WIDTH, maxR + CONTAINER_PAD_X * 2, geom?.width ?? 0),
+          height: Math.max(CONTAINER_MIN_HEIGHT, maxB + CONTAINER_PAD_TOP + CONTAINER_PAD_BOTTOM, geom?.height ?? 0)
+        })
+      }
+    }
+    void siblingConstraints
+  }
+  measureSubtree(executables, constraints)
+
+  // Step 2: Place nodes recursively (parent-first for coordinates, then bottom-up container bound expansion).
+  const placeScope = (
+    list: readonly SsisExecutableDto[],
+    scopeConstraints: readonly SsisPrecedenceConstraintDto[],
+    parentId: string | null,
+    scopeKey: string,
+    depth: number,
+    originX: number,
+    originY: number
+  ): PlacedControlFlowNode[] => {
+    const autoPositions = computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY)
+    const scopePlaced: PlacedControlFlowNode[] = []
+
+    for (const exec of list) {
+      const geom = findGeometry(exec, layout.nodes)
+      const isContainer = exec.isContainer || isContainerKind(exec.kind)
+      const collapsed = isContainer && (collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed)
+      const autoPos = autoPositions.get(exec.id) ?? { x: originX, y: originY }
+      const x = geom ? geom.x : autoPos.x
+      const y = geom ? geom.y : autoPos.y
+      const measured = measuredSizes.get(exec.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+      let width = collapsed ? CONTAINER_COLLAPSED_WIDTH : measured.width
+      let height = collapsed ? CONTAINER_COLLAPSED_HEIGHT : measured.height
+
+      let boxX = x
+      let boxY = y
+
+      // Place container first in draw order (so children render above their container background)
+      const insertIndex = placedList.length
+      const placeholderIndex = insertIndex
+      placedList.push(null as unknown as PlacedControlFlowNode)
+
+      if (isContainer && !collapsed && exec.executables.length > 0) {
+        const childPlaced = placeScope(
+          exec.executables,
+          exec.precedenceConstraints,
+          exec.id,
+          exec.refId || exec.id,
+          depth + 1,
+          x + CONTAINER_PAD_X,
+          y + CONTAINER_PAD_TOP
+        )
+        // Auto-size expanded container to enclose all placed children with clean padding!
+        let minChildX = Infinity
+        let minChildY = Infinity
+        let maxChildR = -Infinity
+        let maxChildB = -Infinity
+        for (const child of childPlaced) {
+          minChildX = Math.min(minChildX, child.x)
+          minChildY = Math.min(minChildY, child.y)
+          maxChildR = Math.max(maxChildR, child.x + child.width)
+          maxChildB = Math.max(maxChildB, child.y + child.height)
+        }
+        if (Number.isFinite(minChildX)) {
+          const neededLeft = minChildX - CONTAINER_PAD_X
+          const neededTop = minChildY - CONTAINER_PAD_TOP
+          const neededRight = maxChildR + CONTAINER_PAD_X
+          const neededBottom = maxChildB + CONTAINER_PAD_BOTTOM
+          const right = Math.max(boxX + width, neededRight)
+          const bottom = Math.max(boxY + height, neededBottom)
+          boxX = Math.min(boxX, neededLeft)
+          boxY = Math.min(boxY, neededTop)
+          width = Math.max(CONTAINER_MIN_WIDTH, right - boxX)
+          height = Math.max(CONTAINER_MIN_HEIGHT, bottom - boxY)
+        }
+      }
+
+      const placed: PlacedControlFlowNode = {
+        id: exec.id,
+        refId: exec.refId || exec.id,
+        parentId,
+        scopeKey,
+        depth,
+        executable: exec,
+        isContainer,
+        collapsed,
+        descendantCount: isContainer ? countDescendants(exec) : 0,
+        x: boxX,
+        y: boxY,
+        width,
+        height,
+        inputPort: { x: boxX + width / 2, y: boxY },
+        outputPort: { x: boxX + width / 2, y: boxY + height },
+        ...(isContainer ? {
+          collapseButtonRect: {
+            x: boxX + width - COLLAPSE_BTN_SIZE - 8,
+            y: boxY + Math.round((CONTAINER_HEADER_HEIGHT - COLLAPSE_BTN_SIZE) / 2),
+            width: COLLAPSE_BTN_SIZE,
+            height: COLLAPSE_BTN_SIZE
+          }
+        } : {})
+      }
+
+      placedList[placeholderIndex] = placed
+      nodeById.set(placed.id, placed)
+      nodeByRefId.set(placed.refId, placed)
+      scopePlaced.push(placed)
+    }
+
+    // Route precedence constraints within this scope
+    const pairCounts = new Map<string, number>()
+    for (const pc of scopeConstraints) {
+      const from = nodeByRefId.get(pc.fromRefId) ?? nodeById.get(pc.fromRefId)
+      const to = nodeByRefId.get(pc.toRefId) ?? nodeById.get(pc.toRefId)
+      if (!from || !to) continue
+      const key = `${from.id}->${to.id}`
+      pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1)
+    }
+    const pairSeen = new Map<string, number>()
+    for (const pc of scopeConstraints) {
+      const from = nodeByRefId.get(pc.fromRefId) ?? nodeById.get(pc.fromRefId)
+      const to = nodeByRefId.get(pc.toRefId) ?? nodeById.get(pc.toRefId)
+      if (!from || !to) continue
+      const key = `${from.id}->${to.id}`
+      const idx = pairSeen.get(key) ?? 0
+      pairSeen.set(key, idx + 1)
+      const routed = routeConstraint(pc, scopeKey, from, to, idx, pairCounts.get(key) ?? 1)
+      placedConstraints.push(routed)
+      constraintById.set(routed.id, routed)
+    }
+
+    return scopePlaced
+  }
+
+  placeScope(executables, constraints, null, rootScopeKey, 0, 64, 56)
+
+  // Compute overall scene bounding box
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const node of placedList) {
+    minX = Math.min(minX, node.x)
+    minY = Math.min(minY, node.y)
+    maxX = Math.max(maxX, node.x + node.width)
+    maxY = Math.max(maxY, node.y + node.height)
+  }
+  for (const edge of placedConstraints) {
+    minX = Math.min(minX, edge.bounds.x)
+    minY = Math.min(minY, edge.bounds.y)
+    maxX = Math.max(maxX, edge.bounds.x + edge.bounds.width)
+    maxY = Math.max(maxY, edge.bounds.y + edge.bounds.height)
+  }
+  const bounds: Rect = Number.isFinite(minX)
+    ? { x: minX - 40, y: minY - 40, width: Math.max(320, maxX - minX + 80), height: Math.max(240, maxY - minY + 80) }
+    : { x: 0, y: 0, width: 800, height: 500 }
+
+  return {
+    nodes: placedList,
+    nodeById,
+    nodeByRefId,
+    constraints: placedConstraints,
+    constraintById,
+    bounds
+  }
+}
+
+// ============================================================================
+// Hit-Testing
+// ============================================================================
+
+function pointInRect(x: number, y: number, rect: Rect, pad = 0): boolean {
+  return x >= rect.x - pad && x <= rect.x + rect.width + pad && y >= rect.y - pad && y <= rect.y + rect.height + pad
+}
+
+function distToSegmentSq(px: number, py: number, a: Point, b: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= 1e-6) return (px - a.x) ** 2 + (py - a.y) ** 2
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq))
+  const projX = a.x + t * dx
+  const projY = a.y + t * dy
+  return (px - projX) ** 2 + (py - projY) ** 2
+}
+
+export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: number): CanvasHitTarget {
+  // Check top-most nodes first (reverse draw order = deepest children before parent containers)
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (node.collapseButtonRect && pointInRect(worldX, worldY, node.collapseButtonRect, 3)) {
+      return { kind: 'collapseButton', nodeId: node.id }
+    }
+    if (Math.hypot(worldX - node.outputPort.x, worldY - node.outputPort.y) <= PORT_RADIUS + 4) {
+      return { kind: 'port', nodeId: node.id, port: 'out' }
+    }
+    if (Math.hypot(worldX - node.inputPort.x, worldY - node.inputPort.y) <= PORT_RADIUS + 4) {
+      return { kind: 'port', nodeId: node.id, port: 'in' }
+    }
+  }
+
+  // Check tasks (non-containers) first, then deepest containers so clicking inside a container hits children cleanly
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (!node.isContainer && pointInRect(worldX, worldY, node)) {
+      return { kind: 'node', nodeId: node.id, isContainer: false }
+    }
+  }
+
+  // Check constraints before outer container background so edges inside containers are clickable!
+  const hitRadiusSq = 9 * 9
+  for (let i = scene.constraints.length - 1; i >= 0; i--) {
+    const edge = scene.constraints[i]!
+    if (!pointInRect(worldX, worldY, edge.bounds, 12)) continue
+    // Badge midpoint hit
+    if (edge.badgeText && Math.abs(worldX - edge.mid.x) <= 28 && Math.abs(worldY - edge.mid.y) <= 12) {
+      return { kind: 'constraint', constraintId: edge.id }
+    }
+    for (let s = 1; s < edge.samples.length; s++) {
+      if (distToSegmentSq(worldX, worldY, edge.samples[s - 1]!, edge.samples[s]!) <= hitRadiusSq) {
+        return { kind: 'constraint', constraintId: edge.id }
+      }
+    }
+  }
+
+  // Finally check containers (deepest first)
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (node.isContainer && pointInRect(worldX, worldY, node)) {
+      return { kind: 'node', nodeId: node.id, isContainer: true }
+    }
+  }
+
+  return { kind: 'canvas' }
+}
+
+/** Finds the deepest expanded container enclosing point `(worldX, worldY)` (for Toolbox drag-drop into containers). */
+export function findContainerAtPoint(scene: ControlFlowScene, worldX: number, worldY: number, excludeIds?: ReadonlySet<string>): PlacedControlFlowNode | undefined {
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (!node.isContainer || node.collapsed) continue
+    if (excludeIds?.has(node.id)) continue
+    if (pointInRect(worldX, worldY, node)) return node
+  }
+  return undefined
+}
+
+export function nodesInMarquee(scene: ControlFlowScene, marquee: Rect): string[] {
+  const rx = marquee.width >= 0 ? marquee.x : marquee.x + marquee.width
+  const ry = marquee.height >= 0 ? marquee.y : marquee.y + marquee.height
+  const rw = Math.abs(marquee.width)
+  const rh = Math.abs(marquee.height)
+  const hits: string[] = []
+  for (const node of scene.nodes) {
+    if (node.x <= rx + rw && node.x + node.width >= rx && node.y <= ry + rh && node.y + node.height >= ry) {
+      hits.push(node.id)
+    }
+  }
+  return hits
+}
+
+// ============================================================================
+// Immutable Graph Mutations (Clean Git: Logical vs Layout separation!)
+// ============================================================================
+
+export interface GraphScopeState {
+  readonly executables: readonly SsisExecutableDto[]
+  readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
+  readonly layout: SsisCanvasLayoutDto
+}
+
+function newGuidBrace(): string {
+  const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().toUpperCase()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+      const r = Math.floor(Math.random() * 16)
+      const v = ch === 'x' ? r : (r & 0x3) | 0x8
+      return v.toString(16).toUpperCase()
+    })
+  return `{${id}}`
+}
+
+function collectSiblingNames(list: readonly SsisExecutableDto[]): Set<string> {
+  return new Set(list.map(item => item.objectName.toLowerCase()))
+}
+
+function uniqueName(base: string, existing: ReadonlySet<string>): string {
+  if (!existing.has(base.toLowerCase())) return base
+  let n = 1
+  while (existing.has(`${base} ${n}`.toLowerCase())) n++
+  return `${base} ${n}`
+}
+
+export function findExecutableById(list: readonly SsisExecutableDto[], id: string): SsisExecutableDto | undefined {
+  for (const exec of list) {
+    if (exec.id === id) return exec
+    const nested = findExecutableById(exec.executables, id)
+    if (nested) return nested
+  }
+  return undefined
+}
+
+export function collectDescendantIds(exec: SsisExecutableDto, out = new Set<string>()): Set<string> {
+  for (const child of exec.executables) {
+    out.add(child.id)
+    collectDescendantIds(child, out)
+  }
+  return out
+}
+
+export function addExecutableFromToolbox(
+  state: GraphScopeState,
+  kind: SsisExecutableKind,
+  position: Point,
+  parentContainerId: string | null,
+  rootScopeRefId = 'Package'
+): { readonly state: GraphScopeState; readonly created: SsisExecutableDto } {
+  const spec = toolboxItemForKind(kind)
+  const dtsId = newGuidBrace()
+  let created!: SsisExecutableDto
+
+  const makeNode = (siblings: readonly SsisExecutableDto[], parentRefId: string): SsisExecutableDto => {
+    const objectName = uniqueName(spec.defaultName, collectSiblingNames(siblings))
+    const refId = `${parentRefId}\\${objectName}`
+    created = {
+      id: dtsId,
+      refId,
+      dtsId,
+      objectName,
+      creationName: spec.creationName,
+      executableType: spec.executableType,
+      kind: spec.kind,
+      isContainer: spec.isContainer,
+      disabled: false,
+      delayValidation: false,
+      hasDataFlow: spec.kind === 'DataFlow',
+      dataFlowComponentCount: 0,
+      propertyExpressions: [],
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: []
+    }
+    return created
+  }
+
+  let nextExecutables: readonly SsisExecutableDto[]
+  if (!parentContainerId) {
+    const node = makeNode(state.executables, rootScopeRefId)
+    nextExecutables = [...state.executables, node]
+  } else {
+    let inserted = false
+    const insertInto = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
+      if (exec.id === parentContainerId && (exec.isContainer || isContainerKind(exec.kind))) {
+        inserted = true
+        const node = makeNode(exec.executables, exec.refId || exec.id)
+        return { ...exec, executables: [...exec.executables, node] }
+      }
+      if (exec.executables.length > 0) {
+        const nextChildren = insertInto(exec.executables)
+        if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+      }
+      return exec
+    })
+    nextExecutables = insertInto(state.executables)
+    if (!inserted) {
+      const node = makeNode(state.executables, rootScopeRefId)
+      nextExecutables = [...state.executables, node]
+    }
+  }
+
+  const width = spec.isContainer ? CONTAINER_MIN_WIDTH : TASK_WIDTH
+  const height = spec.isContainer ? CONTAINER_MIN_HEIGHT : TASK_HEIGHT
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {
+    ...state.layout.nodes,
+    [layoutKeyOf(created)]: {
+      x: Math.round(position.x),
+      y: Math.round(position.y),
+      width,
+      height,
+      ...(spec.isContainer ? { collapsed: false } : {})
+    }
+  }
+
+  return {
+    created,
+    state: {
+      executables: nextExecutables,
+      precedenceConstraints: state.precedenceConstraints,
+      layout: { ...state.layout, nodes: nextNodes }
+    }
+  }
+}
+
+/** Pure layout-only move: updates node coordinates (and rigidly moves descendants of moved containers) without touching logical XML! */
+export function moveNodesLayoutOnly(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  selectedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  if (selectedIds.size === 0 || (dx === 0 && dy === 0)) return layout
+  const scene = buildControlFlowScene(executables, constraints, layout, rootScopeKey)
+
+  // Expand moved set to include all descendants of any selected container (avoiding double-moving if both parent & child are selected)
+  const effectiveIds = new Set<string>(selectedIds)
+  for (const id of selectedIds) {
+    const exec = findExecutableById(executables, id)
+    if (exec) collectDescendantIds(exec, effectiveIds)
+  }
+
+  const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  for (const node of scene.nodes) {
+    const key = layoutKeyOf(node.executable)
+    if (!effectiveIds.has(node.id)) continue
+    const existing = findGeometry(node.executable, nextNodes)
+    const baseW = node.collapsed ? (existing?.width ?? CONTAINER_MIN_WIDTH) : node.width
+    const baseH = node.collapsed ? (existing?.height ?? CONTAINER_MIN_HEIGHT) : node.height
+    nextNodes[key] = {
+      x: Math.round(node.x + dx),
+      y: Math.round(node.y + dy),
+      width: baseW,
+      height: baseH,
+      ...(node.collapsed ? { collapsed: true } : existing?.collapsed !== undefined ? { collapsed: existing.collapsed } : {})
+    }
+  }
+
+  return { ...layout, nodes: nextNodes }
+}
+
+/** Pure layout-only container collapse toggle: writes strictly to `.varia.json` without dirtying `.dtsx`! */
+export function toggleContainerCollapsedLayoutOnly(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  containerId: string,
+  rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  const exec = findExecutableById(executables, containerId)
+  if (!exec || !(exec.isContainer || isContainerKind(exec.kind))) return layout
+  const scene = buildControlFlowScene(executables, constraints, layout, rootScopeKey)
+  const placed = scene.nodeById.get(containerId)
+  const key = layoutKeyOf(exec)
+  const existing = findGeometry(exec, layout.nodes)
+  const nextCollapsed = !(existing?.collapsed ?? false)
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {
+    ...layout.nodes,
+    [key]: {
+      x: Math.round(existing?.x ?? placed?.x ?? 64),
+      y: Math.round(existing?.y ?? placed?.y ?? 56),
+      width: Math.round(existing?.width ?? (placed && !placed.collapsed ? placed.width : CONTAINER_MIN_WIDTH)),
+      height: Math.round(existing?.height ?? (placed && !placed.collapsed ? placed.height : CONTAINER_MIN_HEIGHT)),
+      collapsed: nextCollapsed
+    }
+  }
+  return { ...layout, nodes: nextNodes }
+}
+
+/** Renames an executable and cascades its RefId prefix across descendants, constraints, and layout sidecar keys. */
+export function renameExecutable(
+  state: GraphScopeState,
+  nodeId: string,
+  newNameRaw: string
+): GraphScopeState {
+  const newName = newNameRaw.trim()
+  if (!newName) return state
+
+  let oldRefId = ''
+  let newRefId = ''
+
+  const renamePrefix = (ref: string): string => {
+    if (!oldRefId || !newRefId) return ref
+    if (ref === oldRefId) return newRefId
+    if (ref.startsWith(`${oldRefId}\\`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    if (ref.startsWith(`${oldRefId}.`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    return ref
+  }
+
+  const updateConstraints = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+    list.map(pc => ({
+      ...pc,
+      refId: renamePrefix(pc.refId),
+      fromRefId: renamePrefix(pc.fromRefId),
+      toRefId: renamePrefix(pc.toRefId)
+    }))
+
+  const cascadeSubtree = (exec: SsisExecutableDto): SsisExecutableDto => ({
+    ...exec,
+    refId: renamePrefix(exec.refId),
+    executables: exec.executables.map(cascadeSubtree),
+    precedenceConstraints: updateConstraints(exec.precedenceConstraints),
+    eventHandlers: exec.eventHandlers.map(eh => ({
+      ...eh,
+      refId: renamePrefix(eh.refId),
+      executables: eh.executables.map(cascadeSubtree),
+      precedenceConstraints: updateConstraints(eh.precedenceConstraints)
+    }))
+  })
+
+  const visit = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
+    if (exec.id === nodeId) {
+      // Refuse duplicate sibling name so DTS:refId stays unique within the container/package scope.
+      const collides = list.some(sibling => sibling.id !== exec.id && sibling.objectName.toLowerCase() === newName.toLowerCase())
+      if (collides) return exec
+      oldRefId = exec.refId
+      const slash = exec.refId.lastIndexOf('\\')
+      newRefId = slash >= 0 ? `${exec.refId.slice(0, slash + 1)}${newName}` : newName
+      return cascadeSubtree({ ...exec, objectName: newName, refId: newRefId })
+    }
+    if (exec.executables.length > 0) {
+      const nextChildren = visit(exec.executables)
+      if (nextChildren !== exec.executables) {
+        return {
+          ...exec,
+          executables: nextChildren,
+          precedenceConstraints: updateConstraints(exec.precedenceConstraints)
+        }
+      }
+    }
+    return exec
+  })
+
+  const nextExecutables = visit(state.executables)
+  if (!oldRefId || oldRefId === newRefId) return state
+
+  const nextConstraints = updateConstraints(state.precedenceConstraints)
+  const nextLayoutNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const [k, geom] of Object.entries(state.layout.nodes)) {
+    nextLayoutNodes[renamePrefix(k)] = geom
+  }
+
+  return {
+    executables: nextExecutables,
+    precedenceConstraints: nextConstraints,
+    layout: { ...state.layout, nodes: nextLayoutNodes }
+  }
+}
+
+export function toggleExecutablesDisabled(
+  state: GraphScopeState,
+  nodeIds: ReadonlySet<string>
+): GraphScopeState {
+  if (nodeIds.size === 0) return state
+  const toggleIn = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
+    const nextChildren = exec.executables.length > 0 ? toggleIn(exec.executables) : exec.executables
+    const toggled = nodeIds.has(exec.id) ? !exec.disabled : exec.disabled
+    if (toggled !== exec.disabled || nextChildren !== exec.executables) {
+      return { ...exec, disabled: toggled, executables: nextChildren }
+    }
+    return exec
+  })
+  return { ...state, executables: toggleIn(state.executables) }
+}
+
+export function deleteGraphSelection(
+  state: GraphScopeState,
+  selectedNodeIds: ReadonlySet<string>,
+  selectedConstraintIds: ReadonlySet<string>
+): GraphScopeState {
+  if (selectedNodeIds.size === 0 && selectedConstraintIds.size === 0) return state
+
+  // Collect all RefIds & IDs of removed nodes (including descendants of removed containers)
+  const removedIds = new Set<string>()
+  const removedRefs = new Set<string>()
+  const markSubtree = (exec: SsisExecutableDto) => {
+    removedIds.add(exec.id)
+    if (exec.refId) removedRefs.add(exec.refId)
+    for (const child of exec.executables) markSubtree(child)
+  }
+  const scanRemoved = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      if (selectedNodeIds.has(exec.id)) markSubtree(exec)
+      else scanRemoved(exec.executables)
+    }
+  }
+  scanRemoved(state.executables)
+
+  const filterConstraints = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+    list.filter(pc =>
+      !selectedConstraintIds.has(pc.id)
+      && !removedIds.has(pc.fromRefId)
+      && !removedIds.has(pc.toRefId)
+      && !removedRefs.has(pc.fromRefId)
+      && !removedRefs.has(pc.toRefId)
+    )
+
+  const filterExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+    list
+      .filter(exec => !removedIds.has(exec.id))
+      .map(exec => ({
+        ...exec,
+        executables: filterExecs(exec.executables),
+        precedenceConstraints: filterConstraints(exec.precedenceConstraints)
+      }))
+
+  const nextLayoutNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const [key, geom] of Object.entries(state.layout.nodes)) {
+    if (!removedIds.has(key) && !removedRefs.has(key)) nextLayoutNodes[key] = geom
+  }
+
+  return {
+    executables: filterExecs(state.executables),
+    precedenceConstraints: filterConstraints(state.precedenceConstraints),
+    layout: { ...state.layout, nodes: nextLayoutNodes }
+  }
+}
+
+/**
+ * Adds a Precedence Constraint between two sibling executables in the same scope (root or same container).
+ * Refuses self-loops, cross-container edges, or duplicate `(from, to)` edges.
+ */
+export function addPrecedenceConstraint(
+  state: GraphScopeState,
+  fromNodeId: string,
+  toNodeId: string,
+  value: SsisConstraintValue = 'Success',
+  rootScopeRefId = 'Package'
+): { readonly state: GraphScopeState; readonly created?: SsisPrecedenceConstraintDto } {
+  if (fromNodeId === toNodeId) return { state }
+
+  let created: SsisPrecedenceConstraintDto | undefined
+
+  const tryAddInScope = (
+    siblings: readonly SsisExecutableDto[],
+    constraints: readonly SsisPrecedenceConstraintDto[],
+    scopeRefId: string
+  ): readonly SsisPrecedenceConstraintDto[] | null => {
+    const fromExec = siblings.find(e => e.id === fromNodeId)
+    const toExec = siblings.find(e => e.id === toNodeId)
+    if (!fromExec || !toExec) return null
+    const fromRef = fromExec.refId || fromExec.id
+    const toRef = toExec.refId || toExec.id
+    if (constraints.some(pc => pc.fromRefId === fromRef && pc.toRefId === toRef)) return constraints
+    const dtsId = newGuidBrace()
+    const existingNames = new Set(constraints.map(c => c.objectName.toLowerCase()))
+    const objectName = uniqueName('Constraint', existingNames)
+    created = {
+      id: dtsId,
+      refId: `${scopeRefId}.PrecedenceConstraints[${objectName}]`,
+      dtsId,
+      objectName,
+      fromRefId: fromRef,
+      toRefId: toRef,
+      value,
+      evalOp: 'Constraint',
+      logicalAnd: true,
+      disabled: false
+    }
+    return [...constraints, created]
+  }
+
+  const rootAttempt = tryAddInScope(state.executables, state.precedenceConstraints, rootScopeRefId)
+  if (rootAttempt) {
+    return {
+      created,
+      state: { ...state, precedenceConstraints: rootAttempt }
+    }
+  }
+
+  const updateContainers = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
+    const attempt = tryAddInScope(exec.executables, exec.precedenceConstraints, exec.refId || exec.id)
+    if (attempt) return { ...exec, precedenceConstraints: attempt }
+    if (exec.executables.length > 0) {
+      const nextChildren = updateContainers(exec.executables)
+      if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+    }
+    return exec
+  })
+
+  const nextExecutables = updateContainers(state.executables)
+  return {
+    created,
+    state: created ? { ...state, executables: nextExecutables } : state
+  }
+}
+
+export interface ConstraintPatch {
+  readonly value?: SsisConstraintValue
+  readonly evalOp?: SsisConstraintEvalOp
+  readonly expression?: string
+  readonly logicalAnd?: boolean
+  readonly disabled?: boolean
+}
+
+export function updatePrecedenceConstraint(
+  state: GraphScopeState,
+  constraintId: string,
+  patch: ConstraintPatch
+): GraphScopeState {
+  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+    list.map(pc => pc.id !== constraintId ? pc : {
+      ...pc,
+      ...(patch.value !== undefined ? { value: patch.value } : {}),
+      ...(patch.evalOp !== undefined ? { evalOp: patch.evalOp } : {}),
+      ...(patch.expression !== undefined ? { expression: patch.expression } : {}),
+      ...(patch.logicalAnd !== undefined ? { logicalAnd: patch.logicalAnd } : {}),
+      ...(patch.disabled !== undefined ? { disabled: patch.disabled } : {})
+    })
+
+  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+    ...exec,
+    precedenceConstraints: apply(exec.precedenceConstraints),
+    executables: visitExecs(exec.executables)
+  }))
+
+  return {
+    ...state,
+    executables: visitExecs(state.executables),
+    precedenceConstraints: apply(state.precedenceConstraints)
+  }
+}
+
+/**
+ * Re-keys matching entries in `eventHandlers` and `dataFlows` sidecar layouts after an executable is renamed
+ * so event handler & data flow canvas geometry stays attached to the renamed `RefId`.
+ */
+export function rekeySidecarLayoutsOnRename(
+  layout: SsisLayoutSidecarDto,
+  oldRefId: string,
+  newRefId: string
+): SsisLayoutSidecarDto {
+  if (!oldRefId || !newRefId || oldRefId === newRefId) return layout
+  const renamePrefix = (ref: string): string => {
+    if (ref === oldRefId) return newRefId
+    if (ref.startsWith(`${oldRefId}\\`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    if (ref.startsWith(`${oldRefId}.`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    return ref
+  }
+  const rekeyCanvas = (canvas: SsisCanvasLayoutDto): SsisCanvasLayoutDto => {
+    let changed = false
+    const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+    for (const [k, geom] of Object.entries(canvas.nodes)) {
+      const nk = renamePrefix(k)
+      if (nk !== k) changed = true
+      nextNodes[nk] = geom
+    }
+    return changed ? { ...canvas, nodes: nextNodes } : canvas
+  }
+  const rekeyMap = (map: Readonly<Record<string, SsisCanvasLayoutDto>>): Readonly<Record<string, SsisCanvasLayoutDto>> => {
+    let changed = false
+    const next: Record<string, SsisCanvasLayoutDto> = {}
+    for (const [k, v] of Object.entries(map)) {
+      const nk = renamePrefix(k)
+      const nv = rekeyCanvas(v)
+      if (nk !== k || nv !== v) changed = true
+      next[nk] = nv
+    }
+    return changed ? next : map
+  }
+  const nextEh = rekeyMap(layout.eventHandlers)
+  const nextDf = rekeyMap(layout.dataFlows)
+  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows) return layout
+  return { ...layout, eventHandlers: nextEh, dataFlows: nextDf }
+}
+
+/** Pure layout-only auto-layout: recomputes tidy layered positions for all visible nodes without touching `.dtsx`. */
+export function autoLayoutCanvasOnly(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  // Collect collapsed container IDs so auto-layout measures them at collapsed bounds instead of expanded bounds.
+  const collapsedIds = new Set<string>()
+  const collectCollapsed = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      const isContainer = exec.isContainer || isContainerKind(exec.kind)
+      if (isContainer && findGeometry(exec, layout.nodes)?.collapsed) {
+        collapsedIds.add(exec.id)
+      }
+      if (exec.executables.length > 0) collectCollapsed(exec.executables)
+    }
+  }
+  collectCollapsed(executables)
+
+  const emptyLayout: SsisCanvasLayoutDto = {
+    nodes: {},
+    annotations: layout.annotations,
+    ...(layout.viewport ? { viewport: layout.viewport } : {})
+  }
+  const freshScene = buildControlFlowScene(executables, constraints, emptyLayout, rootScopeKey, collapsedIds)
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const node of freshScene.nodes) {
+    const key = layoutKeyOf(node.executable)
+    nextNodes[key] = {
+      x: Math.round(node.x),
+      y: Math.round(node.y),
+      width: Math.round(node.width),
+      height: Math.round(node.height),
+      ...(collapsedIds.has(node.id) ? { collapsed: true } : {})
+    }
+  }
+  return { ...layout, nodes: nextNodes }
+}
+
+// ============================================================================
+// Event Handler Helpers
+// ============================================================================
+
+export interface EventHandlerTargetOption {
+  readonly targetId: string
+  readonly targetRefId: string
+  readonly label: string
+  readonly depth: number
+  readonly isPackage: boolean
+  readonly eventHandlers: readonly SsisEventHandlerDto[]
+}
+
+export function listEventHandlerTargets(
+  packageName: string,
+  packageRefId: string,
+  packageEventHandlers: readonly SsisEventHandlerDto[],
+  executables: readonly SsisExecutableDto[]
+): EventHandlerTargetOption[] {
+  const out: EventHandlerTargetOption[] = [{
+    targetId: '__package__',
+    targetRefId: packageRefId || 'Package',
+    label: packageName,
+    depth: 0,
+    isPackage: true,
+    eventHandlers: packageEventHandlers
+  }]
+  const walk = (list: readonly SsisExecutableDto[], depth: number) => {
+    for (const exec of list) {
+      out.push({
+        targetId: exec.id,
+        targetRefId: exec.refId || exec.id,
+        label: exec.objectName,
+        depth,
+        isPackage: false,
+        eventHandlers: exec.eventHandlers
+      })
+      if (exec.executables.length > 0) walk(exec.executables, depth + 1)
+    }
+  }
+  walk(executables, 1)
+  return out
+}
+
+export function createEventHandler(
+  parentRefId: string,
+  eventName: string
+): SsisEventHandlerDto {
+  const dtsId = newGuidBrace()
+  return {
+    id: dtsId,
+    refId: `${parentRefId}.EventHandlers[${eventName}]`,
+    dtsId,
+    eventName,
+    disabled: false,
+    executables: [],
+    precedenceConstraints: []
+  }
+}
+
+// ============================================================================
+// Full Undo / Redo History Stack (Clean Git: tracks logical vs layout revisions)
+// ============================================================================
+
+export interface PackageDesignerModel {
+  readonly executables: readonly SsisExecutableDto[]
+  readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
+  readonly eventHandlers: readonly SsisEventHandlerDto[]
+  readonly layout: SsisLayoutSidecarDto
+}
+
+interface HistoryEntry {
+  readonly model: PackageDesignerModel
+  readonly logicalRevision: number
+  readonly layoutRevision: number
+}
+
+export class ControlFlowHistory {
+  private readonly stack: HistoryEntry[]
+  private index = 0
+  private nextLogicalRev = 1
+  private nextLayoutRev = 1
+  private savedLogicalRev = 0
+  private savedLayoutRev = 0
+
+  constructor(initial: PackageDesignerModel, private readonly maxEntries = 100) {
+    this.stack = [{ model: initial, logicalRevision: 0, layoutRevision: 0 }]
+  }
+
+  get current(): PackageDesignerModel {
+    return this.stack[this.index]!.model
+  }
+
+  get logicalRevision(): number {
+    return this.stack[this.index]!.logicalRevision
+  }
+
+  get layoutRevision(): number {
+    return this.stack[this.index]!.layoutRevision
+  }
+
+  get canUndo(): boolean {
+    return this.index > 0
+  }
+
+  get canRedo(): boolean {
+    return this.index < this.stack.length - 1
+  }
+
+  /** True strictly when logical `.dtsx` XML differs from the last saved `.dtsx` state. */
+  get isLogicalDirty(): boolean {
+    return this.stack[this.index]!.logicalRevision !== this.savedLogicalRev
+  }
+
+  /** True when `.varia.json` geometry/pan/zoom/collapse differs from last saved sidecar. */
+  get isLayoutDirty(): boolean {
+    return this.stack[this.index]!.layoutRevision !== this.savedLayoutRev
+  }
+
+  pushLogical(next: PackageDesignerModel): void {
+    const rev = this.nextLogicalRev++
+    const layoutRev = this.nextLayoutRev++
+    this.append({ model: next, logicalRevision: rev, layoutRevision: layoutRev })
+  }
+
+  pushLayout(next: PackageDesignerModel): void {
+    const curLogical = this.stack[this.index]!.logicalRevision
+    const layoutRev = this.nextLayoutRev++
+    this.append({ model: next, logicalRevision: curLogical, layoutRevision: layoutRev })
+  }
+
+  /** Updates viewport pan/zoom in place without polluting Undo history or marking `.dtsx` dirty. */
+  replaceLayoutInPlace(nextLayout: SsisLayoutSidecarDto): void {
+    const entry = this.stack[this.index]!
+    this.stack[this.index] = {
+      ...entry,
+      model: { ...entry.model, layout: nextLayout }
+    }
+  }
+
+  undo(): PackageDesignerModel | undefined {
+    if (!this.canUndo) return undefined
+    this.index -= 1
+    return this.current
+  }
+
+  redo(): PackageDesignerModel | undefined {
+    if (!this.canRedo) return undefined
+    this.index += 1
+    return this.current
+  }
+
+  markLogicalSaved(): void {
+    this.savedLogicalRev = this.stack[this.index]!.logicalRevision
+  }
+
+  markLayoutSaved(): void {
+    this.savedLayoutRev = this.stack[this.index]!.layoutRevision
+  }
+
+  private append(entry: HistoryEntry): void {
+    if (this.index < this.stack.length - 1) {
+      this.stack.splice(this.index + 1)
+    }
+    this.stack.push(entry)
+    if (this.stack.length > this.maxEntries) {
+      this.stack.shift()
+    }
+    this.index = this.stack.length - 1
+  }
+}

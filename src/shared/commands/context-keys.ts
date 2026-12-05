@@ -17,7 +17,7 @@ import { agentRoleValues } from '../agent/profile.ts'
 export type ContextKeyScope = 'static' | 'state' | 'focus' | 'target'
 interface Declared { readonly scope: Exclude<ContextKeyScope, 'target'>; readonly description: string; readonly menu?: undefined }
 /** A target key describes one kind of context-menu target, so it may appear only in that context menu's placements. */
-interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' }
+interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' | 'ssisCanvas.context' }
 export type ContextKeyDeclaration =
   | ({ readonly type: 'boolean' } & (Declared | DeclaredTarget))
   | ({ readonly type: 'enum'; readonly values: readonly string[] } & (Declared | DeclaredTarget))
@@ -63,6 +63,7 @@ export const contextKeys = {
   queryBarFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active query's bar (Execute, Cancel and its server and database lists); activePanel is then 'editor'." },
   agentStepsFocus: { type: 'boolean', scope: 'focus', description: "Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down)." },
   agentFlowFocus: { type: 'boolean', scope: 'focus', description: "Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it." },
+  ssisCanvasFocus: { type: 'boolean', scope: 'focus', description: 'Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas.' },
   activityMonitorFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active Activity Monitor; activePanel is then 'editor'." },
   documentTabFocus: { type: 'boolean', scope: 'focus', description: "Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'." },
   peekFocus: { type: 'boolean', scope: 'focus', description: "Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then '')." },
@@ -283,6 +284,12 @@ export const contextKeys = {
   ssisProjectState: { type: 'enum', scope: 'target', menu: 'ssisExplorer.context', values: ['', 'loaded', 'unloaded', 'locked', 'error'], description: "The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes." },
   ssisProjectStartup: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS project node the context menu is for is the solution startup project.' },
   ssisProjectTrusted: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS solution or project node the context menu is for belongs to a trusted workspace folder.' },
+  ssisCanvasTargetKind: { type: 'enum', scope: 'target', menu: 'ssisCanvas.context', values: ['', 'canvas', 'task', 'container', 'constraint'], description: "What an SSIS Studio canvas context menu opened on ('canvas', 'task', 'container', or 'constraint'), or '' for none." },
+  ssisCanvasMultiSelected: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'Multiple nodes are selected in the SSIS Studio canvas when the context menu opens.' },
+  ssisCanvasNodeDisabled: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas node or constraint the context menu is for is disabled.' },
+  ssisCanvasContainerCollapsed: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio container the context menu is for is currently collapsed.' },
+  ssisCanvasConstraintValue: { type: 'enum', scope: 'target', menu: 'ssisCanvas.context', values: ['', 'Success', 'Failure', 'Completion'], description: "The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''." },
+  ssisCanvasConstraintOr: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false).' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },

@@ -322,6 +322,9 @@ const api: VariaApi = {
     moveConnectionScope: input => ipcRenderer.invoke('varia:ssis-studio-move-connection-scope', input),
     testConnection: input => ipcRenderer.invoke('varia:ssis-studio-test-connection', input),
     openInSqlWorkbench: input => ipcRenderer.invoke('varia:ssis-studio-open-in-sql-workbench', input),
+    loadPackageGraph: packageId => ipcRenderer.invoke('varia:ssis-studio-load-package-graph', { packageId }),
+    savePackageGraph: input => ipcRenderer.invoke('varia:ssis-studio-save-package-graph', input),
+    savePackageLayout: input => ipcRenderer.invoke('varia:ssis-studio-save-package-layout', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

@@ -1842,3 +1842,85 @@ internal sealed record SsisStudioTestConnectionResult(
     string? HostSanitizedConnectionString = null,
     string? HostSecretSlotOwnerId = null,
     bool? HostRequiresSessionPassword = null);
+
+// SSIS Studio PR 3A package graph & sidecar layout contracts
+internal sealed record SsisStudioPrecedenceConstraintDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string ObjectName,
+    string FromRefId,
+    string ToRefId,
+    string Value,
+    string EvalOp,
+    string? Expression,
+    bool LogicalAnd,
+    bool Disabled);
+internal sealed record SsisStudioEventHandlerDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string EventName,
+    string? EventId,
+    bool Disabled,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints);
+internal sealed record SsisStudioExecutableDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string ObjectName,
+    string CreationName,
+    string? ExecutableType,
+    string Kind,
+    bool IsContainer,
+    string? Description,
+    bool Disabled,
+    bool DelayValidation,
+    bool HasDataFlow,
+    int DataFlowComponentCount,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers);
+internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
+internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
+internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
+internal sealed record SsisStudioCanvasLayoutDto(
+    Dictionary<string, SsisStudioNodeGeometryDto> Nodes,
+    List<SsisStudioCanvasAnnotationDto> Annotations,
+    SsisStudioViewportDto? Viewport = null);
+internal sealed record SsisStudioLayoutSidecarDto(
+    int SchemaVersion,
+    string PackageName,
+    bool SeededFromDesignTime,
+    SsisStudioCanvasLayoutDto ControlFlow,
+    Dictionary<string, SsisStudioCanvasLayoutDto> DataFlows,
+    Dictionary<string, SsisStudioCanvasLayoutDto> EventHandlers);
+internal sealed record SsisStudioLoadPackageGraphArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioLoadPackageGraphResult(
+    string PackageName,
+    string DtsId,
+    string RefId,
+    string ProtectionLevel,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioSavePackageGraphArgs(
+    string RootPath,
+    string PackagePath,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    SsisStudioLayoutSidecarDto? Layout = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioSavePackageGraphResult(bool Saved, bool LayoutSaved, int ExecutableCount);
+internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);

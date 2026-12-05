@@ -43,6 +43,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new DeleteConnectionHandler(State));
         Register(new MoveConnectionScopeHandler(State));
         Register(new TestConnectionHandler(connectionTestService ?? new SsisConnectionTestService(State)));
+        Register(new LoadPackageGraphHandler(State));
+        Register(new SavePackageGraphHandler(State));
+        Register(new SavePackageLayoutHandler());
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

@@ -629,7 +629,10 @@ describe('IPC validation', () => {
       'ssisStudio.saveConnection',
       'ssisStudio.deleteConnection',
       'ssisStudio.moveConnectionScope',
-      'ssisStudio.testConnection'
+      'ssisStudio.testConnection',
+      'ssisStudio.loadPackageGraph',
+      'ssisStudio.savePackageGraph',
+      'ssisStudio.savePackageLayout'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

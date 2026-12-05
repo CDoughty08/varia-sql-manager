@@ -4,6 +4,15 @@ import type { SsisStudioExpressionMainMethods } from './expressions.ts'
 
 import type { SsisStudioConnectionMainMethods } from './connections.ts'
 
+import type {
+  SsisEventHandlerDto,
+  SsisExecutableDto,
+  SsisLayoutSidecarDto,
+  SsisPrecedenceConstraintDto,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutResult
+} from './graph.ts'
+
 export const ssisTargetVersions = ['SQLServer2019', 'SQLServer2022', 'SQLServer2025'] as const
 export type SsisTargetServerVersion = typeof ssisTargetVersions[number]
 
@@ -332,6 +341,46 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly value: string
     }
     result: { readonly stored: boolean }
+  }
+  'ssisStudio.loadPackageGraph': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+    }
+    result: {
+      readonly packageName: string
+      readonly dtsId: string
+      readonly refId: string
+      readonly protectionLevel: SsisProtectionLevel
+      readonly executables: readonly SsisExecutableDto[]
+      readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
+      readonly eventHandlers: readonly SsisEventHandlerDto[]
+      readonly layout: SsisLayoutSidecarDto
+    }
+  }
+  'ssisStudio.savePackageGraph': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly executables: readonly SsisExecutableDto[]
+      readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
+      readonly eventHandlers: readonly SsisEventHandlerDto[]
+      readonly layout?: SsisLayoutSidecarDto
+      readonly cleanGitMode?: boolean
+    }
+    result: SsisSavePackageGraphResult
+  }
+  'ssisStudio.savePackageLayout': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly layout: SsisLayoutSidecarDto
+    }
+    result: SsisSavePackageLayoutResult
   }
 }
 

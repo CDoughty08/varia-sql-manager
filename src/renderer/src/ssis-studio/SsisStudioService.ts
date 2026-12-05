@@ -4,6 +4,7 @@ import type {
   SsisPickedFolder,
   SsisProjectSummary,
   SsisRecentView,
+  SsisSetSecretInput,
   SsisUnlockProjectInput,
   SsisUnlockProjectResult,
   SsisVaultListResult,
@@ -17,7 +18,6 @@ import type {
   SsisSavePackageVariablesInput,
   SsisSaveProjectParamsInput
 } from '../../../shared/ssis-studio/expressions'
-import type { SsisSetSecretInput } from '../../../shared/ssis-studio/contracts'
 import type {
   SsisConnectionManagerView,
   SsisConnectionScope,
@@ -29,6 +29,13 @@ import type {
   SsisTestConnectionInput,
   SsisTestConnectionResult
 } from '../../../shared/ssis-studio/connections'
+import type {
+  SsisPackageGraphDto,
+  SsisSavePackageGraphInput,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutInput,
+  SsisSavePackageLayoutResult
+} from '../../../shared/ssis-studio/graph'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
@@ -45,6 +52,12 @@ export interface SsisConnectionEditorState {
   readonly projectId: string
   readonly initialScope?: SsisConnectionScope
   readonly connection?: SsisConnectionManagerView
+}
+
+export interface SsisOpenPackageRef {
+  readonly id: string
+  readonly name: string
+  readonly projectId?: string
 }
 
 export interface SsisStudioSnapshot {
@@ -67,6 +80,8 @@ export interface SsisStudioSnapshot {
   readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
   readonly testingConnectionIds: readonly string[]
   readonly connectionEditor: SsisConnectionEditorState | null
+  readonly openPackages: readonly SsisOpenPackageRef[]
+  readonly activePackageId: string | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -153,7 +168,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       connectionsLoading: false,
       testResults: {},
       testingConnectionIds: [],
-      connectionEditor: null
+      connectionEditor: null,
+      openPackages: [],
+      activePackageId: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -183,9 +200,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ? current.unlockModalProjectId
       : null
     const workspaceCleared = workspace.kind === 'none'
+    const validPackageIds = new Set<string>()
+    if (workspace.standalonePackage) validPackageIds.add(workspace.standalonePackage.id)
+    for (const p of workspace.projects) {
+      if (p.state === 'loaded') {
+        for (const pkg of p.packages) validPackageIds.add(pkg.id)
+      }
+    }
+    const openPackages = current.openPackages.filter(pkg => validPackageIds.has(pkg.id))
+    const activePackageId = current.activePackageId && validPackageIds.has(current.activePackageId)
+      ? current.activePackageId
+      : openPackages[0]?.id ?? null
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
+      openPackages,
+      activePackageId,
       ...(workspaceCleared ? {
         activeTab: 'overview',
         connectionsByProject: {},
@@ -271,21 +301,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   async confirmDirtyDocument(docId: string): Promise<boolean> {
-    const doc = this.getSnapshot().dirtyDocuments.find(entry => entry.id === docId)
-    if (!doc) return true
+    const entry = this.dirtyMap.get(docId)
+    if (!entry) return true
+    const { doc } = entry
     const decision = unwrap(await this.api.confirmClose(doc.name))
     if (this.disposed || decision === 'cancel') return false
     if (decision === 'save') {
       const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
       if (!saved || this.disposed) return false
       if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
-        this.patch({ error: `${doc.name} changed while saving. Review the latest changes before switching.` })
+        this.patch({ error: `${doc.name} changed while saving. Review the latest changes before closing.` })
         return false
       }
     } else {
       const current = this.dirtyMap.get(doc.id)
       if (current && current.doc.revision !== doc.revision) {
-        this.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before switching.` })
+        this.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before closing.` })
         return false
       }
       this.markDocumentClean(doc.id)
@@ -527,6 +558,48 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.events?.emit({ type: 'ssis.openInSqlWorkbench', plan })
       return plan
     })
+  }
+
+  openPackage(pkg: SsisOpenPackageRef): void {
+    this.workspace?.switchTo('ssis')
+    const cur = this.getSnapshot()
+    const exists = cur.openPackages.some(item => item.id === pkg.id)
+    this.patch({
+      openPackages: exists ? cur.openPackages : [...cur.openPackages, pkg],
+      activePackageId: pkg.id
+    })
+  }
+
+  closePackage(packageId: string): void {
+    const cur = this.getSnapshot()
+    const openPackages = cur.openPackages.filter(item => item.id !== packageId)
+    const activePackageId = cur.activePackageId === packageId ? (openPackages[openPackages.length - 1]?.id ?? null) : cur.activePackageId
+    this.patch({ openPackages, activePackageId })
+  }
+
+  async closePackageGuarded(packageId: string): Promise<boolean> {
+    const ok = await this.confirmDirtyDocument(`pkg:${packageId}`)
+    if (!ok || this.disposed) return false
+    this.closePackage(packageId)
+    return true
+  }
+
+  async loadPackageGraph(packageId: string): Promise<SsisPackageGraphDto> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.loadPackageGraph(packageId))
+  }
+
+  async savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.savePackageGraph(input))
+  }
+
+  async savePackageLayout(input: SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.savePackageLayout(input))
   }
 
   openUnlockModal(projectId: string): void {

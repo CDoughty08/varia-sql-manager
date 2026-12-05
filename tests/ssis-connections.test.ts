@@ -612,6 +612,9 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
         moveConnectionScope: async () => ({ ok: true, value: sampleConnections[0] }),
         testConnection: async () => ({ ok: true, value: { ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 10, message: 'OK' } }),
         openInSqlWorkbench: async () => ({ ok: true, value: bridgePlan }),
+        loadPackageGraph: async () => ({ ok: false, error: 'noop' }),
+        savePackageGraph: async () => ({ ok: false, error: 'noop' }),
+        savePackageLayout: async () => ({ ok: false, error: 'noop' }),
         cancel: async () => ({ ok: true, value: { cancelled: 0 } }),
         onWorkspaceChanged: () => () => {},
         onRecentChanged: () => () => {}
