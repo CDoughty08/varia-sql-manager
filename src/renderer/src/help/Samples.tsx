@@ -3,6 +3,7 @@ import { authenticationCatalog, authenticationModes, type AuthenticationMode } f
 import { settingValueLabel } from '../../../shared/help/references'
 import { defaultSchedule, formatRun, nextRuns, schedulePresets, scheduleSentence, type AgentMoment, type SchedulePresetId } from '../../../shared/agent/schedule'
 import { checkCrossEngineReadOnly, classifyStatements } from '../../../shared/multi-query'
+import { defaultTierBDisplayName } from '../../../shared/ssis-studio/scripts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 
 /** Bounded teaching illustrations, not another editor, connection dialog or result-grid implementation. */
@@ -167,7 +168,7 @@ export function MultiServerSample() {
 export const ssisStudioSampleModes = [
   { id: 'restricted', label: 'Restricted Mode' },
   { id: 'trustedTierA', label: 'Trusted · Tier A (net472)' },
-  { id: 'trustedTierB', label: 'Trusted · Tier B (.NET 11 Proxy)' }
+  { id: 'trustedTierB', label: `Trusted · Tier B (${defaultTierBDisplayName} Proxy)` }
 ] as const
 export type SsisStudioSampleMode = (typeof ssisStudioSampleModes)[number]['id']
 
@@ -189,8 +190,8 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
     return {
       canInspectAndLint: true,
       canBuildAndDeploy: true,
-      scriptRuntime: 'Out-of-process .NET 11 worker over CurrentUser-DACL Named Pipe (10,000-row batches)',
-      guidance: 'Trusted folder with Tier B opt-in: compile modern .NET 11 scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, pack deterministic .ispac into bin/ without dirtying .dtsx, and deploy to SSISDB.'
+      scriptRuntime: `Out-of-process ${defaultTierBDisplayName} worker over CurrentUser-DACL Named Pipe (10,000-row batches)`,
+      guidance: `Trusted folder with Tier B opt-in: compile modern ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, pack deterministic .ispac into bin/ without dirtying .dtsx, and deploy to SSISDB.`
     }
   }
   return {

@@ -8,6 +8,7 @@ import { gestureIds } from '../src/shared/commands/gestures'
 import { guideIds, guideMetadata, isGuideId, matchingGuides } from '../src/shared/help/catalog'
 import { lessonCommand, lessonShortcut, settingValueLabel } from '../src/shared/help/references'
 import { defaultSettings, settingKeys } from '../src/shared/settings/catalog'
+import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
 import { GuideAction } from '../src/renderer/src/help/References'
@@ -107,7 +108,7 @@ describe('SSIS Studio workflow sample', () => {
     expect(ssisStudioSampleSummary('trustedTierA')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
     expect(ssisStudioSampleSummary('trustedTierA').scriptRuntime).toContain('4.7.2')
     expect(ssisStudioSampleSummary('trustedTierB')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
-    expect(ssisStudioSampleSummary('trustedTierB').scriptRuntime).toContain('.NET 11')
+    expect(ssisStudioSampleSummary('trustedTierB').scriptRuntime).toContain(defaultTierBDisplayName)
   })
   it('follows ssisStudio.enabled setting and never calls the backend', () => {
     const enabled = workbenchFixture(), disabled = workbenchFixture({ settings: { 'ssisStudio.enabled': false } })

@@ -1,6 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   backendReady,
@@ -490,13 +491,13 @@ try {
   await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
   // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
   await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
-  // Switch to Tier B (.NET 11 Proxy) and verify tier button pressed state & $Project::ProxyPath delivery pill.
-  const tierBBtn = scriptSection.getByRole('button', { name: /Tier B · \.NET 11 Proxy/ })
+  // Switch to Tier B (modern .NET Proxy) and verify tier button pressed state & $Project::ProxyPath delivery pill.
+  const tierBBtn = scriptSection.getByRole('button', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
   await tierBBtn.click()
   await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
-  console.log('SSIS Studio smoke [7/8]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B .NET 11 verified.')
+  console.log(`SSIS Studio smoke [7/8]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
 
   // 8. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()
@@ -540,7 +541,7 @@ try {
   expect(failures).toEqual([])
 } finally {
   clearTimeout(watchdog)
-  if (application) await application.close()
+  if (application) await application.close().catch(() => application.process()?.kill())
   await rm(profile, { recursive: true, force: true }).catch(() => {})
   await rm(workspaceDir, { recursive: true, force: true }).catch(() => {})
 }
