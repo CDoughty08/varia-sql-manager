@@ -62,9 +62,17 @@ internal sealed partial class ObjectSearchService
     internal Func<string, string, IndexLedgerTier, CancellationToken, Task>? BeforePartLoadForChecks { get; set; }
 
     private long rebuildWholeFallbacks;
+    private long retryRoomSnapshots;
+    private long evictableTextWalks;
 
     /// <summary>Count of rebuilds (merges, Apply, 4 h re-reads) that fell back to a whole read because cold parts could not all be loaded for room.</summary>
     internal long RebuildWholeFallbacks => Interlocked.Read(ref rebuildWholeFallbacks);
+
+    /// <summary>Count of shared service-wide retry-room ledger/pool snapshots captured (for checks).</summary>
+    internal long RetryRoomSnapshotsForChecks => Interlocked.Read(ref retryRoomSnapshots);
+
+    /// <summary>Count of pooled-text walks performed by <see cref="EvictableLedgerBytes"/> (for checks).</summary>
+    internal long EvictableTextWalksForChecks => Interlocked.Read(ref evictableTextWalks);
 
     /// <summary>Check hook: fired when a rebuild falls back to a whole read (<c>(unitKey, reason)</c>).</summary>
     internal Action<string, string>? RebuildFallbackForChecks { get; set; }
@@ -208,6 +216,276 @@ internal sealed partial class ObjectSearchService
         return shutdown;
     }
 
+    private bool IsUnitUnevictable(DatabaseIndex unit, DatabaseIndex? excludeUnit = null) =>
+        ReferenceEquals(unit, excludeUnit) || unit.PendingPass2 || unit.Pins > 0
+        || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
+        || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
+        || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
+
+    internal readonly record struct UnitRetryAccounting(
+        long Stubs,
+        long UnevictableStruct,
+        long EvictableStruct,
+        long UnitBytes,
+        long LookupBytes,
+        IndexLedgerTier EvictableTiers);
+
+    /// <summary>
+    /// Reusable service-wide ledger/pool accounting snapshot for evaluating <see cref="FreeRetryRoomBytes"/> across multiple
+    /// due cut units in one <c>DueOnUseLocked</c> pass without repeating the full ledger and <see cref="StringPool"/> walk per unit.
+    /// </summary>
+    internal sealed class FreeRetryRoomSnapshot
+    {
+        private readonly StringPool pool;
+        private readonly IndexShares shares;
+        private readonly bool evictionEnabled;
+        private readonly long budgetFree;
+        private readonly long forced;
+        private readonly long activeBuildBytes;
+        private readonly long queuedWriteBytes;
+        private readonly long baseStubs;
+        private readonly long baseUnevictable;
+        private readonly long baseEvictable;
+        private readonly Dictionary<DatabaseIndex, UnitRetryAccounting>? units;
+        private readonly HashSet<object>? baseUnevictableTexts;
+        private readonly HashSet<object>? baseEvictableNonForcedTexts;
+        private HashSet<object>? scratchTexts;
+
+        internal FreeRetryRoomSnapshot(
+            StringPool pool,
+            IndexShares shares,
+            bool evictionEnabled,
+            long budgetFree,
+            long forced,
+            long activeBuildBytes,
+            long queuedWriteBytes,
+            long baseStubs,
+            long baseUnevictable,
+            long baseEvictable,
+            Dictionary<DatabaseIndex, UnitRetryAccounting>? units,
+            HashSet<object>? baseUnevictableTexts,
+            HashSet<object>? baseEvictableNonForcedTexts)
+        {
+            this.pool = pool;
+            this.shares = shares;
+            this.evictionEnabled = evictionEnabled;
+            this.budgetFree = budgetFree;
+            this.forced = forced;
+            this.activeBuildBytes = activeBuildBytes;
+            this.queuedWriteBytes = queuedWriteBytes;
+            this.baseStubs = baseStubs;
+            this.baseUnevictable = baseUnevictable;
+            this.baseEvictable = baseEvictable;
+            this.units = units;
+            this.baseUnevictableTexts = baseUnevictableTexts;
+            this.baseEvictableNonForcedTexts = baseEvictableNonForcedTexts;
+        }
+
+        internal long Compute(long floor = 0, DatabaseIndex? creditUnit = null)
+        {
+            var effectiveFloor = Math.Max(Math.Max(0, floor), shares.HeldBack + shares.PendingDetailsHoldBack);
+            if (!evictionEnabled)
+            {
+                var credit = creditUnit is not null ? Math.Max(0, creditUnit.Bytes) : 0;
+                // budget.Free already reflects budget.Used (which includes active builds and queued writes), so only subtract effectiveFloor.
+                var freeAvailable = Math.Max(0, budgetFree + credit - effectiveFloor);
+                return Math.Min(shares.Limit / 2, freeAvailable);
+            }
+
+            var stubs = baseStubs;
+            var unevictable = baseUnevictable;
+            var evictable = baseEvictable;
+            long creditUnevictable = 0;
+
+            if (creditUnit is not null)
+            {
+                if (units is not null && units.TryGetValue(creditUnit, out var u))
+                {
+                    // Apply the per-unit credit delta relative to the base (creditUnit == null) snapshot:
+                    // Un(c) = BaseUn U (T_ev(c) \ BaseUn), Ev(c) = BaseEv \ (T_ev(c) \ BaseUn).
+                    stubs -= u.Stubs;
+                    unevictable = unevictable - u.UnevictableStruct + u.LookupBytes;
+                    evictable -= u.EvictableStruct;
+                    creditUnevictable = u.UnitBytes;
+                    if (u.EvictableTiers != IndexLedgerTier.None && baseEvictableNonForcedTexts is { Count: > 0 })
+                    {
+                        var scratch = scratchTexts ??= new(ReferenceEqualityComparer.Instance);
+                        scratch.Clear();
+                        creditUnit.AddPooledTexts(u.EvictableTiers, scratch);
+                        foreach (var text in scratch)
+                        {
+                            if (baseEvictableNonForcedTexts.Contains(text))
+                            {
+                                var cost = StringPool.Cost(text);
+                                unevictable += cost;
+                                evictable -= cost;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    creditUnevictable = Math.Max(0, creditUnit.Bytes);
+                    unevictable += Math.Max(0, creditUnit.LookupBytes);
+                    if (creditUnit.PooledCount > 0)
+                    {
+                        var scratch = scratchTexts ??= new(ReferenceEqualityComparer.Instance);
+                        scratch.Clear();
+                        creditUnit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions, scratch);
+                        foreach (var text in scratch)
+                        {
+                            if (baseUnevictableTexts is not null && baseUnevictableTexts.Contains(text)) continue;
+                            if (baseEvictableNonForcedTexts is not null && baseEvictableNonForcedTexts.Contains(text))
+                            {
+                                var cost = StringPool.Cost(text);
+                                unevictable += cost;
+                                evictable -= cost;
+                            }
+                            else
+                            {
+                                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                                if (forcedRefs == 0) unevictable += StringPool.Cost(text);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var planFree = shares.Limit - effectiveFloor
+                - Math.Max(0, stubs) - Math.Max(0, forced) - Math.Max(0, unevictable)
+                - Math.Max(0, activeBuildBytes) - Math.Max(0, queuedWriteBytes);
+            var budgetFreeRoom = budgetFree + evictable + creditUnevictable - effectiveFloor;
+            return Math.Max(0, Math.Min(shares.Limit / 2, Math.Min(planFree, budgetFreeRoom)));
+        }
+    }
+
+    /// <summary>Captures a reusable service-wide ledger/pool snapshot for <see cref="FreeRetryRoomBytes"/>.</summary>
+    internal FreeRetryRoomSnapshot CaptureFreeRetryRoomSnapshot()
+    {
+        Interlocked.Increment(ref retryRoomSnapshots);
+        var shares = Limits.Shares;
+        var forced = resources.ForcedBytes;
+        if (!EvictionEnabled)
+        {
+            return new FreeRetryRoomSnapshot(pool, shares, evictionEnabled: false, budget.Free, forced, 0, 0, 0, 0, 0, null, null, null);
+        }
+
+        long stubs = 0, unevictable = 0, evictable = 0;
+        var entries = ledger.Snapshot();
+        var units = entries.Count > 0 ? new Dictionary<DatabaseIndex, UnitRetryAccounting>(entries.Count, ReferenceEqualityComparer.Instance) : null;
+        HashSet<object>? unevictableTexts = null;
+        HashSet<object>? rawEvictableTexts = null;
+
+        foreach (var entry in entries)
+        {
+            var unit = entry.Unit;
+            var unitBytes = Math.Max(0, unit.Bytes);
+            var lookupBytes = Math.Max(0, unit.LookupBytes);
+            if (IsUnitUnevictable(unit))
+            {
+                var uStruct = Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
+                stubs += IndexStub.Bytes;
+                unevictable += uStruct;
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                units![unit] = new(IndexStub.Bytes, uStruct, 0, unitBytes, lookupBytes, IndexLedgerTier.None);
+                continue;
+            }
+            if (unit.HydratedOnly)
+            {
+                // EvictHydrated removes an unleased HydratedOnly unit whole with no stub left behind.
+                var eStruct = Math.Max(0, unit.Bytes + unit.LookupBytes);
+                evictable += eStruct;
+                const IndexLedgerTier hydratedTextTiers = IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions;
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(hydratedTextTiers, rawEvictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                units![unit] = new(0, 0, eStruct, unitBytes, lookupBytes, unit.PooledCount > 0 ? hydratedTextTiers : IndexLedgerTier.None);
+                continue;
+            }
+
+            stubs += IndexStub.Bytes;
+            var charges = unit.TierCharges;
+            var leasedTiers = IndexLedgerTier.None;
+            var evictableTiers = IndexLedgerTier.None;
+            long unitUnevictableStruct = 0;
+            long unitEvictableStruct = 0;
+            if (unit.IsHot(IndexLedgerTier.Names))
+            {
+                var namesBytes = Math.Max(0, charges.Names - IndexStub.Bytes);
+                if (unit.Leased(IndexLedgerTier.Names)) { unitUnevictableStruct += namesBytes; leasedTiers |= IndexLedgerTier.Names; }
+                else { unitEvictableStruct += namesBytes; evictableTiers |= IndexLedgerTier.Names; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Children))
+            {
+                var childBytes = Math.Max(0, charges.Children);
+                if (unit.Leased(IndexLedgerTier.Children)) { unitUnevictableStruct += childBytes; leasedTiers |= IndexLedgerTier.Children; }
+                else { unitEvictableStruct += childBytes; evictableTiers |= IndexLedgerTier.Children; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Definitions))
+            {
+                var defBytes = Math.Max(0, charges.Definitions);
+                if (unit.Leased(IndexLedgerTier.Definitions)) { unitUnevictableStruct += defBytes; leasedTiers |= IndexLedgerTier.Definitions; }
+                else { unitEvictableStruct += defBytes; evictableTiers |= IndexLedgerTier.Definitions; }
+            }
+            if (unit.IsHot(IndexLedgerTier.Listing))
+            {
+                var listBytes = Math.Max(0, charges.Listing);
+                if (unit.Leased(IndexLedgerTier.Listing)) unitUnevictableStruct += listBytes;
+                else unitEvictableStruct += listBytes;
+            }
+            unevictable += unitUnevictableStruct;
+            evictable += unitEvictableStruct;
+            if (unit.PooledCount > 0)
+            {
+                if (leasedTiers != IndexLedgerTier.None)
+                    unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (evictableTiers != IndexLedgerTier.None)
+                    unit.AddPooledTexts(evictableTiers, rawEvictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            }
+            units![unit] = new(IndexStub.Bytes, unitUnevictableStruct, unitEvictableStruct, unitBytes, lookupBytes,
+                unit.PooledCount > 0 ? evictableTiers : IndexLedgerTier.None);
+        }
+
+        if (unevictableTexts is { Count: > 0 })
+        {
+            // Exclude texts already pinned by forced resource sets (counted in `forced`) so shared strings are never double-counted.
+            foreach (var text in unevictableTexts)
+            {
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0) unevictable += StringPool.Cost(text);
+            }
+        }
+        HashSet<object>? evictableNonForcedTexts = null;
+        if (rawEvictableTexts is { Count: > 0 })
+        {
+            foreach (var text in rawEvictableTexts)
+            {
+                if (unevictableTexts is not null && unevictableTexts.Contains(text)) continue;
+                var (_, _, forcedRefs) = pool.AllRefCounts(text);
+                if (forcedRefs == 0)
+                {
+                    evictable += StringPool.Cost(text);
+                    (evictableNonForcedTexts ??= new(ReferenceEqualityComparer.Instance)).Add(text);
+                }
+            }
+        }
+        return new FreeRetryRoomSnapshot(
+            pool,
+            shares,
+            evictionEnabled: true,
+            budget.Free,
+            forced,
+            coordinator.ActiveBuildBytes,
+            Store.QueuedWriteBytes,
+            stubs,
+            unevictable,
+            evictable,
+            units,
+            unevictableTexts,
+            evictableNonForcedTexts);
+    }
+
     /// <summary>
     /// Computes the free room admission can make by evicting, for memory-retry gates (docs/search-index.md, Work that needs
     /// a cold part): <c>min(limit / 2, limit - effectiveFloor - stubs - forced - unevictable - buildsInFlight - queuedWrites)</c>,
@@ -245,28 +523,27 @@ internal sealed partial class ObjectSearchService
                 // pooled texts stay in StringPool (reused for free, matching RecordHeldNeed — never counted as evictable).
                 creditUnevictable += Math.Max(0, unit.Bytes);
                 unevictable += Math.Max(0, unit.LookupBytes);
-                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
-            var unitUnevictable = unit.PendingPass2 || unit.Pins > 0
-                || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
-                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
-                || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
-            if (unitUnevictable)
+            if (IsUnitUnevictable(unit))
             {
                 stubs += IndexStub.Bytes;
                 unevictable += Math.Max(0, unit.Bytes + unit.LookupBytes - IndexStub.Bytes);
-                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
             if (unit.HydratedOnly)
             {
                 // EvictHydrated removes an unleased HydratedOnly unit whole with no stub left behind.
                 evictable += Math.Max(0, unit.Bytes + unit.LookupBytes);
-                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                    evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        evictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
             stubs += IndexStub.Bytes;
@@ -299,17 +576,21 @@ internal sealed partial class ObjectSearchService
                 else unitEvictable += listBytes;
             }
             evictable += unitEvictable;
-            if (leasedTiers != IndexLedgerTier.None)
-                unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
-            if (evictableTiers != IndexLedgerTier.None)
-                unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            if (unit.PooledCount > 0)
+            {
+                if (leasedTiers != IndexLedgerTier.None)
+                    unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (evictableTiers != IndexLedgerTier.None)
+                    unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            }
         }
         if (creditUnit is not null && !creditSeenInLedger)
         {
             creditUnevictable += Math.Max(0, creditUnit.Bytes);
             unevictable += Math.Max(0, creditUnit.LookupBytes);
-            creditUnit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            if (creditUnit.PooledCount > 0)
+                creditUnit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
         }
         if (unevictableTexts is { Count: > 0 })
         {
@@ -336,66 +617,113 @@ internal sealed partial class ObjectSearchService
         return Math.Max(0, Math.Min(shares.Limit / 2, Math.Min(planFree, budgetFree)));
     }
 
+    /// <summary>Fast O(units) predicate equivalent to <see cref="EvictableLedgerBytes"/> &gt; 0, avoiding pooled-text walks and
+    /// <see cref="StringPool"/> lock traffic whenever any unit has positive evictable structural bytes or no unit has evictable tiers.</summary>
+    internal bool HasEvictableLedgerBytes(DatabaseIndex? excludeUnit = null)
+    {
+        if (!EvictionEnabled || ledger.Count == 0) return false;
+        var anyTextOnlyCandidate = false;
+        foreach (var entry in ledger.Snapshot())
+        {
+            var unit = entry.Unit;
+            if (IsUnitUnevictable(unit, excludeUnit)) continue;
+            if (unit.HydratedOnly)
+            {
+                if (unit.Bytes + unit.LookupBytes > 0) return true;
+                if (unit.PooledCount > 0) anyTextOnlyCandidate = true;
+                continue;
+            }
+            var charges = unit.TierCharges;
+            if (unit.IsHot(IndexLedgerTier.Names) && !unit.Leased(IndexLedgerTier.Names))
+            {
+                if (charges.Names > IndexStub.Bytes) return true;
+                if (unit.PooledCount > 0) anyTextOnlyCandidate = true;
+            }
+            if (unit.IsHot(IndexLedgerTier.Children) && !unit.Leased(IndexLedgerTier.Children))
+            {
+                if (charges.Children > 0) return true;
+                if (unit.PooledCount > 0) anyTextOnlyCandidate = true;
+            }
+            if (unit.IsHot(IndexLedgerTier.Definitions) && !unit.Leased(IndexLedgerTier.Definitions))
+            {
+                if (charges.Definitions > 0) return true;
+                if (unit.PooledCount > 0) anyTextOnlyCandidate = true;
+            }
+            if (unit.IsHot(IndexLedgerTier.Listing) && !unit.Leased(IndexLedgerTier.Listing) && charges.Listing > 0)
+                return true;
+        }
+        return anyTextOnlyCandidate && EvictableLedgerBytes(excludeUnit) > 0;
+    }
+
     /// <summary>Total currently evictable bytes across all ledgered units (0 when eviction is disabled), used by
     /// <see cref="IndexBuildCoordinator.EnterReadAloneAsync"/> so evictable hot tiers are not treated as unevictable.
     /// Excludes <paramref name="excludeUnit"/> (the predecessor already accounted for in <c>creditBytes</c>) so its bytes
     /// are never subtracted twice.</summary>
     internal long EvictableLedgerBytes(DatabaseIndex? excludeUnit = null)
     {
-        if (!EvictionEnabled) return 0;
+        if (!EvictionEnabled || ledger.Count == 0) return 0;
+        var entries = ledger.Snapshot();
         long evictable = 0;
-        HashSet<object>? unevictableTexts = null;
         HashSet<object>? evictableTexts = null;
-        foreach (var entry in ledger.Snapshot())
+        // Phase 1: sum evictable structural bytes and collect evictable pooled texts only;
+        // skip building unevictableTexts completely when no unit has evictable pooled texts (e.g. first builds).
+        foreach (var entry in entries)
         {
             var unit = entry.Unit;
-            var unitUnevictable = ReferenceEquals(unit, excludeUnit) || unit.PendingPass2 || unit.Pins > 0
-                || (unit.DiskCopy == IndexDiskCopy.None && !unit.HydratedOnly)
-                || (!unit.HydratedOnly && Store.Configured && !Store.Saves && (!Store.Db.Terminal || unit.DiskCopy == IndexDiskCopy.Saved))
-                || (unit.HydratedOnly && unit.Leased(IndexLedgerTier.All));
-            if (unitUnevictable)
-            {
-                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                    unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
-                continue;
-            }
+            if (IsUnitUnevictable(unit, excludeUnit)) continue;
             if (unit.HydratedOnly)
             {
                 evictable += Math.Max(0, unit.Bytes + unit.LookupBytes);
-                unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
-                    evictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                if (unit.PooledCount > 0)
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        evictableTexts ??= new(ReferenceEqualityComparer.Instance));
                 continue;
             }
             var charges = unit.TierCharges;
-            var leasedTiers = IndexLedgerTier.None;
             var evictableTiers = IndexLedgerTier.None;
-            if (unit.IsHot(IndexLedgerTier.Names))
+            if (unit.IsHot(IndexLedgerTier.Names) && !unit.Leased(IndexLedgerTier.Names))
             {
-                var namesBytes = Math.Max(0, charges.Names - IndexStub.Bytes);
-                if (unit.Leased(IndexLedgerTier.Names)) leasedTiers |= IndexLedgerTier.Names;
-                else { evictable += namesBytes; evictableTiers |= IndexLedgerTier.Names; }
+                evictable += Math.Max(0, charges.Names - IndexStub.Bytes);
+                evictableTiers |= IndexLedgerTier.Names;
             }
-            if (unit.IsHot(IndexLedgerTier.Children))
+            if (unit.IsHot(IndexLedgerTier.Children) && !unit.Leased(IndexLedgerTier.Children))
             {
-                var childBytes = Math.Max(0, charges.Children);
-                if (unit.Leased(IndexLedgerTier.Children)) leasedTiers |= IndexLedgerTier.Children;
-                else { evictable += childBytes; evictableTiers |= IndexLedgerTier.Children; }
+                evictable += Math.Max(0, charges.Children);
+                evictableTiers |= IndexLedgerTier.Children;
             }
-            if (unit.IsHot(IndexLedgerTier.Definitions))
+            if (unit.IsHot(IndexLedgerTier.Definitions) && !unit.Leased(IndexLedgerTier.Definitions))
             {
-                var defBytes = Math.Max(0, charges.Definitions);
-                if (unit.Leased(IndexLedgerTier.Definitions)) leasedTiers |= IndexLedgerTier.Definitions;
-                else { evictable += defBytes; evictableTiers |= IndexLedgerTier.Definitions; }
+                evictable += Math.Max(0, charges.Definitions);
+                evictableTiers |= IndexLedgerTier.Definitions;
             }
             if (unit.IsHot(IndexLedgerTier.Listing) && !unit.Leased(IndexLedgerTier.Listing))
                 evictable += Math.Max(0, charges.Listing);
-            if (leasedTiers != IndexLedgerTier.None)
-                unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
-            if (evictableTiers != IndexLedgerTier.None)
+            if (evictableTiers != IndexLedgerTier.None && unit.PooledCount > 0)
                 unit.AddPooledTexts(evictableTiers, evictableTexts ??= new(ReferenceEqualityComparer.Instance));
         }
+        // Phase 2: only when evictable pooled texts exist, collect unevictable/leased texts to exclude shared strings.
         if (evictableTexts is { Count: > 0 })
         {
+            Interlocked.Increment(ref evictableTextWalks);
+            HashSet<object>? unevictableTexts = null;
+            foreach (var entry in entries)
+            {
+                var unit = entry.Unit;
+                if (unit.PooledCount == 0) continue;
+                if (IsUnitUnevictable(unit, excludeUnit))
+                {
+                    unit.AddPooledTexts(IndexLedgerTier.Names | IndexLedgerTier.Children | IndexLedgerTier.Definitions,
+                        unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+                    continue;
+                }
+                if (unit.HydratedOnly) continue;
+                var leasedTiers = IndexLedgerTier.None;
+                if (unit.IsHot(IndexLedgerTier.Names) && unit.Leased(IndexLedgerTier.Names)) leasedTiers |= IndexLedgerTier.Names;
+                if (unit.IsHot(IndexLedgerTier.Children) && unit.Leased(IndexLedgerTier.Children)) leasedTiers |= IndexLedgerTier.Children;
+                if (unit.IsHot(IndexLedgerTier.Definitions) && unit.Leased(IndexLedgerTier.Definitions)) leasedTiers |= IndexLedgerTier.Definitions;
+                if (leasedTiers != IndexLedgerTier.None)
+                    unit.AddPooledTexts(leasedTiers, unevictableTexts ??= new(ReferenceEqualityComparer.Instance));
+            }
             foreach (var text in evictableTexts)
             {
                 if (unevictableTexts is not null && unevictableTexts.Contains(text)) continue;

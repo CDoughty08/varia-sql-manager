@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **More responsive editor lookups and Search Objects with large indexes:** Saved Search Objects index parts now load in the background so IntelliSense completion and lookups honour their wait limits instead of blocking while reading from disk. Search Objects also skips redundant memory checks while searching large or partially cached indexes, and BigQuery indexing avoids unnecessary memory scans while loading dataset details.
 
 ## [0.10.1] - 2026-12-04
 
