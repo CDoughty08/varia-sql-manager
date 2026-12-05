@@ -962,6 +962,32 @@ static class SsisLinkedScriptChecks
         var idx = SharedScriptIndex.Build(solRoot, [new SharedScriptProjectDescriptor("p1", "SalesProj", projDir)]);
         check(idx.SharedScripts.Count == 1 && idx.SharedScripts[0].PackageCount == 1,
             "SharedScriptIndex skips oversized sidecars via bounded FileStream without failing indexing");
+
+        // UTF-8 BOM-prefixed .varia.json sidecar (0xEF 0xBB 0xBF) MUST still be parsed and indexed cleanly!
+        var bomSidecarJson = """
+            {
+              "schemaVersion": 1,
+              "packageName": "BomPkg",
+              "nodes": {},
+              "scripts": {
+                "{BOM-TASK}": {
+                  "kind": "scriptTask",
+                  "targetId": "{BOM-TASK}",
+                  "projectName": "ST_66666666666666666666666666666666",
+                  "sourcePath": "shared-scripts/RegionAudit",
+                  "tier": "tierA",
+                  "isLinked": true
+                }
+              }
+            }
+            """;
+        var bomBytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(bomSidecarJson)).ToArray();
+        File.WriteAllBytes(Path.Combine(variaDir, "BomPkg.dtsx.varia.json"), bomBytes);
+        var idxWithBom = SharedScriptIndex.Build(solRoot, [new SharedScriptProjectDescriptor("p1", "SalesProj", projDir)]);
+        check(idxWithBom.SharedScripts.Count == 1
+            && idxWithBom.SharedScripts[0].PackageCount == 2
+            && idxWithBom.SharedScripts[0].Usages.Any(u => u.PackageName == "BomPkg" && u.TargetId == "{BOM-TASK}"),
+            "SharedScriptIndex strips UTF-8 BOM from .varia.json sidecars when reading via bounded FileStream");
     }
 
     private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)

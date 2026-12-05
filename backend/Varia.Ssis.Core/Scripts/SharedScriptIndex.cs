@@ -392,6 +392,10 @@ public static class SharedScriptIndex
                 ms.Write(buffer, 0, read);
             }
             var json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            if (json.Length > 0 && json[0] == '\uFEFF')
+            {
+                json = json[1..];
+            }
             return VariaLayoutSerializer.ParseJson(json);
         }
         catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
