@@ -363,8 +363,12 @@ try {
   await expect(liveGrid(page, 'Run steps')).toContainText('(Job outcome)')
   const details = viewer().getByRole('region', { name: 'Message details', exact: true })
   await expect(details).toContainText('The last step to run was step 2 (Load).')
-  expect((await calls('agent.historyMessage')).at(-1)).toMatchObject({ jobId: nightlyId, instanceId: 12 })
+  expect(await calls('agent.historyMessage')).toEqual([])
   await page.screenshot({ path: 'artifacts/agent-history-dark.png' })
+  // A truncated step message fetches the whole text via agent.historyMessage with stepId and runDate.
+  await liveGrid(page, 'Run steps').locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Load$/ }) }).locator(gridPart.cell).nth(1).click()
+  await expect(details).toContainText('(Error 3621). The step failed.')
+  expect((await calls('agent.historyMessage')).at(-1)).toMatchObject({ jobId: nightlyId, instanceId: 11, stepId: 2, runDate: 20261115 })
   // Delete History asks first (Cancel takes focus), then purges the checked jobs and says what msdb reported.
   await viewer().getByRole('button', { name: 'Delete History…', exact: true }).click()
   const confirm = page.getByRole('alertdialog', { name: 'Delete History', exact: true })

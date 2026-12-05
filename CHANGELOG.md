@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **Object Actions, Scripting, and SQL Server Agent fixes:**
+  - Permission checks for databases and schemas now quote names with dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
+  - Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode.
+  - Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
+  - Scripting a credential with `CREATE` or `DROP And CREATE` now shows a warning that SQL Server does not store the secret in catalog views and that `SECRET` must be supplied before running.
+  - Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
+  - Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 
 ## [0.10.1] - 2026-12-04

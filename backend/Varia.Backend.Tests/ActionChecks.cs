@@ -55,7 +55,7 @@ internal static class ActionChecks
             && Catalog.DatabaseRefusal("rename", 0, 0, true, false) == "A read-only database cannot be renamed." && Catalog.DatabaseRefusal("rename", 0, 0, false, true) == "A read-only database cannot be renamed."
             && new[] { 1, 2, 3, 4, 5, 6, 7, 10, 42 }.All(state => Catalog.DatabaseRefusal("rename", state, 0, true, false) == "The database must be online to be renamed."),
             "the renameDatabase describe serves Rename on databases, which the catalogue refuses for a database that is not online, or is read-only or standby (902) (D3c)");
-        check(Catalog.ErrorCodes.Count() == 28 && !Catalog.Retryable("STALE") && !Catalog.Retryable("AGENT_STOPPED") && !Catalog.Retryable("JOB_STATE") && !Catalog.Retryable("SERVICE_UNREACHABLE") && Catalog.ErrorCodes.Contains("UNSUPPORTED_PROVIDER") && !Catalog.Retryable("UNSUPPORTED_PROVIDER") && Catalog.ErrorCodes.Contains("AUTH_IDENTITY") && !Catalog.Retryable("AUTH_IDENTITY") && Catalog.ErrorCodes.Contains("FILE_ACCESS") && Catalog.Retryable("FILE_ACCESS") && !Catalog.Retryable("MEDIA") && !Catalog.Retryable("BACKUP_MISMATCH") && !Catalog.Retryable("TAIL_LOG_NEEDED") && !Catalog.Retryable("RESTORE_SEQUENCE") && Catalog.Retryable("PASSWORD_POLICY") && Catalog.Retryable("IN_USE") && Catalog.Retryable("AUTH_ENTRA") && !Catalog.Retryable("DEPENDENTS") && Catalog.Retryable("CANCELLED") && !Catalog.ErrorCodes.Contains("INVALID_NAME")
+        check(Catalog.ErrorCodes.Count() == 29 && Catalog.ErrorCodes.Contains("BACKEND_ERROR") && Catalog.Retryable("BACKEND_ERROR") && !Catalog.Retryable("STALE") && !Catalog.Retryable("AGENT_STOPPED") && !Catalog.Retryable("JOB_STATE") && !Catalog.Retryable("SERVICE_UNREACHABLE") && Catalog.ErrorCodes.Contains("UNSUPPORTED_PROVIDER") && !Catalog.Retryable("UNSUPPORTED_PROVIDER") && Catalog.ErrorCodes.Contains("AUTH_IDENTITY") && !Catalog.Retryable("AUTH_IDENTITY") && Catalog.ErrorCodes.Contains("FILE_ACCESS") && Catalog.Retryable("FILE_ACCESS") && !Catalog.Retryable("MEDIA") && !Catalog.Retryable("BACKUP_MISMATCH") && !Catalog.Retryable("TAIL_LOG_NEEDED") && !Catalog.Retryable("RESTORE_SEQUENCE") && Catalog.Retryable("PASSWORD_POLICY") && Catalog.Retryable("IN_USE") && Catalog.Retryable("AUTH_ENTRA") && !Catalog.Retryable("DEPENDENTS") && Catalog.Retryable("CANCELLED") && !Catalog.ErrorCodes.Contains("INVALID_NAME")
             && Catalog.Dialogs.Keys.SequenceEqual(["deleteObject", "databaseProperties", "newDatabase", "attachDatabase", "newLogin", "takeOffline", "bringOnline", "detachDatabase", "unlockLogin", "loginProperties", "tableProperties", "startJobAtStep", "startAgent", "stopAgent", "restartAgent", "agentProperties", "agentJob", "agentAlert", "agentOperator", "agentSchedules", "agentProxy", "credential"]) && Catalog.IsServerAction("createDatabase") && !Catalog.IsServerAction("properties")
             && Catalog.ActionOf("takeOffline") == "takeOffline" && Catalog.ActionOf("bringOnline") == "bringOnline" && Catalog.ActionOf("detachDatabase") == "detach",
             "the catalogue lists the action error codes (a file SQL Server cannot open, FILE_ACCESS, retryable once fixed; restore's MEDIA, BACKUP_MISMATCH, TAIL_LOG_NEEDED and RESTORE_SEQUENCE not; New Login's PASSWORD_POLICY retryable) and the Delete Object, Database Properties, New Database, Attach Databases, New Login, Take Offline, Bring Online, Detach Database, Unlock Login, Login Properties and Table Properties dialogs, New Database's createDatabase a server action");
@@ -93,8 +93,23 @@ internal static class ActionChecks
     {
         var results = ActionSql.Lint().ToList();
         var problems = results.SelectMany(result => result.Problems.Select(problem => result.Name + ": " + problem)).ToList();
-        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 6 * 5 + 20 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
+        check(problems.Count == 0 && results.Count == Enum.GetValues<ActionTemplate>().Length * 2 + Enum.GetValues<ActionTemplate>().Count(ActionSql.DatabaseBound) + 4 + 2 + 6 * 5 + 21 + 6 * 2 + 2 + DatabaseAlter.Corpus(Catalog).Count() * 2 + 2 + 6 + AttachSql.LintAll().Count() + 3 + 2 + (LoginSql.Corpus().Count() + LoginSql.OptionsCorpus().Count() + LoginSql.PasswordCorpus().Count()) * 2 + 4 + 2
                 + Catalog.Logins.Securables.Types.Count * PermissionSql.Forms.Count * 2 + 4 + TableAlter.Lint(Catalog).Count() + Varia.Backend.Agent.AgentSql.LintWrites().Count() + CredentialSql.Lint().Count(), "every executable and catalog statement passes the lint at every band, SQL Server Agent's msdb writes, New Database's, Attach's and New Login's and Login Properties' builders and facts, Check Names, User Mapping's reads, the Securables page's and Table Properties' statements included (" + results.Count + "): " + string.Join("; ", problems.Take(5)));
+        // Every DATABASE/SCHEMA HAS_PERMS_BY_NAME call quotes the name behind a 256-byte DATALENGTH guard so dotted/bracketed names are never misread.
+        var permChecks = new[]
+        {
+            ActionSql.Object("table", ExplorerCatalog.MaxBand), ActionSql.Database, ActionSql.LoginDatabases,
+            DatabaseProperties.Master(ExplorerCatalog.MaxBand), ActionService.DatabasePropertiesPreflight
+        };
+        check(permChecks.All(sql => !sql.Contains("HAS_PERMS_BY_NAME(d.name", StringComparison.Ordinal) && !sql.Contains("HAS_PERMS_BY_NAME(s.name", StringComparison.Ordinal))
+            && ActionSql.Object("table", ExplorerCatalog.MaxBand).Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(s.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(s.name), N'SCHEMA', N'ALTER') END, 1)", StringComparison.Ordinal)
+            && ActionSql.Database.Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1)", StringComparison.Ordinal)
+            && ActionSql.Database.Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'CONTROL') END, 1)", StringComparison.Ordinal)
+            && ActionSql.LoginDatabases.Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER ANY USER') END, 0)", StringComparison.Ordinal)
+            && ActionSql.LoginDatabases.Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'VIEW DEFINITION') END, 0)", StringComparison.Ordinal)
+            && DatabaseProperties.Master(ExplorerCatalog.MaxBand).Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1)", StringComparison.Ordinal)
+            && ActionService.DatabasePropertiesPreflight.Contains("ISNULL(CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER') END, 1)", StringComparison.Ordinal),
+            "every DATABASE and SCHEMA HAS_PERMS_BY_NAME call quotes the name behind DATALENGTH(QUOTENAME(...)) <= 256, keeping ISNULL(..., 0) in LoginDatabases and ISNULL(..., 1) at advisory sites");
         // The transaction DMVs raise error 300 without VIEW SERVER STATE whatever guards them, so the statements every action runs never
         // read them; only the describe's counts and lists do, after Database's guarded count shows the permission.
         check(new[] { ActionSql.Database, ActionSql.DatabaseState, ActionSql.Login, ActionSql.LoginAlter, ActionSql.OwnSessions, ActionSql.DatabaseSessions, ActionSql.DatabaseAccess }.All(statement => !statement.Contains("dm_tran_", StringComparison.Ordinal))
@@ -260,9 +275,36 @@ internal static class ActionChecks
                 (ActionTemplate.SetMultiUser, StepKind.Compensation, "AppData"), (ActionTemplate.SetMultiUser, StepKind.Compensation, "B")])
             && compensations.All(statement => statement.Undoes == 0 && statement.Database == "master")
             && Due(compensations[0], "done", "failed", "skipped") && Due(compensations[0], "done", "cancelled", "skipped") && !Due(compensations[1], "done", "failed", "skipped")
+            && Due(compensations[1], "done", "cancelled", "skipped")
             && !Due(compensations[0], "done", "done", "failed") && Due(compensations[1], "done", "done", "failed") && Due(compensations[1], "done", "done", "cancelled")
             && !Due(compensations[0], "failed", "skipped", "skipped") && !Due(compensations[1], "failed", "skipped", "skipped"),
-            "the rename's compensations restore the access under the old name when MODIFY NAME did not complete, under the new one when only the restore did not, and never without SINGLE_USER");
+            "the rename's compensations restore the access under the old name when MODIFY NAME failed, evaluate both names on a cancelled MODIFY NAME to handle a commit-instant Stop race, restore under the new name when only the restore did not complete, and never run without SINGLE_USER");
+        // Database rename identity binding: SINGLE_USER, MODIFY NAME and pre-rename restore bind (database_id, create_date); post-rename
+        // restores bind database_id alone (MODIFY NAME changes create_date), while non-restore templates refuse id-only bindings.
+        var boundRenameClose = ActionService.Plan(close with { Identity = read }, database);
+        var boundRenameFree = ActionService.Plan(Rename(database, "B") with { Identity = read }, database);
+        var renameBinding = binding with { Rename = true };
+        var idOnlyRestore = ActionSql.Executable(boundRenameClose[2]);
+        var allRenameBatches = boundRenameClose.Concat(boundRenameFree).Select(item => ActionSql.Executable(item)).ToList();
+        check(boundRenameFree.Single().Bound == renameBinding && ActionSql.Executable(boundRenameFree.Single()).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && boundRenameClose[0].Bound == renameBinding && boundRenameClose[1].Bound == renameBinding && boundRenameClose[3].Bound == renameBinding
+            && boundRenameClose[2].Bound == new DatabaseBinding(binding.Id, Rename: true) && boundRenameClose[4].Bound == new DatabaseBinding(binding.Id, Rename: true)
+            && ActionSql.Executable(boundRenameClose[0]).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && ActionSql.Executable(boundRenameClose[1]).StartsWith(ActionSql.RenameDatabaseCheck, StringComparison.Ordinal)
+            && ActionSql.Executable(boundRenameClose[3]).StartsWith(ActionSql.RenameRestoreCheck, StringComparison.Ordinal)
+            && idOnlyRestore.StartsWith(ActionSql.RestoreIdCheck, StringComparison.Ordinal)
+            && ActionSql.Executable(boundRenameClose[4]).StartsWith(ActionSql.RestoreIdCheck, StringComparison.Ordinal)
+            && allRenameBatches.All(text => !text.Contains("Delete Object", StringComparison.Ordinal))
+            && ActionService.ScriptText(boundRenameClose) == ActionService.ScriptText(plan)
+            && boundRenameClose.All(item => Fits(item) == "accepted")
+            && Fits(new PlannedStatement(ActionTemplate.RenameDatabase, "master", ["AppData", "B"], Bound: new(binding.Id))) == "refused"
+            && Fits(new PlannedStatement(ActionTemplate.DropDatabase, "master", ["AppData"], Bound: new(binding.Id))) == "refused"
+            && Fits(new PlannedStatement(ActionTemplate.SetSingleUser, "master", ["AppData"], Bound: new(binding.Id))) == "refused"
+            && ActionSql.LintExecutable(ActionSql.Executable(boundRenameClose[1]), ActionTemplate.RenameDatabase, bound: true).Count == 0
+            && ActionSql.LintExecutable(idOnlyRestore, ActionTemplate.SetMultiUser, bound: true, idOnly: true).Count == 0
+            && ActionSql.LintExecutable(ActionSql.RestoreIdCheck + ActionSql.Executable(ActionTemplate.RenameDatabase), ActionTemplate.RenameDatabase, bound: true, idOnly: true).Count > 0
+            && ActionSql.LintExecutable(ActionSql.RestoreIdCheck + ActionSql.Executable(ActionTemplate.DropDatabase), ActionTemplate.DropDatabase, bound: true).Count > 0,
+            "a database rename carrying an identity binds SINGLE_USER, MODIFY NAME and pre-rename restore to (database_id, create_date) with Rename refusal wording (never naming Delete Object), binds post-rename restores to database_id alone, scripts the same text, and refuses id-only bindings on non-restore templates");
         check(ActionService.StepTitle(ActionTemplate.SetOffline) == "Take database offline" && ActionService.StepTitle(ActionTemplate.SetOfflineRollback) == "Close connections and take database offline"
             && ActionService.StepTitle(ActionTemplate.SetOnline) == "Bring database online", "the state steps have their own titles");
     }
