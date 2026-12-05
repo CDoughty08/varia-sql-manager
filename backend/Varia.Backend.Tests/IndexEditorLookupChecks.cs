@@ -29,6 +29,7 @@ internal static class IndexEditorLookupChecks
         await TsqlPrepassAndBrokerChecksAsync(check);
         await TsqlGapEvictionDiagnosticsCollationAndJumpChecksAsync(check);
         await Round1RegressionChecksAsync(check);
+        await SynchronousStoreColdLoadOffloadChecksAsync(check);
     }
 
     // ---- 1. Lane pinning and requestId validation ----
@@ -863,6 +864,99 @@ internal static class IndexEditorLookupChecks
             CaseSensitive = false,
             DottedI = dottedI
         };
+    }
+
+    private static async Task SynchronousStoreColdLoadOffloadChecksAsync(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-t3c-sync-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = true;
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", Path.Combine(dir, IndexStoreLimits.FolderName), 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString("D");
+            var scope = IndexStoreScope.SqlServer("srv-sync-offload", "sa", ownDatabase: false)!;
+            var idx = search.IndexForChecks(connId, scope);
+            search.MarkReadyForChecks(connId);
+            var dbSync = BuildSqlUnit(search, "DbSync", 900);
+            idx.Put(dbSync);
+            await search.Store.Idle();
+
+            // Production has BeforePartLoadForChecks == null; block synchronously inside Store.BlockOpening to verify
+            // RunColdLoadBatchAsync is offloaded via Task.Run instead of blocking the requesting thread.
+            search.BeforePartLoadForChecks = null;
+            var needed = new Dictionary<string, IndexLedgerTier>(StringComparer.Ordinal) { ["DbSync"] = IndexLedgerTier.Children };
+
+            TaskCompletionSource blockEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var releaseBlock = new ManualResetEventSlim(false);
+            var releaseHits = 0;
+            var timeoutHits = 0;
+            search.Store.BlockOpening = _ =>
+            {
+                blockEntered.TrySetResult();
+                if (releaseBlock.Wait(TimeSpan.FromSeconds(30))) Interlocked.Increment(ref releaseHits);
+                else Interlocked.Increment(ref timeoutHits);
+            };
+
+            try
+            {
+                // 1. Non-waiting path (waitBudget == TimeSpan.Zero) returns immediately without blocking on Store.Load.
+                idx.Evict(dbSync, IndexLedgerTier.Children);
+                using (var nonWait = await search.PrepareColdUnitsAsync(connId, needed, lookupReserveBytes: 0, lookupKeepFree: 0, waitBudget: TimeSpan.Zero, CancellationToken.None).WaitAsync(Wait))
+                {
+                    await blockEntered.Task.WaitAsync(Wait);
+                    var returnedBeforeRelease = !nonWait.TimedOut && nonWait.LoadingUnits.Contains("DbSync") && !dbSync.IsHot(IndexLedgerTier.Children);
+                    releaseBlock.Set();
+                    await WaitUntilAsync(() => dbSync.IsHot(IndexLedgerTier.Children) && !search.HasActiveColdLoadForChecks(connId), Wait);
+                    check(returnedBeforeRelease && dbSync.IsHot(IndexLedgerTier.Children) && Volatile.Read(ref timeoutHits) == 0 && Volatile.Read(ref releaseHits) > 0,
+                        $"T-3c sync offload: waitBudget == 0 returns loading immediately while synchronous store load completes on background thread (returnedBeforeRelease={returnedBeforeRelease}, hot={dbSync.IsHot(IndexLedgerTier.Children)}, timeouts={Volatile.Read(ref timeoutHits)})");
+                }
+
+                // 2. Waiting path (finite waitBudget, e.g. completion's 300 ms budget) times out promptly when store load blocks synchronously.
+                idx.Evict(dbSync, IndexLedgerTier.Children);
+                blockEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                releaseBlock.Reset();
+                Interlocked.Exchange(ref releaseHits, 0);
+                Interlocked.Exchange(ref timeoutHits, 0);
+                using (var timedOut = await search.PrepareColdUnitsAsync(connId, needed, lookupReserveBytes: 0, lookupKeepFree: 0, waitBudget: TimeSpan.FromMilliseconds(50), CancellationToken.None).WaitAsync(Wait))
+                {
+                    await blockEntered.Task.WaitAsync(Wait);
+                    var timedOutBeforeRelease = timedOut.TimedOut && timedOut.LoadingUnits.Contains("DbSync") && !dbSync.IsHot(IndexLedgerTier.Children);
+                    releaseBlock.Set();
+                    await WaitUntilAsync(() => dbSync.IsHot(IndexLedgerTier.Children) && !search.HasActiveColdLoadForChecks(connId), Wait);
+                    check(timedOutBeforeRelease && dbSync.IsHot(IndexLedgerTier.Children) && Volatile.Read(ref timeoutHits) == 0 && Volatile.Read(ref releaseHits) > 0,
+                        $"T-3c sync offload: finite waitBudget returns TimedOut=true while synchronous store load finishes in background (timedOutBeforeRelease={timedOutBeforeRelease}, hot={dbSync.IsHot(IndexLedgerTier.Children)}, timeouts={Volatile.Read(ref timeoutHits)})");
+                }
+
+                // 3. QueueColdUnitsNonBlocking returns immediately without blocking on synchronous Store.Load.
+                idx.Evict(dbSync, IndexLedgerTier.Children);
+                blockEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                releaseBlock.Reset();
+                Interlocked.Exchange(ref releaseHits, 0);
+                Interlocked.Exchange(ref timeoutHits, 0);
+                search.QueueColdUnitsNonBlocking(connId, needed);
+                await blockEntered.Task.WaitAsync(Wait);
+                var queuedBeforeRelease = !dbSync.IsHot(IndexLedgerTier.Children);
+                releaseBlock.Set();
+                await WaitUntilAsync(() => dbSync.IsHot(IndexLedgerTier.Children) && !search.HasActiveColdLoadForChecks(connId), Wait);
+                check(queuedBeforeRelease && dbSync.IsHot(IndexLedgerTier.Children) && Volatile.Read(ref timeoutHits) == 0 && Volatile.Read(ref releaseHits) > 0,
+                    $"T-3c sync offload: QueueColdUnitsNonBlocking returns immediately while synchronous store load completes on background thread (queuedBeforeRelease={queuedBeforeRelease}, hot={dbSync.IsHot(IndexLedgerTier.Children)}, timeouts={Volatile.Read(ref timeoutHits)})");
+            }
+            finally
+            {
+                releaseBlock.Set();
+                search.Store.BlockOpening = null;
+            }
+
+            await WaitUntilAsync(() => !search.HasActiveColdLoadForChecks(connId) && search.ActiveLookupWaiters == 0, Wait);
+            search.Forget(connId);
+            await WaitUntilAsync(() => search.ActiveLookupWaiters == 0 && search.Budget.Used == 0, Wait);
+            check(search.Budget.Used == 0, $"T-3c sync offload: drains budget to 0 (Used={search.Budget.Used})");
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

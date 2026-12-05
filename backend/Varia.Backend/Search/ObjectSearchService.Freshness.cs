@@ -144,6 +144,10 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate) return [.. state.Due.Keys];
     }
 
+    /// <summary>Records a cut/TOO_LARGE unit's needed bytes on <paramref name="connectionId"/> (for offline checks).</summary>
+    internal void RecordNeedForChecks(string connectionId, string key, long needed) =>
+        RecordNeed(GetOrAddState(connectionId), key, needed);
+
     /// <summary>Under Gate, as a build or check ends: drops what is kept per unit (due, checked, tried, details' age) for units the
     /// index no longer holds (a database or dataset found gone, a project that left the index), so a mark nothing could spend never
     /// keeps the line saying something may have changed. DDL marks stay: their own build spends them.</summary>
@@ -210,14 +214,23 @@ internal sealed partial class ObjectSearchService
         if (state.Building && !state.Checking) return;
         var now = UtcNow().Ticks;
         var after = (state.BigQuery ? BigQueryCheckAfter : SqlCheckAfter).Ticks;
+        // Whether a unit's last check or try is older than the threshold (a first sight starts its clock without marking due).
+        bool IsDueToRetry(string key)
+        {
+            if (!state.Tried.TryGetValue(key, out var tried)) { state.Tried[key] = now; return false; }
+            return now - tried >= after;
+        }
         // Whether a unit's last check or try is older than the threshold: then it is tried again now (a first sight starts its clock).
         bool Retry(string key)
         {
-            if (!state.Tried.TryGetValue(key, out var tried)) { state.Tried[key] = now; return false; }
-            if (now - tried < after) return false;
+            if (!IsDueToRetry(key)) return false;
             state.Tried[key] = now;
             return true;
         }
+        FreeRetryRoomSnapshot? retryRoom = null;
+        var halfLimit = Limits.Shares.Limit / 2;
+        long GetFreeRetryRoom(long floor, DatabaseIndex? creditUnit = null) =>
+            (retryRoom ??= CaptureFreeRetryRoomSnapshot()).Compute(floor, creditUnit);
         // Not while a stale-only build runs: it took the marks it reads at its start, and a new number would outlive the read it spends.
         if (state.BigQuery && !state.Building)
         {
@@ -254,10 +267,13 @@ internal sealed partial class ObjectSearchService
                 if (!state.BigQuery && state.SqlStale.ContainsKey(key) && Retry(key)) state.SqlStale[key] = ++state.StaleMarks;
                 continue;
             }
+            // Check retry eligibility before computing free retry room so searches inside the check interval never walk the ledger/pool.
+            if (!IsDueToRetry(key)) continue;
             // A unit that came out cut records the room it needed and gets a due mark only once free room above its cutoff floor has grown past that (D4).
             var recordedNeed = read.NeededBytes > 0 ? read.NeededBytes : state.RecordedNeed.GetValueOrDefault(key);
             if (recordedNeed > 0)
             {
+                if (recordedNeed >= halfLimit) continue;
                 long floor = 0;
                 if (state.BigQuery)
                 {
@@ -269,39 +285,44 @@ internal sealed partial class ObjectSearchService
                 {
                     floor = Limits.NamesReserveBytes;
                 }
-                var freeRoom = FreeRetryRoomBytes(floor, read);
+                var freeRoom = GetFreeRetryRoom(floor, read);
                 if (freeRoom <= recordedNeed) continue;
             }
-            if (!Retry(key)) continue;
+            state.Tried[key] = now;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
             // the renderer asks one check again; otherwise due now.
             if (!state.BigQuery && state.SqlStale.ContainsKey(key)) state.SqlStale[key] = ++state.StaleMarks;
             else state.Due[key] = ++state.StaleMarks;
         }
         // A unit skipped as TOO_LARGE (not currently held) also gets a due mark once free room above its floor has grown past what it needed.
-        foreach (var (needKey, needed) in state.RecordedNeed.ToList())
+        if (state.RecordedNeed.Count > 0)
         {
-            if (needed <= 0 || state.Index.Get(needKey) is not null) continue;
-            if (!state.BigQuery)
+            foreach (var (needKey, needed) in state.RecordedNeed)
             {
-                if (needKey == ServerScope || (database is not null && needKey != database)) continue;
-                if (!state.Listed.Contains(needKey)) continue;
+                if (needed <= 0 || state.Index.Get(needKey) is not null) continue;
+                if (!state.BigQuery)
+                {
+                    if (needKey == ServerScope || (database is not null && needKey != database)) continue;
+                    if (!state.Listed.Contains(needKey)) continue;
+                }
+                else
+                {
+                    var sep = needKey.IndexOf('\u0001', StringComparison.Ordinal);
+                    if (sep <= 0) continue;
+                    var p = needKey[..sep];
+                    var d = needKey[(sep + 1)..];
+                    if (project is not null && p != project || dataset is not null && d != dataset) continue;
+                    if (state.Stale.ContainsKey((p, d)) || state.Relist.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
+                }
+                if (!IsDueToRetry(needKey)) continue;
+                if (needed >= halfLimit) continue;
+                var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
+                var freeUnheld = GetFreeRetryRoom(unheldFloor);
+                if (freeUnheld <= needed) continue;
+                state.Tried[needKey] = now;
+                if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;
+                else state.Due[needKey] = ++state.StaleMarks;
             }
-            else
-            {
-                var sep = needKey.IndexOf('\u0001', StringComparison.Ordinal);
-                if (sep <= 0) continue;
-                var p = needKey[..sep];
-                var d = needKey[(sep + 1)..];
-                if (project is not null && p != project || dataset is not null && d != dataset) continue;
-                if (state.Stale.ContainsKey((p, d)) || state.Relist.ContainsKey((p, d)) || state.StaleProjects.ContainsKey(p)) continue;
-            }
-            var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
-            var freeUnheld = FreeRetryRoomBytes(unheldFloor);
-            if (freeUnheld <= needed) continue;
-            if (!Retry(needKey)) continue;
-            if (!state.BigQuery && state.SqlStale.ContainsKey(needKey)) state.SqlStale[needKey] = ++state.StaleMarks;
-            else state.Due[needKey] = ++state.StaleMarks;
         }
     }
 
