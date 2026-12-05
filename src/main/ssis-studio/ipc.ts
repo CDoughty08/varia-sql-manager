@@ -277,26 +277,31 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     if (loadedProjects.length === 0) {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
     }
+    // Prefer the first non-external loaded project's canonical solution root so an external
+    // project appearing earlier in the solution does not lock out in-solution projects.
     let rootPath: string | null = null
+    let fallbackRootPath: string | null = null
     const descriptors: Array<{ projectId: string; projectName: string; projectDirectoryPath: string }> = []
     for (const proj of loadedProjects) {
       try {
         const ctx = session.resolveConnectionProject(proj.id)
-        if (!rootPath) rootPath = ctx.canonicalRoot
+        if (!fallbackRootPath) fallbackRootPath = ctx.canonicalRoot
+        if (!proj.isExternal && !rootPath) rootPath = ctx.canonicalRoot
         descriptors.push({
           projectId: ctx.projectId,
           projectName: ctx.projectName,
-          projectDirectoryPath: ctx.isStandalone ? dirname(ctx.canonicalPath) : dirname(ctx.canonicalPath)
+          projectDirectoryPath: dirname(ctx.canonicalPath)
         })
       } catch {
         // Skip unloaded or unavailable projects.
       }
     }
-    if (!rootPath) {
+    const effectiveRootPath = rootPath ?? fallbackRootPath
+    if (!effectiveRootPath) {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
     }
     return session.invokeBackend('ssisStudio.scripts.indexShared', {
-      rootPath,
+      rootPath: effectiveRootPath,
       projects: descriptors
     })
   }, 'Could not index linked shared scripts.')

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readdir as fsReaddir, readFile as fsReadFile, realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { open as fsOpen, readdir as fsReaddir, realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import { resolveContainedPath } from '../ssis-workspace-registry'
 import {
@@ -52,6 +52,52 @@ export function computeScriptBuildMemoKey(parts: ScriptBuildMemoKeyParts): strin
 }
 
 const hashSkippedDirs = new Set(['.git', 'bin', 'obj', 'node_modules'])
+const MAX_HASH_VISITED_DIRS = 512
+const MAX_HASH_SINGLE_FILE_BYTES = 2 * 1024 * 1024 // 2 MiB per source/csproj/manifest file
+const MAX_HASH_TOTAL_BYTES = 16 * 1024 * 1024 // 16 MiB cumulative across script + shared libs
+
+function normalizeVisitedDirKey(absPath: string): string {
+  return process.platform === 'linux' ? absPath : absPath.toLowerCase()
+}
+
+async function readBoundedUtf8ForHash(
+  absPath: string,
+  remainingBudget: number
+): Promise<{ readonly text: string; readonly bytesRead: number }> {
+  const maxBytes = Math.min(MAX_HASH_SINGLE_FILE_BYTES, remainingBudget)
+  if (maxBytes <= 0) {
+    throw new Error(`Script source tree exceeded maximum ${MAX_HASH_TOTAL_BYTES} byte hashing budget.`)
+  }
+  const handle = await fsOpen(absPath, 'r')
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) {
+      throw new Error('Expected a regular file while hashing script sources.')
+    }
+    if (info.size > MAX_HASH_SINGLE_FILE_BYTES) {
+      throw new Error(`Script source file exceeds maximum ${MAX_HASH_SINGLE_FILE_BYTES} byte hashing limit.`)
+    }
+    if (info.size > remainingBudget) {
+      throw new Error(`Script source tree exceeded maximum ${MAX_HASH_TOTAL_BYTES} byte hashing budget.`)
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1)
+    let total = 0
+    while (total < buf.length) {
+      const { bytesRead } = await handle.read(buf, total, buf.length - total, total)
+      if (bytesRead === 0) break
+      total += bytesRead
+    }
+    if (total > maxBytes) {
+      throw new Error(`Script source file exceeded bounded ${maxBytes} byte hashing limit during read.`)
+    }
+    return {
+      text: buf.subarray(0, total).toString('utf8').replace(/\r\n/g, '\n'),
+      bytesRead: total
+    }
+  } finally {
+    await handle.close()
+  }
+}
 
 async function collectSortedFilesForHash(
   canonicalRoot: string,
@@ -59,18 +105,24 @@ async function collectSortedFilesForHash(
   currentDir: string,
   depth: number,
   predicate: (relFromBase: string, fileName: string) => boolean,
-  out: Array<{ rel: string; abs: string }>
+  out: Array<{ rel: string; abs: string }>,
+  visitedDirs: Set<string>
 ): Promise<void> {
-  if (depth > 16 || out.length >= 512) return
+  if (depth > 16 || out.length >= 512 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) return
+  const dirKey = normalizeVisitedDirKey(currentDir)
+  if (visitedDirs.has(dirKey)) return
+  visitedDirs.add(dirKey)
+
   const entries = await fsReaddir(currentDir, { withFileTypes: true })
   entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
   for (const entry of entries) {
+    if (out.length >= 512 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) break
     if (hashSkippedDirs.has(entry.name.toLowerCase())) continue
     const relFromRoot = relative(canonicalRoot, join(currentDir, entry.name))
     const resolved = await resolveContainedPath(canonicalRoot, relFromRoot)
     const info = await fsStat(resolved)
     if (info.isDirectory()) {
-      await collectSortedFilesForHash(canonicalRoot, baseDir, resolved, depth + 1, predicate, out)
+      await collectSortedFilesForHash(canonicalRoot, baseDir, resolved, depth + 1, predicate, out, visitedDirs)
     } else if (info.isFile()) {
       const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
       if (predicate(relFromBase, entry.name)) {
@@ -83,13 +135,15 @@ async function collectSortedFilesForHash(
 /**
  * Computes deterministic SHA-256 content hashes for an externalized/linked script folder
  * (`sourceContentHash`, excluding generated `*.g.cs` files) and all solution-local shared libraries
- * declared in `varia.script.json` (`sharedLibsContentHash`), strictly enforced within `canonicalRoot`.
+ * declared in `varia.script.json` (`sharedLibsContentHash`), strictly enforced within `canonicalRoot`
+ * with symlink-cycle protection and bounded per-file / cumulative byte budgets.
  */
 export async function hashScriptSourceTree(
   canonicalRoot: string,
   sourcePath: string
 ): Promise<{ readonly sourceContentHash: string; readonly sharedLibsContentHash: string }> {
   const scriptDir = await resolveContainedPath(canonicalRoot, sourcePath)
+  const visitedDirs = new Set<string>()
   const sourceFiles: Array<{ rel: string; abs: string }> = []
   await collectSortedFilesForHash(
     canonicalRoot,
@@ -102,14 +156,17 @@ export async function hashScriptSourceTree(
       if (extname(lower) !== '.cs') return false
       return !rel.toLowerCase().endsWith('.g.cs')
     },
-    sourceFiles
+    sourceFiles,
+    visitedDirs
   )
   sourceFiles.sort((a, b) => a.rel.localeCompare(b.rel, 'en'))
 
+  let remainingBytes = MAX_HASH_TOTAL_BYTES
   const srcHash = createHash('sha256')
   let sharedLibraries: Array<{ path?: string }> = []
   for (const file of sourceFiles) {
-    const text = (await fsReadFile(file.abs, 'utf8')).replace(/\r\n/g, '\n')
+    const { text, bytesRead } = await readBoundedUtf8ForHash(file.abs, remainingBytes)
+    remainingBytes -= bytesRead
     srcHash.update(file.rel, 'utf8').update('\0').update(text, 'utf8').update('\0')
     if (file.rel.toLowerCase() === 'varia.script.json') {
       try {
@@ -143,12 +200,14 @@ export async function hashScriptSourceTree(
         const ext = extname(name).toLowerCase()
         return ext === '.cs' || ext === '.csproj'
       },
-      libFiles
+      libFiles,
+      new Set<string>()
     )
     libFiles.sort((a, b) => a.rel.localeCompare(b.rel, 'en'))
     libsHash.update(libPath.replace(/\\/g, '/'), 'utf8').update('\0')
     for (const f of libFiles) {
-      const content = (await fsReadFile(f.abs, 'utf8')).replace(/\r\n/g, '\n')
+      const { text: content, bytesRead } = await readBoundedUtf8ForHash(f.abs, remainingBytes)
+      remainingBytes -= bytesRead
       libsHash.update(f.rel, 'utf8').update('\0').update(content, 'utf8').update('\0')
     }
   }

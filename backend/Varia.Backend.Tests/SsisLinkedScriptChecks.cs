@@ -36,6 +36,7 @@ static class SsisLinkedScriptChecks
             RunBinaryLimitSymmetryChecks(check);
             await RunRoslynContractDiagnosticChecksAsync(check);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
+            await RunReviewFindingRegressionChecksAsync(check, tempRoot, json);
         }
         finally
         {
@@ -742,6 +743,225 @@ static class SsisLinkedScriptChecks
             && detachRes.NewSourcePath.StartsWith("scripts/RpcPkg/", StringComparison.Ordinal)
             && detachRes.NewVstaProjectName.StartsWith("ST_", StringComparison.Ordinal),
             "ssisStudio.scripts.detach detaches linked script to local copy via backend RPC");
+    }
+
+    private static async Task RunReviewFindingRegressionChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
+    {
+        // Finding #1: Strict CLR type allowlist blocks C# code injection in manifest & generated adapters.
+        var validTypes = new[] { "int", "string", "System.DateTime?", "byte[]", "int[,]", "System.Collections.Generic.Dictionary<string, int?>" };
+        var maliciousTypes = new[]
+        {
+            "int>(0) + Evil() + ConvertValue<int",
+            "int; System.Environment.Exit(1)",
+            "int // comment",
+            "int /* block */",
+            "int + 1",
+            "global::System.Int32",
+            "List<List<List<List<List<List<int>>>>>>",
+        };
+        check(validTypes.All(SsisScriptManifestSerializer.IsValidContractClrType)
+            && maliciousTypes.All(t => !SsisScriptManifestSerializer.IsValidContractClrType(t)),
+            "IsValidContractClrType accepts valid CLR types and rejects operators, parens, comments, and deep nesting");
+
+        var evilManifestJson = """
+            {
+              "schemaVersion": 1,
+              "kind": "scriptTask",
+              "isShared": true,
+              "vstaProjectName": null,
+              "tier": "tierA",
+              "contract": {
+                "inputs": [{ "name": "RunId", "clrType": "int>(0) + Evil() + ConvertValue<int", "required": true }]
+              }
+            }
+            """;
+        check(ExpectCoreError(() => SsisScriptManifestSerializer.Parse(evilManifestJson), SsisErrorCodes.ScriptFormatError),
+            "SsisScriptManifestSerializer rejects code-injection ClrType payloads");
+
+        var craftedScanned = new ScannedScriptContract(
+            Contract: new SsisScriptContract
+            {
+                Inputs = [new ScriptContractSlot("RunId", "int>(0) + Evil() + ConvertValue<int", Required: true)],
+            },
+            DeclaringNamespace: "Varia.Shared",
+            DeclaringClassName: "BadTypeTask",
+            EntryKind: ScriptContractEntryKind.AttributeScriptTask,
+            EntryMethodReturnType: "void",
+            DefinesContractAttributes: false,
+            Members: [new ScriptContractMemberInfo("RunId", "RunId", "int>(0) + Evil() + ConvertValue<int", Required: true, ReadWrite: false, Direction: "input", SourceFile: "Bad.cs", Line: 1)],
+            Diagnostics: []);
+        var safeTierAAdapter = WrapperGenerator.GenerateTierAScriptTaskContractAdapter(craftedScanned, "ST_11111111111111111111111111111111", binding: null);
+        var safeTierBAdapter = WrapperGenerator.GenerateTierBContractAdapter(craftedScanned, "ST_11111111111111111111111111111111", "scriptTask", binding: null);
+        check(!safeTierAAdapter.Content.Contains("Evil()", StringComparison.Ordinal)
+            && safeTierAAdapter.Content.Contains("ConvertValue<object>", StringComparison.Ordinal)
+            && !safeTierBAdapter.Content.Contains("Evil()", StringComparison.Ordinal)
+            && safeTierBAdapter.Content.Contains("ConvertValue<object>", StringComparison.Ordinal),
+            "WrapperGenerator sanitizes invalid ClrType payloads to object in both Tier A and Tier B adapters");
+
+        // Finding #3a: Custom user-defined SsisInputAttribute in another namespace skips VariaContractAttributes.g.cs
+        // without causing CS0246 in ContractAdapter.g.cs (no unconditional using Varia.Ssis.Contracts; self-contained attribute).
+        var customAttrScanned = ScriptContractScanner.Scan(
+            new SsisScriptManifest { Kind = "scriptTask", IsShared = true, VstaProjectName = null, Tier = "tierB" },
+            [new SsisScriptSourceItem("CustomTask.cs", """
+                using System;
+                using Varia.Ssis.ScriptSdk;
+                namespace MyOrg.Custom
+                {
+                    public sealed class SsisInputAttribute : Attribute { public SsisInputAttribute(string n) {} }
+                    public sealed class MyCustomTask : VariaScriptTask
+                    {
+                        [SsisInput("BatchId")]
+                        public int BatchId { get; set; }
+                        public override ScriptTaskResult Execute(SsisTaskContext context) => ScriptTaskResult.Success;
+                    }
+                }
+                """)]);
+        var customTierBAdapter = WrapperGenerator.GenerateTierBContractAdapter(customAttrScanned, "ST_22222222222222222222222222222222", "scriptTask", binding: null);
+        check(customAttrScanned.DefinesContractAttributes
+            && !customTierBAdapter.Content.Contains("using Varia.Ssis.Contracts;", StringComparison.Ordinal)
+            && customTierBAdapter.Content.Contains("internal sealed class VariaGeneratedEntryPointAttribute : Attribute", StringComparison.Ordinal),
+            "Tier B ContractAdapter emits self-contained VariaGeneratedEntryPointAttribute without using Varia.Ssis.Contracts");
+
+        // Finding #3b: Tier B VariaSourceComponent and VariaDestinationComponent emit matching component adapters (never ProcessRow).
+        var srcScanned = ScriptContractScanner.Scan(
+            new SsisScriptManifest { Kind = "scriptComponent", IsShared = true, VstaProjectName = null, Tier = "tierB" },
+            [new SsisScriptSourceItem("MySource.cs", """
+                using Varia.Ssis.ScriptSdk;
+                namespace MyOrg.Sources
+                {
+                    public sealed class MySource : VariaSourceComponent<SsisRow>
+                    {
+                        public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context) { }
+                    }
+                }
+                """)]);
+        var dstScanned = ScriptContractScanner.Scan(
+            new SsisScriptManifest { Kind = "scriptComponent", IsShared = true, VstaProjectName = null, Tier = "tierB" },
+            [new SsisScriptSourceItem("MyDest.cs", """
+                using Varia.Ssis.ScriptSdk;
+                namespace MyOrg.Dests
+                {
+                    public sealed class MyDest : VariaDestinationComponent<SsisRow>
+                    {
+                        public override void ProcessInputRow(SsisRow row, SsisComponentContext context) { }
+                    }
+                }
+                """)]);
+        var srcAdapter = WrapperGenerator.GenerateTierBContractAdapter(srcScanned, "SC_33333333333333333333333333333333", "scriptComponent", binding: null);
+        var dstAdapter = WrapperGenerator.GenerateTierBContractAdapter(dstScanned, "SC_44444444444444444444444444444444", "scriptComponent", binding: null);
+        check(srcScanned.EntryKind == ScriptContractEntryKind.TierBSource
+            && srcAdapter.Content.Contains("class VariaContractSourceAdapter : VariaSourceComponent<SsisRow>", StringComparison.Ordinal)
+            && srcAdapter.Content.Contains("CreateNewOutputRows(", StringComparison.Ordinal)
+            && !srcAdapter.Content.Contains("ProcessRow(", StringComparison.Ordinal)
+            && dstScanned.EntryKind == ScriptContractEntryKind.TierBDestination
+            && dstAdapter.Content.Contains("class VariaContractDestinationAdapter : VariaDestinationComponent<SsisRow>", StringComparison.Ordinal)
+            && dstAdapter.Content.Contains("ProcessInputRow(SsisRow row, SsisComponentContext context)", StringComparison.Ordinal)
+            && !dstAdapter.Content.Contains("ProcessRow(", StringComparison.Ordinal),
+            "Tier B ContractAdapter emits matching VariaSourceComponent and VariaDestinationComponent adapters");
+
+        // Finding #5 & #6: Oversized sidecar safely skipped by bounded stream, $Project:: params recognized,
+        // and UpdateScriptBindingsHandler preserves unknown-variable VARIA_BINDING_002 diagnostics.
+        var solRoot = Path.Combine(tempRoot, "review-regress-sol");
+        var projDir = Path.Combine(solRoot, "SalesProj");
+        var variaDir = Path.Combine(projDir, ".varia");
+        var sharedDir = Path.Combine(solRoot, "shared-scripts", "RegionAudit");
+        Directory.CreateDirectory(variaDir);
+        Directory.CreateDirectory(sharedDir);
+
+        File.WriteAllText(Path.Combine(sharedDir, "RegionAudit.cs"), """
+            using Varia.Ssis.Contracts;
+            namespace Varia.Shared {
+                public sealed class RegionAudit {
+                    [SsisInput("Region", Required = true)]
+                    public string Region { get; set; } = string.Empty;
+                    public void Execute() { }
+                }
+            }
+            """, Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            Tier = "tierA",
+        }), Utf8NoBom);
+
+        // Write sibling Project.params with a non-sensitive and a sensitive parameter (only names should be surfaced).
+        File.WriteAllText(Path.Combine(projDir, "Project.params"), """
+            <?xml version="1.0"?>
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="ApiRegion">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="ID">{A1111111-1111-4111-8111-111111111111}</SSIS:Property>
+                  <SSIS:Property SSIS:Name="DataType">18</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">us-east-1</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+              <SSIS:Parameter SSIS:Name="SecretToken">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="ID">{A2222222-2222-4222-8222-222222222222}</SSIS:Property>
+                  <SSIS:Property SSIS:Name="DataType">18</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">1</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">DO_NOT_LEAK_SECRET</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+            </SSIS:Parameters>
+            """, Utf8NoBom);
+
+        // Write an oversized dummy sidecar (> MaxSidecarBytes) to verify bounded FileStream skips it cleanly.
+        File.WriteAllBytes(Path.Combine(variaDir, "Oversized.dtsx.varia.json"), new byte[VariaLayoutSerializer.MaxSidecarBytes + 16]);
+
+        var pkgPath = Path.Combine(projDir, "LoadSales.dtsx");
+        var pkg = BuildSampleScriptTaskPackage("LoadSales", "{REG-TASK}", "ST_55555555555555555555555555555555");
+        pkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "FallbackRegion", DataType = 8, Value = "eu" });
+        File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg), Utf8NoBom);
+
+        var dispatcher = new SsisStudioDispatcher();
+        // Bind to $Project::ApiRegion -> 0 warnings!
+        var okBindParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            packagePath = pkgPath,
+            targetId = "{REG-TASK}",
+            isLinked = true,
+            sourcePath = "shared-scripts/RegionAudit",
+            variableBindings = new Dictionary<string, string> { ["Region"] = "$Project::ApiRegion" },
+        }, json);
+        var okBindRes = (SsisStudioScriptsUpdateBindingsResult)await dispatcher.DispatchAsync("ssisStudio.scripts.updateBindings", okBindParams, json, CancellationToken.None);
+
+        var scanProjParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            sourcePath = "shared-scripts/RegionAudit",
+            packagePath = pkgPath,
+            targetId = "{REG-TASK}",
+        }, json);
+        var scanProjRes = (SsisStudioScriptsScanContractResult)await dispatcher.DispatchAsync("ssisStudio.scripts.scanContract", scanProjParams, json, CancellationToken.None);
+        check(okBindRes.Diagnostics.Count == 0
+            && scanProjRes.AvailableVariables.Contains("$Project::ApiRegion")
+            && scanProjRes.Diagnostics.Count == 0
+            && !scanProjRes.AvailableVariables.Any(v => v.Contains("DO_NOT_LEAK_SECRET", StringComparison.Ordinal)),
+            "ScanScriptContract & UpdateScriptBindings recognize $Project:: params without false-positive warnings or value leakage");
+
+        // Bind to nonexistent variable -> UpdateScriptBindingsHandler MUST preserve VARIA_BINDING_002 warning!
+        var badBindParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            packagePath = pkgPath,
+            targetId = "{REG-TASK}",
+            isLinked = true,
+            sourcePath = "shared-scripts/RegionAudit",
+            variableBindings = new Dictionary<string, string> { ["Region"] = "User::DoesNotExist" },
+        }, json);
+        var badBindRes = (SsisStudioScriptsUpdateBindingsResult)await dispatcher.DispatchAsync("ssisStudio.scripts.updateBindings", badBindParams, json, CancellationToken.None);
+        check(badBindRes.Diagnostics.Any(d => d.Code == "VARIA_BINDING_002" && d.SlotName == "Region"),
+            "UpdateScriptBindingsHandler preserves VARIA_BINDING_002 unknown-variable diagnostic on save");
+
+        // SharedScriptIndex skips the oversized sidecar gracefully while still indexing LoadSales.dtsx!
+        var idx = SharedScriptIndex.Build(solRoot, [new SharedScriptProjectDescriptor("p1", "SalesProj", projDir)]);
+        check(idx.SharedScripts.Count == 1 && idx.SharedScripts[0].PackageCount == 1,
+            "SharedScriptIndex skips oversized sidecars via bounded FileStream without failing indexing");
     }
 
     private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)

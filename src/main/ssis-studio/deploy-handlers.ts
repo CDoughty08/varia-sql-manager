@@ -99,6 +99,7 @@ function relativeDisplay(root: string, target: string): string {
  *   cancels active builds, diffs, deployments, and imports cleanly.
  */
 interface MemoizedScriptBuildArtifact {
+  readonly canonicalRoot: string
   readonly memoKey: string
   readonly tier: 'TierA' | 'TierB'
   readonly assemblyPath: string
@@ -318,9 +319,13 @@ export class SsisDeployCoordinator {
           runtimeDeployment
         })
 
-        // Fast path: reuse memoized workspace-contained artifact if all 8 composite inputs match & files exist.
-        const cached = this.scriptBuildCache.get(memoKey)
-        if (cached && existsSync(cached.assemblyPath) && (!cached.tierBWorkerPath || existsSync(cached.tierBWorkerPath))) {
+        // Fast path: reuse memoized workspace-contained artifact strictly scoped to (project.canonicalRoot, memoKey).
+        const cacheKey = `${project.canonicalRoot}\0${memoKey}`
+        const cached = this.scriptBuildCache.get(cacheKey)
+        if (cached
+          && cached.canonicalRoot === project.canonicalRoot
+          && existsSync(cached.assemblyPath)
+          && (!cached.tierBWorkerPath || existsSync(cached.tierBWorkerPath))) {
           compiledScripts.push({
             packageName: pkgFileName,
             targetId: script.targetId,
@@ -395,6 +400,7 @@ export class SsisDeployCoordinator {
           }
 
           const memoRecord: MemoizedScriptBuildArtifact = {
+            canonicalRoot: project.canonicalRoot,
             memoKey,
             tier: 'TierB',
             assemblyPath: cachedShimPath,
@@ -455,6 +461,7 @@ export class SsisDeployCoordinator {
           await copyFile(stagedDllPath, cachedDllPath)
 
           const memoRecord: MemoizedScriptBuildArtifact = {
+            canonicalRoot: project.canonicalRoot,
             memoKey,
             tier: 'TierA',
             assemblyPath: cachedDllPath,
@@ -476,7 +483,8 @@ export class SsisDeployCoordinator {
   }
 
   private rememberScriptBuild(record: MemoizedScriptBuildArtifact): void {
-    this.scriptBuildCache.set(record.memoKey, record)
+    const cacheKey = `${record.canonicalRoot}\0${record.memoKey}`
+    this.scriptBuildCache.set(cacheKey, record)
     if (this.scriptBuildCache.size > MAX_MEMOIZED_SCRIPT_BUILDS) {
       const oldest = this.scriptBuildCache.keys().next().value
       if (oldest !== undefined) this.scriptBuildCache.delete(oldest)

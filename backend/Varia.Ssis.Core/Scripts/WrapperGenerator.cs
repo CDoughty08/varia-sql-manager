@@ -512,7 +512,6 @@ public static class WrapperGenerator
         sb.Append("using System.Collections.Generic;\n");
         sb.Append("using System.Globalization;\n");
         sb.Append("using System.Threading.Tasks;\n");
-        sb.Append("using Varia.Ssis.Contracts;\n");
         sb.Append("using Varia.Ssis.ScriptSdk;\n\n");
 
         // Emit ContractRow for attribute-based Data Flow shared scripts in Tier B as well.
@@ -537,6 +536,11 @@ public static class WrapperGenerator
 
         sb.Append("namespace ").Append(safeVstaNs).Append('\n');
         sb.Append("{\n");
+
+        // Self-contained internal marker attribute so ContractAdapter.g.cs never depends on Varia.Ssis.Contracts
+        // (even when the user script defines its own custom SsisInputAttribute in another namespace).
+        sb.Append("    [AttributeUsage(AttributeTargets.Class, Inherited = false)]\n");
+        sb.Append("    internal sealed class VariaGeneratedEntryPointAttribute : Attribute { }\n\n");
 
         // RemappedVariableBag translating logical slot names <-> bound concrete SSIS variable names.
         sb.Append("    internal sealed class RemappedVariableBag : ISsisVariableBag\n");
@@ -623,6 +627,82 @@ public static class WrapperGenerator
             EmitTierBConvertHelper(sb);
             sb.Append("    }\n");
         }
+        else if (scanned.EntryKind == ScriptContractEntryKind.TierBSource)
+        {
+            sb.Append("    [VariaGeneratedEntryPoint]\n");
+            sb.Append("    public sealed class VariaContractSourceAdapter : VariaSourceComponent<SsisRow>\n");
+            sb.Append("    {\n");
+            sb.Append("        private static readonly Dictionary<string, string> VariableMap = new(StringComparer.OrdinalIgnoreCase)\n");
+            sb.Append("        {\n");
+            EmitBindingDictionaryEntries(sb, binding?.VariableBindings);
+            sb.Append("        };\n");
+            sb.Append("        private static readonly Dictionary<string, string> OutputColumnMap = new(StringComparer.OrdinalIgnoreCase)\n");
+            sb.Append("        {\n");
+            EmitBindingDictionaryEntries(sb, binding?.OutputColumnBindings);
+            sb.Append("        };\n");
+            sb.Append("        private readonly ").Append(targetType).Append(" _impl = new ").Append(targetType).Append("();\n");
+            sb.Append("        private SsisComponentContext? _mappedContext;\n\n");
+
+            sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            var remappedVars = new RemappedVariableBag(context.Variables, VariableMap);\n");
+            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, context.InputColumns, RemapSchema(context.OutputColumns, OutputColumnMap), context.Connections, context.BatchSize, context.CancellationToken);\n");
+            sb.Append("            _impl.PreExecute(_mappedContext);\n");
+            sb.Append("        }\n\n");
+
+            sb.Append("        public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            _impl.CreateNewOutputRows(outputBuffer, _mappedContext ?? context);\n");
+            sb.Append("        }\n\n");
+
+            sb.Append("        public override void PostExecute(SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            _impl.PostExecute(_mappedContext ?? context);\n");
+            sb.Append("        }\n\n");
+            EmitTierBRemapSchemaHelper(sb);
+            sb.Append("    }\n");
+        }
+        else if (scanned.EntryKind == ScriptContractEntryKind.TierBDestination)
+        {
+            sb.Append("    [VariaGeneratedEntryPoint]\n");
+            sb.Append("    public sealed class VariaContractDestinationAdapter : VariaDestinationComponent<SsisRow>\n");
+            sb.Append("    {\n");
+            sb.Append("        private static readonly Dictionary<string, string> VariableMap = new(StringComparer.OrdinalIgnoreCase)\n");
+            sb.Append("        {\n");
+            EmitBindingDictionaryEntries(sb, binding?.VariableBindings);
+            sb.Append("        };\n");
+            sb.Append("        private static readonly Dictionary<string, string> InputColumnMap = new(StringComparer.OrdinalIgnoreCase)\n");
+            sb.Append("        {\n");
+            EmitBindingDictionaryEntries(sb, binding?.InputColumnBindings);
+            sb.Append("        };\n");
+            sb.Append("        private readonly ").Append(targetType).Append(" _impl = new ").Append(targetType).Append("();\n");
+            sb.Append("        private SsisComponentContext? _mappedContext;\n\n");
+
+            sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            var remappedVars = new RemappedVariableBag(context.Variables, VariableMap);\n");
+            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, RemapSchema(context.InputColumns, InputColumnMap), context.OutputColumns, context.Connections, context.BatchSize, context.CancellationToken);\n");
+            sb.Append("            _impl.PreExecute(_mappedContext);\n");
+            sb.Append("        }\n\n");
+
+            sb.Append("        public override void ProcessInputRow(SsisRow row, SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            var mappedSchema = RemapSchema(row.Schema, InputColumnMap);\n");
+            sb.Append("            var proxyRow = new SsisRow(mappedSchema);\n");
+            sb.Append("            for (var i = 0; i < row.ColumnCount; i++)\n");
+            sb.Append("            {\n");
+            sb.Append("                if (!row.IsNull(i)) proxyRow[i] = row[i];\n");
+            sb.Append("            }\n");
+            sb.Append("            _impl.ProcessInputRow(proxyRow, _mappedContext ?? context);\n");
+            sb.Append("        }\n\n");
+
+            sb.Append("        public override void PostExecute(SsisComponentContext context)\n");
+            sb.Append("        {\n");
+            sb.Append("            _impl.PostExecute(_mappedContext ?? context);\n");
+            sb.Append("        }\n\n");
+            EmitTierBRemapSchemaHelper(sb);
+            sb.Append("    }\n");
+        }
         else
         {
             sb.Append("    [VariaGeneratedEntryPoint]\n");
@@ -681,23 +761,7 @@ public static class WrapperGenerator
                 sb.Append("            foreach (var kv in OutputColumnMap) merged[kv.Key] = kv.Value;\n");
                 sb.Append("            return merged;\n");
                 sb.Append("        }\n\n");
-
-                sb.Append("        private static IReadOnlyList<SsisColumnSchema> RemapSchema(IReadOnlyList<SsisColumnSchema> source, Dictionary<string, string> slotToConcrete)\n");
-                sb.Append("        {\n");
-                sb.Append("            if (slotToConcrete.Count == 0) return source;\n");
-                sb.Append("            var concreteToSlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n");
-                sb.Append("            foreach (var kv in slotToConcrete) concreteToSlot[kv.Value] = kv.Key;\n");
-                sb.Append("            var list = new List<SsisColumnSchema>(source.Count);\n");
-                sb.Append("            for (var i = 0; i < source.Count; i++)\n");
-                sb.Append("            {\n");
-                sb.Append("                var col = source[i];\n");
-                sb.Append("                var logical = concreteToSlot.TryGetValue(col.Name, out var byName) ? byName\n");
-                sb.Append("                    : concreteToSlot.TryGetValue(col.LineageId.ToString(CultureInfo.InvariantCulture), out var byId) ? byId\n");
-                sb.Append("                    : col.Name;\n");
-                sb.Append("                list.Add(col with { Name = logical });\n");
-                sb.Append("            }\n");
-                sb.Append("            return list;\n");
-                sb.Append("        }\n");
+                EmitTierBRemapSchemaHelper(sb);
             }
             else
             {
@@ -764,6 +828,26 @@ public static class WrapperGenerator
         return new GeneratedScriptFile("ContractAdapter.g.cs", sb.ToString());
     }
 
+    private static void EmitTierBRemapSchemaHelper(StringBuilder sb)
+    {
+        sb.Append("        private static IReadOnlyList<SsisColumnSchema> RemapSchema(IReadOnlyList<SsisColumnSchema> source, Dictionary<string, string> slotToConcrete)\n");
+        sb.Append("        {\n");
+        sb.Append("            if (slotToConcrete.Count == 0) return source;\n");
+        sb.Append("            var concreteToSlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n");
+        sb.Append("            foreach (var kv in slotToConcrete) concreteToSlot[kv.Value] = kv.Key;\n");
+        sb.Append("            var list = new List<SsisColumnSchema>(source.Count);\n");
+        sb.Append("            for (var i = 0; i < source.Count; i++)\n");
+        sb.Append("            {\n");
+        sb.Append("                var col = source[i];\n");
+        sb.Append("                var logical = concreteToSlot.TryGetValue(col.Name, out var byName) ? byName\n");
+        sb.Append("                    : concreteToSlot.TryGetValue(col.LineageId.ToString(CultureInfo.InvariantCulture), out var byId) ? byId\n");
+        sb.Append("                    : col.Name;\n");
+        sb.Append("                list.Add(col with { Name = logical });\n");
+        sb.Append("            }\n");
+        sb.Append("            return list;\n");
+        sb.Append("        }\n");
+    }
+
     private static void EmitBindingDictionaryEntries(StringBuilder sb, SortedDictionary<string, string>? map)
     {
         if (map is null) return;
@@ -795,8 +879,7 @@ public static class WrapperGenerator
     {
         if (string.IsNullOrWhiteSpace(raw)) return "object";
         var cleaned = raw.Trim();
-        if (cleaned.IndexOfAny([';', '{', '}', '\r', '\n', '\0', '"', '\'']) >= 0) return "object";
-        return cleaned;
+        return SsisScriptManifestSerializer.IsValidContractClrType(cleaned) ? cleaned : "object";
     }
 
     private static string ResolveBoundVariable(SortedDictionary<string, string>? bindings, string slotName)

@@ -115,6 +115,10 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
     const h4 = await hashScriptSourceTree(root, 'shared-scripts/AuditLogger')
     expect(h4.sourceContentHash).toBe(h3.sourceContentHash)
     expect(h4.sharedLibsContentHash).not.toBe(h3.sharedLibsContentHash)
+
+    // Oversized source file (> 2 MiB) MUST fail closed before buffering into memory.
+    writeFileSync(join(sharedDir, 'HugeFile.cs'), 'a'.repeat(2 * 1024 * 1024 + 64))
+    await expect(hashScriptSourceTree(root, 'shared-scripts/AuditLogger')).rejects.toThrow(/hashing limit|budget/i)
   })
 })
 
@@ -559,6 +563,117 @@ describe('PR 6A SsisDeployCoordinator.buildIspac multi-package memoized build or
     await trustedCoord.buildIspac({ projectId: 'proj-retail' })
     expect(runTierBBuild).toHaveBeenCalledTimes(1)
   })
+
+  it('isolates scriptBuildCache strictly per canonicalRoot so cross-root projects never share cached assemblies', async () => {
+    const rootA = makeTempDir('varia-pr6a-rootA-')
+    const rootB = makeTempDir('varia-pr6a-rootB-')
+    for (const root of [rootA, rootB]) {
+      mkdirSync(join(root, 'Proj'), { recursive: true })
+      mkdirSync(join(root, 'shared-scripts', 'Audit'), { recursive: true })
+      writeFileSync(join(root, 'Proj', 'Proj.dtproj'), '<Project />')
+      writeFileSync(join(root, 'Proj', 'Pkg.dtsx'), '<Executable />')
+      writeFileSync(join(root, 'shared-scripts', 'Audit', 'Audit.cs'), 'public class Audit {}\n')
+    }
+
+    const builtRoots: string[] = []
+    const fakeRunner = {
+      runTierABuild: vi.fn(async (req: { workspaceRoot: string; stagingDir: string }) => {
+        builtRoots.push(req.workspaceRoot)
+        const binDir = join(req.stagingDir, 'bin', 'Release', 'net472')
+        mkdirSync(binDir, { recursive: true })
+        const dll = join(binDir, 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.dll')
+        writeFileSync(dll, Buffer.from('MZ'))
+        return { ok: true, assemblyPath: dll, assemblyName: 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.dll', diagnostics: [], warnings: [], elapsedMs: 5 }
+      })
+    } as unknown as ScriptBuildRunner
+
+    const compiledRoots: string[] = []
+    const fakeSession = {
+      resolveConnectionProject: vi.fn((projectId: string) => {
+        const root = projectId === 'proj-A' ? rootA : rootB
+        return {
+          solutionSessionId: 'sess-1',
+          projectId,
+          projectName: 'Proj',
+          projectKey: '11111111-1111-1111-1111-111111111111',
+          canonicalRoot: root,
+          canonicalPath: join(root, 'Proj', 'Proj.dtproj'),
+          targetServerVersion: 'SQLServer2022',
+          isStandalone: false,
+          packages: [{ id: 'pkg-1', name: 'Pkg.dtsx', relativePath: 'Pkg.dtsx' }]
+        }
+      }),
+      invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === 'ssisStudio.scripts.inspect') {
+          return {
+            scripts: [{
+              kind: 'scriptTask',
+              targetId: '{T}',
+              displayName: 'Audit',
+              vstaProjectName: 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              language: 'CSharp',
+              externalized: true,
+              hasBinary: false,
+              isLinked: true,
+              sourcePath: 'shared-scripts/Audit',
+              tier: 'tierA',
+              bindingHash: 'same-hash',
+              readOnlyVariables: [],
+              readWriteVariables: [],
+              sharedLibraries: []
+            }]
+          }
+        }
+        if (method === 'ssisStudio.scripts.stageTierA') {
+          const stageDir = join(String(params.stagingRoot), 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee')
+          mkdirSync(stageDir, { recursive: true })
+          const csproj = join(stageDir, 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.csproj')
+          const nuget = join(stageDir, 'NuGet.config')
+          writeFileSync(csproj, '<Project />')
+          writeFileSync(nuget, '<configuration />')
+          return { stagingDir: stageDir, projectFilePath: csproj, nuGetConfigPath: nuget, outputDir: join(stageDir, 'bin', 'Release', 'net472'), vstaProjectName: 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', targetBand: '16.0', warnings: [] }
+        }
+        if (method === 'ssisStudio.scripts.finalizeTierA') {
+          return { assemblyPath: join(String(params.outputDir), 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.dll'), assemblyName: 'ST_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.dll', sizeBytes: 2, warnings: [] }
+        }
+        if (method === 'ssisStudio.buildIspac') {
+          const compiled = (params.compiledScripts as Array<{ assemblyPath: string }>) ?? []
+          compiledRoots.push(compiled[0]?.assemblyPath ?? '')
+          return {
+            mode: 'ispac',
+            projectName: 'Proj',
+            ispacPath: join(String(params.rootPath), 'Proj', 'bin', 'Proj.ispac'),
+            stagedBinDirectory: join(String(params.rootPath), 'Proj', 'bin'),
+            sizeBytes: 128,
+            sha256Hex: 'c'.repeat(64),
+            protectionLevel: 'DontSaveSensitive',
+            targetServerVersion: 'SQLServer2022',
+            packageNames: ['Pkg.dtsx'],
+            connectionManagerNames: [],
+            projectParameterCount: 0,
+            injectedScriptCount: 1,
+            tierBScripts: [],
+            hasProxyPathParameter: false,
+            warnings: []
+          }
+        }
+        throw new Error(`Unexpected method: ${method}`)
+      })
+    } as unknown as SsisStudioSessionService
+
+    const coord = new SsisDeployCoordinator({
+      session: fakeSession,
+      trust: { isTrusted: vi.fn().mockResolvedValue(true) },
+      buildRunner: fakeRunner,
+      providerOfConnection: () => 'sqlserver'
+    })
+
+    await coord.buildIspac({ projectId: 'proj-A' })
+    await coord.buildIspac({ projectId: 'proj-B' })
+    expect(builtRoots).toEqual([rootA, rootB])
+    expect(compiledRoots[0].startsWith(rootA)).toBe(true)
+    expect(compiledRoots[1].startsWith(rootB)).toBe(true)
+  })
 })
 
 describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTab', () => {
@@ -783,6 +898,35 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
       packageName: 'LoadOrders.dtsx',
       packageRelativePath: 'RetailDW/LoadOrders.dtsx'
     })
+
+    // If onSaveBindings fails (returns false), dirty stays true so Save Bindings stays enabled for retry.
+    const onSaveFails = vi.fn().mockResolvedValue(false)
+    const retryHost = mount(
+      createElement(ScriptBindingInspector, {
+        scriptName: 'AuditLogger',
+        sourcePath: 'shared-scripts/AuditLogger',
+        kind: 'scriptTask',
+        isLinked: true,
+        trusted: true,
+        usageSummary: 'Used by 3 packages across 2 projects',
+        usages: sampleSharedEntries[0].usages,
+        contractScan: sampleContractScan,
+        canEditBindings: true,
+        canDetach: true,
+        onSaveBindings: onSaveFails
+      })
+    )
+    const retryInput = retryHost.querySelector<HTMLInputElement>('input[aria-label="Bind output variable AuditSummary"]')!
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(retryInput, 'User::RetryVar')
+      retryInput.dispatchEvent(new Event('input', { bubbles: true }))
+      retryInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const retrySaveBtn = Array.from(retryHost.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('Save Bindings'))!
+    await act(async () => { retrySaveBtn.click() })
+    expect(onSaveFails).toHaveBeenCalledTimes(1)
+    expect(retrySaveBtn.disabled).toBe(false)
   })
 
   it('displays linked script pill, Detach to Local Copy action, and ScriptBindingInspector inside ScriptEditorTab', async () => {
@@ -877,7 +1021,32 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
       }
     })
 
+    const closeScriptSession = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const openScript = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        ...linkedSession,
+        sessionId: 'sess-detached-local-2',
+        sourcePath: 'scripts/LoadOrders/AuditLogger',
+        isLinked: false,
+        files: [
+          {
+            projectId: 'primary',
+            projectName: 'AuditLogger',
+            isSharedLibrary: false,
+            relativePath: 'AuditLogger.cs',
+            displayPath: 'scripts/LoadOrders/AuditLogger/AuditLogger.cs',
+            language: 'csharp',
+            content: 'using Varia.Ssis.Contracts;\npublic class AuditLogger { [SsisInput("BatchId")] public int BatchId { get; set; } }\n',
+            readOnly: false
+          }
+        ]
+      }
+    })
+    const onSessionChange = vi.fn()
+
     const api: ScriptEditorApi = {
+      openScript,
       updateScriptDocument: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-linked-1', version: 2, fileCount: 1 } }),
       saveScriptFile: vi.fn().mockResolvedValue({ ok: true, value: { saved: true, version: 2 } }),
       scriptDiagnostics: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-linked-1', version: 1, items: [] } }),
@@ -887,7 +1056,7 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
       buildScriptTierA: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
       buildScriptTierB: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
       setScriptTier: vi.fn().mockResolvedValue({ ok: true, value: { tier: 'tierA', targetFramework: 'net472', runtimeDeployment: 'frameworkDependent', proxyDeliveryMode: 'verifiedCache' } }),
-      closeScriptSession: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
+      closeScriptSession,
       scanScriptContract: vi.fn().mockResolvedValue({ ok: true, value: sampleContractScan }),
       updateScriptBindings: vi.fn().mockResolvedValue({ ok: true, value: sampleContractScan }),
       detachSharedScript
@@ -901,6 +1070,7 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
           children: createElement(ScriptEditorTab, {
             session: linkedSession,
             api,
+            onSessionChange,
             initialContractScan: sampleContractScan,
             sharedUsageSummary: 'Used by 3 packages across 2 projects',
             sharedUsages: sampleSharedEntries[0].usages
@@ -916,5 +1086,22 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
     const inspector = host.querySelector('aside[aria-label="Script Binding Contract Inspector"]')
     expect(inspector).not.toBeNull()
     expect(inspector?.textContent).toContain('AuditSummary')
+
+    // Clicking Detach to Local Copy MUST reopen a fresh session on newSourcePath and close the old shared sessionId!
+    const detachBtn = host.querySelector<HTMLButtonElement>('.ssis-detach-btn')!
+    await act(async () => { detachBtn.click() })
+    expect(detachSharedScript).toHaveBeenCalledTimes(1)
+    expect(openScript).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'proj-1',
+      sourcePath: 'scripts/LoadOrders/AuditLogger',
+      packageId: 'pkg-1',
+      targetId: '{T1}'
+    }))
+    expect(closeScriptSession).toHaveBeenCalledWith({ sessionId: 'sess-linked-1' })
+    expect(onSessionChange).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-detached-local-2',
+      sourcePath: 'scripts/LoadOrders/AuditLogger',
+      isLinked: false
+    }))
   })
 })

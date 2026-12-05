@@ -42,7 +42,9 @@ export type ScriptEditorApi = Pick<
   | 'scanScriptContract'
   | 'updateScriptBindings'
   | 'detachSharedScript'
->
+> & {
+  readonly openScript?: SsisStudioApi['openScript']
+}
 
 export interface ScriptEditorTabProps {
   readonly session: SsisScriptEditorSession
@@ -610,8 +612,8 @@ export default function ScriptEditorTab({
     readonly variableBindings: Readonly<Record<string, string>>
     readonly inputColumnBindings: Readonly<Record<string, string>>
     readonly outputColumnBindings: Readonly<Record<string, string>>
-  }) => {
-    if (!resolvedBindingTarget || !resolvedApi?.updateScriptBindings) return
+  }): Promise<boolean> => {
+    if (!resolvedBindingTarget || !resolvedApi?.updateScriptBindings) return false
     setSavingBindings(true)
     try {
       const res = await resolvedApi.updateScriptBindings({
@@ -624,10 +626,10 @@ export default function ScriptEditorTab({
         isLinked: effectiveIsLinked,
         sourcePath: session.sourcePath
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return false
       if (!res.ok) {
         setStatusMessage(res.error)
-        return
+        return false
       }
       setContractScan(prev => prev ? {
         ...prev,
@@ -639,6 +641,7 @@ export default function ScriptEditorTab({
       } : prev)
       void workbench.ssisStudio?.refreshSharedScripts?.()
       setStatusMessage('Saved per-package script contract bindings to .varia.json.')
+      return true
     } finally {
       if (mountedRef.current) setSavingBindings(false)
     }
@@ -655,6 +658,7 @@ export default function ScriptEditorTab({
     }
     setDetaching(true)
     try {
+      const oldSessionId = session.sessionId
       const res = await resolvedApi.detachSharedScript({
         projectId: resolvedBindingTarget.projectId,
         packageId: resolvedBindingTarget.packageId,
@@ -665,12 +669,53 @@ export default function ScriptEditorTab({
         setStatusMessage(res.error)
         return
       }
-      const nextSession: SsisScriptEditorSession = {
-        ...session,
-        sourcePath: res.value.newSourcePath,
-        isLinked: false
+
+      // Reopen a fresh SsisScriptEditorHost session bound to the newly detached local folder
+      // and close the old shared-scripts session so saves, Roslyn diagnostics, and builds never
+      // mutate the original shared script!
+      let nextSession: SsisScriptEditorSession
+      if (resolvedApi.openScript) {
+        const reopened = await resolvedApi.openScript({
+          projectId: resolvedBindingTarget.projectId,
+          sourcePath: res.value.newSourcePath,
+          scriptName: session.scriptName,
+          ...(session.packageName ? { packageName: session.packageName } : {}),
+          packageId: resolvedBindingTarget.packageId,
+          targetId: resolvedBindingTarget.targetId,
+          kind: session.kind
+        })
+        if (!mountedRef.current) {
+          if (reopened.ok) {
+            void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+          }
+          return
+        }
+        if (!reopened.ok) {
+          setStatusMessage(`Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
+          return
+        }
+        nextSession = {
+          ...reopened.value,
+          isLinked: false
+        }
+        if (oldSessionId && oldSessionId !== nextSession.sessionId) {
+          void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+        }
+      } else {
+        nextSession = {
+          ...session,
+          sourcePath: res.value.newSourcePath,
+          isLinked: false
+        }
       }
+
+      const nextPrimary = nextSession.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
+        ?? nextSession.files[0]
+      setDirtyKeys(new Set())
       setSession(nextSession)
+      if (nextPrimary) {
+        setActiveKey(scriptFileKey(nextPrimary.projectId, nextPrimary.relativePath))
+      }
       onSessionChange?.(nextSession)
       onDetached?.(res.value.newSourcePath)
       void workbench.ssisStudio?.refreshSharedScripts?.()

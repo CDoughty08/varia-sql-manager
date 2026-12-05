@@ -373,9 +373,112 @@ public static partial class SsisScriptManifestSerializer
 
     private static void ValidateContractClrType(string clrType, string section)
     {
-        if (string.IsNullOrWhiteSpace(clrType) || clrType.Length > 128 || clrType.IndexOfAny(['\0', '\r', '\n', ';', '{', '}', '"', '\'']) >= 0)
+        if (!IsValidContractClrType(clrType))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Invalid contract CLR type '{clrType}' in '{section}'.");
+        }
+    }
+
+    /// <summary>
+    /// Strict CLR type syntax validator (identifiers, dotted namespaces, balanced generic arguments up to depth 4,
+    /// nullable <c>?</c>, and array suffixes <c>[]</c>/<c>[,]</c>). Rejects operators, parentheses, comments,
+    /// colons, quotes, and arbitrary C# expressions to prevent code injection into generated adapters.
+    /// </summary>
+    public static bool IsValidContractClrType(string? clrType)
+    {
+        if (string.IsNullOrWhiteSpace(clrType)) return false;
+        var span = clrType.AsSpan().Trim();
+        if (span.Length == 0 || span.Length > 128) return false;
+        var pos = 0;
+        return ParseClrTypeRef(span, ref pos, depth: 0) && pos == span.Length;
+    }
+
+    private static bool ParseClrTypeRef(ReadOnlySpan<char> text, ref int pos, int depth)
+    {
+        if (depth > 4) return false;
+        SkipSpaces(text, ref pos);
+        if (!ParseIdentifier(text, ref pos)) return false;
+
+        while (pos < text.Length && text[pos] == '.')
+        {
+            pos++;
+            if (!ParseIdentifier(text, ref pos)) return false;
+        }
+
+        if (pos < text.Length && text[pos] == '<')
+        {
+            pos++;
+            if (!ParseClrTypeRef(text, ref pos, depth + 1)) return false;
+            SkipSpaces(text, ref pos);
+            var argCount = 1;
+            while (pos < text.Length && text[pos] == ',')
+            {
+                if (++argCount > 8) return false;
+                pos++;
+                if (!ParseClrTypeRef(text, ref pos, depth + 1)) return false;
+                SkipSpaces(text, ref pos);
+            }
+            if (pos >= text.Length || text[pos] != '>') return false;
+            pos++;
+        }
+
+        if (pos < text.Length && text[pos] == '?')
+        {
+            pos++;
+        }
+
+        var arrayCount = 0;
+        while (pos < text.Length && text[pos] == '[')
+        {
+            if (++arrayCount > 4) return false;
+            pos++;
+            var commas = 0;
+            while (pos < text.Length && text[pos] == ',')
+            {
+                if (++commas > 3) return false;
+                pos++;
+            }
+            if (pos >= text.Length || text[pos] != ']') return false;
+            pos++;
+            if (pos < text.Length && text[pos] == '?')
+            {
+                pos++;
+            }
+        }
+
+        SkipSpaces(text, ref pos);
+        return true;
+    }
+
+    private static bool ParseIdentifier(ReadOnlySpan<char> text, ref int pos)
+    {
+        if (pos >= text.Length) return false;
+        var first = text[pos];
+        if (first is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_'))
+        {
+            return false;
+        }
+        pos++;
+        while (pos < text.Length)
+        {
+            var ch = text[pos];
+            if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_')
+            {
+                pos++;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return true;
+    }
+
+    private static void SkipSpaces(ReadOnlySpan<char> text, ref int pos)
+    {
+        while (pos < text.Length && text[pos] == ' ')
+        {
+            pos++;
         }
     }
 

@@ -80,6 +80,7 @@ public static class SharedScriptIndex
 
         // 2. Scan each loaded project's .varia/*.varia.json sidecars (bounded by root containment and file limits).
         var totalSidecars = 0;
+        var visitedDirs = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         var projectLimit = Math.Min(projects.Count, MaxProjects);
         if (projects.Count > MaxProjects)
         {
@@ -102,7 +103,7 @@ public static class SharedScriptIndex
             }
 
             var projectSidecarCount = 0;
-            foreach (var sidecarFile in EnumerateVariaSidecars(canonicalRoot, canonicalProjDir, depth: 0))
+            foreach (var sidecarFile in EnumerateVariaSidecars(canonicalRoot, canonicalProjDir, depth: 0, visitedDirs))
             {
                 if (projectSidecarCount >= MaxSidecarsPerProject || totalSidecars >= MaxTotalSidecars)
                 {
@@ -289,9 +290,19 @@ public static class SharedScriptIndex
         }
     }
 
-    private static IEnumerable<string> EnumerateVariaSidecars(string canonicalRoot, string currentDir, int depth)
+    public const int MaxVisitedDirectories = 4_096;
+
+    private static IEnumerable<string> EnumerateVariaSidecars(
+        string canonicalRoot,
+        string currentDir,
+        int depth,
+        HashSet<string> visitedDirs)
     {
-        if (depth > ExternalizedScriptStore.MaxDirectoryDepth)
+        if (depth > ExternalizedScriptStore.MaxDirectoryDepth || visitedDirs.Count >= MaxVisitedDirectories)
+        {
+            yield break;
+        }
+        if (!visitedDirs.Add(currentDir))
         {
             yield break;
         }
@@ -308,6 +319,10 @@ public static class SharedScriptIndex
 
         foreach (var sub in subdirs.OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
+            if (visitedDirs.Count >= MaxVisitedDirectories)
+            {
+                yield break;
+            }
             var name = Path.GetFileName(sub);
             if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("bin", StringComparison.OrdinalIgnoreCase)
@@ -324,6 +339,10 @@ public static class SharedScriptIndex
 
             if (name.Equals(".varia", StringComparison.OrdinalIgnoreCase))
             {
+                if (!visitedDirs.Add(safeSub))
+                {
+                    continue;
+                }
                 IEnumerable<string> files;
                 try
                 {
@@ -344,7 +363,7 @@ public static class SharedScriptIndex
             }
             else
             {
-                foreach (var nested in EnumerateVariaSidecars(canonicalRoot, safeSub, depth + 1))
+                foreach (var nested in EnumerateVariaSidecars(canonicalRoot, safeSub, depth + 1, visitedDirs))
                 {
                     yield return nested;
                 }
@@ -356,12 +375,24 @@ public static class SharedScriptIndex
     {
         try
         {
-            var info = new FileInfo(sidecarPath);
-            if (!info.Exists || info.Length > VariaLayoutSerializer.MaxSidecarBytes)
+            // TOCTOU-free bounded read: stream at most MaxSidecarBytes + 1 bytes directly from the open handle.
+            using var stream = new FileStream(sidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var cap = VariaLayoutSerializer.MaxSidecarBytes;
+            var buffer = new byte[Math.Min(cap + 1, 65_536)];
+            using var ms = new MemoryStream();
+            long total = 0;
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
             {
-                return null;
+                total += read;
+                if (total > cap)
+                {
+                    return null;
+                }
+                ms.Write(buffer, 0, read);
             }
-            return VariaLayoutSerializer.ParseJson(File.ReadAllText(sidecarPath, Encoding.UTF8));
+            var json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            return VariaLayoutSerializer.ParseJson(json);
         }
         catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
         {

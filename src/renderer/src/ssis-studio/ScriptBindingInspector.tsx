@@ -26,7 +26,7 @@ export interface ScriptBindingInspectorProps {
     readonly variableBindings: Readonly<Record<string, string>>
     readonly inputColumnBindings: Readonly<Record<string, string>>
     readonly outputColumnBindings: Readonly<Record<string, string>>
-  }) => Promise<void> | void
+  }) => Promise<boolean | void> | boolean | void
   readonly onDetach?: () => Promise<void> | void
   readonly onOpenPackage?: (pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => void
 }
@@ -124,7 +124,9 @@ export default function ScriptBindingInspector({
       variableBindings: varDraft,
       inputColumnBindings: inColDraft,
       outputColumnBindings: outColDraft
-    })).then(() => setDirty(false))
+    })).then(saved => {
+      if (saved !== false) setDirty(false)
+    }).catch(() => {})
   }
 
   return <aside className="ssis-binding-inspector" aria-label="Script Binding Contract Inspector">

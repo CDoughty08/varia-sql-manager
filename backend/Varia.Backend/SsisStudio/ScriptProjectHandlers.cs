@@ -522,6 +522,80 @@ internal static class ScriptContractDtoMapper
     public static SsisStudioScriptContractDiagnosticDto ToDiagnosticDto(ScriptContractDiagnostic d) => new(
         d.Code, d.Severity, d.SlotName, d.Message, d.SourceFile, d.Line);
 
+    public static void CollectAvailableTargets(
+        string canonicalRoot,
+        string resolvedPkg,
+        DtsxPackage package,
+        string targetId,
+        out bool isComponent,
+        out List<string> availableVariables,
+        out List<string> availableInputCols,
+        out List<string> availableOutputCols)
+    {
+        availableVariables = [];
+        availableInputCols = [];
+        availableOutputCols = [];
+        var (_, comp, vars) = ExternalizedScriptStore.LocateScriptTarget(package, targetId);
+        isComponent = comp is not null;
+
+        foreach (var v in vars)
+        {
+            var ns = string.IsNullOrWhiteSpace(v.Namespace) ? "User" : v.Namespace.Trim();
+            availableVariables.Add($"{ns}::{v.ObjectName}");
+        }
+        foreach (var p in package.PackageParameters)
+        {
+            availableVariables.Add($"$Package::{p.ObjectName}");
+        }
+
+        // Safely load sibling Project.params parameter names (strictly names only, never values;
+        // tolerates missing or EncryptAllWithPassword files without failing contract scans).
+        var pkgDir = Path.GetDirectoryName(resolvedPkg);
+        if (!string.IsNullOrEmpty(pkgDir))
+        {
+            var candidateParams = Path.Combine(pkgDir, "Project.params");
+            if (File.Exists(candidateParams)
+                && SsisPathGuard.TryResolveContainedPath(canonicalRoot, candidateParams, out var safeParamsPath, out _))
+            {
+                try
+                {
+                    var projectParams = ProjectParamsSerializer.LoadFile(canonicalRoot, safeParamsPath);
+                    foreach (var pp in projectParams.Parameters)
+                    {
+                        if (!string.IsNullOrWhiteSpace(pp.Name))
+                        {
+                            availableVariables.Add($"$Project::{pp.Name}");
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+                {
+                    // Encrypted-all or unreadable Project.params: omit project parameter names gracefully.
+                }
+            }
+        }
+
+        if (comp is not null)
+        {
+            foreach (var inp in comp.Inputs)
+            {
+                foreach (var col in inp.InputColumns)
+                {
+                    var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.CachedName ?? col.LineageId;
+                    if (!string.IsNullOrWhiteSpace(label)) availableInputCols.Add(label);
+                }
+            }
+            foreach (var outp in comp.Outputs)
+            {
+                foreach (var col in outp.OutputColumns)
+                {
+                    var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.LineageId;
+                    if (!string.IsNullOrWhiteSpace(label)) availableOutputCols.Add(label);
+                }
+            }
+        }
+    }
+
     public static void ValidateBindingDictionary(Dictionary<string, string>? map, string fieldName)
     {
         if (map is null) return;
@@ -623,42 +697,22 @@ internal sealed class ScanScriptContractHandler : ISsisStudioHandler
             var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
             var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
             binding = ExternalizedScriptStore.TryLoadScriptBinding(canonicalRoot, resolvedPkg, package, args.TargetId);
-            var (_, comp, vars) = ExternalizedScriptStore.LocateScriptTarget(package, args.TargetId);
-            foreach (var v in vars)
-            {
-                var ns = string.IsNullOrWhiteSpace(v.Namespace) ? "User" : v.Namespace.Trim();
-                availableVariables.Add($"{ns}::{v.ObjectName}");
-            }
-            foreach (var p in package.PackageParameters)
-            {
-                availableVariables.Add($"$Package::{p.ObjectName}");
-            }
-            if (comp is not null)
-            {
-                foreach (var inp in comp.Inputs)
-                {
-                    foreach (var col in inp.InputColumns)
-                    {
-                        var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.CachedName ?? col.LineageId;
-                        if (!string.IsNullOrWhiteSpace(label)) availableInputCols.Add(label);
-                    }
-                }
-                foreach (var outp in comp.Outputs)
-                {
-                    foreach (var col in outp.OutputColumns)
-                    {
-                        var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.LineageId;
-                        if (!string.IsNullOrWhiteSpace(label)) availableOutputCols.Add(label);
-                    }
-                }
-            }
+            ScriptContractDtoMapper.CollectAvailableTargets(
+                canonicalRoot,
+                resolvedPkg,
+                package,
+                args.TargetId,
+                out var isComponent,
+                out availableVariables,
+                out availableInputCols,
+                out availableOutputCols);
 
             diagnostics.AddRange(ScriptContractScanner.ValidateBindings(
                 scanned.Contract,
                 binding,
                 availableVariables.Count > 0 ? availableVariables : null,
-                comp is not null ? availableInputCols : null,
-                comp is not null ? availableOutputCols : null));
+                isComponent ? availableInputCols : null,
+                isComponent ? availableOutputCols : null));
         }
 
         var isShared = manifest.IsShared
@@ -719,7 +773,21 @@ internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
         {
             var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, updated.SourcePath);
             var scanned = ScriptContractScanner.Scan(manifest, sources);
-            var validation = ScriptContractScanner.ValidateBindings(scanned.Contract, updated);
+            ScriptContractDtoMapper.CollectAvailableTargets(
+                canonicalRoot,
+                resolvedPkg,
+                package,
+                args.TargetId,
+                out var isComponent,
+                out var availableVariables,
+                out var availableInputCols,
+                out var availableOutputCols);
+            var validation = ScriptContractScanner.ValidateBindings(
+                scanned.Contract,
+                updated,
+                availableVariables.Count > 0 ? availableVariables : null,
+                isComponent ? availableInputCols : null,
+                isComponent ? availableOutputCols : null);
             diagnostics.AddRange(scanned.Diagnostics.Concat(validation).Select(ScriptContractDtoMapper.ToDiagnosticDto));
         }
         catch (SsisCoreException)
