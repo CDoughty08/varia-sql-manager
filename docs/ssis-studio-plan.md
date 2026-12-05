@@ -402,3 +402,26 @@ Planned as a clean follow-on phase after PR 5C lands v1, building directly on PR
    - Dedicated **Solution Library** section in the Control Flow & Data Flow Toolbox allowing drag-and-drop as either **Insert Linked** (live single source of truth) or **Insert as Copy (Template)** (scaffolds a local `scripts/<Package>/<Task>/` starting point).
 3. **Cross-Project Control Flow & Data Flow Blueprints (Better SSIS Package Parts):**
    - Solution-level reusable sub-graphs (`blueprints/<Name>/`) — e.g., standard *Audit Start → Truncate → Load → Audit End* Sequence Containers or reusable Data Flow transform patterns — with explicit parameter/connection slots that expand deterministically into standard `.dtsx` XML across projects and inside Data Flows, overcoming SSDT Package Parts' single-project and Control-Flow-only limitations.
+4. **Live End-to-End Cross-Project Script Reuse Verification Matrix:**
+   - Automated live SQL Server (`DTExec` / `SSISDB`) verification harness compiling a multi-project, multi-package solution sharing a C# class library across **Tier A (`net472`)**, **Tier B (`net11.0` framework-dependent)**, and **Tier B (`net11.0` self-contained `win-x64`)**, packaging `.ispac`, deploying to `SSISDB`, and asserting live execution output end-to-end.
+
+---
+
+## 6. Phase 7+ Roadmap (Post-Phase 6 — Beyond SSDT & VSTA)
+
+High-leverage workflow, diagnostics, and UI/UX follow-ups planned after Phase 6:
+
+1. **One-Click "Propagate Schema Changes Downstream" (Metadata Drift Auto-Fix):**
+   - After an explicit *Refresh Metadata* on a Data Flow Source, leverage `DataFlowLineageEngine` to preview and propagate `lineageId` data-type/length/precision updates across all downstream transforms and destinations in a single undoable action (eliminating SSDT's manual open-and-click-OK cascade).
+2. **Interactive Data Viewers Powered by Varia's Results `GridView`:**
+   - Attach live Data Viewers to Data Flow paths during Local Run, streaming buffer samples directly into Varia's virtualized `GridView` (sort, filter, search, transpose, CSV/JSON export, Pause/Resume/Detach) instead of SSDT's blocking WinForms popup.
+3. **Solution-Wide Impact Analysis & "Find All References" (`Ctrl+Q`):**
+   - Instant cross-project search across Execute SQL T-SQL statements, Data Flow `OpenRowset`/`SqlCommand`, SSIS Expressions, `Project.params`, Connection Managers, and externalized C# scripts with click-to-jump navigation.
+4. **Live `SSISDB` Environment Matrix (`Dev | QA | Prod` vs. `Project.params`):**
+   - Side-by-side matrix comparing local `Project.params` against live `SSISDB` Environments — highlighting missing required mappings, type mismatches, and stale/orphan environment variables before deployment, with scripted sync.
+5. **Semantic SSIS Git Diff (Visual Canvas Overlay + Monaco T-SQL Diff):**
+   - High-level semantic diff view showing added/removed tasks and transforms, parameter/connection changes, side-by-side Monaco diffs for T-SQL and C# scripts, and green/amber/red diff overlays directly on the PixiJS Control Flow and Data Flow canvases.
+6. **Execution Performance Heat Map & Parallel Container Gantt Timeline:**
+   - Overlay task and Data Flow transform timings (from Local Run or live `SSISDB` execution history) onto the Control Flow & Data Flow canvases as a heat map, paired with a container concurrency Gantt timeline to pinpoint bottlenecks instantly.
+7. **Built-In Offline SSIS Best-Practices Linter & Optional On-Demand "Validate Package":**
+   - Zero-network static diagnostics for common SSIS hazards (`SELECT *` in OLE DB Sources, missing `DelayValidation` on expression-driven connections, `RetainSameConnection` traps, unused variables/connections, hardcoded server names, missing `OnError` handlers, and `DontSaveSensitive` drift), plus an explicit non-blocking on-demand **Validate Package** button in `RunBar` (never auto-run at startup).
