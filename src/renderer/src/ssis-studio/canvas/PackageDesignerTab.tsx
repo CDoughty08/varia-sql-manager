@@ -33,6 +33,8 @@ import {
   moveNodesLayoutOnly,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
+  replaceConstraintInScope,
+  replaceExecutableInScope,
   toggleContainerCollapsedLayoutOnly,
   toggleExecutablesDisabled,
   updatePrecedenceConstraint,
@@ -49,6 +51,8 @@ import {
   getSsisDataFlowView,
   registerSsisCanvasController
 } from './canvas-registry'
+import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
+import { resolveExecutableEditorRoute } from '../editors/editor-router'
 
 export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
@@ -151,6 +155,8 @@ export default function PackageDesignerTab({
   const [renameDraft, setRenameDraft] = useState('')
   // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
   const [exprDraft, setExprDraft] = useState('')
+  // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
+  const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
 
   const canvasHandleRef = useRef<ControlFlowCanvasHandle | null>(null)
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -635,6 +641,71 @@ export default function PackageDesignerTab({
     commitScopeMutation('logical', scope => updatePrecedenceConstraint(scope, constraintId, patch))
   }, [commitScopeMutation])
 
+  const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
+    const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id || !activeScope) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec) return
+
+    const route = resolveExecutableEditorRoute(exec, { forceModal: options?.forceModal })
+    if (route.editor === 'dataFlowCanvas') {
+      setActiveDataFlowId(exec.id)
+      setSubTab('dataFlow')
+      return
+    }
+
+    setEditorTarget({
+      kind: 'executable',
+      executable: exec,
+      forceGeneric: options?.forceGeneric,
+      onApply: updated => {
+        let oldRefId = ''
+        let newRefId = ''
+        commitScopeMutation(
+          'logical',
+          scope => {
+            const before = findExecutableById(scope.executables, updated.id)
+            const next = replaceExecutableInScope(scope, updated)
+            if (next !== scope && before) {
+              const after = findExecutableById(next.executables, updated.id)
+              oldRefId = before.refId
+              newRefId = after?.refId ?? ''
+            }
+            return next
+          },
+          sidecar => rekeySidecarLayoutsOnRename(sidecar, oldRefId, newRefId)
+        )
+      }
+    })
+  }, [selectedNodes, activeScope, commitScopeMutation])
+
+  const openConstraintEditor = useCallback((constraintId?: string) => {
+    const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
+    if (!id || !activeScope) return
+    const pc = findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
+    if (!pc) return
+    const findLabel = (refId: string): string => {
+      const walk = (list: readonly SsisExecutableDto[]): string | undefined => {
+        for (const e of list) {
+          if (e.refId === refId || e.id === refId) return e.objectName
+          const nested = walk(e.executables)
+          if (nested) return nested
+        }
+        return undefined
+      }
+      return walk(activeScope.state.executables) ?? refId
+    }
+    setEditorTarget({
+      kind: 'constraint',
+      constraint: pc,
+      fromLabel: findLabel(pc.fromRefId),
+      toLabel: findLabel(pc.toRefId),
+      onApply: updated => {
+        commitScopeMutation('logical', scope => replaceConstraintInScope(scope, updated))
+      }
+    })
+  }, [selectedConstraints, activeScope, commitScopeMutation])
+
   const handleViewportChanged = useCallback((camera: Camera) => {
     const hist = historyRef.current
     if (!hist || !graphMeta) return
@@ -853,6 +924,12 @@ export default function PackageDesignerTab({
         if (targetNodeId) setEhTargetId(targetNodeId)
         setEhEventName('OnError')
       },
+      editSelected: (targetNodeId, targetConstraintId) => {
+        if (targetConstraintId) openConstraintEditor(targetConstraintId)
+        else if (targetNodeId) openExecutableEditor(targetNodeId, { forceModal: true })
+        else if (selectedConstraints.size === 1) openConstraintEditor()
+        else if (selectedNodes.size === 1) openExecutableEditor(undefined, { forceModal: true })
+      },
       openWinFormsEditor: targetNodeId => {
         void handleOpenWinFormsEditor(targetNodeId)
       }
@@ -869,6 +946,8 @@ export default function PackageDesignerTab({
     handleToggleDisable,
     handleToggleContainerCollapse,
     handleUpdateConstraint,
+    openExecutableEditor,
+    openConstraintEditor,
     handleOpenWinFormsEditor,
     selectedNodes,
     selectedConstraints,
@@ -917,6 +996,14 @@ export default function PackageDesignerTab({
     walk(model.executables)
     return count
   }, [model])
+
+  const availableConnections = useMemo(() => {
+    const key = projectId ?? packageId
+    const list = studioState.connectionsByProject[key]
+      ?? (studioState.workspace.solutionId ? studioState.connectionsByProject[studioState.workspace.solutionId] : undefined)
+      ?? []
+    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
+  }, [studioState.connectionsByProject, studioState.workspace.solutionId, projectId, packageId])
 
   const customDataFlowView = getSsisDataFlowView()
 
@@ -1098,6 +1185,10 @@ export default function PackageDesignerTab({
         </form> : <>
           <strong className="ssis-sel-title">{selectedSingleExec.objectName}</strong>
           <span className="ssis-sel-kind">{toolboxItemForKind(selectedSingleExec.kind).label}</span>
+          <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+            <Icon name="settings-gear" />
+            <span>Edit</span>
+          </button>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
             <Icon name="edit" />
             <span>Rename</span>
@@ -1154,6 +1245,10 @@ export default function PackageDesignerTab({
         <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
           Precedence Constraint
         </span>
+        <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
+          <Icon name="settings-gear" />
+          <span>Edit</span>
+        </button>
         <label className="ssis-sel-field">
           <span>Value</span>
           <select
@@ -1254,18 +1349,11 @@ export default function PackageDesignerTab({
           onCommitDrag={handleCommitDrag}
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
-          onDoubleClickNode={nodeId => {
-            const exec = findExecutableById(model.executables, nodeId)
-            if (exec?.hasDataFlow) {
-              setActiveDataFlowId(exec.id)
-              setSubTab('dataFlow')
-            } else {
-              startRename(nodeId)
-            }
-          }}
+          onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())
             setSelectedConstraints(new Set([constraintId]))
+            openConstraintEditor(constraintId)
           }}
           onViewportChanged={handleViewportChanged}
           canvasHandleRef={canvasHandleRef}
@@ -1296,8 +1384,12 @@ export default function PackageDesignerTab({
           onCommitDrag={handleCommitDrag}
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
-          onDoubleClickNode={nodeId => startRename(nodeId)}
-          onDoubleClickConstraint={constraintId => { setSelectedNodes(new Set()); setSelectedConstraints(new Set([constraintId])) }}
+          onDoubleClickNode={nodeId => openExecutableEditor(nodeId, { forceModal: true })}
+          onDoubleClickConstraint={constraintId => {
+            setSelectedNodes(new Set())
+            setSelectedConstraints(new Set([constraintId]))
+            openConstraintEditor(constraintId)
+          }}
           onViewportChanged={handleViewportChanged}
           canvasHandleRef={canvasHandleRef}
         />}
@@ -1336,5 +1428,25 @@ export default function PackageDesignerTab({
         </div>)}
       </div>
     </div>
+
+    {editorTarget && <SsisEditorModal
+      target={editorTarget}
+      projectId={projectId}
+      packageId={packageId}
+      connections={availableConnections}
+      onClose={() => setEditorTarget(null)}
+      onOpenInSqlWorkbench={async conn => {
+        await ssisStudio.openInSqlWorkbench({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }}
+      onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer
+        ? () => { void handleOpenWinFormsEditor(editorTarget.executable.id) }
+        : undefined}
+      winFormsDisabledReason={winFormsDisabledReason}
+    />}
   </div>
 }

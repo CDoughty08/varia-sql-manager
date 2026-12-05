@@ -176,6 +176,12 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
       }
     }),
+    commands.register('ssisCanvas.edit', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.editSelected?.(target?.nodeId, target?.constraintId)
+      }
+    }),
     commands.register('ssisCanvas.openWinFormsEditor', {
       when: args => {
         const snap = ssisStudio.getSnapshot()

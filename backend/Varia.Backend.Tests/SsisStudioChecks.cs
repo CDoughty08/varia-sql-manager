@@ -3,6 +3,7 @@ using Varia.Backend.Protocol;
 using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.DataFlow;
 
 namespace Varia.Backend.Tests;
 
@@ -45,6 +46,7 @@ internal static class SsisStudioChecks
         await CheckConnectionsAndTestServiceAsync(check, json);
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
+        await CheckNativeEditorXmlRoundTripAsync(check, json);
     }
 
     private static void CheckLanesAndSensitivity(Action<bool, string> check)
@@ -1333,6 +1335,461 @@ internal static class SsisStudioChecks
             outbound.Complete(TimeSpan.FromSeconds(5));
             check(secretFrame.All(b => b == 0), "Outbound zeroes sensitive response frame bytes after writing");
             check(System.Text.Encoding.UTF8.GetString(sink.ToArray()) == "DECRYPTED_SSIS_SECRET_XML_PAYLOAD", "Outbound wrote full payload before zeroing buffer");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckNativeEditorXmlRoundTripAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-editors-rt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            var pkgPath = Path.Combine(tempDir, "EditorsRoundTrip.dtsx");
+
+            const string initialDtsx = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:CreationName="Microsoft.Package" DTS:DTSID="{A0000000-0000-0000-0000-000000000001}" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="EditorsRoundTrip" DTS:ProtectionLevel="0">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\Truncate Staging" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{A0000000-0000-0000-0000-000000000002}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Truncate Staging" DTS:MaxErrorCount="2">
+                      <DTS:ObjectData>
+                        <SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:Connection="{CONN-1}" SQLTask:SqlStatementSource="TRUNCATE TABLE stg.Sales;" SQLTask:TimeOut="30" SQLTask:VendorFlag="keep" />
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                    <DTS:Executable DTS:refId="Package\Protected Task" DTS:CreationName="Microsoft.CustomVendorTask" DTS:DTSID="{A0000000-0000-0000-0000-000000000003}" DTS:ExecutableType="Microsoft.CustomVendorTask" DTS:ObjectName="Protected Task">
+                      <DTS:ObjectData>
+                        <VendorData><DTS:Password DTS:Sensitive="1">DO_NOT_LEAK</DTS:Password></VendorData>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                    <DTS:Executable DTS:refId="Package\ForEach Inbound" DTS:CreationName="STOCK:FOREACHLOOP" DTS:DTSID="{A0000000-0000-0000-0000-000000000004}" DTS:ExecutableType="STOCK:FOREACHLOOP" DTS:ObjectName="ForEach Inbound">
+                      <DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachFileEnumerator" DTS:DTSID="{A0000000-0000-0000-0000-000000000005}" DTS:ObjectName="{ENUM-1}">
+                        <DTS:ObjectData>
+                          <ForEachFileEnumeratorProperties>
+                            <FEFEProperty Folder="C:\Inbound" Name="Folder" Value="C:\Inbound" />
+                            <FEFEProperty FileSpec="*.csv" Name="FileSpec" Value="*.csv" />
+                          </ForEachFileEnumeratorProperties>
+                        </DTS:ObjectData>
+                      </DTS:ForEachEnumerator>
+                      <DTS:ForEachVariableMappings>
+                        <DTS:ForEachVariableMapping DTS:CreationName="" DTS:DTSID="{A0000000-0000-0000-0000-000000000006}" DTS:ObjectName="Map0" DTS:ValueIndex="0" DTS:VariableName="User::FilePath" />
+                      </DTS:ForEachVariableMappings>
+                      <DTS:CustomUntouchedElement tag="preserve" />
+                    </DTS:Executable>
+                    <DTS:Executable DTS:refId="Package\Load Sales DFT" DTS:CreationName="Microsoft.Pipeline" DTS:DTSID="{A0000000-0000-0000-0000-000000000007}" DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Load Sales DFT">
+                      <DTS:ObjectData>
+                        <pipeline version="1">
+                          <components>
+                            <component refId="Package\Load Sales DFT\Calc Margin" id="Package\Load Sales DFT\Calc Margin" componentClassID="Microsoft.DerivedColumn" name="Calc Margin">
+                              <properties>
+                                <property name="SecretToken" state="encrypted">ENCRYPTED_BLOB</property>
+                                <property name="CustomFlag" dataType="System.String">initial</property>
+                              </properties>
+                              <inputs>
+                                <input refId="Package\Load Sales DFT\Calc Margin.Inputs[Derived Column Input]" id="Package\Load Sales DFT\Calc Margin.Inputs[Derived Column Input]" name="Derived Column Input" />
+                              </inputs>
+                              <outputs>
+                                <output refId="Package\Load Sales DFT\Calc Margin.Outputs[Derived Column Output]" id="Package\Load Sales DFT\Calc Margin.Outputs[Derived Column Output]" name="Derived Column Output" synchronousInputId="Package\Load Sales DFT\Calc Margin.Inputs[Derived Column Input]" />
+                                <output refId="Package\Load Sales DFT\Calc Margin.Outputs[Derived Column Error Output]" id="Package\Load Sales DFT\Calc Margin.Outputs[Derived Column Error Output]" name="Derived Column Error Output" isErrorOut="true" />
+                              </outputs>
+                            </component>
+                          </components>
+                        </pipeline>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """;
+
+            File.WriteAllText(pkgPath, initialDtsx);
+
+            // 1. Load Control Flow graph and verify ExecuteSQL ObjectDataXml, ForEachXml, and Protected Task secret withholding
+            var loaded = (SsisStudioLoadPackageGraphResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadPackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, pkgPath), json),
+                json,
+                CancellationToken.None);
+
+            var sqlExec = loaded.Executables.Single(e => e.ObjectName == "Truncate Staging");
+            check(sqlExec.ObjectDataXml is not null && sqlExec.ObjectDataXml.Contains("TRUNCATE TABLE stg.Sales;", StringComparison.Ordinal),
+                "loadPackageGraph exports Execute SQL ObjectDataXml");
+            check(sqlExec.Attributes is not null && sqlExec.Attributes.TryGetValue("DTS:MaxErrorCount", out var mec) && mec == "2",
+                "loadPackageGraph exports non-sensitive executable attributes");
+
+            var protExec = loaded.Executables.Single(e => e.ObjectName == "Protected Task");
+            check(protExec.ObjectDataXml is null && protExec.HasProtectedObjectData == true,
+                "loadPackageGraph withholds sensitive ObjectDataXml and flags HasProtectedObjectData");
+
+            var feExec = loaded.Executables.Single(e => e.ObjectName == "ForEach Inbound");
+            check(feExec.ForEachXml is not null && feExec.ForEachXml.Contains("ForEachFileEnumerator", StringComparison.Ordinal) && feExec.ForEachXml.Contains("User::FilePath", StringComparison.Ordinal),
+                "loadPackageGraph exports ForEachXml enumerator and mappings");
+
+            // 1b. Verify loadDataFlow masks encrypted component properties BEFORE DontSaveSensitive save strips them
+            var dfInitial = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT"), json),
+                json,
+                CancellationToken.None);
+            var initialSecret = dfInitial.Components.Single(c => c.Name == "Calc Margin").Properties?.Single(p => p.Name == "SecretToken");
+            check(initialSecret is not null && initialSecret.IsSensitive == true && initialSecret.Value is null,
+                "loadDataFlow masks encrypted component properties and never sends ciphertext/secrets to renderer");
+
+            // 2. Mutate Execute SQL ObjectDataXml + ForEachXml + attributes, save, and verify lossless round-trip on disk
+            var updatedSql = sqlExec with
+            {
+                ObjectDataXml = "<DTS:ObjectData xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><SQLTask:SqlTaskData xmlns:SQLTask=\"www.microsoft.com/sqlserver/dts/tasks/sqltask\" SQLTask:Connection=\"{CONN-2}\" SQLTask:SqlStatementSource=\"EXEC stg.usp_Reset;\" SQLTask:TimeOut=\"60\" SQLTask:VendorFlag=\"keep\" /></DTS:ObjectData>",
+                Attributes = new Dictionary<string, string> { ["DTS:MaxErrorCount"] = "5" },
+            };
+            var updatedFe = feExec with
+            {
+                ForEachXml = "<DTS:ForEachConfig xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ForEachEnumerator DTS:CreationName=\"Microsoft.ForEachFileEnumerator\"><DTS:ObjectData><ForEachFileEnumeratorProperties><FEFEProperty Folder=\"C:\\Updated\" Name=\"Folder\" Value=\"C:\\Updated\" /><FEFEProperty FileSpec=\"*.tsv\" Name=\"FileSpec\" Value=\"*.tsv\" /></ForEachFileEnumeratorProperties></DTS:ObjectData></DTS:ForEachEnumerator><DTS:ForEachVariableMappings><DTS:ForEachVariableMapping DTS:CreationName=\"\" DTS:ObjectName=\"Map0\" DTS:ValueIndex=\"0\" DTS:VariableName=\"User::NextFile\" /></DTS:ForEachVariableMappings></DTS:ForEachConfig>",
+            };
+            var nextExecs = loaded.Executables.Select(e => e.Id == sqlExec.Id ? updatedSql : e.Id == feExec.Id ? updatedFe : e).ToList();
+
+            await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(tempDir, pkgPath, nextExecs, loaded.PrecedenceConstraints, loaded.EventHandlers, loaded.Layout, CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+
+            var savedDiskXml = File.ReadAllText(pkgPath);
+            check(savedDiskXml.Contains("EXEC stg.usp_Reset;", StringComparison.Ordinal) && savedDiskXml.Contains("VendorFlag=\"keep\"", StringComparison.Ordinal),
+                "savePackageGraph persists Execute SQL edits and preserves unknown SQLTask attributes");
+            check(savedDiskXml.Contains("DTS:MaxErrorCount=\"5\"", StringComparison.Ordinal),
+                "savePackageGraph persists edited executable attributes");
+            check(savedDiskXml.Contains("User::NextFile", StringComparison.Ordinal) && savedDiskXml.Contains("CustomUntouchedElement", StringComparison.Ordinal),
+                "savePackageGraph persists ForEachXml while preserving unrelated unknown elements");
+
+            // 3. Load Data Flow after save, save Derived Column edit, and verify XML round-trip
+            var dfLoaded = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT"), json),
+                json,
+                CancellationToken.None);
+
+            var dcComp = dfLoaded.Components.Single(c => c.Name == "Calc Margin");
+
+            var dcEdit = new SsisStudioDataFlowComponentEditDto(
+                Id: dcComp.Id,
+                Name: dcComp.Name,
+                ComponentClassId: dcComp.ComponentClassId,
+                RefId: dcComp.RefId,
+                Description: "Updated margin transform",
+                Properties:
+                [
+                    new SsisStudioDataFlowPropertyDto("SecretToken", "TAMPER_ATTEMPT", IsSensitive: true),
+                    new SsisStudioDataFlowPropertyDto("CustomFlag", "updated", "System.String"),
+                ],
+                OutputDetails:
+                [
+                    new SsisStudioDataFlowOutputDetailDto(
+                        Id: "Package\\Load Sales DFT\\Calc Margin.Outputs[Derived Column Output]",
+                        Name: "Derived Column Output",
+                        IsErrorOut: false,
+                        SynchronousInputId: "Package\\Load Sales DFT\\Calc Margin.Inputs[Derived Column Input]",
+                        OutputColumns:
+                        [
+                            new SsisStudioDataFlowColumnDetailDto(
+                                Name: "NetMargin",
+                                DataType: "numeric",
+                                Precision: 18,
+                                Scale: 2,
+                                ErrorRowDisposition: "RedirectRow",
+                                TruncationRowDisposition: "FailComponent",
+                                Properties:
+                                [
+                                    new SsisStudioDataFlowPropertyDto("Expression", "[Gross] - [Cost]", "System.String"),
+                                    new SsisStudioDataFlowPropertyDto("FriendlyExpression", "[Gross] - [Cost]", "System.String"),
+                                ]),
+                        ]),
+                ]);
+
+            var dfSaved = (SsisStudioSaveDataFlowResult)await dispatcher.DispatchAsync(
+                "ssisStudio.saveDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT", [dcEdit], [], CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+
+            check(dfSaved.Saved, "saveDataFlow succeeds for detailed component edits");
+            var dfDiskXml = File.ReadAllText(pkgPath);
+            check(dfDiskXml.Contains("NetMargin", StringComparison.Ordinal) && dfDiskXml.Contains("[Gross] - [Cost]", StringComparison.Ordinal),
+                "saveDataFlow writes Derived Column outputColumn & nested Expression properties to .dtsx");
+            check(dfDiskXml.Contains("errorRowDisposition=\"RedirectRow\"", StringComparison.Ordinal),
+                "saveDataFlow preserves errorRowDisposition on outputColumn");
+            check(dfDiskXml.Contains("Derived Column Error Output", StringComparison.Ordinal),
+                "saveDataFlow preserves existing error output when omitted from incoming outputDetails");
+            check(!dfDiskXml.Contains("TAMPER_ATTEMPT", StringComparison.Ordinal),
+                "saveDataFlow refuses to overwrite sensitive component properties from renderer");
+            check(dfDiskXml.Contains("updated", StringComparison.Ordinal),
+                "saveDataFlow updates editable non-sensitive component properties");
+
+            // 4. Regression checks for Round-1 findings (#1, #3, #4, #11):
+            // 4a. Nested sensitive column property cannot be overwritten even when client sends IsSensitive=false
+            var nestedPkgPath = Path.Combine(tempDir, "NestedSensitiveAndFacets.dtsx");
+            File.WriteAllText(nestedPkgPath, """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:CreationName="Microsoft.Package" DTS:DTSID="{33333333-3333-3333-3333-333333333331}" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="NestedCheck" DTS:ProtectionLevel="2">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\DFT" DTS:CreationName="Microsoft.Pipeline" DTS:DTSID="{33333333-3333-3333-3333-333333333332}" DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT">
+                      <DTS:ObjectData>
+                        <pipeline version="1">
+                          <components>
+                            <component refId="Package\DFT\DC" id="Package\DFT\DC" componentClassID="Microsoft.DerivedColumn" name="DC">
+                              <outputs>
+                                <output refId="Package\DFT\DC.Outputs[Out]" id="Package\DFT\DC.Outputs[Out]" name="Out">
+                                  <outputColumns>
+                                    <outputColumn refId="Package\DFT\DC.Outputs[Out].Columns[ColA]" id="col-a" name="ColA" lineageId="lid-a" dataType="wstr" length="50" errorRowDisposition="RedirectRow">
+                                      <properties>
+                                        <property name="SecretColProp" state="encrypted" Sensitive="1" Salt="abc">CIPHER_NESTED_SECRET</property>
+                                        <property name="Expression" dataType="System.String">"hi"</property>
+                                      </properties>
+                                    </outputColumn>
+                                  </outputColumns>
+                                </output>
+                              </outputs>
+                            </component>
+                          </components>
+                        </pipeline>
+                      </DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """);
+
+            // Load and save facet change (wstr(50) -> i4 -> numeric(18,2)) + nested sensitive tamper attempt (IsSensitive=false!)
+            var nestedDoc = DtsxSerializer.Parse(File.ReadAllText(nestedPkgPath));
+            var nestedTask = nestedDoc.Executables.Single();
+            DataFlowPipelineEditor.MergePipelineEdits(
+                nestedTask,
+                [
+                    new DataFlowComponentEdit(
+                        Id: "Package\\DFT\\DC",
+                        RefId: "Package\\DFT\\DC",
+                        Name: "DC",
+                        ComponentClassId: "Microsoft.DerivedColumn",
+                        Description: null,
+                        OutputColumns: null,
+                        Properties: null,
+                        Connections: null,
+                        InputDetails: null,
+                        OutputDetails:
+                        [
+                            new DataFlowOutputDetailEdit(
+                                Id: "Package\\DFT\\DC.Outputs[Out]",
+                                Name: "Out",
+                                IsErrorOut: false,
+                                RefId: "Package\\DFT\\DC.Outputs[Out]",
+                                SynchronousInputId: null,
+                                ExclusionGroup: null,
+                                Properties: null,
+                                OutputColumns:
+                                [
+                                    new DataFlowColumnDetailEdit(
+                                        Name: "ColA",
+                                        Id: "col-a",
+                                        RefId: "Package\\DFT\\DC.Outputs[Out].Columns[ColA]",
+                                        LineageId: "lid-a",
+                                        CachedName: null,
+                                        DataType: "i4",
+                                        Length: null,
+                                        Precision: null,
+                                        Scale: null,
+                                        CodePage: null,
+                                        ExternalMetadataColumnId: null,
+                                        UsageType: null,
+                                        ErrorRowDisposition: "",
+                                        TruncationRowDisposition: null,
+                                        Properties:
+                                        [
+                                            new DataFlowPropertyEdit("SecretColProp", "OVERWRITE_BYPASS", null, null, IsSensitive: false, IsReadOnly: false),
+                                            new DataFlowPropertyEdit("Expression", "42", "System.String", null, IsSensitive: false, IsReadOnly: false),
+                                        ]),
+                                ],
+                                ExternalMetadataColumns: null),
+                        ]),
+                ],
+                []);
+
+            var mergedNestedXml = DtsxSerializer.Write(nestedDoc, DtsxSaveMode.CleanGit);
+            check(mergedNestedXml.Contains("CIPHER_NESTED_SECRET", StringComparison.Ordinal)
+                && !mergedNestedXml.Contains("OVERWRITE_BYPASS", StringComparison.Ordinal),
+                "MergeNestedPropertiesElement refuses to overwrite encrypted/sensitive nested property even when client DTO sets IsSensitive=false");
+            check(mergedNestedXml.Contains("dataType=\"i4\"", StringComparison.Ordinal)
+                && !mergedNestedXml.Contains("length=\"50\"", StringComparison.Ordinal)
+                && !mergedNestedXml.Contains("errorRowDisposition=\"RedirectRow\"", StringComparison.Ordinal),
+                "MergeColumnList clears stale length facet on DataType change (wstr -> i4) and removes cleared errorRowDisposition");
+
+            // Now switch i4 -> numeric(18, 2) and confirm precision/scale written with no stale length
+            DataFlowPipelineEditor.MergePipelineEdits(
+                nestedTask,
+                [
+                    new DataFlowComponentEdit(
+                        Id: "Package\\DFT\\DC",
+                        RefId: "Package\\DFT\\DC",
+                        Name: "DC",
+                        ComponentClassId: "Microsoft.DerivedColumn",
+                        Description: null,
+                        OutputColumns: null,
+                        Properties: null,
+                        Connections: null,
+                        InputDetails: null,
+                        OutputDetails:
+                        [
+                            new DataFlowOutputDetailEdit(
+                                Id: "Package\\DFT\\DC.Outputs[Out]",
+                                Name: "Out",
+                                IsErrorOut: false,
+                                RefId: "Package\\DFT\\DC.Outputs[Out]",
+                                SynchronousInputId: null,
+                                ExclusionGroup: null,
+                                Properties: null,
+                                OutputColumns:
+                                [
+                                    new DataFlowColumnDetailEdit(
+                                        Name: "ColA",
+                                        Id: "col-a",
+                                        RefId: "Package\\DFT\\DC.Outputs[Out].Columns[ColA]",
+                                        LineageId: "lid-a",
+                                        CachedName: null,
+                                        DataType: "numeric",
+                                        Length: null,
+                                        Precision: 18,
+                                        Scale: 2,
+                                        CodePage: null,
+                                        ExternalMetadataColumnId: null,
+                                        UsageType: null,
+                                        ErrorRowDisposition: "FailComponent",
+                                        TruncationRowDisposition: null,
+                                        Properties: null),
+                                ],
+                                ExternalMetadataColumns: null),
+                        ]),
+                ],
+                []);
+            var mergedNumericXml = DtsxSerializer.Write(nestedDoc, DtsxSaveMode.CleanGit);
+            check(mergedNumericXml.Contains("dataType=\"numeric\"", StringComparison.Ordinal)
+                && mergedNumericXml.Contains("precision=\"18\"", StringComparison.Ordinal)
+                && mergedNumericXml.Contains("scale=\"2\"", StringComparison.Ordinal)
+                && !mergedNumericXml.Contains("length=", StringComparison.Ordinal),
+                "MergeColumnList switches i4 -> numeric(18,2) cleanly with no stale length");
+
+            // 4b. Duplicate known executable attrs in dto.Attributes must NOT crash DtsxSerializer.Write
+            var dupAttrExec = sqlExec with
+            {
+                Attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["DTS:ObjectName"] = "CollideName",
+                    ["DTS:DTSID"] = "{00000000-0000-0000-0000-000000000000}",
+                    ["DTS:Disabled"] = "True",
+                    ["DTS:MaxErrorCount"] = "7",
+                }
+            };
+            var execsWithDupAttr = loaded.Executables.Select(e => e.Id == sqlExec.Id ? dupAttrExec : e).ToList();
+            await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(tempDir, pkgPath, execsWithDupAttr, [], [], CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(File.ReadAllText(pkgPath).Contains("DTS:MaxErrorCount=\"7\"", StringComparison.Ordinal),
+                "savePackageGraph ignores known executable attributes in dto.Attributes without crashing on duplicate attributes");
+
+            // 4c. Malformed XML in ObjectDataXml/ForEachXml and invalid attribute key throw RequestException(INVALID_PARAMS)
+            var badXmlThrew = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageGraph",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                        tempDir, pkgPath, [sqlExec with { ObjectDataXml = "<DTS:ObjectData><unclosed>" }], [], [], CleanGitMode: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                badXmlThrew = true;
+            }
+            check(badXmlThrew, "savePackageGraph translates malformed objectDataXml into RequestException(INVALID_PARAMS)");
+
+            var badAttrThrew = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageGraph",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                        tempDir, pkgPath, [sqlExec with { Attributes = new Dictionary<string, string> { ["bad attr!"] = "1" } }], [], [], CleanGitMode: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                badAttrThrew = true;
+            }
+            check(badAttrThrew, "savePackageGraph translates invalid XML attribute key into RequestException(INVALID_PARAMS)");
+
+            // 4d. Oversized RawObjectData (> 524 KiB) is flagged as HasProtectedObjectData and cannot be clobbered on save
+            var bigPkgPath = Path.Combine(tempDir, "OversizedObjectData.dtsx");
+            var bigPayload = new string('X', SsisGraphLimits.MaxObjectDataXmlChars + 1024);
+            File.WriteAllText(bigPkgPath, $$"""
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:CreationName="Microsoft.Package" DTS:DTSID="{44444444-4444-4444-4444-444444444441}" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="BigPkg" DTS:ProtectionLevel="0">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:Executables>
+                    <DTS:Executable DTS:refId="Package\BigTask" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{44444444-4444-4444-4444-444444444442}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="BigTask">
+                      <DTS:ObjectData><CustomBig>{{bigPayload}}</CustomBig></DTS:ObjectData>
+                    </DTS:Executable>
+                  </DTS:Executables>
+                </DTS:Executable>
+                """);
+            var bigLoaded = (SsisStudioLoadPackageGraphResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadPackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, bigPkgPath), json),
+                json,
+                CancellationToken.None);
+            var bigExec = bigLoaded.Executables.Single();
+            check(bigExec.ObjectDataXml is null && bigExec.HasProtectedObjectData == true,
+                "loadPackageGraph marks >524 KiB RawObjectData as HasProtectedObjectData=true");
+            await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                    tempDir, bigPkgPath,
+                    [bigExec with { ObjectDataXml = "<DTS:ObjectData xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />", HasProtectedObjectData = false }],
+                    [], [], CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(File.ReadAllText(bigPkgPath).Contains(bigPayload, StringComparison.Ordinal),
+                "savePackageGraph refuses to clobber >524 KiB RawObjectData even if client attempts overwrite");
+
+            // 4e. Backend DTO bounds check rejects oversized column.dataType
+            var oversizedTypeThrew = false;
+            try
+            {
+                var badColEdit = dcEdit with
+                {
+                    OutputDetails =
+                    [
+                        new SsisStudioDataFlowOutputDetailDto(
+                            Id: "Package\\Load Sales DFT\\Calc Margin.Outputs[Derived Column Output]",
+                            Name: "Derived Column Output",
+                            IsErrorOut: false,
+                            OutputColumns: [new SsisStudioDataFlowColumnDetailDto(Name: "ColX", DataType: new string('a', SsisDataFlowLimits.MaxNameChars + 10))])
+                    ]
+                };
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveDataFlow",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT", [badColEdit], [], CleanGitMode: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                oversizedTypeThrew = true;
+            }
+            check(oversizedTypeThrew, "saveDataFlow enforces RequireBounded on column.dataType");
         }
         finally
         {

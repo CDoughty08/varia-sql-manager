@@ -1076,6 +1076,65 @@ export function updatePrecedenceConstraint(
   }
 }
 
+/** Replaces an edited executable in the graph scope (re-keying RefId & constraints via renameExecutable when objectName changed). */
+export function replaceExecutableInScope(
+  state: GraphScopeState,
+  updated: SsisExecutableDto
+): GraphScopeState {
+  const existing = findExecutableById(state.executables, updated.id)
+  if (!existing) return state
+
+  const renamedState = existing.objectName !== updated.objectName
+    ? renameExecutable(state, updated.id, updated.objectName)
+    : state
+
+  const targetRef = findExecutableById(renamedState.executables, updated.id)
+  const merged: SsisExecutableDto = {
+    ...updated,
+    refId: targetRef?.refId ?? updated.refId,
+    objectName: targetRef?.objectName ?? updated.objectName,
+    executables: targetRef?.executables ?? updated.executables,
+    precedenceConstraints: targetRef?.precedenceConstraints ?? updated.precedenceConstraints,
+    eventHandlers: targetRef?.eventHandlers ?? updated.eventHandlers
+  }
+
+  const visit = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+    list.map(exec => {
+      if (exec.id === updated.id) return merged
+      if (exec.executables.length > 0) {
+        const nextChildren = visit(exec.executables)
+        if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+      }
+      return exec
+    })
+
+  return {
+    ...renamedState,
+    executables: visit(renamedState.executables)
+  }
+}
+
+/** Replaces an edited precedence constraint in the graph scope. */
+export function replaceConstraintInScope(
+  state: GraphScopeState,
+  updated: SsisPrecedenceConstraintDto
+): GraphScopeState {
+  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+    list.map(pc => pc.id === updated.id ? updated : pc)
+
+  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+    ...exec,
+    precedenceConstraints: apply(exec.precedenceConstraints),
+    executables: visitExecs(exec.executables)
+  }))
+
+  return {
+    ...state,
+    executables: visitExecs(state.executables),
+    precedenceConstraints: apply(state.precedenceConstraints)
+  }
+}
+
 /**
  * Re-keys matching entries in `eventHandlers` and `dataFlows` sidecar layouts after an executable is renamed
  * so event handler & data flow canvas geometry stays attached to the renamed `RefId`.

@@ -787,13 +787,76 @@ export function renameDataFlowComponent(
   }
 }
 
+/** Replaces a Data Flow component after editing in a PR 3C-1 native editor (integrates with Undo/Redo & dirty state). */
+export function replaceDataFlowComponent(
+  state: DataFlowModelState,
+  updated: SsisDataFlowComponentDto
+): DataFlowModelState {
+  const existing = state.components.find(c => c.id === updated.id)
+  if (!existing) return state
+  const trimmedName = updated.name.trim()
+  const collides = !trimmedName || state.components.some(
+    c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
+  )
+  const safeUpdated = collides ? { ...updated, name: existing.name } : { ...updated, name: trimmedName }
+  return {
+    ...state,
+    components: state.components.map(c => c.id === updated.id ? safeUpdated : c)
+  }
+}
+
+/** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
+export function collectUpstreamColumns(
+  components: readonly SsisDataFlowComponentDto[],
+  paths: readonly SsisDataFlowPathDto[],
+  targetComponentId: string
+): readonly SsisDataFlowColumnDto[] {
+  const compById = new Map(components.map(c => [c.id, c]))
+  const seen = new Set<string>()
+  const visitedComps = new Set<string>([targetComponentId])
+  const queue: string[] = []
+
+  for (const p of paths) {
+    if (p.targetComponentId === targetComponentId && !visitedComps.has(p.sourceComponentId)) {
+      visitedComps.add(p.sourceComponentId)
+      queue.push(p.sourceComponentId)
+    }
+  }
+
+  const out: SsisDataFlowColumnDto[] = []
+  let head = 0
+  while (head < queue.length) {
+    const cid = queue[head++]!
+    const comp = compById.get(cid)
+    if (!comp) continue
+    for (const col of comp.columns) {
+      if (col.isErrorColumn) continue
+      const key = col.lineageId || col.name
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(col)
+    }
+    for (const p of paths) {
+      if (p.targetComponentId === cid && !p.isErrorOutput && !visitedComps.has(p.sourceComponentId)) {
+        visitedComps.add(p.sourceComponentId)
+        queue.push(p.sourceComponentId)
+      }
+    }
+  }
+  return out
+}
+
 export function toComponentEdits(components: readonly SsisDataFlowComponentDto[]): readonly SsisDataFlowComponentEditDto[] {
   return components.map(c => ({
     id: c.id,
     name: c.name,
     componentClassId: c.componentClassId,
     ...(c.refId ? { refId: c.refId } : {}),
-    ...(c.description !== undefined ? { description: c.description } : {})
+    ...(c.description !== undefined ? { description: c.description } : {}),
+    ...(c.properties ? { properties: c.properties } : {}),
+    ...(c.connections ? { connections: c.connections } : {}),
+    ...(c.inputDetails ? { inputDetails: c.inputDetails } : {}),
+    ...(c.outputDetails ? { outputDetails: c.outputDetails } : {})
   }))
 }
 

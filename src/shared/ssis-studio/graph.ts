@@ -61,7 +61,12 @@ export const ssisGraphLimits = {
   maxCreationNameChars: 260,
   maxDescriptionChars: 4096,
   maxExpressionChars: 16_384,
-  maxAnnotationChars: 8192
+  maxAnnotationChars: 8192,
+  maxObjectDataXmlChars: 524_288,
+  maxForEachXmlChars: 131_072,
+  maxAttributes: 128,
+  maxAttributeKeyChars: 260,
+  maxAttributeValueChars: 16_384
 } as const
 
 export interface SsisPropertyExpressionDto {
@@ -112,6 +117,14 @@ export interface SsisExecutableDto {
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly eventHandlers: readonly SsisEventHandlerDto[]
+  /** Canonical non-sensitive `<DTS:ObjectData>` XML for non-DataFlow tasks (e.g. Execute SQL `<SQLTask:SqlTaskData>`). */
+  readonly objectDataXml?: string
+  /** True when `<DTS:ObjectData>` holds encrypted/sensitive nodes that are withheld from the renderer and preserved on save. */
+  readonly hasProtectedObjectData?: boolean
+  /** Non-sensitive DTS/custom attributes on `<DTS:Executable>` (e.g. For Loop expressions, MaxErrorCount, TransactionOption). */
+  readonly attributes?: Readonly<Record<string, string>>
+  /** Canonical non-sensitive `<DTS:ForEachEnumerator>` + `<DTS:ForEachVariableMappings>` XML for ForEach Loop containers. */
+  readonly forEachXml?: string
 }
 
 export interface SsisNodeGeometryDto {
@@ -487,7 +500,11 @@ export const ssisExecutableSchema: z.ZodType<SsisExecutableDto> = z.lazy(() => z
   propertyExpressions: z.array(ssisPropertyExpressionSchema).max(ssisGraphLimits.maxPropertyExpressions),
   executables: z.array(ssisExecutableSchema).max(ssisGraphLimits.maxExecutables),
   precedenceConstraints: z.array(ssisPrecedenceConstraintSchema).max(ssisGraphLimits.maxConstraints),
-  eventHandlers: z.array(ssisEventHandlerSchema).max(ssisGraphLimits.maxEventHandlers)
+  eventHandlers: z.array(ssisEventHandlerSchema).max(ssisGraphLimits.maxEventHandlers),
+  objectDataXml: z.string().max(ssisGraphLimits.maxObjectDataXmlChars).optional(),
+  hasProtectedObjectData: z.boolean().optional(),
+  attributes: boundedRecord(z.record(z.string().min(1).max(ssisGraphLimits.maxAttributeKeyChars), z.string().max(ssisGraphLimits.maxAttributeValueChars)), ssisGraphLimits.maxAttributes, 'Too many executable attributes.').optional(),
+  forEachXml: z.string().max(ssisGraphLimits.maxForEachXmlChars).optional()
 }).strict())
 
 function checkDepthAndCount(

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -24,6 +25,11 @@ internal static class SsisGraphLimits
     public const int MaxDescriptionChars = 4096;
     public const int MaxExpressionChars = 16_384;
     public const int MaxAnnotationChars = 8192;
+    public const int MaxObjectDataXmlChars = 524_288;
+    public const int MaxForEachXmlChars = 131_072;
+    public const int MaxAttributes = 128;
+    public const int MaxAttributeKeyChars = 260;
+    public const int MaxAttributeValueChars = 16_384;
 }
 
 internal static class PackageGraphMapper
@@ -82,12 +88,174 @@ internal static class PackageGraphMapper
         _ => throw new RequestException("INVALID_PARAMS", $"Unsupported constraint evalOp '{evalOp}'."),
     };
 
+    private static bool ContainsSensitiveXml(XElement element)
+    {
+        foreach (var node in element.DescendantsAndSelf())
+        {
+            var local = node.Name.LocalName;
+            if (local.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+                || local.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                || local.Equals("CipherValue", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            foreach (var attr in node.Attributes())
+            {
+                if (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                    && (attr.Value == "1" || attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+                if (IsSensitiveAttrLocalName(attr.Name.LocalName))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static readonly HashSet<string> KnownExecutableAttrLocalNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "refId",
+        "CreationName",
+        "Description",
+        "DTSID",
+        "ExecutableType",
+        "ObjectName",
+        "Disabled",
+        "DelayValidation",
+    };
+
+    private static bool IsKnownExecutableAttr(XName name) =>
+        (name.Namespace == SsisNamespaces.Dts || name.Namespace == XNamespace.None)
+        && KnownExecutableAttrLocalNames.Contains(name.LocalName);
+
+    private static bool IsSensitiveAttrLocalName(string localName) =>
+        localName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("IV", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsProtectedRawObjectData(XElement el) =>
+        ContainsSensitiveXml(el)
+        || el.ToString(SaveOptions.DisableFormatting).Length > SsisGraphLimits.MaxObjectDataXmlChars;
+
+    private static string FormatAttrKey(XName name)
+    {
+        if (name.Namespace == SsisNamespaces.Dts) return $"DTS:{name.LocalName}";
+        if (name.Namespace == XNamespace.None) return name.LocalName;
+        return name.ToString();
+    }
+
+    private static XName ParseAttrKey(string key)
+    {
+        try
+        {
+            if (key.StartsWith("DTS:", StringComparison.Ordinal))
+            {
+                var local = key[4..];
+                XmlConvert.VerifyNCName(local);
+                return SsisNamespaces.Dts + local;
+            }
+            if (key.StartsWith('{'))
+            {
+                var close = key.IndexOf('}');
+                if (close <= 1 || close >= key.Length - 1)
+                    throw new RequestException("INVALID_PARAMS", $"Invalid XML attribute name '{key}'.");
+                var ns = key[1..close];
+                var local = key[(close + 1)..];
+                XmlConvert.VerifyNCName(local);
+                return XNamespace.Get(ns) + local;
+            }
+            XmlConvert.VerifyNCName(key);
+            return XName.Get(key);
+        }
+        catch (RequestException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is XmlException or ArgumentException)
+        {
+            throw new RequestException("INVALID_PARAMS", $"Invalid XML attribute name '{key}'.");
+        }
+    }
+
+    private static XDocument ParseSafeXmlFragment(string xml, string fieldName)
+    {
+        try
+        {
+            return SsisXml.Parse(xml);
+        }
+        catch (Exception ex) when (ex is XmlException or SsisCoreException or ArgumentException)
+        {
+            throw new RequestException("INVALID_PARAMS", $"{fieldName} is not valid XML: {ex.Message}");
+        }
+    }
+
+    private static Dictionary<string, string>? ExportNonSensitiveAttributes(Dictionary<XName, string> attrs)
+    {
+        if (attrs.Count == 0) return null;
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in attrs)
+        {
+            if (name.Namespace == XNamespace.Xmlns || name.LocalName == "xmlns") continue;
+            if (IsSensitiveAttrLocalName(name.LocalName)) continue;
+            if (IsKnownExecutableAttr(name)) continue;
+            map[FormatAttrKey(name)] = value;
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    private static string? ExportForEachXml(DtsxExecutable exec)
+    {
+        var feElements = exec.UnknownElements
+            .Where(e => e.Name == SsisNamespaces.Dts + "ForEachEnumerator"
+                || e.Name == SsisNamespaces.Dts + "ForEachVariableMappings")
+            .ToList();
+        if (feElements.Count == 0) return null;
+        foreach (var el in feElements)
+        {
+            if (ContainsSensitiveXml(el)) return null;
+        }
+        var wrapper = new XElement(
+            SsisNamespaces.Dts + "ForEachConfig",
+            new XAttribute(XNamespace.Xmlns + "DTS", SsisNamespaces.Dts.NamespaceName),
+            feElements.Select(e => new XElement(e)));
+        return wrapper.ToString(SaveOptions.DisableFormatting);
+    }
+
     public static SsisStudioExecutableDto ToExecutableDto(DtsxExecutable exec)
     {
         var kind = ClassifyExecutableKind(exec.CreationName, exec.ExecutableType);
         var id = !string.IsNullOrWhiteSpace(exec.DtsId)
             ? exec.DtsId
             : (!string.IsNullOrWhiteSpace(exec.RefId) ? exec.RefId : exec.ObjectName);
+
+        string? objectDataXml = null;
+        bool? hasProtectedObjectData = null;
+        if (exec.DataFlow is null && exec.RawObjectData is not null)
+        {
+            if (ContainsSensitiveXml(exec.RawObjectData))
+            {
+                hasProtectedObjectData = true;
+            }
+            else
+            {
+                var serialized = exec.RawObjectData.ToString(SaveOptions.DisableFormatting);
+                if (serialized.Length <= SsisGraphLimits.MaxObjectDataXmlChars)
+                {
+                    objectDataXml = serialized;
+                }
+                else
+                {
+                    hasProtectedObjectData = true;
+                }
+            }
+        }
+
+        var attrs = ExportNonSensitiveAttributes(exec.UnknownAttributes);
+        var forEachXml = ExportForEachXml(exec);
 
         return new SsisStudioExecutableDto(
             Id: id,
@@ -108,7 +276,11 @@ internal static class PackageGraphMapper
                 .ToList(),
             Executables: exec.Executables.Select(ToExecutableDto).ToList(),
             PrecedenceConstraints: exec.PrecedenceConstraints.Select(ToConstraintDto).ToList(),
-            EventHandlers: exec.EventHandlers.Select(ToEventHandlerDto).ToList());
+            EventHandlers: exec.EventHandlers.Select(ToEventHandlerDto).ToList(),
+            ObjectDataXml: objectDataXml,
+            HasProtectedObjectData: hasProtectedObjectData,
+            Attributes: attrs,
+            ForEachXml: forEachXml);
     }
 
     public static SsisStudioPrecedenceConstraintDto ToConstraintDto(DtsxPrecedenceConstraint pc)
@@ -417,6 +589,81 @@ internal static class PackageGraphMapper
             if (existing is null && ClassifyExecutableKind(dto.CreationName, dto.ExecutableType) == "DataFlow" && target.DataFlow is null)
             {
                 target.DataFlow = new DtsxDataFlowPipeline();
+            }
+
+            if (dto.ObjectDataXml is not null && dto.HasProtectedObjectData != true && target.DataFlow is null)
+            {
+                if (dto.ObjectDataXml.Length > SsisGraphLimits.MaxObjectDataXmlChars)
+                    throw new RequestException("INVALID_PARAMS", "executable.objectDataXml exceeds maximum length.");
+                if (target.RawObjectData is null || !IsProtectedRawObjectData(target.RawObjectData))
+                {
+                    if (string.IsNullOrWhiteSpace(dto.ObjectDataXml))
+                    {
+                        target.RawObjectData = null;
+                    }
+                    else
+                    {
+                        var parsedObjDoc = ParseSafeXmlFragment(dto.ObjectDataXml, "executable.objectDataXml");
+                        var parsedObjRoot = parsedObjDoc.Root
+                            ?? throw new RequestException("INVALID_PARAMS", "executable.objectDataXml must contain a root element.");
+                        if (parsedObjRoot.Name != SsisNamespaces.Dts + "ObjectData")
+                            throw new RequestException("INVALID_PARAMS", "executable.objectDataXml root must be <DTS:ObjectData>.");
+                        if (ContainsSensitiveXml(parsedObjRoot))
+                            throw new RequestException("INVALID_PARAMS", "executable.objectDataXml cannot contain encrypted or sensitive nodes.");
+                        target.RawObjectData = new XElement(parsedObjRoot);
+                    }
+                }
+            }
+
+            if (dto.Attributes is not null)
+            {
+                if (dto.Attributes.Count > SsisGraphLimits.MaxAttributes)
+                    throw new RequestException("INVALID_PARAMS", "executable.attributes exceeds maximum count.");
+                // Remove prior non-sensitive, non-xmlns attributes and apply incoming attributes cleanly.
+                var toRemove = target.UnknownAttributes.Keys
+                    .Where(k => k.Namespace != XNamespace.Xmlns && k.LocalName != "xmlns" && !IsSensitiveAttrLocalName(k.LocalName))
+                    .ToList();
+                foreach (var k in toRemove) target.UnknownAttributes.Remove(k);
+                foreach (var (key, value) in dto.Attributes)
+                {
+                    SsisStudioLimits.RequireBounded(key, "executable.attributes key", SsisGraphLimits.MaxAttributeKeyChars);
+                    SsisStudioLimits.RequireBounded(value, "executable.attributes value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
+                    if (key.StartsWith("xmlns", StringComparison.OrdinalIgnoreCase)) continue;
+                    var xname = ParseAttrKey(key);
+                    if (IsSensitiveAttrLocalName(xname.LocalName) || IsKnownExecutableAttr(xname)) continue;
+                    target.UnknownAttributes[xname] = value;
+                }
+            }
+
+            if (dto.ForEachXml is not null)
+            {
+                if (dto.ForEachXml.Length > SsisGraphLimits.MaxForEachXmlChars)
+                    throw new RequestException("INVALID_PARAMS", "executable.forEachXml exceeds maximum length.");
+                var hasProtectedFe = target.UnknownElements.Any(e =>
+                    (e.Name == SsisNamespaces.Dts + "ForEachEnumerator" || e.Name == SsisNamespaces.Dts + "ForEachVariableMappings")
+                    && ContainsSensitiveXml(e));
+                if (!hasProtectedFe)
+                {
+                    target.UnknownElements.RemoveAll(e =>
+                        e.Name == SsisNamespaces.Dts + "ForEachEnumerator"
+                        || e.Name == SsisNamespaces.Dts + "ForEachVariableMappings");
+                    if (!string.IsNullOrWhiteSpace(dto.ForEachXml))
+                    {
+                        var parsedFeDoc = ParseSafeXmlFragment(dto.ForEachXml, "executable.forEachXml");
+                        var parsedFeRoot = parsedFeDoc.Root
+                            ?? throw new RequestException("INVALID_PARAMS", "executable.forEachXml must contain a root element.");
+                        if (ContainsSensitiveXml(parsedFeRoot))
+                            throw new RequestException("INVALID_PARAMS", "executable.forEachXml cannot contain sensitive or encrypted nodes.");
+                        foreach (var child in parsedFeRoot.Elements())
+                        {
+                            if (child.Name == SsisNamespaces.Dts + "ForEachEnumerator"
+                                || child.Name == SsisNamespaces.Dts + "ForEachVariableMappings")
+                            {
+                                target.UnknownElements.Add(new XElement(child));
+                            }
+                        }
+                    }
+                }
             }
 
             if (dto.PropertyExpressions is not null)

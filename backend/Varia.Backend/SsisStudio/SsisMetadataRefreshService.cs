@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -21,6 +22,11 @@ internal static class SsisDataFlowLimits
     public const int MaxDescriptionChars = 4096;
     public const int MaxSqlCommandChars = 262_144;
     public const int MaxObjectNameChars = 260;
+    public const int MaxPropertiesPerComponent = 128;
+    public const int MaxConnectionsPerComponent = 16;
+    public const int MaxInputsPerComponent = 32;
+    public const int MaxOutputsPerComponent = 128;
+    public const int MaxPropertyValueChars = 262_144;
     public const int MaxFlatFileSampleBytes = 256 * 1024;
     public const int MaxFlatFileSampleLines = 128;
     public const int MaxFlatFileColumns = 512;
@@ -399,6 +405,50 @@ internal static class DataFlowDtoMapper
                 OriginalName: c.OriginalName,
                 HasBrokenLineage: c.HasBrokenLineage)).ToList();
 
+            var propDtos = comp.Properties.Select(p =>
+            {
+                var isSens = string.Equals(p.State, "encrypted", StringComparison.OrdinalIgnoreCase)
+                    || p.UnknownAttributes.Any(a => a.Key.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                        && (a.Value == "1" || a.Value.Equals("true", StringComparison.OrdinalIgnoreCase)));
+                var isReadOnly = p.RawElement is not null || p.IsArray;
+                return new SsisStudioDataFlowPropertyDto(
+                    Name: p.Name,
+                    Value: isSens || isReadOnly ? null : p.Value,
+                    DataType: p.DataType,
+                    Description: p.Description,
+                    IsSensitive: isSens ? true : null,
+                    IsReadOnly: isReadOnly ? true : null);
+            }).ToList();
+
+            var connDtos = comp.Connections.Select(c => new SsisStudioDataFlowConnectionRefDto(
+                Name: c.Name,
+                Id: string.IsNullOrWhiteSpace(c.Id) ? null : c.Id,
+                RefId: string.IsNullOrWhiteSpace(c.RefId) ? null : c.RefId,
+                ConnectionManagerId: c.ConnectionManagerId,
+                ConnectionManagerRefId: c.ConnectionManagerRefId,
+                Description: c.Description)).ToList();
+
+            var inputDetailDtos = comp.Inputs.Select(i => new SsisStudioDataFlowInputDetailDto(
+                Id: DataFlowComponentCatalog.ResolveInputKey(i),
+                Name: i.Name,
+                RefId: string.IsNullOrWhiteSpace(i.RefId) ? null : i.RefId,
+                HasSideEffects: i.HasSideEffects ? true : null,
+                ErrorRowDisposition: i.ErrorRowDisposition,
+                ErrorOrTruncationOperation: i.ErrorOrTruncationOperation,
+                InputColumns: i.InputColumns.Select(MapColumnDetailDto).ToList(),
+                ExternalMetadataColumns: i.ExternalMetadataColumns.Select(MapColumnDetailDto).ToList())).ToList();
+
+            var outputDetailDtos = comp.Outputs.Select(o => new SsisStudioDataFlowOutputDetailDto(
+                Id: DataFlowComponentCatalog.ResolveOutputKey(o),
+                Name: o.Name,
+                IsErrorOut: o.IsErrorOut,
+                RefId: string.IsNullOrWhiteSpace(o.RefId) ? null : o.RefId,
+                SynchronousInputId: o.SynchronousInputId,
+                ExclusionGroup: o.ExclusionGroup,
+                Properties: ExtractNestedProperties(o.UnknownElements),
+                OutputColumns: o.OutputColumns.Select(MapColumnDetailDto).ToList(),
+                ExternalMetadataColumns: o.ExternalMetadataColumns.Select(MapColumnDetailDto).ToList())).ToList();
+
             components.Add(new SsisStudioDataFlowComponentDto(
                 Id: key,
                 RefId: comp.RefId,
@@ -413,7 +463,11 @@ internal static class DataFlowDtoMapper
                 OpenRowset: string.IsNullOrWhiteSpace(openRowset) ? null : openRowset,
                 Inputs: inputs,
                 Outputs: outputs,
-                Columns: colDtos));
+                Columns: colDtos,
+                Properties: propDtos,
+                Connections: connDtos,
+                InputDetails: inputDetailDtos,
+                OutputDetails: outputDetailDtos));
         }
 
         var pathDtos = lineage.Paths.Select(p => new SsisStudioDataFlowPathDto(
@@ -487,6 +541,54 @@ internal static class DataFlowDtoMapper
             CycleComponentIds: lineage.CycleComponentIds.ToList(),
             TaskLayout: taskLayout,
             Layout: fullLayout);
+    }
+
+    private static SsisStudioDataFlowColumnDetailDto MapColumnDetailDto(DtsxPipelineColumn col)
+    {
+        col.UnknownAttributes.TryGetValue("errorRowDisposition", out var errDisp);
+        col.UnknownAttributes.TryGetValue("truncationRowDisposition", out var truncDisp);
+        var props = ExtractNestedProperties(col.UnknownElements);
+        return new SsisStudioDataFlowColumnDetailDto(
+            Name: col.Name,
+            Id: string.IsNullOrWhiteSpace(col.Id) ? null : col.Id,
+            RefId: string.IsNullOrWhiteSpace(col.RefId) ? null : col.RefId,
+            LineageId: col.LineageId,
+            CachedName: col.CachedName,
+            DataType: col.DataType,
+            Length: col.Length,
+            Precision: col.Precision,
+            Scale: col.Scale,
+            CodePage: col.CodePage,
+            ExternalMetadataColumnId: col.ExternalMetadataColumnId,
+            UsageType: col.UsageType,
+            ErrorRowDisposition: errDisp,
+            TruncationRowDisposition: truncDisp,
+            Properties: props is { Count: > 0 } ? props : null);
+    }
+
+    private static List<SsisStudioDataFlowPropertyDto>? ExtractNestedProperties(List<XElement> unknownElements)
+    {
+        var propsEl = unknownElements.FirstOrDefault(e => e.Name.LocalName.Equals("properties", StringComparison.OrdinalIgnoreCase));
+        if (propsEl is null) return null;
+        var list = new List<SsisStudioDataFlowPropertyDto>();
+        foreach (var el in propsEl.Elements())
+        {
+            if (!el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase)) continue;
+            var name = el.Attribute("name")?.Value;
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            var isSens = string.Equals(el.Attribute("state")?.Value, "encrypted", StringComparison.OrdinalIgnoreCase)
+                || el.Attributes().Any(a => a.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                    && (a.Value == "1" || a.Value.Equals("true", StringComparison.OrdinalIgnoreCase)));
+            var isReadOnly = el.HasElements;
+            list.Add(new SsisStudioDataFlowPropertyDto(
+                Name: name,
+                Value: isSens || isReadOnly ? null : el.Value,
+                DataType: el.Attribute("dataType")?.Value,
+                Description: el.Attribute("description")?.Value,
+                IsSensitive: isSens ? true : null,
+                IsReadOnly: isReadOnly ? true : null));
+        }
+        return list.Count > 0 ? list : null;
     }
 
     private static SsisStudioDataFlowDiagnosticDto ToDiagnosticDto(DataFlowDiagnostic d) => new(
@@ -589,7 +691,87 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 }).ToList();
             }
 
-            compEdits.Add(new DataFlowComponentEdit(comp.Id, comp.RefId ?? string.Empty, comp.Name, comp.ComponentClassId, comp.Description, colEdits));
+            List<DataFlowPropertyEdit>? propEdits = null;
+            if (comp.Properties is not null)
+            {
+                if (comp.Properties.Count > SsisDataFlowLimits.MaxPropertiesPerComponent)
+                    throw new RequestException("INVALID_PARAMS", "Component properties exceed maximum allowed count.");
+                propEdits = MapPropertyEdits(comp.Properties);
+            }
+
+            List<DataFlowConnectionRefEdit>? connEdits = null;
+            if (comp.Connections is not null)
+            {
+                if (comp.Connections.Count > SsisDataFlowLimits.MaxConnectionsPerComponent)
+                    throw new RequestException("INVALID_PARAMS", "Component connections exceed maximum allowed count.");
+                connEdits = comp.Connections.Select(c =>
+                {
+                    SsisStudioLimits.RequireBounded(c.Name, "connection.name", SsisDataFlowLimits.MaxNameChars);
+                    if (c.ConnectionManagerId is not null) SsisStudioLimits.RequireBounded(c.ConnectionManagerId, "connection.connectionManagerId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (c.ConnectionManagerRefId is not null) SsisStudioLimits.RequireBounded(c.ConnectionManagerRefId, "connection.connectionManagerRefId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    return new DataFlowConnectionRefEdit(c.Name, c.Id, c.RefId, c.ConnectionManagerId, c.ConnectionManagerRefId, c.Description);
+                }).ToList();
+            }
+
+            List<DataFlowInputDetailEdit>? inEdits = null;
+            if (comp.InputDetails is not null)
+            {
+                if (comp.InputDetails.Count > SsisDataFlowLimits.MaxInputsPerComponent)
+                    throw new RequestException("INVALID_PARAMS", "Component inputs exceed maximum allowed count.");
+                inEdits = comp.InputDetails.Select(i =>
+                {
+                    SsisStudioLimits.RequireBounded(i.Id, "input.id", SsisDataFlowLimits.MaxRefIdChars);
+                    SsisStudioLimits.RequireBounded(i.Name, "input.name", SsisDataFlowLimits.MaxNameChars);
+                    if (i.RefId is not null) SsisStudioLimits.RequireBounded(i.RefId, "input.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (i.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(i.ErrorRowDisposition, "input.errorRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+                    if (i.ErrorOrTruncationOperation is not null) SsisStudioLimits.RequireBounded(i.ErrorOrTruncationOperation, "input.errorOrTruncationOperation", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+                    return new DataFlowInputDetailEdit(
+                        i.Id,
+                        i.Name,
+                        i.RefId,
+                        i.HasSideEffects,
+                        i.ErrorRowDisposition,
+                        i.ErrorOrTruncationOperation,
+                        MapColumnDetailEdits(i.InputColumns),
+                        MapColumnDetailEdits(i.ExternalMetadataColumns));
+                }).ToList();
+            }
+
+            List<DataFlowOutputDetailEdit>? outEdits = null;
+            if (comp.OutputDetails is not null)
+            {
+                if (comp.OutputDetails.Count > SsisDataFlowLimits.MaxOutputsPerComponent)
+                    throw new RequestException("INVALID_PARAMS", "Component outputs exceed maximum allowed count.");
+                outEdits = comp.OutputDetails.Select(o =>
+                {
+                    SsisStudioLimits.RequireBounded(o.Id, "output.id", SsisDataFlowLimits.MaxRefIdChars);
+                    SsisStudioLimits.RequireBounded(o.Name, "output.name", SsisDataFlowLimits.MaxNameChars);
+                    if (o.RefId is not null) SsisStudioLimits.RequireBounded(o.RefId, "output.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (o.SynchronousInputId is not null) SsisStudioLimits.RequireBounded(o.SynchronousInputId, "output.synchronousInputId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    return new DataFlowOutputDetailEdit(
+                        o.Id,
+                        o.Name,
+                        o.IsErrorOut,
+                        o.RefId,
+                        o.SynchronousInputId,
+                        o.ExclusionGroup,
+                        o.Properties is not null ? MapPropertyEdits(o.Properties) : null,
+                        MapColumnDetailEdits(o.OutputColumns),
+                        MapColumnDetailEdits(o.ExternalMetadataColumns));
+                }).ToList();
+            }
+
+            compEdits.Add(new DataFlowComponentEdit(
+                comp.Id,
+                comp.RefId ?? string.Empty,
+                comp.Name,
+                comp.ComponentClassId,
+                comp.Description,
+                colEdits,
+                propEdits,
+                connEdits,
+                inEdits,
+                outEdits));
         }
 
         var pathEdits = new List<DataFlowPathEdit>(args.Paths.Count);
@@ -654,6 +836,59 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             LayoutSaved: layoutSaved,
             ComponentCount: task.DataFlow!.Components.Count,
             DataFlow: reloaded));
+    }
+
+    private static List<DataFlowPropertyEdit> MapPropertyEdits(List<SsisStudioDataFlowPropertyDto> list)
+    {
+        if (list.Count > SsisDataFlowLimits.MaxPropertiesPerComponent)
+            throw new RequestException("INVALID_PARAMS", "Properties exceed maximum allowed count.");
+        return list.Select(p =>
+        {
+            SsisStudioLimits.RequireBounded(p.Name, "property.name", SsisDataFlowLimits.MaxNameChars);
+            if (p.Value is not null)
+                SsisStudioLimits.RequireBounded(p.Value, "property.value", SsisDataFlowLimits.MaxPropertyValueChars, allowEmpty: true);
+            if (p.DataType is not null)
+                SsisStudioLimits.RequireBounded(p.DataType, "property.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (p.Description is not null)
+                SsisStudioLimits.RequireBounded(p.Description, "property.description", SsisDataFlowLimits.MaxDescriptionChars, allowEmpty: true);
+            return new DataFlowPropertyEdit(p.Name, p.Value, p.DataType, p.Description, p.IsSensitive == true, p.IsReadOnly == true);
+        }).ToList();
+    }
+
+    private static List<DataFlowColumnDetailEdit>? MapColumnDetailEdits(List<SsisStudioDataFlowColumnDetailDto>? cols)
+    {
+        if (cols is null) return null;
+        if (cols.Count > SsisDataFlowLimits.MaxColumnsPerComponent)
+            throw new RequestException("INVALID_PARAMS", "Columns exceed maximum allowed count.");
+        return cols.Select(c =>
+        {
+            SsisStudioLimits.RequireBounded(c.Name, "column.name", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.Id is not null) SsisStudioLimits.RequireBounded(c.Id, "column.id", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.RefId is not null) SsisStudioLimits.RequireBounded(c.RefId, "column.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.LineageId is not null) SsisStudioLimits.RequireBounded(c.LineageId, "column.lineageId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.CachedName is not null) SsisStudioLimits.RequireBounded(c.CachedName, "column.cachedName", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.DataType is not null) SsisStudioLimits.RequireBounded(c.DataType, "column.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.ExternalMetadataColumnId is not null) SsisStudioLimits.RequireBounded(c.ExternalMetadataColumnId, "column.externalMetadataColumnId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.UsageType is not null) SsisStudioLimits.RequireBounded(c.UsageType, "column.usageType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(c.ErrorRowDisposition, "column.errorRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.TruncationRowDisposition is not null) SsisStudioLimits.RequireBounded(c.TruncationRowDisposition, "column.truncationRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            return new DataFlowColumnDetailEdit(
+                c.Name,
+                c.Id,
+                c.RefId,
+                c.LineageId,
+                c.CachedName,
+                c.DataType,
+                c.Length,
+                c.Precision,
+                c.Scale,
+                c.CodePage,
+                c.ExternalMetadataColumnId,
+                c.UsageType,
+                c.ErrorRowDisposition,
+                c.TruncationRowDisposition,
+                c.Properties is not null ? MapPropertyEdits(c.Properties) : null);
+        }).ToList();
     }
 }
 
