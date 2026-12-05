@@ -38,6 +38,10 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new StageTierBScriptHandler());
         Register(new FinalizeTierBScriptHandler());
         Register(new DiscoverScriptRefsHandler());
+        Register(new IndexSharedScriptsHandler());
+        Register(new ScanScriptContractHandler());
+        Register(new UpdateScriptBindingsHandler());
+        Register(new DetachScriptHandler());
         Register(new GetProjectParamsHandler(State));
         Register(new SaveProjectParamsHandler(State));
         Register(new GetPackageVariablesHandler(State));

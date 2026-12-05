@@ -27,7 +27,10 @@ public sealed record TierBStagingRequest(
     string? TargetFramework = null,
     string? ProxyDeliveryMode = null,
     int BatchSize = 10_000,
-    RuntimeDeploymentMode? RuntimeDeployment = null);
+    RuntimeDeploymentMode? RuntimeDeployment = null,
+    string? VstaProjectNameOverride = null,
+    SsisTargetServerVersion? TargetServerVersionOverride = null,
+    VariaScriptBinding? ScriptBinding = null);
 
 public sealed record TierBStagingResult(
     string StagingDir,
@@ -121,7 +124,40 @@ public static class TierBProjectStager
         }
 
         var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalSolutionRoot, request.SourcePath);
-        SsisScriptManifestSerializer.ValidateVstaProjectName(manifest.VstaProjectName);
+
+        var effectiveBinding = request.ScriptBinding;
+        if (effectiveBinding is null && request.Package is not null && !string.IsNullOrWhiteSpace(request.PackagePath) && !string.IsNullOrWhiteSpace(request.TargetId))
+        {
+            effectiveBinding = ExternalizedScriptStore.TryLoadScriptBinding(canonicalSolutionRoot, request.PackagePath, request.Package, request.TargetId);
+        }
+
+        string? packageVstaName = null;
+        if (request.Package is not null && !string.IsNullOrWhiteSpace(request.TargetId))
+        {
+            var (locatedTask, locatedComp, _) = ExternalizedScriptStore.LocateScriptTarget(request.Package, request.TargetId);
+            if (locatedComp is not null)
+            {
+                packageVstaName = ScriptComponentCodec.Read(locatedComp).VstaProjectName;
+            }
+            else if (locatedTask is not null)
+            {
+                packageVstaName = ScriptTaskProjectCodec.Read(locatedTask).ProjectName;
+            }
+        }
+
+        var effectiveVstaProjectName = !string.IsNullOrWhiteSpace(request.VstaProjectNameOverride)
+            ? request.VstaProjectNameOverride!.Trim()
+            : !string.IsNullOrWhiteSpace(packageVstaName)
+                ? packageVstaName!
+                : !string.IsNullOrWhiteSpace(effectiveBinding?.ProjectName)
+                    ? effectiveBinding!.ProjectName
+                    : manifest.VstaProjectName;
+        SsisScriptManifestSerializer.ValidateVstaProjectName(effectiveVstaProjectName);
+
+        var effectiveTargetVersion = request.TargetServerVersionOverride ?? request.TargetServerVersion;
+        var isLinked = manifest.IsShared
+            || effectiveBinding?.IsLinked == true
+            || VariaLayoutSerializer.IsSharedScriptPath(request.SourcePath);
 
         var workerTfm = ResolveWorkerTfm(request.TargetFramework ?? manifest.TargetFramework);
         var deliveryMode = ResolveDeliveryMode(request.ProxyDeliveryMode ?? manifest.ProxyDeliveryMode);
@@ -130,14 +166,14 @@ public static class TierBProjectStager
         var proxyPathParam = string.IsNullOrWhiteSpace(manifest.ProxyPathParameter) ? "$Project::ProxyPath" : manifest.ProxyPathParameter!.Trim();
         var batchSize = Math.Clamp(manifest.BatchSize ?? request.BatchSize, 1, 100_000);
 
-        var refs = SsisReferenceAssemblyLocator.Discover(request.TargetServerVersion, request.ReferenceOptions);
+        var refs = SsisReferenceAssemblyLocator.Discover(effectiveTargetVersion, request.ReferenceOptions);
         var warnings = new List<string>();
         if (!refs.Complete)
         {
             warnings.Add($"Missing SSIS {refs.TargetBand} reference assemblies for thin net472 shim glue: {string.Join(", ", refs.Missing)}. Worker {workerTfm} assembly can still compile independently.");
         }
 
-        var safeName = WrapperGenerator.SanitizeIdentifier(manifest.VstaProjectName, "Script");
+        var safeName = WrapperGenerator.SanitizeIdentifier(effectiveVstaProjectName!, "Script");
         var stageId = $"{safeName}-tierb-{Guid.NewGuid():N}";
         var stagingDir = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, stageId);
         Directory.CreateDirectory(stagingDir);
@@ -171,10 +207,16 @@ public static class TierBProjectStager
         var workerSrcDir = SsisPathGuard.ResolveContainedPath(workerDir, "src");
         Directory.CreateDirectory(workerSrcDir);
 
+        var portableSources = new List<SsisScriptSourceItem>();
         var workerCompilePaths = new List<string>();
         foreach (var source in sources)
         {
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(source.RelativePath);
+            // Skip stray *.g.cs files from linked shared folders; always regenerate per-package wrappers in staging.
+            if (isLinked && rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             // Skip legacy Tier A net472 VSTA wrappers when staging the modern .NET worker.
             if (ExternalizedScriptStore.IsLegacySsdtWrapperFile(rel)
                 || rel.Equals("BufferWrapper.g.cs", StringComparison.OrdinalIgnoreCase)
@@ -188,6 +230,23 @@ public static class TierBProjectStager
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             WriteUtf8(dest, source.Content);
             workerCompilePaths.Add("src/" + rel);
+            portableSources.Add(source);
+        }
+
+        // For linked shared scripts (or declared binding contracts), emit ephemeral ContractAdapter.g.cs with [VariaGeneratedEntryPoint].
+        var scannedContract = ScriptContractScanner.Scan(manifest, portableSources);
+        var shouldEmitContractAdapter = isLinked || (scannedContract.HasDeclaredContract && scannedContract.HasDeclaringType);
+        if (shouldEmitContractAdapter && scannedContract.HasDeclaringType)
+        {
+            if (!scannedContract.DefinesContractAttributes)
+            {
+                var attrsFile = WrapperGenerator.GenerateContractAttributes();
+                WriteUtf8(SsisPathGuard.ResolveContainedPath(workerSrcDir, attrsFile.RelativePath), attrsFile.Content);
+                workerCompilePaths.Add("src/" + attrsFile.RelativePath);
+            }
+            var adapterFile = WrapperGenerator.GenerateTierBContractAdapter(scannedContract, effectiveVstaProjectName!, manifest.Kind, effectiveBinding);
+            WriteUtf8(SsisPathGuard.ResolveContainedPath(workerSrcDir, adapterFile.RelativePath), adapterFile.Content);
+            workerCompilePaths.Add("src/" + adapterFile.RelativePath);
         }
 
         var entryPointFile = GenerateWorkerEntryPoint(manifest, safeName);
@@ -227,10 +286,11 @@ public static class TierBProjectStager
         var shimSrcDir = SsisPathGuard.ResolveContainedPath(shimDir, "src");
         Directory.CreateDirectory(shimSrcDir);
 
+        var effectiveShimManifest = BuildEffectiveShimManifest(manifest, effectiveVstaProjectName!, scannedContract, effectiveBinding);
         var workerEntryFileName = workerAssemblyName + (isSelfContained ? ".exe" : ".dll");
         var glueFile = manifest.Kind == "scriptComponent"
-            ? GenerateComponentProxyGlue(manifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, batchSize, runtimeDeployment)
-            : GenerateScriptTaskGlue(manifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, runtimeDeployment);
+            ? GenerateComponentProxyGlue(effectiveShimManifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, batchSize, runtimeDeployment)
+            : GenerateScriptTaskGlue(effectiveShimManifest, safeName, workerEntryFileName, deliveryMode, proxyPathParam, runtimeDeployment);
         WriteUtf8(SsisPathGuard.ResolveContainedPath(shimSrcDir, glueFile.RelativePath), glueFile.Content);
 
         var bootstrapperFile = TierAProjectStager.GenerateAssemblyResolveBootstrapper(safeName);
@@ -253,7 +313,7 @@ public static class TierBProjectStager
             nugetConfigPath,
             workerOutputDir,
             shimOutputDir,
-            manifest.VstaProjectName,
+            effectiveVstaProjectName!,
             workerTfm,
             deliveryMode,
             batchSize,
@@ -348,7 +408,7 @@ public static class TierBProjectStager
         var ns = WrapperGenerator.SanitizeNamespace(safeNamespace);
         var escapedParam = EscapeCSharpString(proxyPathParameter);
         var escapedWorker = EscapeCSharpString(workerAssemblyFileName);
-        var escapedTaskName = EscapeCSharpString(manifest.VstaProjectName);
+        var escapedTaskName = EscapeCSharpString(manifest.VstaProjectName ?? safeNamespace);
         var useProxyPath = deliveryMode == "proxyPath";
         var isSelfContained = runtimeDeployment == RuntimeDeploymentMode.SelfContained
             || workerAssemblyFileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
@@ -1426,15 +1486,73 @@ public static class TierBProjectStager
                     private static TBase? FindSingleImplementation<TBase>() where TBase : class
                     {
                         var asm = typeof(VariaTierBProgram).Assembly;
-                        var match = asm.GetTypes()
-                            .FirstOrDefault(t => !t.IsAbstract && typeof(TBase).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) is not null);
-                        return match is null ? null : (TBase?)Activator.CreateInstance(match);
+                        var candidates = asm.GetTypes()
+                            .Where(t => !t.IsAbstract && typeof(TBase).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) is not null)
+                            .OrderBy(t => t.FullName, StringComparer.Ordinal)
+                            .ToList();
+                        if (candidates.Count == 0)
+                        {
+                            return null;
+                        }
+                        var generated = candidates.FirstOrDefault(HasGeneratedEntryPointAttribute);
+                        var match = generated ?? candidates[0];
+                        return (TBase?)Activator.CreateInstance(match);
                     }
+
+                    private static bool HasGeneratedEntryPointAttribute(Type type) =>
+                        type.GetCustomAttributes(inherit: false)
+                            .Any(attr => attr.GetType().Name is "VariaGeneratedEntryPointAttribute" or "VariaGeneratedEntryPoint");
                 }
             }
             """.Replace("\r\n", "\n") + "\n";
 
         return new GeneratedScriptFile("ProxyEntryPoint.g.cs", code);
+    }
+
+    private static SsisScriptManifest BuildEffectiveShimManifest(
+        SsisScriptManifest source,
+        string effectiveVstaProjectName,
+        ScannedScriptContract scanned,
+        VariaScriptBinding? binding)
+    {
+        var copy = new SsisScriptManifest
+        {
+            SchemaVersion = source.SchemaVersion,
+            Kind = source.Kind,
+            IsShared = false,
+            VstaProjectName = effectiveVstaProjectName,
+            Language = source.Language,
+            TargetServerVersion = source.TargetServerVersion,
+            Tier = source.Tier,
+            TargetFramework = source.TargetFramework,
+            ProxyDeliveryMode = source.ProxyDeliveryMode,
+            ProxyPathParameter = source.ProxyPathParameter,
+            RuntimeDeployment = source.RuntimeDeployment,
+            BatchSize = source.BatchSize,
+            EntryPoint = source.EntryPoint,
+        };
+        var ro = new HashSet<string>(source.ReadOnlyVariables, StringComparer.OrdinalIgnoreCase);
+        var rw = new HashSet<string>(source.ReadWriteVariables, StringComparer.OrdinalIgnoreCase);
+        if (binding?.VariableBindings is not null)
+        {
+            var outputSlots = new HashSet<string>(scanned.Contract.Outputs.Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var (slot, concrete) in binding.VariableBindings)
+            {
+                if (string.IsNullOrWhiteSpace(concrete)) continue;
+                if (outputSlots.Contains(slot))
+                {
+                    rw.Add(concrete.Trim());
+                    ro.Remove(concrete.Trim());
+                }
+                else if (!rw.Contains(concrete.Trim()))
+                {
+                    ro.Add(concrete.Trim());
+                }
+            }
+        }
+        copy.ReadOnlyVariables.AddRange(ro.OrderBy(v => v, StringComparer.Ordinal));
+        copy.ReadWriteVariables.AddRange(rw.OrderBy(v => v, StringComparer.Ordinal));
+        return copy;
     }
 
     private static TierBSharedLibraryInfo StageSharedLibrary(

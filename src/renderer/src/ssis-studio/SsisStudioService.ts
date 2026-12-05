@@ -99,6 +99,15 @@ import type {
   SsisScriptOpenInput,
   SsisScriptTierABuildOutcome
 } from '../../../shared/ssis-studio/script-lang'
+import type {
+  SsisScriptDetachInput,
+  SsisScriptDetachView,
+  SsisScriptScanContractInput,
+  SsisScriptScanContractView,
+  SsisScriptUpdateBindingsInput,
+  SsisScriptUpdateBindingsView,
+  SsisSharedScriptIndexEntry
+} from '../../../shared/ssis-studio/scripts'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -187,6 +196,7 @@ export interface SsisStudioSnapshot {
   readonly activeScriptSession: SsisScriptEditorSession | null
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
+  readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
@@ -295,6 +305,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptSession: null,
       activeScriptDiagnostics: [],
       activeScriptBuildOutcome: null,
+      sharedScripts: [],
       winFormsSession: null,
       executionsByPackage: {},
       diagnosticsByPackage: {},
@@ -442,7 +453,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         connectionsByProject: {},
         testResults: {},
         testingConnectionIds: [],
-        connectionEditor: null
+        connectionEditor: null,
+        sharedScripts: []
       } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
@@ -453,6 +465,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
     if (!workspaceCleared && this.api.ssisStudio?.listConnections) {
       void this.refreshConnectionsForWorkspace(workspace)
+    }
+    if (!workspaceCleared && this.api.ssisStudio?.listSharedScripts) {
+      void this.refreshSharedScripts()
     }
   }
 
@@ -1604,6 +1619,37 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await ssis.cancel([requestId]).catch(() => {})
+  }
+
+  async refreshSharedScripts(): Promise<readonly SsisSharedScriptIndexEntry[]> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listSharedScripts || this.disposed) return []
+    const res = await ssis.listSharedScripts().catch(() => null)
+    if (!res || !res.ok || this.disposed) return this.getSnapshot().sharedScripts
+    this.patch({ sharedScripts: res.value.sharedScripts })
+    return res.value.sharedScripts
+  }
+
+  async scanScriptContract(input: SsisScriptScanContractInput): Promise<SsisScriptScanContractView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.scanScriptContract) throw new Error('Script contract scanner is unavailable in this session.')
+    return unwrap(await ssis.scanScriptContract(input))
+  }
+
+  async updateScriptBindings(input: SsisScriptUpdateBindingsInput): Promise<SsisScriptUpdateBindingsView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.updateScriptBindings) throw new Error('Script binding editor is unavailable in this session.')
+    const updated = unwrap(await ssis.updateScriptBindings(input))
+    void this.refreshSharedScripts()
+    return updated
+  }
+
+  async detachSharedScript(input: SsisScriptDetachInput): Promise<SsisScriptDetachView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.detachSharedScript) throw new Error('Detach to Local Copy is unavailable in this session.')
+    const detached = unwrap(await ssis.detachSharedScript(input))
+    void this.refreshSharedScripts()
+    return detached
   }
 
   private emptyDiagnosticsState(packageId: string): SsisPackageDiagnosticsState {

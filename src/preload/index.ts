@@ -382,7 +382,11 @@ const api: VariaApi = {
     closeScriptSession: input => ipcRenderer.invoke('varia:ssis-studio-script-close', input),
     buildScriptTierA: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tiera', input),
     buildScriptTierB: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tierb', input),
-    setScriptTier: input => ipcRenderer.invoke('varia:ssis-studio-script-set-tier', input)
+    setScriptTier: input => ipcRenderer.invoke('varia:ssis-studio-script-set-tier', input),
+    listSharedScripts: () => ipcRenderer.invoke('varia:ssis-studio-scripts-index-shared'),
+    scanScriptContract: input => ipcRenderer.invoke('varia:ssis-studio-scripts-scan-contract', input),
+    updateScriptBindings: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-bindings', input),
+    detachSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-detach', input)
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

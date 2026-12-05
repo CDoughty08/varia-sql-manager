@@ -185,7 +185,10 @@ public static class IspacExtractor
         var extractedScriptCount = 0;
 
         var effectiveLevel = request.CleanGitMode ? SsisProtectionLevel.DontSaveSensitive : archive.ProtectionLevel;
-        var provider = passwordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
+        var effectivePkgCrypto = ReferenceEquals(passwordCrypto, SsisPasswordCryptoProvider.Instance)
+            ? SsisPasswordCryptoProvider.LargePackageInstance
+            : passwordCrypto;
+        var provider = effectivePkgCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.LargePackageInstance;
 
         var ssisProject = new SsisProject
         {
@@ -234,7 +237,7 @@ public static class IspacExtractor
         // 3. Write *.dtsx, seed .varia/<Package>.dtsx.varia.json, and optionally extract embedded scripts.
         foreach (var (pkgName, pkgXml) in archive.Packages.OrderBy(kvp => kvp.Key, StringComparer.Ordinal))
         {
-            var pkg = DtsxSerializer.Parse(pkgXml);
+            var pkg = DtsxSerializer.Parse(pkgXml, IspacLimits.LargePackageXmlLimits);
             if (request.CleanGitMode)
             {
                 pkg.ProtectionLevel = SsisProtectionLevel.DontSaveSensitive;
@@ -278,7 +281,7 @@ public static class IspacExtractor
             var outPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: request.CleanGitMode);
             if (preservePasswordEncryption)
             {
-                outPkgXml = passwordCrypto.EncryptPackageXml(outPkgXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
+                outPkgXml = effectivePkgCrypto.EncryptPackageXml(outPkgXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
             }
             IspacBuilder.WriteUtf8Atomic(pkgPath, outPkgXml);
             importedPackages.Add(pkgName);
@@ -405,7 +408,10 @@ public static class IspacExtractor
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "The .ispac archive is missing required '@Project.manifest'.");
             }
 
-            var provider = passwordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
+            var effectivePkgCrypto = ReferenceEquals(passwordCrypto, SsisPasswordCryptoProvider.Instance)
+                ? SsisPasswordCryptoProvider.LargePackageInstance
+                : passwordCrypto;
+            var provider = effectivePkgCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.LargePackageInstance;
             var manifestXml = DecryptIfNeeded(rawManifest, password, provider, "@Project.manifest",
                 static (xml, pw, c) => c.DecryptProjectManifestXml(xml, pw.AsSpan()));
             var paramsXml = rawParams is null
@@ -423,7 +429,7 @@ public static class IspacExtractor
             var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (name, xml) in rawPackages)
             {
-                packages[name] = DecryptIfNeeded(xml, password, passwordCrypto, name,
+                packages[name] = DecryptIfNeeded(xml, password, effectivePkgCrypto, name,
                     static (x, pw, c) => c.DecryptPackageXml(x, pw.AsSpan()));
             }
 

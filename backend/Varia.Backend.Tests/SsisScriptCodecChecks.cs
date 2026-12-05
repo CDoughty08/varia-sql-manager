@@ -420,17 +420,17 @@ static class SsisScriptCodecChecks
                 explicitSourcePath: "shared-scripts/NormalizeCustomer",
                 stripSourceBinaries: true);
 
-            // Legacy SSDT BufferWrapper.cs / ComponentWrapper.cs MUST be omitted so *.g.cs never hits CS0101!
+            // PR 6A invariant: shared-scripts/<Name>/ stays free of package-specific *.g.cs AND skips legacy SSDT wrapper .cs files!
             check(compRes.SourcePath == "shared-scripts/NormalizeCustomer"
                 && compRes.StrippedSourceBinary
                 && compRes.WrittenFiles.Contains("main.cs")
-                && compRes.WrittenFiles.Contains("BufferWrapper.g.cs")
-                && compRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
+                && !compRes.WrittenFiles.Contains("BufferWrapper.g.cs")
+                && !compRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
                 && !compRes.WrittenFiles.Contains("BufferWrapper.cs")
                 && !compRes.WrittenFiles.Contains("ComponentWrapper.cs")
-                && compRes.WrittenFiles.Contains("DtsVariables.g.cs")
+                && !compRes.WrittenFiles.Contains("DtsVariables.g.cs")
                 && compRes.WrittenFiles.Contains("varia.script.json"),
-                "ExternalizedScriptStore supports Phase-6 shared-scripts/<Name>/ indirection and skips legacy SSDT wrapper .cs files");
+                "ExternalizedScriptStore supports Phase-6 shared-scripts/<Name>/ indirection, keeps shared folder free of package-specific *.g.cs, and skips legacy SSDT wrapper .cs files");
 
             // Verify .varia/<Package>.dtsx.varia.json persisted both sourcePath pointers.
             var sidecar = VariaLayoutSerializer.LoadOrSeedFile(tempRoot, pkgRel, pkg);
@@ -920,8 +920,10 @@ static class SsisScriptCodecChecks
 
             check(extractRes.SourcePath == "shared-scripts/FormatPayload"
                 && extractRes.StrippedSourceBinary
-                && extractRes.WrittenFiles.Contains("DtsVariables.g.cs"),
-                "ssisStudio.scripts.extract extracts to custom sourcePath and strips binary from Clean Git source .dtsx");
+                && extractRes.WrittenFiles.Contains("ScriptMain.cs")
+                && extractRes.WrittenFiles.Contains("varia.script.json")
+                && !extractRes.WrittenFiles.Contains("DtsVariables.g.cs"),
+                "ssisStudio.scripts.extract extracts to custom shared-scripts sourcePath without package-specific *.g.cs and strips binary from Clean Git source .dtsx");
 
             // 3. ssisStudio.scripts.stageTierA
             var stageRes = (SsisStudioScriptsStageTierAResult)await dispatcher.DispatchAsync(

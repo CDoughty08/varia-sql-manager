@@ -122,7 +122,7 @@ public static class ScriptTaskProjectCodec
                 }
                 ValidateBinaryItemName(binaryName);
 
-                var bytes = DecodeBase64Bounded(child.Value, binaryName, SsisScriptLimits.MaxBinaryBytes);
+                var bytes = DecodeBase64Bounded(child.Value, binaryName, SsisScriptLimits.MaxSelfContainedBinaryBytes);
                 totalBinaryBytes += bytes.Length;
                 if (totalBinaryBytes > SsisScriptLimits.MaxTotalBinaryBytes)
                 {
@@ -189,12 +189,18 @@ public static class ScriptTaskProjectCodec
 
         if (includeBinaries)
         {
+            long totalWrittenBytes = 0;
             foreach (var bin in project.BinaryItems.OrderBy(b => b.Name, StringComparer.Ordinal))
             {
                 ValidateBinaryItemName(bin.Name);
-                if (bin.Bytes.Length > SsisScriptLimits.MaxBinaryBytes)
+                if (bin.Bytes.Length > SsisScriptLimits.MaxSelfContainedBinaryBytes)
                 {
                     throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"BinaryItem '{bin.Name}' exceeds maximum allowed size.");
+                }
+                totalWrittenBytes += bin.Bytes.Length;
+                if (totalWrittenBytes > SsisScriptLimits.MaxTotalBinaryBytes)
+                {
+                    throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Total script binary size exceeds maximum limit.");
                 }
                 el.Add(new XElement(
                     "BinaryItem",

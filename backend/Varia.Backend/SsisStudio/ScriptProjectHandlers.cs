@@ -45,7 +45,14 @@ internal sealed class InspectPackageScriptsHandler : ISsisStudioHandler
                 [.. e.ReadOnlyVariables],
                 [.. e.ReadWriteVariables],
                 e.Manifest?.Tier ?? "tierA",
-                e.Manifest?.SharedLibraries.Select(l => l.Path).ToList() ?? []))
+                e.Manifest?.SharedLibraries.Select(l => l.Path).ToList() ?? [],
+                e.IsLinked,
+                e.Binding?.VariableBindings is not null ? new Dictionary<string, string>(e.Binding.VariableBindings, StringComparer.Ordinal) : null,
+                e.Binding?.InputColumnBindings is not null ? new Dictionary<string, string>(e.Binding.InputColumnBindings, StringComparer.Ordinal) : null,
+                e.Binding?.OutputColumnBindings is not null ? new Dictionary<string, string>(e.Binding.OutputColumnBindings, StringComparer.Ordinal) : null,
+                ScriptContractScanner.ComputeBindingHash(e.Binding),
+                e.Manifest?.RuntimeDeployment,
+                e.Manifest?.ProxyDeliveryMode))
             .ToList();
 
         return Task.FromResult<object>(new SsisStudioScriptsInspectResult(package.ObjectName, dtos));
@@ -160,6 +167,8 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
         if (args.ConfiguredRefDir is not null) SsisStudioLimits.RequireBounded(args.ConfiguredRefDir, "configuredRefDir", SsisStudioLimits.MaxPathChars);
         if (args.LocalRefCacheRoot is not null) SsisStudioLimits.RequireBounded(args.LocalRefCacheRoot, "localRefCacheRoot", SsisStudioLimits.MaxPathChars);
         if (args.PreCachedILRepackExePath is not null) SsisStudioLimits.RequireBounded(args.PreCachedILRepackExePath, "preCachedILRepackExePath", SsisStudioLimits.MaxPathChars);
+        if (args.VstaProjectNameOverride is not null) SsisStudioLimits.RequireBounded(args.VstaProjectNameOverride, "vstaProjectNameOverride", 128);
+        if (args.TargetServerVersionOverride is not null) SsisStudioLimits.RequireBounded(args.TargetServerVersionOverride, "targetServerVersionOverride", 64);
 
         if (args.NuGetPackageSources is { Count: > 16 })
         {
@@ -178,6 +187,15 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
             && !SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out targetVersion))
         {
             throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersion.");
+        }
+        SsisTargetServerVersion? targetVersionOverride = null;
+        if (!string.IsNullOrWhiteSpace(args.TargetServerVersionOverride))
+        {
+            if (!SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersionOverride, out var parsedOverride))
+            {
+                throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersionOverride.");
+            }
+            targetVersionOverride = parsedOverride;
         }
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
@@ -205,7 +223,9 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
             TargetId: args.TargetId,
             ReferenceOptions: refOptions,
             NuGetPackageSources: args.NuGetPackageSources,
-            PreCachedILRepackExePath: args.PreCachedILRepackExePath));
+            PreCachedILRepackExePath: args.PreCachedILRepackExePath,
+            VstaProjectNameOverride: args.VstaProjectNameOverride,
+            TargetServerVersionOverride: targetVersionOverride));
 
         return Task.FromResult<object>(new SsisStudioScriptsStageTierAResult(
             staged.StagingDir,
@@ -356,6 +376,8 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
         if (args.TargetFramework is not null) SsisStudioLimits.RequireBounded(args.TargetFramework, "targetFramework", 32);
         if (args.ProxyDeliveryMode is not null) SsisStudioLimits.RequireBounded(args.ProxyDeliveryMode, "proxyDeliveryMode", 32);
         if (args.RuntimeDeployment is not null) SsisStudioLimits.RequireBounded(args.RuntimeDeployment, "runtimeDeployment", 32);
+        if (args.VstaProjectNameOverride is not null) SsisStudioLimits.RequireBounded(args.VstaProjectNameOverride, "vstaProjectNameOverride", 128);
+        if (args.TargetServerVersionOverride is not null) SsisStudioLimits.RequireBounded(args.TargetServerVersionOverride, "targetServerVersionOverride", 64);
 
         if (args.NuGetPackageSources is { Count: > 16 })
         {
@@ -374,6 +396,15 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
             && !SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out targetVersion))
         {
             throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersion.");
+        }
+        SsisTargetServerVersion? targetVersionOverride = null;
+        if (!string.IsNullOrWhiteSpace(args.TargetServerVersionOverride))
+        {
+            if (!SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersionOverride, out var parsedOverride))
+            {
+                throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersionOverride.");
+            }
+            targetVersionOverride = parsedOverride;
         }
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
@@ -409,7 +440,9 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
             TargetFramework: args.TargetFramework,
             ProxyDeliveryMode: args.ProxyDeliveryMode,
             BatchSize: args.BatchSize ?? TierBProjectStager.DefaultBatchSize,
-            RuntimeDeployment: requestedRuntimeDeployment));
+            RuntimeDeployment: requestedRuntimeDeployment,
+            VstaProjectNameOverride: args.VstaProjectNameOverride,
+            TargetServerVersionOverride: targetVersionOverride));
 
         return Task.FromResult<object>(new SsisStudioScriptsStageTierBResult(
             staged.StagingDir,
@@ -475,5 +508,346 @@ internal sealed class FinalizeTierBScriptHandler : ISsisStudioHandler
                 w.RelativePath,
                 w.Message)).ToList(),
             SsisScriptManifestSerializer.FormatRuntimeDeploymentMode(runtimeDeployment)));
+    }
+}
+
+internal static class ScriptContractDtoMapper
+{
+    public static SsisStudioScriptContractDto ToContractDto(SsisScriptContract contract) => new(
+        Inputs: contract.Inputs.Select(s => new SsisStudioScriptContractSlotDto(s.Name, s.ClrType, s.Required, s.Description, s.DefaultValue)).ToList(),
+        Outputs: contract.Outputs.Select(s => new SsisStudioScriptContractSlotDto(s.Name, s.ClrType, s.Required, s.Description, s.DefaultValue)).ToList(),
+        InputColumns: contract.InputColumns.Select(c => new SsisStudioScriptContractColumnSlotDto(c.Name, c.ClrType, c.Required, c.ReadWrite, c.Description)).ToList(),
+        OutputColumns: contract.OutputColumns.Select(c => new SsisStudioScriptContractColumnSlotDto(c.Name, c.ClrType, c.Required, c.ReadWrite, c.Description)).ToList());
+
+    public static SsisStudioScriptContractDiagnosticDto ToDiagnosticDto(ScriptContractDiagnostic d) => new(
+        d.Code, d.Severity, d.SlotName, d.Message, d.SourceFile, d.Line);
+
+    public static void CollectAvailableTargets(
+        string canonicalRoot,
+        string resolvedPkg,
+        DtsxPackage package,
+        string targetId,
+        out bool isComponent,
+        out List<string> availableVariables,
+        out List<string> availableInputCols,
+        out List<string> availableOutputCols)
+    {
+        availableVariables = [];
+        availableInputCols = [];
+        availableOutputCols = [];
+        var (_, comp, vars) = ExternalizedScriptStore.LocateScriptTarget(package, targetId);
+        isComponent = comp is not null;
+
+        foreach (var v in vars)
+        {
+            var ns = string.IsNullOrWhiteSpace(v.Namespace) ? "User" : v.Namespace.Trim();
+            availableVariables.Add($"{ns}::{v.ObjectName}");
+        }
+        foreach (var p in package.PackageParameters)
+        {
+            availableVariables.Add($"$Package::{p.ObjectName}");
+        }
+
+        // Safely load sibling Project.params parameter names (strictly names only, never values;
+        // tolerates missing or EncryptAllWithPassword files without failing contract scans).
+        var pkgDir = Path.GetDirectoryName(resolvedPkg);
+        if (!string.IsNullOrEmpty(pkgDir))
+        {
+            var candidateParams = Path.Combine(pkgDir, "Project.params");
+            if (File.Exists(candidateParams)
+                && SsisPathGuard.TryResolveContainedPath(canonicalRoot, candidateParams, out var safeParamsPath, out _))
+            {
+                try
+                {
+                    var projectParams = ProjectParamsSerializer.LoadFile(canonicalRoot, safeParamsPath);
+                    foreach (var pp in projectParams.Parameters)
+                    {
+                        if (!string.IsNullOrWhiteSpace(pp.Name))
+                        {
+                            availableVariables.Add($"$Project::{pp.Name}");
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+                {
+                    // Encrypted-all or unreadable Project.params: omit project parameter names gracefully.
+                }
+            }
+        }
+
+        if (comp is not null)
+        {
+            foreach (var inp in comp.Inputs)
+            {
+                foreach (var col in inp.InputColumns)
+                {
+                    var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.CachedName ?? col.LineageId;
+                    if (!string.IsNullOrWhiteSpace(label)) availableInputCols.Add(label);
+                }
+            }
+            foreach (var outp in comp.Outputs)
+            {
+                foreach (var col in outp.OutputColumns)
+                {
+                    var label = !string.IsNullOrWhiteSpace(col.Name) ? col.Name : col.LineageId;
+                    if (!string.IsNullOrWhiteSpace(label)) availableOutputCols.Add(label);
+                }
+            }
+        }
+    }
+
+    public static void ValidateBindingDictionary(Dictionary<string, string>? map, string fieldName)
+    {
+        if (map is null) return;
+        if (map.Count > VariaLayoutSerializer.MaxBindingEntriesPerMap)
+        {
+            throw new RequestException("INVALID_PARAMS", $"'{fieldName}' exceeds maximum of {VariaLayoutSerializer.MaxBindingEntriesPerMap} bindings.");
+        }
+        foreach (var (k, v) in map)
+        {
+            SsisStudioLimits.RequireBounded(k, $"{fieldName}.key", VariaLayoutSerializer.MaxBindingNameChars);
+            if (v is not null && v.Length > VariaLayoutSerializer.MaxBindingNameChars)
+            {
+                throw new RequestException("INVALID_PARAMS", $"'{fieldName}' value exceeds maximum length.");
+            }
+        }
+    }
+}
+
+internal sealed class IndexSharedScriptsHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.indexShared";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsIndexSharedArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+
+        var projects = new List<SharedScriptProjectDescriptor>();
+        if (args.Projects is not null)
+        {
+            if (args.Projects.Count > SharedScriptIndex.MaxProjects)
+            {
+                throw new RequestException("INVALID_PARAMS", $"At most {SharedScriptIndex.MaxProjects} projects may be indexed.");
+            }
+            foreach (var p in args.Projects)
+            {
+                SsisStudioLimits.RequireBounded(p.ProjectId, "projects.projectId", SsisStudioLimits.MaxNameChars);
+                SsisStudioLimits.RequireBounded(p.ProjectName, "projects.projectName", SsisStudioLimits.MaxNameChars);
+                SsisStudioLimits.RequireBounded(p.ProjectDirectoryPath, "projects.projectDirectoryPath", SsisStudioLimits.MaxPathChars);
+                projects.Add(new SharedScriptProjectDescriptor(p.ProjectId, p.ProjectName, p.ProjectDirectoryPath));
+            }
+        }
+
+        var result = SharedScriptIndex.Build(args.RootPath, projects);
+        var dtos = result.SharedScripts.Select(entry => new SsisStudioSharedScriptEntryDto(
+            Name: entry.Name,
+            SourcePath: entry.SourcePath,
+            Kind: entry.Kind,
+            Tier: entry.Tier,
+            ManifestIsShared: entry.ManifestIsShared,
+            PackageCount: entry.PackageCount,
+            ProjectCount: entry.ProjectCount,
+            UsageSummary: entry.UsageSummary,
+            Contract: ScriptContractDtoMapper.ToContractDto(entry.Contract),
+            Usages: entry.Usages.Select(u => new SsisStudioSharedScriptUsageDto(
+                u.ProjectId,
+                u.ProjectName,
+                u.PackageName,
+                u.PackageRelativePath,
+                u.TargetId,
+                u.TargetName,
+                u.VstaProjectName,
+                u.Kind,
+                u.IsLinked,
+                new Dictionary<string, string>(u.VariableBindings, StringComparer.Ordinal),
+                new Dictionary<string, string>(u.InputColumnBindings, StringComparer.Ordinal),
+                new Dictionary<string, string>(u.OutputColumnBindings, StringComparer.Ordinal))).ToList())).ToList();
+
+        return Task.FromResult<object>(new SsisStudioScriptsIndexSharedResult(dtos, result.TotalUsages, result.Truncated));
+    }
+}
+
+internal sealed class ScanScriptContractHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.scanContract";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsScanContractArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
+        if (args.PackagePath is not null) SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.TargetId is not null) SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
+        var scanned = ScriptContractScanner.Scan(manifest, sources);
+
+        VariaScriptBinding? binding = null;
+        var availableVariables = new List<string>();
+        var availableInputCols = new List<string>();
+        var availableOutputCols = new List<string>();
+        var diagnostics = new List<ScriptContractDiagnostic>(scanned.Diagnostics);
+
+        if (!string.IsNullOrWhiteSpace(args.PackagePath) && !string.IsNullOrWhiteSpace(args.TargetId))
+        {
+            var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+            var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+            binding = ExternalizedScriptStore.TryLoadScriptBinding(canonicalRoot, resolvedPkg, package, args.TargetId);
+            ScriptContractDtoMapper.CollectAvailableTargets(
+                canonicalRoot,
+                resolvedPkg,
+                package,
+                args.TargetId,
+                out var isComponent,
+                out availableVariables,
+                out availableInputCols,
+                out availableOutputCols);
+
+            diagnostics.AddRange(ScriptContractScanner.ValidateBindings(
+                scanned.Contract,
+                binding,
+                availableVariables.Count > 0 ? availableVariables : null,
+                isComponent ? availableInputCols : null,
+                isComponent ? availableOutputCols : null));
+        }
+
+        var isShared = manifest.IsShared
+            || binding?.IsLinked == true
+            || VariaLayoutSerializer.IsSharedScriptPath(args.SourcePath);
+
+        return Task.FromResult<object>(new SsisStudioScriptsScanContractResult(
+            IsShared: isShared,
+            Kind: manifest.Kind,
+            Tier: manifest.Tier,
+            DeclaringNamespace: scanned.DeclaringNamespace,
+            DeclaringClassName: scanned.DeclaringClassName,
+            Contract: ScriptContractDtoMapper.ToContractDto(scanned.Contract),
+            VariableBindings: binding?.VariableBindings is not null ? new Dictionary<string, string>(binding.VariableBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            InputColumnBindings: binding?.InputColumnBindings is not null ? new Dictionary<string, string>(binding.InputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            OutputColumnBindings: binding?.OutputColumnBindings is not null ? new Dictionary<string, string>(binding.OutputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            AvailableVariables: availableVariables.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList(),
+            AvailableInputColumns: availableInputCols.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList(),
+            AvailableOutputColumns: availableOutputCols.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList(),
+            Diagnostics: diagnostics.Select(ScriptContractDtoMapper.ToDiagnosticDto).ToList(),
+            BindingHash: ScriptContractScanner.ComputeBindingHash(binding)));
+    }
+}
+
+internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.updateBindings";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsUpdateBindingsArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SourcePath is not null) SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
+        ScriptContractDtoMapper.ValidateBindingDictionary(args.VariableBindings, "variableBindings");
+        ScriptContractDtoMapper.ValidateBindingDictionary(args.InputColumnBindings, "inputColumnBindings");
+        ScriptContractDtoMapper.ValidateBindingDictionary(args.OutputColumnBindings, "outputColumnBindings");
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+
+        var updated = ExternalizedScriptStore.UpdateScriptBindings(
+            canonicalRoot,
+            resolvedPkg,
+            package,
+            args.TargetId,
+            args.VariableBindings,
+            args.InputColumnBindings,
+            args.OutputColumnBindings,
+            args.IsLinked,
+            args.SourcePath);
+
+        var diagnostics = new List<SsisStudioScriptContractDiagnosticDto>();
+        try
+        {
+            var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, updated.SourcePath);
+            var scanned = ScriptContractScanner.Scan(manifest, sources);
+            ScriptContractDtoMapper.CollectAvailableTargets(
+                canonicalRoot,
+                resolvedPkg,
+                package,
+                args.TargetId,
+                out var isComponent,
+                out var availableVariables,
+                out var availableInputCols,
+                out var availableOutputCols);
+            var validation = ScriptContractScanner.ValidateBindings(
+                scanned.Contract,
+                updated,
+                availableVariables.Count > 0 ? availableVariables : null,
+                isComponent ? availableInputCols : null,
+                isComponent ? availableOutputCols : null);
+            diagnostics.AddRange(scanned.Diagnostics.Concat(validation).Select(ScriptContractDtoMapper.ToDiagnosticDto));
+        }
+        catch (SsisCoreException)
+        {
+            // Keep updated binding even if external folder is not yet populated.
+        }
+
+        return Task.FromResult<object>(new SsisStudioScriptsUpdateBindingsResult(
+            TargetId: updated.TargetId,
+            SourcePath: updated.SourcePath,
+            IsLinked: updated.IsLinked == true,
+            VariableBindings: updated.VariableBindings is not null ? new Dictionary<string, string>(updated.VariableBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            InputColumnBindings: updated.InputColumnBindings is not null ? new Dictionary<string, string>(updated.InputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            OutputColumnBindings: updated.OutputColumnBindings is not null ? new Dictionary<string, string>(updated.OutputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            BindingHash: ScriptContractScanner.ComputeBindingHash(updated),
+            Diagnostics: diagnostics));
+    }
+}
+
+internal sealed class DetachScriptHandler : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.detach";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsDetachArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+
+        var targetVersion = SsisTargetServerVersion.SqlServer2022;
+        if (!string.IsNullOrWhiteSpace(args.TargetServerVersion)
+            && !SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out targetVersion))
+        {
+            throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersion.");
+        }
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+
+        var result = ExternalizedScriptStore.DetachToLocalCopy(
+            canonicalRoot,
+            resolvedPkg,
+            package,
+            args.TargetId,
+            targetVersion);
+
+        if (args.WriteUpdatedPackage ?? false)
+        {
+            ExtractScriptHandler.RequireUnencryptedPackageForWrite(package, "write updated package after detaching shared script");
+            var saveMode = ExtractScriptHandler.ResolveSaveMode(package, args.CleanGitMode);
+            ExtractScriptHandler.WriteAtomicUtf8(resolvedPkg, DtsxSerializer.Write(package, saveMode));
+        }
+
+        return Task.FromResult<object>(new SsisStudioScriptsDetachResult(
+            result.NewSourcePath,
+            result.PreviousSourcePath,
+            result.NewVstaProjectName,
+            [.. result.CopiedFiles]));
     }
 }

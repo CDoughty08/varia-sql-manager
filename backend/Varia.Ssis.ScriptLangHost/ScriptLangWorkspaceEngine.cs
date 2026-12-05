@@ -532,6 +532,12 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                         EndColumn: endCol));
                 }
 
+                // Append Roslyn semantic contract diagnostics for primary project shared scripts ([SsisInput]/[SsisOutput]/[InputColumn]/[OutputColumn]).
+                if (!truncated && projectKey.Equals(ScriptLangLimits.PrimaryProjectId, StringComparison.OrdinalIgnoreCase))
+                {
+                    CollectContractDiagnostics(compilation, solution, reverseSnapshot, filterPath, items, ref truncated, ct);
+                }
+
                 if (truncated)
                 {
                     break;
@@ -840,6 +846,208 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         outputKind: OutputKind.DynamicallyLinkedLibrary,
         nullableContextOptions: NullableContextOptions.Enable,
         concurrentBuild: false);
+
+    private static void CollectContractDiagnostics(
+        Compilation compilation,
+        Solution solution,
+        Dictionary<DocumentId, DocumentKey> reverseSnapshot,
+        string? filterPath,
+        List<ScriptLangDiagnosticItem> items,
+        ref bool truncated,
+        CancellationToken ct)
+    {
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (truncated) break;
+
+            var doc = solution.GetDocument(tree);
+            string ownerProject = ScriptLangLimits.PrimaryProjectId;
+            string relPath;
+            if (doc is not null && reverseSnapshot.TryGetValue(doc.Id, out var docKey))
+            {
+                ownerProject = docKey.ProjectId;
+                relPath = docKey.RelativePath;
+            }
+            else
+            {
+                relPath = string.IsNullOrEmpty(tree.FilePath) ? "ScriptMain.cs" : tree.FilePath;
+            }
+
+            if (relPath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)) continue;
+            if (filterPath is not null && !relPath.Equals(filterPath, StringComparison.OrdinalIgnoreCase)) continue;
+
+            var root = tree.GetRoot(ct);
+            var semanticModel = compilation.GetSemanticModel(tree);
+
+            foreach (var typeDecl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+            {
+                ct.ThrowIfCancellationRequested();
+                var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var hasAnyContractAttr = false;
+
+                foreach (var member in typeDecl.Members)
+                {
+                    foreach (var attrList in member.AttributeLists)
+                    {
+                        foreach (var attr in attrList.Attributes)
+                        {
+                            var contractKind = ClassifyContractAttributeName(attr.Name.ToString());
+                            if (contractKind is null) continue;
+                            hasAnyContractAttr = true;
+
+                            var span = attr.GetLocation().GetLineSpan();
+                            var startLine = span.StartLinePosition.Line + 1;
+                            var startCol = span.StartLinePosition.Character + 1;
+                            var endLine = span.EndLinePosition.Line + 1;
+                            var endCol = span.EndLinePosition.Character + 1;
+
+                            if (member is not PropertyDeclarationSyntax propDecl)
+                            {
+                                AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_001", "error",
+                                    $"[{contractKind}] can only be applied to a public non-static property.",
+                                    startLine, startCol, endLine, endCol);
+                                continue;
+                            }
+
+                            var propSymbol = semanticModel.GetDeclaredSymbol(propDecl, ct);
+                            if (propSymbol is null) continue;
+
+                            if (propSymbol.DeclaredAccessibility != Accessibility.Public || propSymbol.IsStatic)
+                            {
+                                AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_001", "error",
+                                    $"Contract property '{propSymbol.Name}' with [{contractKind}] must be public and non-static.",
+                                    startLine, startCol, endLine, endCol);
+                                continue;
+                            }
+
+                            var slotName = ExtractContractSlotName(attr, propSymbol.Name);
+                            if (contractKind is "SsisInput" or "InputColumn"
+                                && (propSymbol.SetMethod is null || propSymbol.SetMethod.DeclaredAccessibility != Accessibility.Public))
+                            {
+                                AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_002", "error",
+                                    $"[{contractKind}] property '{propSymbol.Name}' requires a public setter so the generated adapter can bind values.",
+                                    startLine, startCol, endLine, endCol);
+                            }
+
+                            if (contractKind is "SsisOutput" or "OutputColumn"
+                                && (propSymbol.GetMethod is null || propSymbol.GetMethod.DeclaredAccessibility != Accessibility.Public))
+                            {
+                                AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_003", "error",
+                                    $"[{contractKind}] property '{propSymbol.Name}' requires a public getter so the generated adapter can read output values.",
+                                    startLine, startCol, endLine, endCol);
+                            }
+
+                            var dedupeKey = $"{contractKind}:{slotName}";
+                            if (!seenSlots.Add(dedupeKey))
+                            {
+                                AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_004", "error",
+                                    $"Duplicate [{contractKind}] slot '{slotName}' declared on '{typeDecl.Identifier.Text}'.",
+                                    startLine, startCol, endLine, endCol);
+                            }
+                        }
+                    }
+                }
+
+                if (hasAnyContractAttr && !HasRecognizedContractEntryPoint(typeDecl, semanticModel, ct))
+                {
+                    var span = typeDecl.Identifier.GetLocation().GetLineSpan();
+                    AddContractDiag(items, ref truncated, ownerProject, relPath, "VARIA_CONTRACT_005", "warning",
+                        $"Class '{typeDecl.Identifier.Text}' declares SSIS contract attributes but has no Execute(), ProcessRow(ContractRow), or VariaScriptTask/VariaTransformComponent entry point.",
+                        span.StartLinePosition.Line + 1,
+                        span.StartLinePosition.Character + 1,
+                        span.EndLinePosition.Line + 1,
+                        span.EndLinePosition.Character + 1);
+                }
+            }
+        }
+    }
+
+    private static string? ClassifyContractAttributeName(string rawName)
+    {
+        var lastDot = rawName.LastIndexOf('.');
+        var simple = lastDot >= 0 ? rawName[(lastDot + 1)..] : rawName;
+        if (simple.EndsWith("Attribute", StringComparison.Ordinal))
+        {
+            simple = simple[..^"Attribute".Length];
+        }
+        return simple is "SsisInput" or "SsisOutput" or "InputColumn" or "OutputColumn" ? simple : null;
+    }
+
+    private static string ExtractContractSlotName(AttributeSyntax attr, string fallbackPropertyName)
+    {
+        if (attr.ArgumentList is null || attr.ArgumentList.Arguments.Count == 0)
+        {
+            return fallbackPropertyName;
+        }
+        foreach (var arg in attr.ArgumentList.Arguments)
+        {
+            var isNameArg = arg.NameEquals?.Name.Identifier.Text == "Name" || (arg.NameEquals is null && arg.NameColon is null);
+            if (isNameArg && arg.Expression is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
+            {
+                var value = literal.Token.ValueText;
+                if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+            }
+        }
+        return fallbackPropertyName;
+    }
+
+    private static bool HasRecognizedContractEntryPoint(ClassDeclarationSyntax typeDecl, SemanticModel semanticModel, CancellationToken ct)
+    {
+        var symbol = semanticModel.GetDeclaredSymbol(typeDecl, ct);
+        if (symbol is not null)
+        {
+            for (var b = symbol.BaseType; b is not null; b = b.BaseType)
+            {
+                if (b.Name is "VariaScriptTask" or "VariaTransformComponent" or "VariaSourceComponent" or "VariaDestinationComponent")
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var method in typeDecl.Members.OfType<MethodDeclarationSyntax>())
+        {
+            var name = method.Identifier.Text;
+            if ((name == "Execute" && method.ParameterList.Parameters.Count == 0)
+                || (name == "ProcessRow" && method.ParameterList.Parameters.Count == 1))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AddContractDiag(
+        List<ScriptLangDiagnosticItem> items,
+        ref bool truncated,
+        string ownerProject,
+        string relPath,
+        string id,
+        string severity,
+        string message,
+        int startLine,
+        int startCol,
+        int endLine,
+        int endCol)
+    {
+        if (items.Count >= ScriptLangLimits.MaxDiagnostics)
+        {
+            truncated = true;
+            return;
+        }
+        items.Add(new ScriptLangDiagnosticItem(
+            ProjectId: ownerProject,
+            RelativePath: relPath,
+            Id: id,
+            Severity: severity,
+            Message: message,
+            StartLine: startLine,
+            StartColumn: startCol,
+            EndLine: endLine,
+            EndColumn: endCol));
+    }
 
     private void AddProjectDocuments(
         AdhocWorkspace workspace,

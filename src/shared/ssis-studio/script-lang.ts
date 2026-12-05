@@ -7,8 +7,10 @@ import type {
   SsisRuntimeDeploymentMode,
   SsisScriptBuildDiagnostic,
   SsisScriptBuildWarning,
+  SsisScriptContract,
   SsisScriptKind,
-  SsisScriptTier
+  SsisScriptTier,
+  SsisSharedScriptUsage
 } from './scripts'
 
 export interface SsisScriptEditorFile {
@@ -48,6 +50,12 @@ export interface SsisScriptEditorSession {
   readonly sharedLibraries: readonly SsisScriptSharedLibraryView[]
   readonly referenceCount: number
   readonly referenceNames: readonly string[]
+  readonly isLinked?: boolean
+  readonly packageId?: string
+  readonly targetId?: string
+  readonly sharedUsageSummary?: string
+  readonly sharedUsages?: readonly SsisSharedScriptUsage[]
+  readonly contract?: SsisScriptContract
 }
 
 export interface SsisScriptDiagnosticsResult {
@@ -124,6 +132,8 @@ export const ssisScriptOpenSchema = z.object({
   sourcePath: safeRelPathSchema,
   scriptName: z.string().min(1).max(128).optional(),
   packageName: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128).optional(),
+  targetId: z.string().min(1).max(260).optional(),
   kind: z.enum(['scriptTask', 'scriptComponent']).optional()
 }).strict()
 export type SsisScriptOpenInput = z.infer<typeof ssisScriptOpenSchema>

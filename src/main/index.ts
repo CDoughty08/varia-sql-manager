@@ -1241,6 +1241,7 @@ app.whenReady().then(async () => {
     client: ssisHostExtensions,
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
+  const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
   const ssisHostValidate = new SsisHostValidateClient({ host: ssisHost })
   const ssisDiagnostics = new SsisDiagnosticsService({
     session: ssisStudioSession,
@@ -1259,6 +1260,8 @@ app.whenReady().then(async () => {
     extensions: ssisExtensions,
     diagnostics: ssisDiagnostics,
     trust: ssisTrust,
+    buildRunner: ssisScriptBuildRunner,
+    bundledSdkDir: ssisBundledSdkDir,
     hostMetadata: ssisHostMetadata,
     providerOfConnection: id => backend.providerOf(id)
   })
@@ -1267,7 +1270,7 @@ app.whenReady().then(async () => {
     registry: ssisRegistry,
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
-    bundledSdkDir: app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk'),
+    bundledSdkDir: ssisBundledSdkDir,
     backend: {
       request: (method, params) => backend.request(method, params)
     }

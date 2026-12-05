@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { SsisStudioApi } from '../../../shared/contracts'
+import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import {
   defaultTierATargetFramework,
   defaultTierBDisplayName,
@@ -8,7 +9,10 @@ import {
   formatDotNetTfmLabel,
   type SsisProxyDeliveryMode,
   type SsisRuntimeDeploymentMode,
-  type SsisScriptTier
+  type SsisScriptScanContractView,
+  type SsisScriptTier,
+  type SsisSharedScriptIndexEntry,
+  type SsisSharedScriptUsage
 } from '../../../shared/ssis-studio/scripts'
 import type {
   ScriptLangCompletionItem,
@@ -21,6 +25,7 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
+import ScriptBindingInspector from './ScriptBindingInspector'
 
 export type ScriptEditorApi = Pick<
   SsisStudioApi,
@@ -34,7 +39,12 @@ export type ScriptEditorApi = Pick<
   | 'buildScriptTierB'
   | 'setScriptTier'
   | 'closeScriptSession'
->
+  | 'scanScriptContract'
+  | 'updateScriptBindings'
+  | 'detachSharedScript'
+> & {
+  readonly openScript?: SsisStudioApi['openScript']
+}
 
 export interface ScriptEditorTabProps {
   readonly session: SsisScriptEditorSession
@@ -45,6 +55,11 @@ export interface ScriptEditorTabProps {
   readonly initialDiagnostics?: readonly ScriptLangDiagnosticItem[]
   readonly initialBuildOutcome?: SsisScriptTierABuildOutcome | null
   readonly initialActiveFileKey?: string
+  readonly initialContractScan?: SsisScriptScanContractView | null
+  readonly sharedUsageSummary?: string
+  readonly sharedUsages?: readonly SsisSharedScriptUsage[]
+  readonly onOpenPackage?: (pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => void
+  readonly onDetached?: (newSourcePath: string) => void
 }
 
 export function scriptFileKey(projectId: string, relativePath: string): string {
@@ -97,6 +112,10 @@ const editDebounceMs = 180
  * IntelliSense completion, hover tooltips, and cross-project Go-to-Definition into solution-local shared C# libraries.
  * Build runs strictly through Main's Trust-gated `ScriptBuildRunner` and surfaces `PEReader` native-DLL warnings.
  */
+const emptySharedList: readonly SsisSharedScriptIndexEntry[] = []
+const emptyProjectList: readonly SsisProjectSummary[] = []
+const noopSubscribe = (): (() => void) => () => {}
+
 export default function ScriptEditorTab({
   session: initialSession,
   api,
@@ -105,17 +124,99 @@ export default function ScriptEditorTab({
   onClose,
   initialDiagnostics = [],
   initialBuildOutcome = null,
-  initialActiveFileKey
+  initialActiveFileKey,
+  initialContractScan = null,
+  sharedUsageSummary,
+  sharedUsages,
+  onOpenPackage,
+  onDetached
 }: ScriptEditorTabProps) {
   const workbench = useWorkbench()
   const resolvedApi: ScriptEditorApi | undefined = api ?? (typeof window !== 'undefined' ? window.varia?.ssisStudio : undefined)
 
   const [session, setSession] = useState<SsisScriptEditorSession>(initialSession)
   const [switchingTier, setSwitchingTier] = useState(false)
+  const [contractScan, setContractScan] = useState<SsisScriptScanContractView | null>(initialContractScan)
+  const [contractLoading, setContractLoading] = useState(false)
+  const [savingBindings, setSavingBindings] = useState(false)
+  const [detaching, setDetaching] = useState(false)
+
+  const storeSharedScripts = useSyncExternalStore(
+    workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList,
+    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList
+  )
+
+  const workspaceProjects = useSyncExternalStore(
+    workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList,
+    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList
+  )
+
+  const matchedSharedEntry = useMemo(() => {
+    const norm = session.sourcePath.replace(/\\/g, '/').toLowerCase()
+    return storeSharedScripts.find(entry => entry.sourcePath.replace(/\\/g, '/').toLowerCase() === norm)
+  }, [storeSharedScripts, session.sourcePath])
+
+  const effectiveIsLinked = Boolean(session.isLinked || contractScan?.isShared || matchedSharedEntry)
+  const effectiveUsageSummary = sharedUsageSummary ?? session.sharedUsageSummary ?? matchedSharedEntry?.usageSummary
+  const effectiveUsages = sharedUsages ?? session.sharedUsages ?? matchedSharedEntry?.usages ?? []
+
+  const resolvedBindingTarget = useMemo(() => {
+    if (session.packageId && session.targetId) {
+      return { projectId: session.projectId, packageId: session.packageId, targetId: session.targetId }
+    }
+    if (effectiveUsages.length === 0) return null
+    const pkgBase = (session.packageName ?? '').replace(/\.dtsx$/i, '').toLowerCase()
+    const usage = effectiveUsages.find(u =>
+      u.projectId === session.projectId && u.packageName.replace(/\.dtsx$/i, '').toLowerCase() === pkgBase
+    ) ?? effectiveUsages[0]
+    if (!usage) return null
+    const proj = workspaceProjects.find(p => p.id === usage.projectId)
+    const usagePkgBase = usage.packageName.replace(/\.dtsx$/i, '').toLowerCase()
+    const pkg = proj?.packages.find(p => p.name.replace(/\.dtsx$/i, '').toLowerCase() === usagePkgBase)
+    if (!pkg) return null
+    return { projectId: usage.projectId, packageId: pkg.id, targetId: usage.targetId }
+  }, [session.projectId, session.packageId, session.targetId, session.packageName, effectiveUsages, workspaceProjects])
+
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => Boolean(
+    initialSession.isLinked || initialContractScan || matchedSharedEntry
+  ))
 
   useEffect(() => {
     setSession(initialSession)
   }, [initialSession])
+
+  useEffect(() => {
+    if (initialContractScan) {
+      setContractScan(initialContractScan)
+      return
+    }
+    if (!resolvedApi?.scanScriptContract) return
+    let cancelled = false
+    setContractLoading(true)
+    void resolvedApi.scanScriptContract({
+      projectId: resolvedBindingTarget?.projectId ?? session.projectId,
+      sourcePath: session.sourcePath,
+      ...(resolvedBindingTarget?.packageId ? { packageId: resolvedBindingTarget.packageId } : {}),
+      ...(resolvedBindingTarget?.targetId ? { targetId: resolvedBindingTarget.targetId } : {})
+    }).then(res => {
+      if (cancelled) return
+      if (res.ok) {
+        setContractScan(res.value)
+        if (res.value.isShared
+          || res.value.contract.inputs.length > 0
+          || res.value.contract.outputs.length > 0
+          || res.value.contract.inputColumns.length > 0
+          || res.value.contract.outputColumns.length > 0) {
+          setInspectorOpen(true)
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      if (!cancelled) setContractLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [resolvedApi, session.projectId, session.sourcePath, resolvedBindingTarget?.projectId, resolvedBindingTarget?.packageId, resolvedBindingTarget?.targetId, initialContractScan])
 
   const defaultFile = useMemo(() => {
     if (initialActiveFileKey) {
@@ -504,6 +605,140 @@ export default function ScriptEditorTab({
     }
   }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, session.runtimeDeployment, deliveryMode, runtimeDeployment, tierBDisplayName, saveFileByKey])
 
+  const canEditBindings = Boolean(resolvedBindingTarget && resolvedApi?.updateScriptBindings)
+  const canDetach = Boolean(effectiveIsLinked && ((resolvedBindingTarget && resolvedApi?.detachSharedScript) || onDetached))
+
+  const handleSaveBindings = useCallback(async (next: {
+    readonly variableBindings: Readonly<Record<string, string>>
+    readonly inputColumnBindings: Readonly<Record<string, string>>
+    readonly outputColumnBindings: Readonly<Record<string, string>>
+  }): Promise<boolean> => {
+    if (!resolvedBindingTarget || !resolvedApi?.updateScriptBindings) return false
+    setSavingBindings(true)
+    try {
+      const res = await resolvedApi.updateScriptBindings({
+        projectId: resolvedBindingTarget.projectId,
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId,
+        variableBindings: next.variableBindings,
+        inputColumnBindings: next.inputColumnBindings,
+        outputColumnBindings: next.outputColumnBindings,
+        isLinked: effectiveIsLinked,
+        sourcePath: session.sourcePath
+      })
+      if (!mountedRef.current) return false
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return false
+      }
+      setContractScan(prev => prev ? {
+        ...prev,
+        variableBindings: res.value.variableBindings,
+        inputColumnBindings: res.value.inputColumnBindings,
+        outputColumnBindings: res.value.outputColumnBindings,
+        diagnostics: res.value.diagnostics,
+        bindingHash: res.value.bindingHash
+      } : prev)
+      void workbench.ssisStudio?.refreshSharedScripts?.()
+      setStatusMessage('Saved per-package script contract bindings to .varia.json.')
+      return true
+    } finally {
+      if (mountedRef.current) setSavingBindings(false)
+    }
+  }, [resolvedBindingTarget, session.sourcePath, effectiveIsLinked, resolvedApi, workbench.ssisStudio])
+
+  const handleDetachToLocal = useCallback(async () => {
+    if (!effectiveIsLinked || detaching) return
+    if (!resolvedBindingTarget || !resolvedApi?.detachSharedScript) {
+      if (onDetached) {
+        onDetached(`scripts/${session.packageName || 'Package'}/${session.scriptName}`)
+        setStatusMessage('Detached linked script to a package-local copy.')
+      }
+      return
+    }
+    setDetaching(true)
+    try {
+      const oldSessionId = session.sessionId
+      const res = await resolvedApi.detachSharedScript({
+        projectId: resolvedBindingTarget.projectId,
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return
+      }
+
+      // Reopen a fresh SsisScriptEditorHost session bound to the newly detached local folder
+      // and close the old shared-scripts session so saves, Roslyn diagnostics, and builds never
+      // mutate the original shared script!
+      let nextSession: SsisScriptEditorSession
+      if (resolvedApi.openScript) {
+        const reopened = await resolvedApi.openScript({
+          projectId: resolvedBindingTarget.projectId,
+          sourcePath: res.value.newSourcePath,
+          scriptName: session.scriptName,
+          ...(session.packageName ? { packageName: session.packageName } : {}),
+          packageId: resolvedBindingTarget.packageId,
+          targetId: resolvedBindingTarget.targetId,
+          kind: session.kind
+        })
+        if (!mountedRef.current) {
+          if (reopened.ok) {
+            void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+          }
+          return
+        }
+        if (!reopened.ok) {
+          setStatusMessage(`Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
+          return
+        }
+        nextSession = {
+          ...reopened.value,
+          isLinked: false
+        }
+        if (oldSessionId && oldSessionId !== nextSession.sessionId) {
+          void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+        }
+      } else {
+        nextSession = {
+          ...session,
+          sourcePath: res.value.newSourcePath,
+          isLinked: false
+        }
+      }
+
+      const nextPrimary = nextSession.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
+        ?? nextSession.files[0]
+      setDirtyKeys(new Set())
+      setSession(nextSession)
+      if (nextPrimary) {
+        setActiveKey(scriptFileKey(nextPrimary.projectId, nextPrimary.relativePath))
+      }
+      onSessionChange?.(nextSession)
+      onDetached?.(res.value.newSourcePath)
+      void workbench.ssisStudio?.refreshSharedScripts?.()
+      setStatusMessage(`Detached to local copy: ${res.value.newSourcePath} (${res.value.newVstaProjectName}).`)
+    } finally {
+      if (mountedRef.current) setDetaching(false)
+    }
+  }, [effectiveIsLinked, detaching, resolvedBindingTarget, session, resolvedApi, onSessionChange, onDetached, workbench.ssisStudio])
+
+  const handleJumpUsagePackage = useCallback((pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => {
+    if (onOpenPackage) {
+      onOpenPackage(pkg)
+      return
+    }
+    const ws = workbench.ssisStudio?.getSnapshot?.().workspace
+    const proj = ws?.projects.find(p => p.id === pkg.projectId)
+    const found = proj?.packages.find(p => p.name.toLowerCase() === pkg.packageName.toLowerCase()
+      || p.relativePath.replace(/\\/g, '/').toLowerCase() === pkg.packageRelativePath.replace(/\\/g, '/').toLowerCase())
+    if (found) {
+      workbench.ssisStudio.openPackage({ id: found.id, name: found.name, projectId: pkg.projectId })
+    }
+  }, [onOpenPackage, workbench.ssisStudio])
+
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
     const container = containerRef.current
@@ -782,6 +1017,10 @@ export default function ScriptEditorTab({
           </button>
         </div>}
         <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
+        {effectiveIsLinked && <span className="ssis-pill info ssis-linked-pill" title={`Linked shared script (${session.sourcePath})`}>
+          <Icon name="link" />
+          <span>{effectiveUsageSummary || 'Linked Shared Script'}</span>
+        </span>}
         {!session.trusted && <span className="ssis-pill warn">
           <Icon name="warning" />
           <span>Restricted Mode</span>
@@ -789,6 +1028,29 @@ export default function ScriptEditorTab({
       </div>
 
       <div className="ssis-script-actions">
+        {effectiveIsLinked && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!canDetach || detaching}
+          title="Copy this shared script into a package-local folder with a fresh VSTAProjectName"
+          onClick={() => { void handleDetachToLocal() }}
+        >
+          <Icon name="debug-disconnect" />
+          <span>{detaching ? 'Detaching...' : 'Detach to Local Copy'}</span>
+        </button>}
+
+        <button
+          type="button"
+          className={`ui-button${inspectorOpen ? ' is-pressed' : ''}`}
+          data-control-variant="secondary"
+          aria-pressed={inspectorOpen}
+          title="Toggle Declared Binding Contract Inspector"
+          onClick={() => setInspectorOpen(prev => !prev)}
+        >
+          <Icon name="plug" />
+          <span>Bindings</span>
+        </button>
         <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
           <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
           <span>
@@ -862,7 +1124,7 @@ export default function ScriptEditorTab({
       </div>
     </header>
 
-    <div className="ssis-script-split">
+    <div className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
       <aside className="ssis-script-files" aria-label="Script project files">
         <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading">
@@ -1056,6 +1318,25 @@ export default function ScriptEditorTab({
           </div>}
         </div>
       </div>
+
+      {inspectorOpen && <ScriptBindingInspector
+        scriptName={session.scriptName}
+        sourcePath={session.sourcePath}
+        kind={session.kind}
+        isLinked={effectiveIsLinked}
+        trusted={session.trusted}
+        usageSummary={effectiveUsageSummary}
+        usages={effectiveUsages}
+        contractScan={contractScan}
+        loading={contractLoading}
+        saving={savingBindings}
+        detaching={detaching}
+        canEditBindings={canEditBindings}
+        canDetach={canDetach}
+        onSaveBindings={handleSaveBindings}
+        onDetach={handleDetachToLocal}
+        onOpenPackage={handleJumpUsagePackage}
+      />}
     </div>
   </section>
 }

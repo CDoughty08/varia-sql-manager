@@ -120,7 +120,7 @@ public static class ScriptComponentCodec
                 }
 
                 var normalizedPath = SsisPathGuard.NormalizeRelativeSsisPath(elements[i]);
-                var bytes = ScriptTaskProjectCodec.DecodeBase64Bounded(elements[i + 1], normalizedPath, SsisScriptLimits.MaxBinaryBytes);
+                var bytes = ScriptTaskProjectCodec.DecodeBase64Bounded(elements[i + 1], normalizedPath, SsisScriptLimits.MaxSelfContainedBinaryBytes);
                 totalBytes += bytes.Length;
                 if (totalBytes > SsisScriptLimits.MaxTotalBinaryBytes)
                 {
@@ -166,12 +166,18 @@ public static class ScriptComponentCodec
         var binaryEntries = new List<string>(includeBinaries ? project.BinaryItems.Count * 2 : 0);
         if (includeBinaries)
         {
+            long totalWrittenBytes = 0;
             foreach (var bin in project.BinaryItems.OrderBy(b => b.Name, StringComparer.Ordinal))
             {
                 var normalized = SsisPathGuard.NormalizeRelativeSsisPath(bin.Name);
-                if (bin.Bytes.Length > SsisScriptLimits.MaxBinaryBytes)
+                if (bin.Bytes.Length > SsisScriptLimits.MaxSelfContainedBinaryBytes)
                 {
                     throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"BinaryCode item '{normalized}' exceeds maximum allowed size.");
+                }
+                totalWrittenBytes += bin.Bytes.Length;
+                if (totalWrittenBytes > SsisScriptLimits.MaxTotalBinaryBytes)
+                {
+                    throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Total script component binary size exceeds maximum limit.");
                 }
                 binaryEntries.Add(normalized.Replace('/', '\\'));
                 binaryEntries.Add(Convert.ToBase64String(bin.Bytes));

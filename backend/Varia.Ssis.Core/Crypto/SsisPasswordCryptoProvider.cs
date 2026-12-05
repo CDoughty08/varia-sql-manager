@@ -24,8 +24,9 @@ public sealed record SsisDecryptedIspac(
 public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
 {
     private const int MaxIspacEntries = 512;
-    private const long MaxIspacTotalUncompressedBytes = 64L * 1024 * 1024;
-    private const long MaxIspacSingleEntryBytes = 32L * 1024 * 1024;
+    public const long MaxIspacTotalUncompressedBytes = 256L * 1024 * 1024;
+    public const long MaxIspacSingleEntryBytes = 256L * 1024 * 1024;
+    public const int MaxCiphertextBytes = SsisCryptoPrimitives.MaxCiphertextBytes;
     private const string PasswordVerifierPlaintext = "SSIS";
     private const string IspacContentTypesXml =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
@@ -37,6 +38,12 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
     private readonly SsisXmlLimits _xmlLimits;
 
     public static SsisPasswordCryptoProvider Instance { get; } = new();
+
+    /// <summary>
+    /// Bounded 256 MiB-char instance used for staged Tier B self-contained <c>.dtsx</c> / <c>.ispac</c>
+    /// encryption and decryption symmetry.
+    /// </summary>
+    public static SsisPasswordCryptoProvider LargePackageInstance { get; } = new(new SsisXmlLimits(MaxCharacters: MaxIspacSingleEntryBytes));
 
     public SsisPasswordCryptoProvider(SsisXmlLimits? xmlLimits = null)
     {

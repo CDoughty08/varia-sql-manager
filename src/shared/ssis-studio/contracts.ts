@@ -7,6 +7,7 @@ import type { SsisStudioWinFormsMainMethods } from './winforms.ts'
 import type { SsisStudioDataFlowMainMethods } from './dataflow.ts'
 import type { SsisStudioDeployMainMethods } from './deploy.ts'
 import type { SsisStudioDiagnosticsMainMethods } from './diagnostics.ts'
+import type { SsisStudioScriptMainMethods } from './scripts.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -83,6 +84,7 @@ export interface SsisScriptNode {
   readonly relativePath: string
   readonly packageName: string
   readonly taskName: string
+  readonly isLinked?: boolean
 }
 
 export interface SsisLayoutNode {
@@ -291,7 +293,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult

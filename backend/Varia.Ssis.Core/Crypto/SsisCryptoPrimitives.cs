@@ -31,7 +31,7 @@ internal static class SsisCryptoPrimitives
     public const int TripleDesBlockSize = 8;
     public const int TripleDesSaltLength = 7;
 
-    private const int MaxCiphertextBytes = 64 * 1024 * 1024;
+    internal const int MaxCiphertextBytes = 256 * 1024 * 1024;
     private const int MaxSaltBytes = 256;
 
     internal static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -179,10 +179,10 @@ internal static class SsisCryptoPrimitives
         }
 
         var trimmed = base64.Trim();
-        var maxBase64Chars = (MaxCiphertextBytes / 3 + 2) * 4;
+        var maxBase64Chars = ((long)MaxCiphertextBytes / 3 + 2) * 4;
         // Count non-whitespace chars so line-wrapped base64 near MaxCiphertextBytes is accepted while still bounding allocations.
-        var nonWhitespace = 0;
-        var whitespace = 0;
+        long nonWhitespace = 0;
+        long whitespace = 0;
         foreach (var ch in trimmed)
         {
             if (char.IsWhiteSpace(ch))

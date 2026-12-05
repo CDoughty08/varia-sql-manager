@@ -399,7 +399,7 @@ public static class IspacDiffEngine
     {
         try
         {
-            var pkg = DtsxSerializer.Parse(packageXml);
+            var pkg = DtsxSerializer.Parse(packageXml, IspacLimits.LargePackageXmlLimits);
             var canonical = DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit, stripSensitive: true);
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
         }
@@ -413,7 +413,7 @@ public static class IspacDiffEngine
     {
         try
         {
-            var pkg = DtsxSerializer.Parse(packageXml);
+            var pkg = DtsxSerializer.Parse(packageXml, IspacLimits.LargePackageXmlLimits);
             return $"{pkg.Executables.Count} executable{(pkg.Executables.Count == 1 ? "" : "s")} · {pkg.Variables.Count} variable{(pkg.Variables.Count == 1 ? "" : "s")}";
         }
         catch (SsisCoreException)
@@ -426,8 +426,8 @@ public static class IspacDiffEngine
     {
         try
         {
-            var local = DtsxSerializer.Parse(localXml);
-            var remote = DtsxSerializer.Parse(remoteXml);
+            var local = DtsxSerializer.Parse(localXml, IspacLimits.LargePackageXmlLimits);
+            var remote = DtsxSerializer.Parse(remoteXml, IspacLimits.LargePackageXmlLimits);
             var notes = new List<string>();
             if (local.Executables.Count != remote.Executables.Count)
             {

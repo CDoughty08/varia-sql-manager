@@ -1528,7 +1528,14 @@ internal sealed record SsisStudioPackageScriptDto(
     List<string> ReadOnlyVariables,
     List<string> ReadWriteVariables,
     string Tier,
-    List<string> SharedLibraries);
+    List<string> SharedLibraries,
+    bool IsLinked = false,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, string>? InputColumnBindings = null,
+    Dictionary<string, string>? OutputColumnBindings = null,
+    string? BindingHash = null,
+    string? RuntimeDeployment = null,
+    string? ProxyDeliveryMode = null);
 internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts);
 
 internal sealed record SsisStudioScriptsExtractArgs(
@@ -1556,7 +1563,9 @@ internal sealed record SsisStudioScriptsStageTierAArgs(
     string? ConfiguredRefDir = null,
     string? LocalRefCacheRoot = null,
     List<string>? NuGetPackageSources = null,
-    string? PreCachedILRepackExePath = null);
+    string? PreCachedILRepackExePath = null,
+    string? VstaProjectNameOverride = null,
+    string? TargetServerVersionOverride = null);
 internal sealed record SsisStudioSharedLibraryStagedDto(
     string SourceRelativePath,
     string AssemblyName,
@@ -1632,7 +1641,9 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     string? TargetFramework = null,
     string? ProxyDeliveryMode = null,
     int? BatchSize = null,
-    string? RuntimeDeployment = null);
+    string? RuntimeDeployment = null,
+    string? VstaProjectNameOverride = null,
+    string? TargetServerVersionOverride = null);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,
@@ -1665,6 +1676,131 @@ internal sealed record SsisStudioScriptsFinalizeTierBResult(
     int ShimAssemblyByteLength,
     List<SsisStudioScriptBuildWarningDto> Warnings,
     string RuntimeDeployment = "frameworkDependent");
+
+// PR 6A: Linked Shared Scripts, Declared Binding Contracts, Reference Index & Detach
+internal sealed record SsisStudioScriptContractSlotDto(
+    string Name,
+    string ClrType,
+    bool Required,
+    string? Description = null,
+    string? DefaultValue = null);
+
+internal sealed record SsisStudioScriptContractColumnSlotDto(
+    string Name,
+    string ClrType,
+    bool Required,
+    bool ReadWrite,
+    string? Description = null);
+
+internal sealed record SsisStudioScriptContractDto(
+    List<SsisStudioScriptContractSlotDto> Inputs,
+    List<SsisStudioScriptContractSlotDto> Outputs,
+    List<SsisStudioScriptContractColumnSlotDto> InputColumns,
+    List<SsisStudioScriptContractColumnSlotDto> OutputColumns);
+
+internal sealed record SsisStudioScriptContractDiagnosticDto(
+    string Code,
+    string Severity,
+    string SlotName,
+    string Message,
+    string? SourceFile = null,
+    int Line = 0);
+
+internal sealed record SsisStudioSharedScriptProjectArg(
+    string ProjectId,
+    string ProjectName,
+    string ProjectDirectoryPath);
+
+internal sealed record SsisStudioScriptsIndexSharedArgs(
+    string RootPath,
+    List<SsisStudioSharedScriptProjectArg>? Projects = null);
+
+internal sealed record SsisStudioSharedScriptUsageDto(
+    string ProjectId,
+    string ProjectName,
+    string PackageName,
+    string PackageRelativePath,
+    string TargetId,
+    string TargetName,
+    string VstaProjectName,
+    string Kind,
+    bool IsLinked,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings);
+
+internal sealed record SsisStudioSharedScriptEntryDto(
+    string Name,
+    string SourcePath,
+    string Kind,
+    string Tier,
+    bool ManifestIsShared,
+    int PackageCount,
+    int ProjectCount,
+    string UsageSummary,
+    SsisStudioScriptContractDto Contract,
+    List<SsisStudioSharedScriptUsageDto> Usages);
+
+internal sealed record SsisStudioScriptsIndexSharedResult(
+    List<SsisStudioSharedScriptEntryDto> SharedScripts,
+    int TotalUsages,
+    bool Truncated);
+
+internal sealed record SsisStudioScriptsScanContractArgs(
+    string RootPath,
+    string SourcePath,
+    string? PackagePath = null,
+    string? TargetId = null);
+
+internal sealed record SsisStudioScriptsScanContractResult(
+    bool IsShared,
+    string Kind,
+    string Tier,
+    string? DeclaringNamespace,
+    string? DeclaringClassName,
+    SsisStudioScriptContractDto Contract,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings,
+    List<string> AvailableVariables,
+    List<string> AvailableInputColumns,
+    List<string> AvailableOutputColumns,
+    List<SsisStudioScriptContractDiagnosticDto> Diagnostics,
+    string BindingHash);
+
+internal sealed record SsisStudioScriptsUpdateBindingsArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, string>? InputColumnBindings = null,
+    Dictionary<string, string>? OutputColumnBindings = null,
+    bool? IsLinked = null,
+    string? SourcePath = null);
+
+internal sealed record SsisStudioScriptsUpdateBindingsResult(
+    string TargetId,
+    string SourcePath,
+    bool IsLinked,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings,
+    string BindingHash,
+    List<SsisStudioScriptContractDiagnosticDto> Diagnostics);
+
+internal sealed record SsisStudioScriptsDetachArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? TargetServerVersion = null,
+    bool? WriteUpdatedPackage = null,
+    bool? CleanGitMode = null);
+
+internal sealed record SsisStudioScriptsDetachResult(
+    string NewSourcePath,
+    string PreviousSourcePath,
+    string NewVstaProjectName,
+    List<string> CopiedFiles);
 
 // PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
 internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);

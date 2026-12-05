@@ -1,6 +1,7 @@
 // Shared contracts & validation schemas for SSIS Studio externalized scripts and Main-process Tier A builds.
 // Erasable TypeScript where imported by Node scripts.
 import { z } from 'zod'
+import { boundedRecord } from '../zod-bounds.ts'
 import {
   formatDotNetTfmLabel,
   variaScriptSdkDisplayName,
@@ -49,6 +50,114 @@ export interface SsisPackageScriptView {
   readonly readWriteVariables: readonly string[]
   readonly tier: SsisScriptTier
   readonly sharedLibraries: readonly string[]
+  readonly isLinked?: boolean
+  readonly variableBindings?: Readonly<Record<string, string>>
+  readonly inputColumnBindings?: Readonly<Record<string, string>>
+  readonly outputColumnBindings?: Readonly<Record<string, string>>
+  readonly bindingHash?: string
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode
+  readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+}
+
+export interface SsisScriptContractSlot {
+  readonly name: string
+  readonly clrType: string
+  readonly required: boolean
+  readonly description?: string | null
+  readonly defaultValue?: string | null
+}
+
+export interface SsisScriptContractColumnSlot {
+  readonly name: string
+  readonly clrType: string
+  readonly required: boolean
+  readonly readWrite: boolean
+  readonly description?: string | null
+}
+
+export interface SsisScriptContract {
+  readonly inputs: readonly SsisScriptContractSlot[]
+  readonly outputs: readonly SsisScriptContractSlot[]
+  readonly inputColumns: readonly SsisScriptContractColumnSlot[]
+  readonly outputColumns: readonly SsisScriptContractColumnSlot[]
+}
+
+export interface SsisScriptContractDiagnostic {
+  readonly code: string
+  readonly severity: 'error' | 'warning' | 'info'
+  readonly slotName: string
+  readonly message: string
+  readonly sourceFile?: string | null
+  readonly line: number
+}
+
+export interface SsisSharedScriptUsage {
+  readonly projectId: string
+  readonly projectName: string
+  readonly packageName: string
+  readonly packageRelativePath: string
+  readonly targetId: string
+  readonly targetName: string
+  readonly vstaProjectName: string
+  readonly kind: SsisScriptKind
+  readonly isLinked: boolean
+  readonly variableBindings: Readonly<Record<string, string>>
+  readonly inputColumnBindings: Readonly<Record<string, string>>
+  readonly outputColumnBindings: Readonly<Record<string, string>>
+}
+
+export interface SsisSharedScriptIndexEntry {
+  readonly name: string
+  readonly sourcePath: string
+  readonly kind: SsisScriptKind
+  readonly tier: SsisScriptTier
+  readonly manifestIsShared: boolean
+  readonly packageCount: number
+  readonly projectCount: number
+  readonly usageSummary: string
+  readonly contract: SsisScriptContract
+  readonly usages: readonly SsisSharedScriptUsage[]
+}
+
+export interface SsisSharedScriptIndexResult {
+  readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
+  readonly totalUsages: number
+  readonly truncated: boolean
+}
+
+export interface SsisScriptScanContractView {
+  readonly isShared: boolean
+  readonly kind: SsisScriptKind
+  readonly tier: SsisScriptTier
+  readonly declaringNamespace?: string | null
+  readonly declaringClassName?: string | null
+  readonly contract: SsisScriptContract
+  readonly variableBindings: Readonly<Record<string, string>>
+  readonly inputColumnBindings: Readonly<Record<string, string>>
+  readonly outputColumnBindings: Readonly<Record<string, string>>
+  readonly availableVariables: readonly string[]
+  readonly availableInputColumns: readonly string[]
+  readonly availableOutputColumns: readonly string[]
+  readonly diagnostics: readonly SsisScriptContractDiagnostic[]
+  readonly bindingHash: string
+}
+
+export interface SsisScriptUpdateBindingsView {
+  readonly targetId: string
+  readonly sourcePath: string
+  readonly isLinked: boolean
+  readonly variableBindings: Readonly<Record<string, string>>
+  readonly inputColumnBindings: Readonly<Record<string, string>>
+  readonly outputColumnBindings: Readonly<Record<string, string>>
+  readonly bindingHash: string
+  readonly diagnostics: readonly SsisScriptContractDiagnostic[]
+}
+
+export interface SsisScriptDetachView {
+  readonly newSourcePath: string
+  readonly previousSourcePath: string
+  readonly newVstaProjectName: string
+  readonly copiedFiles: readonly string[]
 }
 
 export interface SsisScriptBuildWarning {
@@ -137,6 +246,8 @@ export interface SsisStudioScriptMainMethods {
       readonly localRefCacheRoot?: string
       readonly nuGetPackageSources?: readonly string[]
       readonly preCachedILRepackExePath?: string
+      readonly vstaProjectNameOverride?: string
+      readonly targetServerVersionOverride?: SsisTargetServerVersion
     }
     result: {
       readonly stagingDir: string
@@ -189,6 +300,8 @@ export interface SsisStudioScriptMainMethods {
       readonly proxyDeliveryMode?: SsisProxyDeliveryMode
       readonly batchSize?: number
       readonly runtimeDeployment?: SsisRuntimeDeploymentMode
+      readonly vstaProjectNameOverride?: string
+      readonly targetServerVersionOverride?: SsisTargetServerVersion
     }
     result: {
       readonly stagingDir: string
@@ -243,6 +356,50 @@ export interface SsisStudioScriptMainMethods {
       readonly missing: readonly string[]
     }
   }
+  'ssisStudio.scripts.indexShared': {
+    params: {
+      readonly rootPath: string
+      readonly projects?: readonly {
+        readonly projectId: string
+        readonly projectName: string
+        readonly projectDirectoryPath: string
+      }[]
+    }
+    result: SsisSharedScriptIndexResult
+  }
+  'ssisStudio.scripts.scanContract': {
+    params: {
+      readonly rootPath: string
+      readonly sourcePath: string
+      readonly packagePath?: string
+      readonly targetId?: string
+    }
+    result: SsisScriptScanContractView
+  }
+  'ssisStudio.scripts.updateBindings': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly variableBindings?: Readonly<Record<string, string>>
+      readonly inputColumnBindings?: Readonly<Record<string, string>>
+      readonly outputColumnBindings?: Readonly<Record<string, string>>
+      readonly isLinked?: boolean
+      readonly sourcePath?: string
+    }
+    result: SsisScriptUpdateBindingsView
+  }
+  'ssisStudio.scripts.detach': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly writeUpdatedPackage?: boolean
+      readonly cleanGitMode?: boolean
+    }
+    result: SsisScriptDetachView
+  }
 }
 
 export const ssisScriptBuildRequestSchema = z.object({
@@ -275,3 +432,34 @@ export const ssisScriptTierBBuildRequestSchema = z.object({
 }).strict()
 
 export type SsisScriptTierBBuildRequest = z.infer<typeof ssisScriptTierBBuildRequestSchema>
+
+const bindingRecordSchema = boundedRecord(z.record(z.string().min(1).max(256), z.string().max(256)), 512, 'at most 512 bindings')
+
+export const ssisScriptScanContractSchema = z.object({
+  projectId: z.string().min(1).max(128),
+  sourcePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  packageId: z.string().min(1).max(128).optional(),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars).optional()
+}).strict()
+export type SsisScriptScanContractInput = z.infer<typeof ssisScriptScanContractSchema>
+
+export const ssisScriptUpdateBindingsSchema = z.object({
+  projectId: z.string().min(1).max(128),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  variableBindings: bindingRecordSchema.optional(),
+  inputColumnBindings: bindingRecordSchema.optional(),
+  outputColumnBindings: bindingRecordSchema.optional(),
+  isLinked: z.boolean().optional(),
+  sourcePath: z.string().min(1).max(ssisStudioLimits.maxPathChars).optional()
+}).strict()
+export type SsisScriptUpdateBindingsInput = z.infer<typeof ssisScriptUpdateBindingsSchema>
+
+export const ssisScriptDetachSchema = z.object({
+  projectId: z.string().min(1).max(128),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  writeUpdatedPackage: z.boolean().optional(),
+  cleanGitMode: z.boolean().optional()
+}).strict()
+export type SsisScriptDetachInput = z.infer<typeof ssisScriptDetachSchema>
