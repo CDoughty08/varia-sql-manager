@@ -578,6 +578,20 @@ internal static class ExecutionHandlerChecks
         check(siblingChild.Disable, "ApplyToRuntimePackage disables unselected sibling inside kept container");
         check(rootOther.Disable, "ApplyToRuntimePackage disables unselected root sibling");
         check(skipped.Contains("{A2}") && skipped.Contains("{R2}"), "ApplyToRuntimePackage reports both skipped siblings");
+
+        // Selecting a container MUST preserve explicitly disabled child tasks inside it (matching MutateForSubset).
+        var enabledChild = new MockComEqualExecutable { ID = "{C1}", RefId = @"Package\Box\Enabled", Name = "Enabled", Disable = false };
+        var disabledChild = new MockComEqualExecutable { ID = "{C2}", RefId = @"Package\Box\Disabled", Name = "Disabled", Disable = true };
+        var boxContainer = new MockComEqualExecutable { ID = "{BOX}", RefId = @"Package\Box", Name = "Box", Disable = true };
+        boxContainer.Executables.Add(enabledChild);
+        boxContainer.Executables.Add(disabledChild);
+        var pkg2 = new MockComEqualExecutable { ID = "{PKG2}", RefId = "Package", Name = "Pkg2", Disable = false };
+        pkg2.Executables.Add(boxContainer);
+
+        SubsetPackageMutator.ApplyToRuntimePackage(pkg2, new[] { "{BOX}" });
+        check(!boxContainer.Disable, "Selecting container re-enables the selected container itself");
+        check(!enabledChild.Disable, "Enabled child inside selected container stays enabled");
+        check(disabledChild.Disable, "Explicitly disabled child inside selected container stays disabled");
     }
 
     private static void CheckOptionalLiveWindowsSsisExecution(Action<bool, string> check)

@@ -213,6 +213,7 @@ internal static class SubsetPackageMutator
             throw new RequestException("NOT_FOUND", "None of the selected executables were found in the package.");
 
         var keep = new HashSet<object>(refComparer);
+        var ancestors = new HashSet<object>(refComparer);
         void AddDescendants(object node)
         {
             keep.Add(node);
@@ -222,11 +223,15 @@ internal static class SubsetPackageMutator
 
         foreach (var node in matched)
         {
-            var cur = node;
-            while (cur is not null)
+            keep.Add(node);
+            if (parentMap.TryGetValue(node, out var cur))
             {
-                keep.Add(cur);
-                parentMap.TryGetValue(cur, out cur);
+                while (cur is not null)
+                {
+                    keep.Add(cur);
+                    ancestors.Add(cur);
+                    parentMap.TryGetValue(cur, out cur);
+                }
             }
             AddDescendants(node);
         }
@@ -240,10 +245,12 @@ internal static class SubsetPackageMutator
             var disableProp = entry.Exec.GetType().GetProperty("Disable");
             if (keep.Contains(entry.Exec))
             {
-                // Re-enable both matched executables and ancestor containers needed to reach them,
-                // mirroring MutateForSubset so a selected task inside a disabled container can execute.
-                if (disableProp?.CanWrite == true) disableProp.SetValue(entry.Exec, false);
-                if (matched.Contains(entry.Exec))
+                // Re-enable matched executables and their ancestor containers (matching MutateForSubset),
+                // while preserving explicitly disabled descendants inside a selected container.
+                var isMatched = matched.Contains(entry.Exec);
+                if ((isMatched || ancestors.Contains(entry.Exec)) && disableProp?.CanWrite == true)
+                    disableProp.SetValue(entry.Exec, false);
+                if (isMatched)
                 {
                     selectedOut.Add(primary);
                 }
