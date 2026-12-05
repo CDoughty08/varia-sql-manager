@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
-- **Smoother results, execution plans, and query toolbar:** Open Value and row highlighting now follow the grid's currently drawn sort order during swaps, live and streaming execution plans update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly without redundant React re-renders, and the query bar's elapsed timer updates in isolation (100 ms under a minute, 1 s thereafter).
+- **Smoother results, execution plans, and query toolbar:** Open Value and row highlighting now follow the grid's currently drawn sort order during swaps, live and streaming execution plans update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (100 ms under a minute, 1 s thereafter).
 
 ## [0.10.1] - 2026-12-04
 

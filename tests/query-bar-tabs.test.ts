@@ -322,9 +322,9 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       documents.activate(doc.id)
       const runningSnapshot = { [doc.id]: { running: { queryId: 'run-1', connectionId: 'prod', startedAt: 10_000 } } }
       const queriesSnapSpy = vi.spyOn(queries, 'getSnapshot').mockReturnValue(runningSnapshot)
-      vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+      const isRunningSpy = vi.spyOn(queries, 'isRunning').mockReturnValue(true)
 
-      const { host } = await mount(createElement(QueryBar, { tabId: doc.id }))
+      const { host, rerender } = await mount(createElement(QueryBar, { tabId: doc.id }))
       expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.0s')
       const bar = host.querySelector('.query-bar')!
       const settleQuerySpy = vi.spyOn(bar, 'querySelectorAll')
@@ -353,6 +353,16 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       expect(host.querySelector('.query-elapsed')?.textContent).toBe('1m 01s')
       expect(queriesSnapSpy).not.toHaveBeenCalled()
       expect(settleQuerySpy).not.toHaveBeenCalled()
+
+      // Stopping the query unmounts QueryElapsed and clears its pending timeout cleanly.
+      nowSpy.mockClear()
+      queriesSnapSpy.mockReturnValue({})
+      isRunningSpy.mockReturnValue(false)
+      await rerender(createElement(QueryBar, { tabId: doc.id }))
+      expect(host.querySelector('.query-elapsed')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      await act(async () => { vi.advanceTimersByTime(5_000) })
+      expect(nowSpy).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }

@@ -196,7 +196,6 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useEffect(() => {
     if (!graphActive) return
     const cached = planPreparation.layout(scope, topology)
-    setGpuFailed(false)
     if (cached) {
       setLayoutState({ scope, identity, topology, layout: cached, statements: statementsRef.current })
       return
@@ -242,6 +241,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const canvasPreferences = useRef({ minimap, flow, collapsed })
   canvasPreferences.current = { minimap, flow, collapsed }
   useEffect(() => {
+    setGpuFailed(false)
     const element = root.current
     if (!graphActive || !element || !hasLayout) return
     let disposed = false

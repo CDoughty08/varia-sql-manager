@@ -262,6 +262,22 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
     expect(mocks.setLayout).toHaveBeenCalledTimes(1)
     expect(mocks.setLayout.mock.calls[0][0].nodes).toHaveLength(2)
     expect(mocks.setLayout.mock.calls[0][1]).toHaveLength(2)
+
+    // After a GPU failure, a subsequent topology change must keep the fallback overlay and Retry button visible until Retry recreates PlanCanvas.
+    await act(async () => (mocks.canvas.mock.calls[0][0] as { failed(): void }).failed())
+    expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('GPU rendering is unavailable')
+    const stmt3 = { ...model.statements[0], id: 'live:s3', sourceKey: 'live', nodes: [{ ...model.statements[0].nodes[0], id: 'live:s3:n0', physicalOp: 'Sort' }] }
+    const live3: QueryPlanState = { queryId: 'q-live', running: true, note: '', model: { revision: 3, batch: 1, iteration: 1, counterIds: new Map(), statements: [stmt1, stmt2, stmt3] } }
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'live-doc', scope: 'live-doc', visible: true, live: live3 }) })))
+    expect(pendingWorkers).toHaveLength(3)
+    await act(async () => pendingWorkers[2].complete())
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+    expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('GPU rendering is unavailable')
+    const retryButton = Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Retry plan viewer')
+    expect(retryButton).toBeDefined()
+    await act(async () => retryButton!.click())
+    expect(mocks.canvas).toHaveBeenCalledTimes(2)
+    expect(localHost.querySelector('.plan-canvas-state')).toBeNull()
   } finally {
     await act(async () => localRoot.unmount())
     localCache.dispose()
