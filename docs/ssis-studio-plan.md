@@ -419,8 +419,12 @@ High-leverage workflow, diagnostics, and UI/UX follow-ups planned after Phase 6:
    - Instant cross-project search across Execute SQL T-SQL statements, Data Flow `OpenRowset`/`SqlCommand`, SSIS Expressions, `Project.params`, Connection Managers, and externalized C# scripts with click-to-jump navigation.
 4. **Live `SSISDB` Environment Matrix (`Dev | QA | Prod` vs. `Project.params`):**
    - Side-by-side matrix comparing local `Project.params` against live `SSISDB` Environments — highlighting missing required mappings, type mismatches, and stale/orphan environment variables before deployment, with scripted sync.
-5. **Semantic SSIS Git Diff (Visual Canvas Overlay + Monaco T-SQL Diff):**
-   - High-level semantic diff view showing added/removed tasks and transforms, parameter/connection changes, side-by-side Monaco diffs for T-SQL and C# scripts, and green/amber/red diff overlays directly on the PixiJS Control Flow and Data Flow canvases.
+5. **Semantic SSIS Git Diff (Visual Canvas Overlay + Monaco Diff + 4-Layer 3rd-Party Support):**
+   - High-level semantic diff view showing added/removed tasks and transforms, parameter/connection changes, and green/amber/red diff overlays directly on the PixiJS Control Flow and Data Flow canvases, built on a 4-layer progressive model that works cleanly with 3rd-party components (e.g., custom BigQuery SQL tasks):
+     1. *Universal graph/property layer* for standard SSIS attributes, `<DTS:PropertyExpression>`, constraints, variables, connections, and `lineageId`s.
+     2. *Structural `<DTS:ObjectData>` & `<property>` tree diff* turning unknown vendor XML into a readable `Property -> Before / After` view (always redacting `Sensitive="1"` / `state="encrypted"` / `<EncryptedData>` as `[Encrypted value changed]`).
+     3. *Read-only smart language detection* for multiline/long property diffs in Monaco Diff Editor (property-name hints like `Query`/`Sql`/`CommandText` + dialect hints such as Varia's BigQuery SQL dialect, plus safe JSON/XML/SQL sniffing and a 1-click manual language override pill).
+     4. *Optional declarative component hints* (mapping a custom `CreationName` to query properties, SQL dialect, and extra secret properties without recompiling Varia).
 6. **Execution Performance Heat Map & Parallel Container Gantt Timeline:**
    - Overlay task and Data Flow transform timings (from Local Run or live `SSISDB` execution history) onto the Control Flow & Data Flow canvases as a heat map, paired with a container concurrency Gantt timeline to pinpoint bottlenecks instantly.
 7. **Built-In Offline SSIS Best-Practices Linter & Optional On-Demand "Validate Package":**
