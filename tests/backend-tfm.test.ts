@@ -113,10 +113,12 @@ describe('Single-source-of-truth .NET TFM wiring (backend/Directory.Build.props)
       'backend/Varia.Ssis.ScriptSdk/packages.lock.json',
       'backend/Varia.Ssis.ScriptLangHost/SdkRefsProvider.cs',
       'backend/Varia.Ssis.Core/Scripts/TierBProjectStager.cs',
+      'backend/Varia.Ssis.Core/Packaging/IspacBuilder.cs',
       'src/shared/backend-tfm.ts',
       'src/shared/ssis-studio/scripts.ts',
       'src/main/ssis-studio/script-lang-ipc.ts',
-      'src/renderer/src/ssis-studio/ScriptEditorTab.tsx'
+      'src/renderer/src/ssis-studio/ScriptEditorTab.tsx',
+      'src/renderer/src/ssis-studio/DeployModal.tsx'
     ]
     for (const file of guardedFiles) {
       const text = readFileSync(file, 'utf8')

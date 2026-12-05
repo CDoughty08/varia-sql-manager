@@ -149,7 +149,7 @@ internal static class SsisDeployChecks
             var manifestPath = Path.Combine(scriptDir, SsisScriptManifest.FileName);
             var manifest = SsisScriptManifestSerializer.Parse(File.ReadAllText(manifestPath));
             manifest.Tier = "tierB";
-            manifest.TargetFramework = "net8.0";
+            manifest.TargetFramework = TierBProjectStager.DefaultWorkerTargetFramework;
             manifest.ProxyDeliveryMode = "proxyPath";
             manifest.ProxyPathParameter = "$Project::ProxyPath";
             File.WriteAllText(manifestPath, SsisScriptManifestSerializer.Write(manifest), new UTF8Encoding(false));
@@ -322,7 +322,7 @@ internal static class SsisDeployChecks
 
         var fakeTierADll = Encoding.UTF8.GetBytes("FAKE_PE_TIER_A_SCRIPT_TASK_DLL");
         var fakeTierBShim = Encoding.UTF8.GetBytes("FAKE_PE_TIER_B_SHIM_DLL");
-        var fakeTierBWorker = Encoding.UTF8.GetBytes("FAKE_PE_TIER_B_WORKER_NET8_DLL");
+        var fakeTierBWorker = Encoding.UTF8.GetBytes("FAKE_PE_TIER_B_WORKER_DOTNET_DLL");
 
         var built = IspacBuilder.Build(new IspacBuildRequest(
             SolutionRoot: root,
@@ -357,8 +357,10 @@ internal static class SsisDeployChecks
         var (_, dtprojNoProxy, _) = ScaffoldSampleProject(root, "TierBNoProxy", includeScriptTask: true, includeTierBManifest: true, includeProxyPathParam: false);
         var builtNoProxy = IspacBuilder.Build(new IspacBuildRequest(root, dtprojNoProxy));
         check(builtNoProxy.TierBScripts.Count == 1
+            && builtNoProxy.TierBScripts[0].TargetFramework == TierBProjectStager.DefaultWorkerTargetFramework
             && !builtNoProxy.HasProxyPathParameter
-            && builtNoProxy.Warnings.Any(w => w.Contains(".NET runtime", StringComparison.OrdinalIgnoreCase))
+            && builtNoProxy.Warnings.Any(w => w.Contains(".NET runtime", StringComparison.OrdinalIgnoreCase)
+                && w.Contains(TierBProjectStager.DefaultWorkerTargetFramework, StringComparison.Ordinal))
             && builtNoProxy.Warnings.Any(w => w.Contains("$Project::ProxyPath", StringComparison.Ordinal)),
             "Build detects Tier B scripts and warns on .NET runtime prerequisites and missing $Project::ProxyPath");
 

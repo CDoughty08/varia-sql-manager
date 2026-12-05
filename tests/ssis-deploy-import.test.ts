@@ -16,6 +16,7 @@ import {
   type SsisImportProjectView
 } from '../src/shared/ssis-studio/deploy'
 import type { SsisProjectSummary } from '../src/shared/ssis-studio/contracts'
+import { defaultTierBTargetFramework } from '../src/shared/ssis-studio/scripts'
 import { SsisDeployCoordinator, registerSsisStudioDeployIpc } from '../src/main/ssis-studio/deploy-handlers'
 import type { SsisStudioSessionService } from '../src/main/ssis-studio/session'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
@@ -282,7 +283,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
           { category: 'parameter', name: '$Project::ProxyPath', change: 'added', detail: 'Default: C:\\SSIS\\Proxies' }
         ]
       },
-      warnings: ['Project includes 1 Tier B .NET Core proxy script(s) (net8.0). Ensure the target SQL Server / SSIS host has the matching .NET runtime installed.']
+      warnings: [`Project includes 1 Tier B .NET Core proxy script(s) (${defaultTierBTargetFramework}). Ensure the target SQL Server / SSIS host has the matching .NET runtime installed.`]
     } satisfies SsisDiffDeployView)
     const onBuild = vi.fn().mockResolvedValue({
       mode: 'ispac',
@@ -298,9 +299,9 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
       connectionManagerNames: ['WarehouseSql.conmgr'],
       projectParameterCount: 3,
       injectedScriptCount: 1,
-      tierBScripts: [{ packageName: 'DailyLoad.dtsx', scriptName: 'FetchPartnerCsv', sourcePath: 'scripts/DailyLoad/FetchPartnerCsv', targetFramework: 'net8.0', deliveryMode: 'proxyPath', proxyPathParameter: '$Project::ProxyPath' }],
+      tierBScripts: [{ packageName: 'DailyLoad.dtsx', scriptName: 'FetchPartnerCsv', sourcePath: 'scripts/DailyLoad/FetchPartnerCsv', targetFramework: defaultTierBTargetFramework, deliveryMode: 'proxyPath', proxyPathParameter: '$Project::ProxyPath' }],
       hasProxyPathParameter: false,
-      warnings: ['Project includes 1 Tier B .NET Core proxy script(s) (net8.0).']
+      warnings: [`Project includes 1 Tier B .NET Core proxy script(s) (${defaultTierBTargetFramework}).`]
     } satisfies SsisBuildIspacView)
     const onDeploy = vi.fn().mockResolvedValue({
       ok: true,

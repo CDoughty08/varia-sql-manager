@@ -335,7 +335,9 @@ public static class IspacBuilder
                         PackageName: pkgFileName,
                         ScriptName: script.DisplayName,
                         SourcePath: script.SourcePath,
-                        TargetFramework: script.Manifest.TargetFramework ?? "net8.0",
+                        TargetFramework: string.IsNullOrWhiteSpace(script.Manifest.TargetFramework)
+                            ? TierBProjectStager.DefaultWorkerTargetFramework
+                            : script.Manifest.TargetFramework,
                         DeliveryMode: script.Manifest.ProxyDeliveryMode ?? "verifiedCache",
                         ProxyPathParameter: proxyParam));
                 }
