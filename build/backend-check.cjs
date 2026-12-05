@@ -123,6 +123,7 @@ function backendProblem(rid, projectDir) {
   // Apple silicon refuses to load native code without a signature; builds are unsigned (mac.identity: null), so both
   // SQLite's dylib and the apphost Mach-O executables must carry their own ad-hoc signatures.
   if (rid === 'osx-arm64' && !machOSigned(join(dir, native))) return `The published SQL backend's ${native} in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
+  if (rid === 'osx-arm64' && !machOSigned(join(dir, backend.executable))) return `The published SQL backend (${backend.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   if (rid === 'osx-arm64' && !machOSigned(join(dir, langHost.executable))) return `The published C# script language host (${langHost.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   // Linux's floor for the saved index is glibc glibcFloor (the bundled build needs it; older systems run store-less).
   // A package update that raises it again must be a decision, not a surprise.

@@ -28,6 +28,11 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         documentationMode: DocumentationMode.Parse,
         kind: SourceCodeKind.Regular);
 
+    private static readonly CSharpParseOptions ScriptDirectiveCheckParseOptions = new(
+        languageVersion: LanguageVersion.Preview,
+        documentationMode: DocumentationMode.None,
+        kind: SourceCodeKind.Script);
+
     private static readonly SymbolDisplayFormat HoverDisplayFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
@@ -76,6 +81,8 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
     private readonly int maxFileChars;
     private readonly long maxTotalChars;
     private readonly TimeSpan defaultOperationTimeout;
+    private readonly object sessionsGate = new();
+    private readonly HashSet<string> openingSessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SessionState> sessions = new(StringComparer.Ordinal);
     private bool disposed;
 
@@ -113,21 +120,14 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
-        var ct = linked.Token;
+        using var scope = CreateOperationScope(cancellationToken);
+        var ct = scope.Token;
         ct.ThrowIfCancellationRequested();
 
         var projectName = ScriptLangPathGuard.ValidateProjectName(request.ProjectName);
         var sessionId = string.IsNullOrWhiteSpace(request.SessionId)
             ? Guid.NewGuid().ToString("N")
             : ValidateSessionId(request.SessionId);
-
-        if (!sessions.ContainsKey(sessionId) && sessions.Count >= maxSessions)
-        {
-            throw new ScriptLangException(
-                ScriptLangErrorCodes.Busy,
-                $"Active script language sessions reached maximum of {maxSessions}. Close an open script tab first.");
-        }
 
         if (request.Files is null || request.Files.Count == 0)
         {
@@ -148,18 +148,37 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, $"Unsupported script tier '{tier}'.");
         }
 
+        var reserved = false;
+        lock (sessionsGate)
+        {
+            ThrowIfDisposed();
+            var replacingExisting = sessions.ContainsKey(sessionId);
+            if (!replacingExisting && !openingSessions.Contains(sessionId) && sessions.Count + openingSessions.Count >= maxSessions)
+            {
+                throw new ScriptLangException(
+                    ScriptLangErrorCodes.Busy,
+                    $"Active script language sessions reached maximum of {maxSessions}. Close an open script tab first.");
+            }
+            if (!replacingExisting && openingSessions.Add(sessionId))
+            {
+                reserved = true;
+            }
+        }
+
         var tfm = string.IsNullOrWhiteSpace(request.TargetFramework) ? "net472" : request.TargetFramework.Trim();
         var allowlistedRefs = request.AllowlistedReferencePaths ?? [];
-        var resolvedRefs = referenceProvider.ResolveReferences(
-            new ScriptReferenceRequest(tier, tfm, request.TargetServerVersion, allowlistedRefs),
-            ct);
 
-        var totalFiles = 0;
-        long totalChars = 0;
-
-        var workspace = new AdhocWorkspace();
+        AdhocWorkspace? workspace = null;
         try
         {
+            var resolvedRefs = referenceProvider.ResolveReferences(
+                new ScriptReferenceRequest(tier, tfm, request.TargetServerVersion, allowlistedRefs),
+                ct);
+
+            var totalFiles = 0;
+            long totalChars = 0;
+
+            workspace = new AdhocWorkspace();
             var projectMap = new Dictionary<string, ProjectId>(StringComparer.OrdinalIgnoreCase);
             var docLookup = new Dictionary<DocumentKey, DocumentId>();
             var reverseDocLookup = new Dictionary<DocumentId, DocumentKey>();
@@ -251,11 +270,26 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 docCharLengths,
                 totalChars);
 
-            if (sessions.TryRemove(sessionId, out var previous))
+            SessionState? previous = null;
+            lock (sessionsGate)
             {
-                previous.Dispose();
+                if (reserved)
+                {
+                    openingSessions.Remove(sessionId);
+                    reserved = false;
+                }
+                ThrowIfDisposed();
+                if (!sessions.ContainsKey(sessionId) && sessions.Count >= maxSessions)
+                {
+                    throw new ScriptLangException(
+                        ScriptLangErrorCodes.Busy,
+                        $"Active script language sessions reached maximum of {maxSessions}. Close an open script tab first.");
+                }
+                sessions.TryRemove(sessionId, out previous);
+                sessions[sessionId] = session;
+                workspace = null;
             }
-            sessions[sessionId] = session;
+            previous?.Dispose();
 
             return Task.FromResult(new ScriptLangOpenSessionResponse(
                 SessionId: sessionId,
@@ -265,10 +299,25 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 ReferenceCount: resolvedRefs.References.Count,
                 ReferenceNames: resolvedRefs.ReferenceNames));
         }
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            workspace?.Dispose();
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
+        }
         catch
         {
-            workspace.Dispose();
+            workspace?.Dispose();
             throw;
+        }
+        finally
+        {
+            if (reserved)
+            {
+                lock (sessionsGate)
+                {
+                    openingSessions.Remove(sessionId);
+                }
+            }
         }
     }
 
@@ -279,74 +328,81 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
-        var ct = linked.Token;
-        ct.ThrowIfCancellationRequested();
-
-        var session = GetSession(request.SessionId);
-        var projectIdKey = ScriptLangPathGuard.ValidateProjectId(request.ProjectId);
-        var relativePath = ScriptLangPathGuard.NormalizeRelativePath(request.RelativePath);
-        var content = request.Content ?? string.Empty;
-
-        ValidateContentAndDirectives(relativePath, content, ct);
-
-        lock (session.Gate)
+        using var scope = CreateOperationScope(cancellationToken);
+        var ct = scope.Token;
+        try
         {
-            session.ThrowIfDisposed();
-            if (!session.Projects.TryGetValue(projectIdKey, out var roslynProjectId))
-            {
-                throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Project '{projectIdKey}' was not found in session.");
-            }
+            ct.ThrowIfCancellationRequested();
 
-            var key = new DocumentKey(projectIdKey, relativePath);
-            if (session.ReadOnlyDocs.Contains(key))
-            {
-                throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, $"Generated file '{relativePath}' is read-only.");
-            }
+            var session = GetSession(request.SessionId);
+            var projectIdKey = ScriptLangPathGuard.ValidateProjectId(request.ProjectId);
+            var relativePath = ScriptLangPathGuard.NormalizeRelativePath(request.RelativePath);
+            var content = request.Content ?? string.Empty;
 
-            var previousLength = session.DocCharLengths.TryGetValue(key, out var existingLen) ? existingLen : 0;
-            var isNew = !session.DocLookup.ContainsKey(key);
-            if (isNew && session.DocLookup.Count + 1 > maxFilesPerSession)
-            {
-                throw new ScriptLangException(
-                    ScriptLangErrorCodes.LimitExceeded,
-                    $"Session exceeds maximum of {maxFilesPerSession} source files.");
-            }
-            var nextTotalChars = session.TotalChars - previousLength + content.Length;
-            if (nextTotalChars > maxTotalChars)
-            {
-                throw new ScriptLangException(
-                    ScriptLangErrorCodes.LimitExceeded,
-                    $"Session exceeds total character limit of {maxTotalChars:N0}.");
-            }
+            ValidateContentAndDirectives(relativePath, content, ct);
 
-            var sourceText = SourceText.From(content, Encoding.UTF8);
-            if (session.DocLookup.TryGetValue(key, out var existingDocId))
+            lock (session.Gate)
             {
-                var updated = session.Workspace.CurrentSolution.WithDocumentText(existingDocId, sourceText);
-                session.Workspace.TryApplyChanges(updated);
-            }
-            else
-            {
-                var docId = DocumentId.CreateNewId(roslynProjectId, debugName: relativePath);
-                var docInfo = DocumentInfo.Create(
-                    id: docId,
-                    name: Path.GetFileName(relativePath),
-                    loader: TextLoader.From(TextAndVersion.Create(sourceText, VersionStamp.Create(), relativePath)),
-                    filePath: relativePath);
-                session.Workspace.AddDocument(docInfo);
-                session.DocLookup[key] = docId;
-                session.ReverseDocLookup[docId] = key;
-            }
+                session.ThrowIfDisposed();
+                if (!session.Projects.TryGetValue(projectIdKey, out var roslynProjectId))
+                {
+                    throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Project '{projectIdKey}' was not found in session.");
+                }
 
-            session.DocCharLengths[key] = content.Length;
-            session.TotalChars = nextTotalChars;
-            session.Version++;
+                var key = new DocumentKey(projectIdKey, relativePath);
+                if (session.ReadOnlyDocs.Contains(key))
+                {
+                    throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, $"Generated file '{relativePath}' is read-only.");
+                }
 
-            return Task.FromResult(new ScriptLangUpdateDocumentResponse(
-                SessionId: session.SessionId,
-                Version: session.Version,
-                FileCount: session.DocLookup.Count));
+                var previousLength = session.DocCharLengths.TryGetValue(key, out var existingLen) ? existingLen : 0;
+                var isNew = !session.DocLookup.ContainsKey(key);
+                if (isNew && session.DocLookup.Count + 1 > maxFilesPerSession)
+                {
+                    throw new ScriptLangException(
+                        ScriptLangErrorCodes.LimitExceeded,
+                        $"Session exceeds maximum of {maxFilesPerSession} source files.");
+                }
+                var nextTotalChars = session.TotalChars - previousLength + content.Length;
+                if (nextTotalChars > maxTotalChars)
+                {
+                    throw new ScriptLangException(
+                        ScriptLangErrorCodes.LimitExceeded,
+                        $"Session exceeds total character limit of {maxTotalChars:N0}.");
+                }
+
+                var sourceText = SourceText.From(content, Encoding.UTF8);
+                if (session.DocLookup.TryGetValue(key, out var existingDocId))
+                {
+                    var updated = session.Workspace.CurrentSolution.WithDocumentText(existingDocId, sourceText);
+                    session.Workspace.TryApplyChanges(updated);
+                }
+                else
+                {
+                    var docId = DocumentId.CreateNewId(roslynProjectId, debugName: relativePath);
+                    var docInfo = DocumentInfo.Create(
+                        id: docId,
+                        name: Path.GetFileName(relativePath),
+                        loader: TextLoader.From(TextAndVersion.Create(sourceText, VersionStamp.Create(), relativePath)),
+                        filePath: relativePath);
+                    session.Workspace.AddDocument(docInfo);
+                    session.DocLookup[key] = docId;
+                    session.ReverseDocLookup[docId] = key;
+                }
+
+                session.DocCharLengths[key] = content.Length;
+                session.TotalChars = nextTotalChars;
+                session.Version++;
+
+                return Task.FromResult(new ScriptLangUpdateDocumentResponse(
+                    SessionId: session.SessionId,
+                    Version: session.Version,
+                    FileCount: session.DocLookup.Count));
+            }
+        }
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
         }
     }
 
@@ -357,9 +413,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
-        var ct = linked.Token;
-
+        using var scope = CreateOperationScope(cancellationToken);
         var session = GetSession(request.SessionId);
         var filterProject = request.ProjectId is not null ? ScriptLangPathGuard.ValidateProjectId(request.ProjectId) : null;
         var filterPath = request.RelativePath is not null ? ScriptLangPathGuard.NormalizeRelativePath(request.RelativePath) : null;
@@ -368,6 +422,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         int version;
         Dictionary<string, ProjectId> projectsSnapshot;
         Dictionary<DocumentId, DocumentKey> reverseSnapshot;
+        CancellationToken sessionLifetimeToken;
 
         lock (session.Gate)
         {
@@ -376,107 +431,126 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             version = session.Version;
             projectsSnapshot = new Dictionary<string, ProjectId>(session.Projects, StringComparer.OrdinalIgnoreCase);
             reverseSnapshot = new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup);
+            sessionLifetimeToken = session.LifetimeToken;
         }
 
-        var items = new List<ScriptLangDiagnosticItem>();
-        var truncated = false;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
+        var ct = linked.Token;
 
-        foreach (var (projectKey, roslynProjectId) in projectsSnapshot.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (filterProject is not null && !projectKey.Equals(filterProject, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+            var items = new List<ScriptLangDiagnosticItem>();
+            var truncated = false;
 
-            var project = solution.GetProject(roslynProjectId);
-            if (project is null)
-            {
-                continue;
-            }
-
-            var compilation = await project.GetCompilationAsync(ct).ConfigureAwait(false);
-            if (compilation is null)
-            {
-                continue;
-            }
-
-            foreach (var diag in compilation.GetDiagnostics(ct))
+            foreach (var (projectKey, roslynProjectId) in projectsSnapshot.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
             {
                 ct.ThrowIfCancellationRequested();
-                if (diag.Severity == DiagnosticSeverity.Hidden || diag.IsSuppressed)
+                if (filterProject is not null && !projectKey.Equals(filterProject, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                if (diag.Id is "CS5001" or "CS8019")
+
+                var project = solution.GetProject(roslynProjectId);
+                if (project is null)
                 {
-                    // Library compilation mode never requires Main, and unnecessary usings are noise while typing.
                     continue;
                 }
 
-                string relPath;
-                string ownerProject = projectKey;
-                int startLine = 1, startCol = 1, endLine = 1, endCol = 1;
-
-                if (diag.Location.IsInSource && diag.Location.SourceTree is { } tree)
+                var compilation = await project.GetCompilationAsync(ct).ConfigureAwait(false);
+                if (compilation is null)
                 {
-                    var doc = solution.GetDocument(tree);
-                    if (doc is not null && reverseSnapshot.TryGetValue(doc.Id, out var key))
+                    continue;
+                }
+
+                foreach (var diag in compilation.GetDiagnostics(ct))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (diag.Severity == DiagnosticSeverity.Hidden || diag.IsSuppressed)
                     {
-                        ownerProject = key.ProjectId;
-                        relPath = key.RelativePath;
+                        continue;
+                    }
+                    if (diag.Id is "CS5001" or "CS8019")
+                    {
+                        // Library compilation mode never requires Main, and unnecessary usings are noise while typing.
+                        continue;
+                    }
+
+                    string relPath;
+                    string ownerProject = projectKey;
+                    int startLine = 1, startCol = 1, endLine = 1, endCol = 1;
+
+                    if (diag.Location.IsInSource && diag.Location.SourceTree is { } tree)
+                    {
+                        var doc = solution.GetDocument(tree);
+                        if (doc is not null && reverseSnapshot.TryGetValue(doc.Id, out var key))
+                        {
+                            ownerProject = key.ProjectId;
+                            relPath = key.RelativePath;
+                        }
+                        else
+                        {
+                            relPath = string.IsNullOrEmpty(tree.FilePath) ? "ScriptMain.cs" : tree.FilePath;
+                        }
+
+                        var span = diag.Location.GetLineSpan();
+                        startLine = span.StartLinePosition.Line + 1;
+                        startCol = span.StartLinePosition.Character + 1;
+                        endLine = span.EndLinePosition.Line + 1;
+                        endCol = span.EndLinePosition.Character + 1;
                     }
                     else
                     {
-                        relPath = string.IsNullOrEmpty(tree.FilePath) ? "ScriptMain.cs" : tree.FilePath;
+                        relPath = "ScriptMain.cs";
                     }
 
-                    var span = diag.Location.GetLineSpan();
-                    startLine = span.StartLinePosition.Line + 1;
-                    startCol = span.StartLinePosition.Character + 1;
-                    endLine = span.EndLinePosition.Line + 1;
-                    endCol = span.EndLinePosition.Character + 1;
-                }
-                else
-                {
-                    relPath = "ScriptMain.cs";
+                    if (filterPath is not null && !relPath.Equals(filterPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (items.Count >= ScriptLangLimits.MaxDiagnostics)
+                    {
+                        truncated = true;
+                        break;
+                    }
+
+                    items.Add(new ScriptLangDiagnosticItem(
+                        ProjectId: ownerProject,
+                        RelativePath: relPath,
+                        Id: diag.Id,
+                        Severity: diag.Severity switch
+                        {
+                            DiagnosticSeverity.Error => "error",
+                            DiagnosticSeverity.Warning => "warning",
+                            _ => "info",
+                        },
+                        Message: diag.GetMessage(),
+                        StartLine: startLine,
+                        StartColumn: startCol,
+                        EndLine: endLine,
+                        EndColumn: endCol));
                 }
 
-                if (filterPath is not null && !relPath.Equals(filterPath, StringComparison.OrdinalIgnoreCase))
+                if (truncated)
                 {
-                    continue;
-                }
-
-                if (items.Count >= ScriptLangLimits.MaxDiagnostics)
-                {
-                    truncated = true;
                     break;
                 }
-
-                items.Add(new ScriptLangDiagnosticItem(
-                    ProjectId: ownerProject,
-                    RelativePath: relPath,
-                    Id: diag.Id,
-                    Severity: diag.Severity switch
-                    {
-                        DiagnosticSeverity.Error => "error",
-                        DiagnosticSeverity.Warning => "warning",
-                        _ => "info",
-                    },
-                    Message: diag.GetMessage(),
-                    StartLine: startLine,
-                    StartColumn: startCol,
-                    EndLine: endLine,
-                    EndColumn: endCol));
             }
 
-            if (truncated)
-            {
-                break;
-            }
+            return new ScriptLangDiagnosticsResponse(session.SessionId, version, items, truncated);
         }
-
-        return new ScriptLangDiagnosticsResponse(session.SessionId, version, items, truncated);
+        catch (ObjectDisposedException)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
+        }
+        catch (OperationCanceledException) when (session.IsDisposed && !scope.Token.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
+        }
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
+        }
     }
 
     public async Task<ScriptLangCompleteResponse> CompleteAsync(
@@ -486,76 +560,92 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
+        using var scope = CreateOperationScope(cancellationToken);
+        var (session, _, document, version, _, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
         var ct = linked.Token;
 
-        var (session, solution, document, version, _) = ResolveDocumentSnapshot(request);
-        var text = await document.GetTextAsync(ct).ConfigureAwait(false);
-        var position = ToOffset(text, request.Line, request.Column);
-        var tree = await document.GetSyntaxTreeAsync(ct).ConfigureAwait(false);
-        var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-
-        if (tree is null || semanticModel is null)
+        try
         {
-            return new ScriptLangCompleteResponse(session.SessionId, version, [], IsIncomplete: false);
-        }
+            var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+            var position = ToOffset(text, request.Line, request.Column);
+            var tree = await document.GetSyntaxTreeAsync(ct).ConfigureAwait(false);
+            var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
 
-        var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
-        var prefix = ExtractIdentifierPrefix(text, position);
-        var memberTarget = TryFindMemberAccessContainer(root, semanticModel, text, position, ct);
-
-        var candidates = new List<ScriptLangCompletionItem>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        if (memberTarget.IsMemberAccess)
-        {
-            if (memberTarget.Container is not null)
+            if (tree is null || semanticModel is null)
             {
-                var symbols = semanticModel.LookupSymbols(
-                    position: memberTarget.LookupPosition,
-                    container: memberTarget.Container,
-                    includeReducedExtensionMethods: true);
-
-                AddSymbolCompletions(symbols, prefix, memberTarget.InstanceAccess, candidates, seen, ct);
+                return new ScriptLangCompleteResponse(session.SessionId, version, [], IsIncomplete: false);
             }
-        }
-        else
-        {
-            var symbols = semanticModel.LookupSymbols(position);
-            AddSymbolCompletions(symbols, prefix, instanceOnly: false, candidates, seen, ct);
 
-            var nsAndTypes = semanticModel.LookupNamespacesAndTypes(position);
-            AddSymbolCompletions(nsAndTypes, prefix, instanceOnly: false, candidates, seen, ct);
+            var root = await tree.GetRootAsync(ct).ConfigureAwait(false);
+            var prefix = ExtractIdentifierPrefix(text, position);
+            var memberTarget = TryFindMemberAccessContainer(root, semanticModel, text, position, ct);
 
-            foreach (var kw in CSharpKeywords)
+            var candidates = new List<ScriptLangCompletionItem>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            if (memberTarget.IsMemberAccess)
             {
-                if (!MatchesPrefix(kw, prefix) || !seen.Add("kw:" + kw))
+                if (memberTarget.Container is not null)
                 {
-                    continue;
+                    var symbols = semanticModel.LookupSymbols(
+                        position: memberTarget.LookupPosition,
+                        container: memberTarget.Container,
+                        includeReducedExtensionMethods: true);
+
+                    AddSymbolCompletions(symbols, prefix, memberTarget.InstanceAccess, candidates, seen, ct);
                 }
-                candidates.Add(new ScriptLangCompletionItem(
-                    Label: kw,
-                    Kind: "keyword",
-                    Detail: "C# keyword",
-                    Documentation: null,
-                    InsertText: kw,
-                    SortOrder: 90));
             }
+            else
+            {
+                var symbols = semanticModel.LookupSymbols(position);
+                AddSymbolCompletions(symbols, prefix, instanceOnly: false, candidates, seen, ct);
+
+                var nsAndTypes = semanticModel.LookupNamespacesAndTypes(position);
+                AddSymbolCompletions(nsAndTypes, prefix, instanceOnly: false, candidates, seen, ct);
+
+                foreach (var kw in CSharpKeywords)
+                {
+                    if (!MatchesPrefix(kw, prefix) || !seen.Add("kw:" + kw))
+                    {
+                        continue;
+                    }
+                    candidates.Add(new ScriptLangCompletionItem(
+                        Label: kw,
+                        Kind: "keyword",
+                        Detail: "C# keyword",
+                        Documentation: null,
+                        InsertText: kw,
+                        SortOrder: 90));
+                }
+            }
+
+            var sorted = candidates
+                .OrderBy(c => PrefixRank(c.Label, prefix))
+                .ThenBy(c => c.SortOrder)
+                .ThenBy(c => c.Label, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var isIncomplete = sorted.Count > ScriptLangLimits.MaxCompletions;
+            if (isIncomplete)
+            {
+                sorted = sorted.Take(ScriptLangLimits.MaxCompletions).ToList();
+            }
+
+            return new ScriptLangCompleteResponse(session.SessionId, version, sorted, isIncomplete);
         }
-
-        var sorted = candidates
-            .OrderBy(c => PrefixRank(c.Label, prefix))
-            .ThenBy(c => c.SortOrder)
-            .ThenBy(c => c.Label, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var isIncomplete = sorted.Count > ScriptLangLimits.MaxCompletions;
-        if (isIncomplete)
+        catch (ObjectDisposedException)
         {
-            sorted = sorted.Take(ScriptLangLimits.MaxCompletions).ToList();
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
         }
-
-        return new ScriptLangCompleteResponse(session.SessionId, version, sorted, isIncomplete);
+        catch (OperationCanceledException) when (session.IsDisposed && !scope.Token.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
+        }
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
+        }
     }
 
     public async Task<ScriptLangHoverResponse> HoverAsync(
@@ -565,38 +655,54 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
+        using var scope = CreateOperationScope(cancellationToken);
+        var (session, _, document, version, _, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
         var ct = linked.Token;
 
-        var (session, solution, document, version, _) = ResolveDocumentSnapshot(request);
-        var text = await document.GetTextAsync(ct).ConfigureAwait(false);
-        var position = ToOffset(text, request.Line, request.Column);
-
-        var (symbol, tokenSpan) = await ResolveSymbolAtPositionAsync(document, text, position, ct).ConfigureAwait(false);
-        if (symbol is null)
+        try
         {
-            return new ScriptLangHoverResponse(session.SessionId, version, Found: false, null, null, null, null, 0, 0, 0, 0);
+            var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+            var position = ToOffset(text, request.Line, request.Column);
+
+            var (symbol, tokenSpan) = await ResolveSymbolAtPositionAsync(document, text, position, ct).ConfigureAwait(false);
+            if (symbol is null)
+            {
+                return new ScriptLangHoverResponse(session.SessionId, version, Found: false, null, null, null, null, 0, 0, 0, 0);
+            }
+
+            var signature = symbol.ToDisplayString(HoverDisplayFormat);
+            var kind = MapSymbolKind(symbol);
+            var containing = symbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)
+                ?? symbol.ContainingNamespace?.ToDisplayString();
+            var docSummary = ExtractXmlDocSummary(symbol.GetDocumentationCommentXml(cancellationToken: ct));
+
+            var lineSpan = text.Lines.GetLinePositionSpan(tokenSpan);
+            return new ScriptLangHoverResponse(
+                SessionId: session.SessionId,
+                Version: version,
+                Found: true,
+                Signature: signature,
+                SymbolKind: kind,
+                ContainingSymbol: string.IsNullOrWhiteSpace(containing) ? null : containing,
+                Documentation: docSummary,
+                StartLine: lineSpan.Start.Line + 1,
+                StartColumn: lineSpan.Start.Character + 1,
+                EndLine: lineSpan.End.Line + 1,
+                EndColumn: lineSpan.End.Character + 1);
         }
-
-        var signature = symbol.ToDisplayString(HoverDisplayFormat);
-        var kind = MapSymbolKind(symbol);
-        var containing = symbol.ContainingType?.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)
-            ?? symbol.ContainingNamespace?.ToDisplayString();
-        var docSummary = ExtractXmlDocSummary(symbol.GetDocumentationCommentXml(cancellationToken: ct));
-
-        var lineSpan = text.Lines.GetLinePositionSpan(tokenSpan);
-        return new ScriptLangHoverResponse(
-            SessionId: session.SessionId,
-            Version: version,
-            Found: true,
-            Signature: signature,
-            SymbolKind: kind,
-            ContainingSymbol: string.IsNullOrWhiteSpace(containing) ? null : containing,
-            Documentation: docSummary,
-            StartLine: lineSpan.Start.Line + 1,
-            StartColumn: lineSpan.Start.Character + 1,
-            EndLine: lineSpan.End.Line + 1,
-            EndColumn: lineSpan.End.Character + 1);
+        catch (ObjectDisposedException)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
+        }
+        catch (OperationCanceledException) when (session.IsDisposed && !scope.Token.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
+        }
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
+        }
     }
 
     public async Task<ScriptLangDefinitionResponse> GoToDefinitionAsync(
@@ -606,54 +712,70 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
 
-        using var linked = CreateTimeoutLinkedToken(cancellationToken);
+        using var scope = CreateOperationScope(cancellationToken);
+        var (session, solution, document, version, reverseLookup, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
         var ct = linked.Token;
 
-        var (session, solution, document, version, reverseLookup) = ResolveDocumentSnapshot(request);
-        var text = await document.GetTextAsync(ct).ConfigureAwait(false);
-        var position = ToOffset(text, request.Line, request.Column);
-
-        var (symbol, _) = await ResolveSymbolAtPositionAsync(document, text, position, ct).ConfigureAwait(false);
-        if (symbol is null)
+        try
         {
-            return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, null, 0, 0, 0, 0);
+            var text = await document.GetTextAsync(ct).ConfigureAwait(false);
+            var position = ToOffset(text, request.Line, request.Column);
+
+            var (symbol, _) = await ResolveSymbolAtPositionAsync(document, text, position, ct).ConfigureAwait(false);
+            if (symbol is null)
+            {
+                return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, null, 0, 0, 0, 0);
+            }
+
+            // Resolve source definition across primary project AND secondary solution-local shared C# libraries.
+            var sourceSymbol = await SymbolFinder.FindSourceDefinitionAsync(symbol, solution, ct).ConfigureAwait(false)
+                ?? symbol.OriginalDefinition
+                ?? symbol;
+
+            var syntaxRef = sourceSymbol.DeclaringSyntaxReferences.FirstOrDefault()
+                ?? symbol.DeclaringSyntaxReferences.FirstOrDefault();
+
+            if (syntaxRef is null)
+            {
+                return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, sourceSymbol.Name, 0, 0, 0, 0);
+            }
+
+            var targetDoc = solution.GetDocument(syntaxRef.SyntaxTree);
+            if (targetDoc is null || !reverseLookup.TryGetValue(targetDoc.Id, out var targetKey))
+            {
+                return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, sourceSymbol.Name, 0, 0, 0, 0);
+            }
+
+            var declNode = await syntaxRef.GetSyntaxAsync(ct).ConfigureAwait(false);
+            var nameLocation = sourceSymbol.Locations.FirstOrDefault(loc => loc.IsInSource && loc.SourceTree == syntaxRef.SyntaxTree)
+                ?? declNode.GetLocation();
+            var lineSpan = nameLocation.GetLineSpan();
+
+            return new ScriptLangDefinitionResponse(
+                SessionId: session.SessionId,
+                Version: version,
+                Found: true,
+                ProjectId: targetKey.ProjectId,
+                RelativePath: targetKey.RelativePath,
+                SymbolName: sourceSymbol.Name,
+                StartLine: lineSpan.StartLinePosition.Line + 1,
+                StartColumn: lineSpan.StartLinePosition.Character + 1,
+                EndLine: lineSpan.EndLinePosition.Line + 1,
+                EndColumn: lineSpan.EndLinePosition.Character + 1);
         }
-
-        // Resolve source definition across primary project AND secondary solution-local shared C# libraries.
-        var sourceSymbol = await SymbolFinder.FindSourceDefinitionAsync(symbol, solution, ct).ConfigureAwait(false)
-            ?? symbol.OriginalDefinition
-            ?? symbol;
-
-        var syntaxRef = sourceSymbol.DeclaringSyntaxReferences.FirstOrDefault()
-            ?? symbol.DeclaringSyntaxReferences.FirstOrDefault();
-
-        if (syntaxRef is null)
+        catch (ObjectDisposedException)
         {
-            return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, sourceSymbol.Name, 0, 0, 0, 0);
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
         }
-
-        var targetDoc = solution.GetDocument(syntaxRef.SyntaxTree);
-        if (targetDoc is null || !reverseLookup.TryGetValue(targetDoc.Id, out var targetKey))
+        catch (OperationCanceledException) when (session.IsDisposed && !scope.Token.IsCancellationRequested)
         {
-            return new ScriptLangDefinitionResponse(session.SessionId, version, Found: false, null, null, sourceSymbol.Name, 0, 0, 0, 0);
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
         }
-
-        var declNode = await syntaxRef.GetSyntaxAsync(ct).ConfigureAwait(false);
-        var nameLocation = sourceSymbol.Locations.FirstOrDefault(loc => loc.IsInSource && loc.SourceTree == syntaxRef.SyntaxTree)
-            ?? declNode.GetLocation();
-        var lineSpan = nameLocation.GetLineSpan();
-
-        return new ScriptLangDefinitionResponse(
-            SessionId: session.SessionId,
-            Version: version,
-            Found: true,
-            ProjectId: targetKey.ProjectId,
-            RelativePath: targetKey.RelativePath,
-            SymbolName: sourceSymbol.Name,
-            StartLine: lineSpan.StartLinePosition.Line + 1,
-            StartColumn: lineSpan.StartLinePosition.Character + 1,
-            EndLine: lineSpan.EndLinePosition.Line + 1,
-            EndColumn: lineSpan.EndLinePosition.Character + 1);
+        catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.Timeout, "The script language operation exceeded its time limit.");
+        }
     }
 
     public ScriptLangCloseSessionResponse CloseSession(ScriptLangCloseSessionRequest request)
@@ -663,7 +785,12 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         {
             throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, "SessionId is required.");
         }
-        if (sessions.TryRemove(request.SessionId, out var session))
+        SessionState? session;
+        lock (sessionsGate)
+        {
+            sessions.TryRemove(request.SessionId, out session);
+        }
+        if (session is not null)
         {
             session.Dispose();
             return new ScriptLangCloseSessionResponse(request.SessionId, Closed: true);
@@ -684,17 +811,27 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
 
     public void Dispose()
     {
-        if (disposed)
+        List<SessionState> toDispose;
+        lock (sessionsGate)
         {
-            return;
-        }
-        disposed = true;
-        foreach (var id in sessions.Keys.ToArray())
-        {
-            if (sessions.TryRemove(id, out var session))
+            if (disposed)
             {
-                session.Dispose();
+                return;
             }
+            disposed = true;
+            openingSessions.Clear();
+            toDispose = [];
+            foreach (var id in sessions.Keys.ToArray())
+            {
+                if (sessions.TryRemove(id, out var session))
+                {
+                    toDispose.Add(session);
+                }
+            }
+        }
+        foreach (var session in toDispose)
+        {
+            session.Dispose();
         }
     }
 
@@ -772,16 +909,11 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 $"File '{relativePath}' exceeds maximum length of {maxFileChars:N0} characters.");
         }
 
-        // Fast-path + Roslyn syntax check for #r and #load directives (strictly forbidden in bounded AdhocWorkspace).
-        if (ContainsScriptingDirectiveLine(content))
-        {
-            throw new ScriptLangException(
-                ScriptLangErrorCodes.ScriptDirectiveForbidden,
-                $"C# scripting directives (#r / #load) are forbidden in '{relativePath}'.");
-        }
-
-        var tree = CSharpSyntaxTree.ParseText(content, RegularParseOptions, path: relativePath, cancellationToken: ct);
-        var root = tree.GetRoot(ct);
+        // Parse with SourceCodeKind.Script strictly for directive inspection so whitespace-separated directives
+        // (`# r "..."`, `#   load "..."`) are caught accurately while multiline string literals and block comments
+        // containing `#r`/`#load` text are never falsely rejected. AdhocWorkspace stays SourceCodeKind.Regular.
+        var scriptTree = CSharpSyntaxTree.ParseText(content, ScriptDirectiveCheckParseOptions, path: relativePath, cancellationToken: ct);
+        var root = scriptTree.GetRoot(ct);
         foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
         {
             ct.ThrowIfCancellationRequested();
@@ -794,35 +926,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         }
     }
 
-    private static bool ContainsScriptingDirectiveLine(string content)
-    {
-        var span = content.AsSpan();
-        var lineStart = 0;
-        while (lineStart < span.Length)
-        {
-            var lineEnd = span[lineStart..].IndexOfAny('\r', '\n');
-            var line = lineEnd < 0 ? span[lineStart..] : span.Slice(lineStart, lineEnd);
-            var trimmed = line.TrimStart();
-            if (trimmed.StartsWith("#r", StringComparison.Ordinal)
-                && (trimmed.Length == 2 || char.IsWhiteSpace(trimmed[2]) || trimmed[2] == '"'))
-            {
-                return true;
-            }
-            if (trimmed.StartsWith("#load", StringComparison.Ordinal)
-                && (trimmed.Length == 5 || char.IsWhiteSpace(trimmed[5]) || trimmed[5] == '"'))
-            {
-                return true;
-            }
-            if (lineEnd < 0)
-            {
-                break;
-            }
-            lineStart += lineEnd + 1;
-        }
-        return false;
-    }
-
-    private (SessionState Session, Solution Solution, Document Document, int Version, Dictionary<DocumentId, DocumentKey> ReverseLookup) ResolveDocumentSnapshot(
+    private (SessionState Session, Solution Solution, Document Document, int Version, Dictionary<DocumentId, DocumentKey> ReverseLookup, CancellationToken SessionLifetimeToken) ResolveDocumentSnapshot(
         ScriptLangPositionRequest request)
     {
         var session = GetSession(request.SessionId);
@@ -840,7 +944,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             var solution = session.Workspace.CurrentSolution;
             var document = solution.GetDocument(docId)
                 ?? throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Document '{relativePath}' is no longer in workspace.");
-            return (session, solution, document, session.Version, new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup));
+            return (session, solution, document, session.Version, new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup), session.LifetimeToken);
         }
     }
 
@@ -1155,14 +1259,21 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         return sessionId;
     }
 
-    private CancellationTokenSource CreateTimeoutLinkedToken(CancellationToken cancellationToken)
+    private OperationScope CreateOperationScope(CancellationToken cancellationToken)
     {
-        var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (defaultOperationTimeout > TimeSpan.Zero)
+        if (cancellationToken.CanBeCanceled || defaultOperationTimeout <= TimeSpan.Zero)
         {
-            linked.CancelAfter(defaultOperationTimeout);
+            return new OperationScope(cancellationToken, UsesInternalTimeout: false, ownedCts: null);
         }
-        return linked;
+        var owned = new CancellationTokenSource(defaultOperationTimeout);
+        return new OperationScope(owned.Token, UsesInternalTimeout: true, ownedCts: owned);
+    }
+
+    private readonly struct OperationScope(CancellationToken token, bool UsesInternalTimeout, CancellationTokenSource? ownedCts) : IDisposable
+    {
+        public CancellationToken Token { get; } = token;
+        public bool UsesInternalTimeout { get; } = UsesInternalTimeout;
+        public void Dispose() => ownedCts?.Dispose();
     }
 
     private void ThrowIfDisposed()
@@ -1192,6 +1303,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         Dictionary<DocumentKey, int> docCharLengths,
         long totalChars) : IDisposable
     {
+        private readonly CancellationTokenSource lifetimeCts = new();
         public string SessionId { get; } = sessionId;
         public object Gate { get; } = new();
         public AdhocWorkspace Workspace { get; } = workspace;
@@ -1202,11 +1314,14 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         public Dictionary<DocumentKey, int> DocCharLengths { get; } = docCharLengths;
         public long TotalChars { get; set; } = totalChars;
         public int Version { get; set; } = 1;
-        private bool disposed;
+        public CancellationToken LifetimeToken => lifetimeCts.Token;
+        private int disposedFlag;
+
+        public bool IsDisposed => Volatile.Read(ref disposedFlag) != 0;
 
         public void ThrowIfDisposed()
         {
-            if (disposed)
+            if (IsDisposed)
             {
                 throw new ScriptLangException(ScriptLangErrorCodes.NotFound, "Script language session has been closed.");
             }
@@ -1216,12 +1331,14 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         {
             lock (Gate)
             {
-                if (disposed)
+                if (Interlocked.Exchange(ref disposedFlag, 1) != 0)
                 {
                     return;
                 }
-                disposed = true;
+                try { lifetimeCts.Cancel(); }
+                catch (ObjectDisposedException) { }
                 Workspace.Dispose();
+                lifetimeCts.Dispose();
             }
         }
     }

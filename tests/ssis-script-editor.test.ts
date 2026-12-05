@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { SsisScriptEditorSession, SsisScriptTierABuildOutcome } from '../src/shared/ssis-studio/script-lang'
+import { scriptLangLimits } from '../src/shared/ssis-lang-host/methods'
+import { SsisScriptEditorHost } from '../src/main/ssis-studio/script-lang-ipc'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
@@ -23,6 +28,8 @@ function createFakeMonaco() {
   const markers = new Map<string, unknown[]>()
   let activeModel: unknown = null
   let currentReadOnly = false
+  let completionProvider: { provideCompletionItems: (model: unknown, position: { lineNumber: number; column: number }, context: { triggerCharacter?: string }) => Promise<unknown> } | null = null
+  let hoverProvider: { provideHover: (model: unknown, position: { lineNumber: number; column: number }) => Promise<unknown> } | null = null
 
   const monaco = {
     MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
@@ -70,12 +77,25 @@ function createFakeMonaco() {
       }
     },
     languages: {
-      registerCompletionItemProvider: () => ({ dispose: () => {} }),
-      registerHoverProvider: () => ({ dispose: () => {} })
+      registerCompletionItemProvider: (_lang: string, provider: typeof completionProvider) => {
+        completionProvider = provider
+        return { dispose: () => { if (completionProvider === provider) completionProvider = null } }
+      },
+      registerHoverProvider: (_lang: string, provider: typeof hoverProvider) => {
+        hoverProvider = provider
+        return { dispose: () => { if (hoverProvider === provider) hoverProvider = null } }
+      }
     }
   }
 
-  return { monaco, models, markers, isReadOnly: () => currentReadOnly }
+  return {
+    monaco,
+    models,
+    markers,
+    isReadOnly: () => currentReadOnly,
+    getCompletionProvider: () => completionProvider,
+    getHoverProvider: () => hoverProvider
+  }
 }
 
 const sampleSession = (trusted = true): SsisScriptEditorSession => ({
@@ -367,5 +387,185 @@ describe('ScriptEditorTab', () => {
     expect(closeScriptSession).toHaveBeenCalledWith({ sessionId: 'sess-1' })
 
     service.dispose()
+  })
+
+  it('flushes pending document edits before completion/hover/F12 and keeps per-file debounce timers isolated', async () => {
+    vi.useFakeTimers()
+    try {
+      const fake = createFakeMonaco()
+      const callOrder: string[] = []
+      const updatedFiles: string[] = []
+      const workbench = {
+        monaco: fake.monaco,
+        api: {},
+        ssisStudio: { registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })) }
+      }
+
+      const api: ScriptEditorApi = {
+        updateScriptDocument: vi.fn(async input => {
+          callOrder.push(`update:${input.relativePath}`)
+          updatedFiles.push(input.relativePath)
+          return { ok: true as const, value: { sessionId: 'sess-1', version: updatedFiles.length + 1, fileCount: 3 } }
+        }),
+        saveScriptFile: vi.fn(async input => {
+          callOrder.push(`save:${input.relativePath}`)
+          return { ok: true as const, value: { saved: true as const, version: 5 } }
+        }),
+        scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+        scriptComplete: vi.fn(async input => {
+          callOrder.push(`complete:${input.relativePath}`)
+          return { ok: true as const, value: { sessionId: 'sess-1', version: 2, items: [], isIncomplete: false } }
+        }),
+        scriptHover: vi.fn(async input => {
+          callOrder.push(`hover:${input.relativePath}`)
+          return { ok: true as const, value: { sessionId: 'sess-1', version: 2, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } }
+        }),
+        scriptDefinition: vi.fn(async input => {
+          callOrder.push(`definition:${input.relativePath}`)
+          return { ok: true as const, value: { sessionId: 'sess-1', version: 2, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } }
+        }),
+        buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+        closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } }))
+      }
+
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      await act(async () => {
+        root!.render(
+          createElement(WorkbenchProvider, {
+            workbench: workbench as never,
+            children: createElement(ScriptEditorTab, { session: sampleSession(true), api })
+          })
+        )
+      })
+
+      const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+      const libModel = [...fake.models.values()].find(m => m.uri.toString().includes('TaxCalculator.cs'))!
+
+      // 1. Typing '.' and immediately triggering Monaco completion flushes updateScriptDocument BEFORE scriptComplete.
+      await act(async () => { mainModel.setValue('using SharedAnalytics;\npublic class ScriptMain { void M() { TaxCalculator. } }') })
+      await act(async () => {
+        await fake.getCompletionProvider()!.provideCompletionItems(mainModel, { lineNumber: 2, column: 52 }, { triggerCharacter: '.' })
+      })
+      expect(callOrder.slice(0, 2)).toEqual(['update:ScriptMain.cs', 'complete:ScriptMain.cs'])
+
+      // 2. Editing ScriptMain.cs and immediately editing + saving TaxCalculator.cs within 180 ms
+      //    must NOT cancel ScriptMain.cs's pending debounce timer.
+      callOrder.length = 0
+      await act(async () => { mainModel.setValue('using SharedAnalytics;\npublic class ScriptMain { int x = 1; }') })
+      await act(async () => { libModel.setValue('namespace SharedAnalytics;\npublic static class TaxCalculator { public static decimal ComputeTax(decimal a) => a; }') })
+      const libBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('TaxCalculator.cs'))!
+      await act(async () => { libBtn.click() })
+      const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Save'))!
+      await act(async () => { saveBtn.click() })
+      expect(callOrder).toContain('save:TaxCalculator.cs')
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      expect(callOrder).toContain('update:ScriptMain.cs')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('SsisScriptEditorHost bounds & atomic validation', () => {
+  it('enforces pre-read byte cap, enumeration file cap, baseDir containment, and validates before writing disk on saveFile', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-host-bounds-'))
+    try {
+      const canonicalRoot = await realpath(temp)
+      const scriptDir = join(canonicalRoot, 'scripts', 'TaskA')
+      const siblingDir = join(canonicalRoot, 'secrets')
+      await mkdir(scriptDir, { recursive: true })
+      await mkdir(siblingDir, { recursive: true })
+      await writeFile(join(siblingDir, 'Secret.cs'), 'class Secret {}', 'utf8')
+
+      const makeHost = (updateResult: 'ok' | 'reject' = 'ok') => new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 100, runtime: '.NET 11', platform: 'win' },
+          request: vi.fn(async (method: string) => {
+            if (method === 'scriptLang.openSession') {
+              return { sessionId: 'sess-bound', version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 1, referenceNames: [] }
+            }
+            if (method === 'scriptLang.updateDocument') {
+              if (updateResult === 'reject') {
+                throw new Error('C# scripting directives (#r / #load) are forbidden.')
+              }
+              return { sessionId: 'sess-bound', version: 2, fileCount: 1 }
+            }
+            return { sessionId: 'sess-bound', closed: true }
+          }) as never
+        },
+        registry: {
+          get: () => ({ id: 'proj-1', canonicalRoot, name: 'Test', kind: 'solution' } as never)
+        },
+        trust: {
+          isTrusted: async () => true
+        }
+      })
+
+      // 1. Pre-read byte cap rejects huge .cs files before readFile (using sparse truncate so disk I/O is instant).
+      const hugeFile = join(scriptDir, 'Huge.cs')
+      await writeFile(hugeFile, '', 'utf8')
+      await truncate(hugeFile, scriptLangLimits.maxFileChars * 4 + 16)
+      await expect(makeHost().openScript({
+        projectId: 'proj-1',
+        sourcePath: 'scripts/TaskA',
+        scriptName: 'TaskA'
+      })).rejects.toThrow(/exceeds maximum size limit/)
+      await rm(hugeFile, { force: true })
+
+      // 2. Enumeration file-count cap rejects > maxFilesPerSession files before reading them all.
+      const manyDir = join(canonicalRoot, 'scripts', 'TooMany')
+      await mkdir(manyDir, { recursive: true })
+      for (let i = 0; i <= scriptLangLimits.maxFilesPerSession; i++) {
+        await writeFile(join(manyDir, `F${i}.cs`), `class F${i} {}`, 'utf8')
+      }
+      await expect(makeHost().openScript({
+        projectId: 'proj-1',
+        sourcePath: 'scripts/TooMany',
+        scriptName: 'TooMany'
+      })).rejects.toThrow(/exceeds maximum of .* source files/)
+
+      // 3. Intra-root directory junction/symlink escaping scriptDir into sibling folder inside canonicalRoot is refused.
+      const escapeDir = join(canonicalRoot, 'scripts', 'Escape')
+      await mkdir(escapeDir, { recursive: true })
+      await writeFile(join(escapeDir, 'ScriptMain.cs'), 'class ScriptMain {}', 'utf8')
+      let linkCreated = false
+      try {
+        await symlink(siblingDir, join(escapeDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+        linkCreated = true
+      } catch {
+        // Skip only if OS forbids link creation.
+      }
+      if (linkCreated) {
+        await expect(makeHost().openScript({
+          projectId: 'proj-1',
+          sourcePath: 'scripts/Escape',
+          scriptName: 'Escape'
+        })).rejects.toThrow(/escapes its containing script or shared library directory|symlink|reparse|escapes/i)
+      }
+
+      // 4. saveFile validates with scriptLang.updateDocument BEFORE mutating disk.
+      const validDir = join(canonicalRoot, 'scripts', 'AtomicSave')
+      await mkdir(validDir, { recursive: true })
+      const mainPath = join(validDir, 'ScriptMain.cs')
+      await writeFile(mainPath, 'public class Original {}\n', 'utf8')
+      const rejectingHost = makeHost('reject')
+      const opened = await rejectingHost.openScript({
+        projectId: 'proj-1',
+        sourcePath: 'scripts/AtomicSave',
+        scriptName: 'AtomicSave'
+      })
+      await expect(rejectingHost.saveFile({
+        sessionId: opened.sessionId,
+        projectId: 'primary',
+        relativePath: 'ScriptMain.cs',
+        content: '#r "evil.dll"\npublic class Mutated {}\n'
+      })).rejects.toThrow(/forbidden/)
+      expect(await readFile(mainPath, 'utf8')).toBe('public class Original {}\n')
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+    }
   })
 })

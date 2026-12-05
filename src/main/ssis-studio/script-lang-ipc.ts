@@ -83,7 +83,13 @@ interface TrackedScriptSession {
 }
 
 const maxEnumerateDepth = 16
+const maxCSharpFileBytes = scriptLangLimits.maxFileChars * 4
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules'])
+
+function isStrictlyInside(parentDir: string, candidatePath: string): boolean {
+  const rel = relative(parentDir, candidatePath)
+  return rel !== '' && !rel.startsWith('..') && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
+}
 
 function isGeneratedReadOnlyFile(relativePath: string): boolean {
   const lower = relativePath.toLowerCase()
@@ -99,12 +105,19 @@ function fileKey(projectId: string, relativePath: string): string {
   return `${projectId.toLowerCase()}::${relativePath.replace(/\\/g, '/').toLowerCase()}`
 }
 
+interface EnumeratedSourceFile {
+  readonly relativePath: string
+  readonly canonicalPath: string
+  readonly size: number
+}
+
 async function enumerateCSharpFiles(
   canonicalRoot: string,
   baseDir: string,
   currentDir: string,
   depth: number,
-  out: { relativePath: string; canonicalPath: string }[]
+  maxTotalFiles: number,
+  out: EnumeratedSourceFile[]
 ): Promise<void> {
   if (depth > maxEnumerateDepth) {
     throw new SsisPathViolationError(`Directory depth exceeds maximum of ${maxEnumerateDepth}.`)
@@ -115,12 +128,21 @@ async function enumerateCSharpFiles(
     if (skippedFolders.has(entry.name.toLowerCase())) continue
     const candidateRel = relative(canonicalRoot, join(currentDir, entry.name))
     const resolved = await resolveContainedPath(canonicalRoot, candidateRel)
+    if (!isStrictlyInside(baseDir, resolved)) {
+      throw new SsisPathViolationError(`Path '${entry.name}' escapes its containing script or shared library directory.`)
+    }
     const info = await stat(resolved)
     if (info.isDirectory()) {
-      await enumerateCSharpFiles(canonicalRoot, baseDir, resolved, depth + 1, out)
+      await enumerateCSharpFiles(canonicalRoot, baseDir, resolved, depth + 1, maxTotalFiles, out)
     } else if (info.isFile() && extname(entry.name).toLowerCase() === '.cs') {
+      if (out.length >= maxTotalFiles) {
+        throw new Error(`Script exceeds maximum of ${scriptLangLimits.maxFilesPerSession} source files.`)
+      }
+      if (info.size > maxCSharpFileBytes) {
+        throw new Error(`File '${entry.name}' exceeds maximum size limit (${maxCSharpFileBytes} bytes).`)
+      }
       const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
-      out.push({ relativePath: relFromBase, canonicalPath: resolved })
+      out.push({ relativePath: relFromBase, canonicalPath: resolved, size: info.size })
     }
   }
 }
@@ -189,8 +211,8 @@ export class SsisScriptEditorHost {
         ? manifest.targetServerVersion
         : 'SQLServer2022'
 
-    const primaryCsPaths: { relativePath: string; canonicalPath: string }[] = []
-    await enumerateCSharpFiles(canonicalRoot, scriptDir, scriptDir, 0, primaryCsPaths)
+    const primaryCsPaths: EnumeratedSourceFile[] = []
+    await enumerateCSharpFiles(canonicalRoot, scriptDir, scriptDir, 0, scriptLangLimits.maxFilesPerSession, primaryCsPaths)
     if (primaryCsPaths.length === 0) {
       throw new Error(`No C# (.cs) source files were found in '${input.sourcePath}'.`)
     }
@@ -280,8 +302,9 @@ export class SsisScriptEditorHost {
       usedLibIds.add(libProjectId.toLowerCase())
 
       const libRelRoot = relative(canonicalRoot, libDir).replace(/\\/g, '/')
-      const libCsPaths: { relativePath: string; canonicalPath: string }[] = []
-      await enumerateCSharpFiles(canonicalRoot, libDir, libDir, 0, libCsPaths)
+      const remainingFileBudget = Math.max(0, scriptLangLimits.maxFilesPerSession - totalFiles)
+      const libCsPaths: EnumeratedSourceFile[] = []
+      await enumerateCSharpFiles(canonicalRoot, libDir, libDir, 0, remainingFileBudget, libCsPaths)
 
       const libFiles: ScriptLangFileInput[] = []
       for (const entry of libCsPaths) {
@@ -400,8 +423,9 @@ export class SsisScriptEditorHost {
     const relFromRoot = relative(session.canonicalRoot, tracked.canonicalPath)
     const verifiedPath = await resolveContainedPath(session.canonicalRoot, relFromRoot)
     const normalizedContent = input.content.replace(/\r\n/g, '\n')
-    await writeUtf8Atomic(verifiedPath, normalizedContent)
 
+    // Validate & stage in ScriptLangHost BEFORE mutating disk so forbidden directives (#r/#load)
+    // or size-limit rejections fail atomically without overwriting the file on disk.
     let version = 1
     if (tracked.language === 'csharp') {
       const updated = await this.deps.scriptLang.request('scriptLang.updateDocument', {
@@ -412,6 +436,25 @@ export class SsisScriptEditorHost {
       }, { generation: session.generation })
       version = updated.version
     }
+
+    try {
+      await writeUtf8Atomic(verifiedPath, normalizedContent)
+    } catch (writeError) {
+      // Best-effort restore prior on-disk text in ScriptLangHost if disk write failed.
+      if (tracked.language === 'csharp') {
+        const prior = await readFile(verifiedPath, 'utf8').catch(() => null)
+        if (prior !== null) {
+          await this.deps.scriptLang.request('scriptLang.updateDocument', {
+            sessionId: input.sessionId,
+            projectId: input.projectId,
+            relativePath: input.relativePath,
+            content: prior.replace(/\r\n/g, '\n')
+          }, { generation: session.generation }).catch(() => {})
+        }
+      }
+      throw writeError
+    }
+
     return { saved: true, version }
   }
 

@@ -161,8 +161,15 @@ static class SsisScriptLangChecks
         }
         check(readOnlyRefused, "Read-only generated DtsVariables.g.cs rejects edits");
 
-        // 9. #r and #load scripting directives strictly refused (both on open and update)
-        foreach (var directive in new[] { "#r \"System.Xml.dll\"\nclass C {}", "   #load \"evil.csx\"\nclass C {}" })
+        // 9. #r and #load scripting directives strictly refused (including whitespace-separated `# r` / `#   load`),
+        //    while multiline verbatim/raw string literals and block comments containing `#r`/`#load` are allowed.
+        foreach (var directive in new[]
+        {
+            "#r \"System.Xml.dll\"\nclass C {}",
+            "   #load \"evil.csx\"\nclass C {}",
+            "# r \"foo.dll\"\nclass C {}",
+            "#   load \"evil.csx\"\nclass C {}",
+        })
         {
             var refusedOnUpdate = false;
             try
@@ -192,6 +199,31 @@ static class SsisScriptLangChecks
             }
             check(refusedOnOpen, $"Directive refused on open: {directive.Split('\n')[0].Trim()}");
         }
+
+        // Multiline verbatim/raw string literals and block comments containing `#r`/`#load` lines MUST be accepted.
+        var stringLiteralAndCommentSource = """"
+            public sealed class LiteralAndCommentOk
+            {
+                /*
+                #r "not-a-directive.dll"
+                #load "not-a-directive.csx"
+                */
+                public const string Verbatim = @"line1
+            #r ""also-not-a-directive.dll""
+            #load ""also-not-a-directive.csx""";
+
+                public const string Raw = """
+            #r "raw-not-a-directive.dll"
+            #   load "raw-not-a-directive.csx"
+            """;
+            }
+            """";
+        var literalSession = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "LiteralOk",
+            Files: [new ScriptLangFileInput("ScriptMain.cs", stringLiteralAndCommentSource)]));
+        var literalDiags = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(literalSession.SessionId));
+        check(!literalDiags.Items.Any(d => d.Severity == "error"), "Multiline verbatim/raw strings and block comments containing #r/#load are accepted with 0 errors");
+        engine.CloseSession(new ScriptLangCloseSessionRequest(literalSession.SessionId));
 
         // 10. Strict file count, char length, total char, path containment, and reference allowlist bounds
         using (var boundedEngine = new ScriptLangWorkspaceEngine(maxFilesPerSession: 2, maxFileChars: 200, maxTotalChars: 300))
@@ -244,8 +276,12 @@ static class SsisScriptLangChecks
             check(totalTooLarge, "Total char bound refuses combined oversized workspace");
         }
 
-        // Path containment checks
-        foreach (var badPath in new[] { "../escape.cs", @"\\attacker\share\foo.cs", "foo.cs:ads", ".git/config.cs", "CON.cs", "/abs/file.cs" })
+        // Path containment checks (including COM0/LPT0 and superscript COM¹/²/³ / LPT¹/²/³)
+        foreach (var badPath in new[]
+        {
+            "../escape.cs", @"\\attacker\share\foo.cs", "foo.cs:ads", ".git/config.cs", "CON.cs", "/abs/file.cs",
+            "COM0.cs", "LPT0.cs", "COM\u00B9.cs", "COM\u00B2.cs", "COM\u00B3.cs", "LPT\u00B9.cs", "LPT\u00B2.cs", "LPT\u00B3.cs",
+        })
         {
             var pathRefused = false;
             try
@@ -257,6 +293,28 @@ static class SsisScriptLangChecks
                 pathRefused = true;
             }
             check(pathRefused, $"ScriptLangPathGuard refuses unsafe path: {badPath}");
+        }
+
+        // Allowlisted reference path refuses NT device and mixed-slash UNC prefixes (\??\, /??/, \/, /\)
+        var testAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Microsoft.SqlServer.DTSRuntimeWrap.dll" };
+        foreach (var badRef in new[]
+        {
+            @"\??\C:\Windows\System32\Microsoft.SqlServer.DTSRuntimeWrap.dll",
+            "/??/C:/Windows/System32/Microsoft.SqlServer.DTSRuntimeWrap.dll",
+            @"\/attacker/share/Microsoft.SqlServer.DTSRuntimeWrap.dll",
+            @"/\attacker/share/Microsoft.SqlServer.DTSRuntimeWrap.dll",
+        })
+        {
+            var refRefused = false;
+            try
+            {
+                _ = ScriptLangPathGuard.ValidateAllowlistedReferencePath(badRef, testAllowlist);
+            }
+            catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.ReferenceForbidden)
+            {
+                refRefused = true;
+            }
+            check(refRefused, $"ValidateAllowlistedReferencePath refuses NT/UNC device prefix: {badRef[..Math.Min(10, badRef.Length)]}");
         }
 
         // Non-allowlisted metadata reference refusal
@@ -287,6 +345,76 @@ static class SsisScriptLangChecks
             cancelledOk = true;
         }
         check(cancelledOk, "Pre-cancelled request token aborts diagnostics immediately");
+
+        // Caller-supplied cancellable token is NOT prematurely clamped by short defaultOperationTimeout,
+        // while internal timeout on CancellationToken.None reports ScriptLangErrorCodes.Timeout.
+        using (var slowProviderEngine = new ScriptLangWorkspaceEngine(
+            referenceProvider: new DelayedScriptReferenceProvider(TimeSpan.FromMilliseconds(120)),
+            defaultOperationTimeout: TimeSpan.FromMilliseconds(25)))
+        {
+            using var callerCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var notClamped = await slowProviderEngine.OpenSessionAsync(
+                new ScriptLangOpenSessionRequest("CallerDeadline", [new ScriptLangFileInput("ScriptMain.cs", "class A {}")]),
+                callerCts.Token);
+            check(!string.IsNullOrEmpty(notClamped.SessionId), "Caller-supplied cancellable deadline is not prematurely clamped by defaultOperationTimeout");
+            slowProviderEngine.CloseSession(new ScriptLangCloseSessionRequest(notClamped.SessionId));
+
+            var internalTimedOut = false;
+            try
+            {
+                await slowProviderEngine.OpenSessionAsync(
+                    new ScriptLangOpenSessionRequest("InternalTimeout", [new ScriptLangFileInput("ScriptMain.cs", "class A {}")]),
+                    CancellationToken.None);
+            }
+            catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.Timeout)
+            {
+                internalTimedOut = true;
+            }
+            check(internalTimedOut, "Internal defaultOperationTimeout throws ScriptLangErrorCodes.Timeout when caller provides no cancellation token");
+        }
+
+        // Concurrent OpenSessionAsync burst strictly enforces maxSessions cap and CloseSession during queries never leaks ObjectDisposedException
+        using (var capEngine = new ScriptLangWorkspaceEngine(maxSessions: 2))
+        {
+            var openTasks = Enumerable.Range(0, 8)
+                .Select(i => Task.Run(async () =>
+                {
+                    try
+                    {
+                        var r = await capEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                            ProjectName: $"Burst{i}",
+                            Files: [new ScriptLangFileInput("ScriptMain.cs", $"class Burst{i} {{}}")]));
+                        return (Ok: true, Id: r.SessionId, Code: (string?)null);
+                    }
+                    catch (ScriptLangException ex)
+                    {
+                        return (Ok: false, Id: string.Empty, Code: (string?)ex.Code);
+                    }
+                }))
+                .ToArray();
+            var burstResults = await Task.WhenAll(openTasks);
+            var succeeded = burstResults.Where(r => r.Ok).ToList();
+            var busy = burstResults.Where(r => !r.Ok && r.Code == ScriptLangErrorCodes.Busy).ToList();
+            check(succeeded.Count == 2 && capEngine.ActiveSessions == 2 && busy.Count == 6,
+                $"Concurrent OpenSessionAsync strictly enforces maxSessions=2 (ok={succeeded.Count}, active={capEngine.ActiveSessions}, busy={busy.Count})");
+
+            // Close session while racing GetDiagnosticsAsync / GoToDefinitionAsync — must succeed or throw NOT_FOUND (never ObjectDisposedException).
+            var victimId = succeeded[0].Id;
+            var raceTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await capEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(victimId));
+                    return true;
+                }
+                catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.NotFound)
+                {
+                    return true;
+                }
+            });
+            capEngine.CloseSession(new ScriptLangCloseSessionRequest(victimId));
+            check(await raceTask, "Concurrent CloseSession during GetDiagnosticsAsync completes cleanly or returns NOT_FOUND");
+        }
 
         // 11. Pluggable reference-provider seam (IScriptReferenceProvider for PR 4B Varia.Ssis.ScriptSdk)
         var sdkBytes = EmitCleanRoomSdkBytes();
@@ -429,6 +557,22 @@ static class SsisScriptLangChecks
             throw new InvalidOperationException("Failed to emit clean-room SDK stub: " + string.Join("; ", emit.Diagnostics));
         }
         return ms.ToArray();
+    }
+
+    private sealed class DelayedScriptReferenceProvider(TimeSpan delay) : IScriptReferenceProvider
+    {
+        private readonly DefaultScriptReferenceProvider inner = new();
+        public string ProviderName => "DelayedTestProvider";
+
+        public ScriptReferenceResolution ResolveReferences(ScriptReferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            var waited = cancellationToken.WaitHandle.WaitOne(delay);
+            if (waited)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return inner.ResolveReferences(request, cancellationToken);
+        }
     }
 
     private sealed class InMemorySdkReferenceProvider(byte[] peBytes) : IScriptReferenceProvider

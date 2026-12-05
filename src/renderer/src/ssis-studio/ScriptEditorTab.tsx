@@ -123,9 +123,12 @@ export default function ScriptEditorTab({
   const modelsRef = useRef<Map<string, Monaco.editor.ITextModel>>(new Map())
   const fileByKeyRef = useRef<Map<string, SsisScriptEditorFile>>(new Map())
   const savedTextRef = useRef<Map<string, string>>(new Map())
+  const syncedTextRef = useRef<Map<string, string>>(new Map())
   const dirtyRevisionsRef = useRef<Map<string, number>>(new Map())
   const dirtyDisposersRef = useRef<Map<string, { dispose(): void }>>(new Map())
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const debounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const pendingFlushRef = useRef<Map<string, Promise<void>>>(new Map())
+  const mountedRef = useRef(true)
   const diagEpochRef = useRef(0)
   const activeKeyRef = useRef(activeKey)
   activeKeyRef.current = activeKey
@@ -195,31 +198,72 @@ export default function ScriptEditorTab({
   }, [workbench.monaco])
 
   const refreshDiagnostics = useCallback(async () => {
-    if (!resolvedApi?.scriptDiagnostics) return
+    if (!resolvedApi?.scriptDiagnostics || !mountedRef.current) return
     const epoch = ++diagEpochRef.current
     setDiagnosticsLoading(true)
     try {
       const result = await resolvedApi.scriptDiagnostics({ sessionId: session.sessionId })
-      if (epoch !== diagEpochRef.current) return
+      if (!mountedRef.current || epoch !== diagEpochRef.current) return
       if (result.ok) {
         setDiagnostics(result.value.items)
         setDiagnosticsTruncated(result.value.truncated)
         applyDiagnosticsMarkers(result.value.items)
       }
     } finally {
-      if (epoch === diagEpochRef.current) setDiagnosticsLoading(false)
+      if (mountedRef.current && epoch === diagEpochRef.current) setDiagnosticsLoading(false)
     }
   }, [resolvedApi, session.sessionId, applyDiagnosticsMarkers])
+
+  const flushPendingUpdate = useCallback(async (key: string, triggerDiagnostics = false): Promise<void> => {
+    const timer = debounceTimersRef.current.get(key)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      debounceTimersRef.current.delete(key)
+    }
+    const inFlight = pendingFlushRef.current.get(key)
+    if (inFlight) await inFlight
+
+    const file = fileByKeyRef.current.get(key)
+    const model = modelsRef.current.get(key)
+    const updateScriptDocument = resolvedApi?.updateScriptDocument
+    if (!file || file.readOnly || file.language !== 'csharp' || !model || model.isDisposed() || !updateScriptDocument) {
+      return
+    }
+    const currentText = model.getValue()
+    if (syncedTextRef.current.get(key) === currentText) return
+
+    const task = (async () => {
+      const updated = await updateScriptDocument({
+        sessionId: session.sessionId,
+        projectId: file.projectId,
+        relativePath: file.relativePath,
+        content: currentText
+      })
+      if (updated.ok) {
+        syncedTextRef.current.set(key, currentText)
+        if (triggerDiagnostics && mountedRef.current) {
+          await refreshDiagnostics()
+        }
+      }
+    })()
+    pendingFlushRef.current.set(key, task)
+    try {
+      await task
+    } finally {
+      if (pendingFlushRef.current.get(key) === task) pendingFlushRef.current.delete(key)
+    }
+  }, [resolvedApi, session.sessionId, refreshDiagnostics])
 
   const saveFileByKey = useCallback(async (key: string): Promise<boolean> => {
     const file = fileByKeyRef.current.get(key)
     const model = modelsRef.current.get(key)
     if (!file || file.readOnly || !model || model.isDisposed() || !resolvedApi?.saveScriptFile) return true
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current)
-      debounceTimerRef.current = null
+    const timer = debounceTimersRef.current.get(key)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      debounceTimersRef.current.delete(key)
     }
-    setSaving(true)
+    if (mountedRef.current) setSaving(true)
     try {
       const content = model.getValue()
       const res = await resolvedApi.saveScriptFile({
@@ -228,11 +272,13 @@ export default function ScriptEditorTab({
         relativePath: file.relativePath,
         content
       })
+      if (!mountedRef.current) return res.ok
       if (!res.ok) {
         setStatusMessage(res.error)
         return false
       }
       savedTextRef.current.set(key, content)
+      syncedTextRef.current.set(key, content)
       setDirtyKeys(prev => {
         if (!prev.has(key)) return prev
         const next = new Set(prev)
@@ -245,7 +291,7 @@ export default function ScriptEditorTab({
       void refreshDiagnostics()
       return true
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }, [resolvedApi, session.sessionId, refreshDiagnostics])
 
@@ -297,10 +343,13 @@ export default function ScriptEditorTab({
 
   const handleGoToDefinition = useCallback(async () => {
     const editor = editorRef.current
-    const file = fileByKeyRef.current.get(activeKeyRef.current)
+    const key = activeKeyRef.current
+    const file = fileByKeyRef.current.get(key)
     if (!editor || !file || file.language !== 'csharp' || !resolvedApi?.scriptDefinition) return
     const pos = editor.getPosition()
     if (!pos) return
+    await flushPendingUpdate(key)
+    if (!mountedRef.current) return
     const result = await resolvedApi.scriptDefinition({
       sessionId: session.sessionId,
       projectId: file.projectId,
@@ -308,6 +357,7 @@ export default function ScriptEditorTab({
       line: pos.lineNumber,
       column: pos.column
     })
+    if (!mountedRef.current) return
     if (!result.ok) {
       setStatusMessage(result.error)
       return
@@ -318,7 +368,7 @@ export default function ScriptEditorTab({
     } else {
       setStatusMessage('No source definition found in script or shared libraries.')
     }
-  }, [resolvedApi, session.sessionId, jumpToLocation])
+  }, [resolvedApi, session.sessionId, jumpToLocation, flushPendingUpdate])
 
   const handleSaveActive = useCallback(async () => {
     await saveFileByKey(activeKeyRef.current)
@@ -340,6 +390,7 @@ export default function ScriptEditorTab({
         if (!ok) return
       }
       const res = await resolvedApi.buildScriptTierA({ sessionId: session.sessionId })
+      if (!mountedRef.current) return
       if (res.ok) {
         setBuildOutcome(res.value)
         setStatusMessage(res.value.ok
@@ -349,9 +400,9 @@ export default function ScriptEditorTab({
         setStatusMessage(res.error)
       }
     } finally {
-      setBuilding(false)
+      if (mountedRef.current) setBuilding(false)
     }
-  }, [resolvedApi, session.trusted, session.sessionId, session.scriptName, dirtyKeys, saveFileByKey])
+  }, [resolvedApi, session.trusted, session.sessionId, session.scriptName, saveFileByKey])
 
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
@@ -363,8 +414,10 @@ export default function ScriptEditorTab({
     overflow.className = 'monaco-editor editor-overflow-widgets'
     container.ownerDocument.body.appendChild(overflow)
 
+    mountedRef.current = true
     const initialModels = new Map<string, Monaco.editor.ITextModel>()
     const initialSaved = new Map<string, string>()
+    const initialSynced = new Map<string, string>()
     const contentListeners: Monaco.IDisposable[] = []
 
     for (const file of session.files) {
@@ -375,30 +428,26 @@ export default function ScriptEditorTab({
       if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
       initialModels.set(key, model)
       initialSaved.set(key, file.content)
+      initialSynced.set(key, file.content)
 
       if (!file.readOnly && file.language === 'csharp') {
         contentListeners.push(model.onDidChangeContent(() => {
           const text = model.getValue()
           const isDirty = text !== (savedTextRef.current.get(key) ?? '')
           markFileDirtyState(key, isDirty)
-          if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
-          debounceTimerRef.current = setTimeout(async () => {
-            debounceTimerRef.current = null
-            if (!resolvedApi?.updateScriptDocument || model.isDisposed()) return
-            const updated = await resolvedApi.updateScriptDocument({
-              sessionId: session.sessionId,
-              projectId: file.projectId,
-              relativePath: file.relativePath,
-              content: model.getValue()
-            })
-            if (updated.ok) await refreshDiagnostics()
-          }, editDebounceMs)
+          const existingTimer = debounceTimersRef.current.get(key)
+          if (existingTimer !== undefined) clearTimeout(existingTimer)
+          debounceTimersRef.current.set(key, setTimeout(() => {
+            debounceTimersRef.current.delete(key)
+            void flushPendingUpdate(key, true)
+          }, editDebounceMs))
         }))
       }
     }
 
     modelsRef.current = initialModels
     savedTextRef.current = initialSaved
+    syncedTextRef.current = initialSynced
 
     const startFile = fileByKeyRef.current.get(activeKeyRef.current) ?? session.files[0]
     const startKey = startFile ? scriptFileKey(startFile.projectId, startFile.relativePath) : ''
@@ -452,8 +501,11 @@ export default function ScriptEditorTab({
         }
         const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
         if (!entry) return { suggestions: [] }
-        const file = fileByKeyRef.current.get(entry[0])
+        const [key] = entry
+        const file = fileByKeyRef.current.get(key)
         if (!file) return { suggestions: [] }
+        await flushPendingUpdate(key)
+        if (!mountedRef.current || model.isDisposed()) return { suggestions: [] }
         const res = await resolvedApi.scriptComplete({
           sessionId: session.sessionId,
           projectId: file.projectId,
@@ -490,8 +542,11 @@ export default function ScriptEditorTab({
         }
         const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
         if (!entry) return null
-        const file = fileByKeyRef.current.get(entry[0])
+        const [key] = entry
+        const file = fileByKeyRef.current.get(key)
         if (!file) return null
+        await flushPendingUpdate(key)
+        if (!mountedRef.current || model.isDisposed()) return null
         const res = await resolvedApi.scriptHover({
           sessionId: session.sessionId,
           projectId: file.projectId,
@@ -525,7 +580,10 @@ export default function ScriptEditorTab({
     }
 
     return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+      mountedRef.current = false
+      for (const timer of debounceTimersRef.current.values()) clearTimeout(timer)
+      debounceTimersRef.current.clear()
+      pendingFlushRef.current.clear()
       completionProvider.dispose()
       hoverProvider.dispose()
       f12Action.dispose()

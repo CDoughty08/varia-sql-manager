@@ -140,14 +140,15 @@ describe('Release builds', () => {
       bytes.writeUInt32LE(16, 36)
       return bytes
     }
-    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', langHost: { include?: boolean; signed?: boolean; pkgVersion?: string } = {}) => {
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', langHost: { include?: boolean; signed?: boolean; backendSigned?: boolean; pkgVersion?: string } = {}) => {
       const includeLangHost = langHost.include ?? true
       const langHostSigned = langHost.signed ?? true
+      const backendSigned = langHost.backendSigned ?? true
       const langPkgVersion = langHost.pkgVersion ?? '1.0.0'
       const targetKey = `.NETCoreApp,Version=v${version}/${rid}`
       rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
-      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), machO(true))
+      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), machO(backendSigned))
       if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
       writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({
         runtimeTarget: { name: targetKey },
@@ -194,6 +195,8 @@ describe('Release builds', () => {
       expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
       publish('osx-arm64', true, '11.0', 'signed', { include: false })
       expect(backendProblem('osx-arm64', project)).toMatch(/C# script language host is not published/)
+      publish('osx-arm64', true, '11.0', 'signed', { backendSigned: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Backend.*carries no code signature/)
       publish('osx-arm64', true, '11.0', 'signed', { signed: false })
       expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Ssis\.ScriptLangHost.*carries no code signature/)
       publish('osx-arm64', true, '11.0', 'signed', { pkgVersion: '2.0.0' })

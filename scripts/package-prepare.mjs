@@ -5,7 +5,7 @@
 // Each lane holds its output until completion so CI logs stay grouped.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -215,12 +215,6 @@ export function mergeDualApphosts({ backendDir, langHostDir, outputDir, rid }) {
     const dst = join(outputDir, rel)
     mkdirSync(dirname(dst), { recursive: true })
     copyFileSync(src, dst)
-    if (process.platform !== 'win32') {
-      const mode = statSync(src).mode
-      if ((mode & 0o111) !== 0) {
-        // copyFileSync preserves executable bits on POSIX; kept explicit for clarity.
-      }
-    }
   }
 
   for (const rel of langHostUniqueFiles) {
