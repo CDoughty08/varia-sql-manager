@@ -129,7 +129,7 @@ export default function ConnectionManagersTray({
 
           return <article key={conn.id} className="ssis-conn-tile" data-connection-scope={conn.scope}>
             <div className="ssis-conn-tile-top">
-              <span className={`ssis-cm-kind-ic kind-${conn.kind}${customIconUrl ? ' has-custom-icon' : ''}`} aria-hidden="true">
+              <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
                 <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
               </span>
               <button

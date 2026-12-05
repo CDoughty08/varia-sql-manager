@@ -161,9 +161,9 @@ internal sealed class ComponentIconExtractor
             }
         }
 
-        // 3. Explicit standalone .ico / .png file path (when IconFile points directly to an icon file).
-        var fileCandidate = LooksLikeFilePath(iconFile) ? iconFile : LooksLikeFilePath(fileName) ? fileName : null;
-        if (fileCandidate is not null && File.Exists(fileCandidate))
+        // 3. Explicit standalone .ico / .png file path (when IconFile/FileName points directly to a local file).
+        var fileCandidate = ResolveExistingSafeLocalFile(iconFile, fileName);
+        if (fileCandidate is not null)
         {
             var ext = Path.GetExtension(fileCandidate);
             if (ext.Equals(".ico", StringComparison.OrdinalIgnoreCase)
@@ -182,9 +182,9 @@ internal sealed class ComponentIconExtractor
                 && (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) || ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 && iconResource is not null
                 && int.TryParse(iconResource, out var iconResNum)
-                && iconResNum != int.MinValue)
+                && iconResNum >= -ushort.MaxValue)
             {
-                // 4. Native Win32 DLL icon resource (explicit numeric ID or index ONLY; never generic shell DLL icon).
+                // 4. Native Win32 DLL icon resource (explicit numeric ID -65535..-1 or 0-based index ONLY; never generic shell DLL icon).
                 var cacheKey = "native|" + fileCandidate + "|" + iconResNum;
                 if (!resourceDataUrlCache.TryGetValue(cacheKey, out var cached))
                 {
@@ -395,6 +395,7 @@ internal sealed class ComponentIconExtractor
         }
 
         // 3. Embedded .resources ResourceReader fallback (e.g., Properties.Resources.resources).
+        // Check enumerator.Key BEFORE reading enumerator.Value so non-matching GDI+ resources are never materialized or leaked.
         var keyWithoutExt = Path.GetFileNameWithoutExtension(resourceName);
         foreach (var candidate in manifestNames)
         {
@@ -406,33 +407,37 @@ internal sealed class ComponentIconExtractor
                 using var stream = assembly.GetManifestResourceStream(candidate);
                 if (stream is null) continue;
                 using var reader = new ResourceReader(stream);
-                foreach (DictionaryEntry entry in reader)
+                var enumerator = reader.GetEnumerator();
+                while (enumerator.MoveNext())
                 {
-                    if (entry.Key is not string key) continue;
+                    if (enumerator.Key is not string key) continue;
                     var keyMatch = string.Equals(key, resourceName, StringComparison.OrdinalIgnoreCase)
                         || (!string.IsNullOrEmpty(keyWithoutExt) && string.Equals(key, keyWithoutExt, StringComparison.OrdinalIgnoreCase));
                     if (!keyMatch) continue;
 
-                    if (entry.Value is Icon resIcon)
+                    var value = enumerator.Value;
+                    try
                     {
-                        using (resIcon)
+                        if (value is Icon resIcon)
                         {
                             var encoded = NormalizeIconToDataUrl(resIcon);
                             if (encoded is not null) return encoded;
                         }
-                    }
-                    else if (entry.Value is Image resImage)
-                    {
-                        using (resImage)
+                        else if (value is Image resImage)
                         {
                             var encoded = NormalizeImageToDataUrl(resImage);
                             if (encoded is not null) return encoded;
                         }
+                        else if (value is byte[] rawBytes)
+                        {
+                            var encoded = DecodeBytesToDataUrl(rawBytes);
+                            if (encoded is not null) return encoded;
+                        }
                     }
-                    else if (entry.Value is byte[] rawBytes)
+                    finally
                     {
-                        var encoded = DecodeBytesToDataUrl(rawBytes);
-                        if (encoded is not null) return encoded;
+                        if (value is IDisposable disposable)
+                            disposable.Dispose();
                     }
                 }
             }
@@ -445,8 +450,9 @@ internal sealed class ComponentIconExtractor
         return null;
     }
 
-    private static string? TryExtractFromImageFile(string filePath)
+    internal static string? TryExtractFromImageFile(string filePath)
     {
+        if (!IsSafeLocalFilePath(filePath)) return null;
         var fi = new FileInfo(filePath);
         if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxRawResourceBytes)
             return null;
@@ -457,7 +463,9 @@ internal sealed class ComponentIconExtractor
 
     internal static string? TryExtractFromNativeModule(string modulePath, int iconResourceNumber)
     {
-        if (string.IsNullOrWhiteSpace(modulePath) || !File.Exists(modulePath) || iconResourceNumber == int.MinValue)
+        // Guard negative resource IDs strictly to -65535..-1 so MAKEINTRESOURCE(absId) always satisfies IS_INTRESOURCE
+        // and LoadImageW can never dereference a > 0xFFFF value as a raw LPCWSTR pointer.
+        if (!IsSafeLocalFilePath(modulePath) || !File.Exists(modulePath) || iconResourceNumber < -ushort.MaxValue)
             return null;
 
         var hModule = LoadLibraryEx(modulePath, IntPtr.Zero, LoadLibraryAsDatafile | LoadLibraryAsImageResource);
@@ -713,6 +721,42 @@ internal sealed class ComponentIconExtractor
             if (data[i] != prefix[i]) return false;
         }
         return true;
+    }
+
+    internal static bool IsSafeLocalFilePath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var path = value!.Trim();
+        if (path.Length < 4 || path.IndexOf('\0') >= 0) return false;
+
+        // Reject UNC shares (\\server\share, //server/share) and Win32/NT device paths (\\?\, \\.\, \??\).
+        if (path[0] == '\\' || path[0] == '/') return false;
+
+        // Require rooted local ASCII drive path (e.g. C:\... or C:/...).
+        var drive = path[0];
+        var isAsciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+        if (!isAsciiLetter || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
+            return false;
+
+        // Reject NTFS Alternate Data Streams or extra colons after the drive prefix.
+        if (path.IndexOf(':', 2) >= 0) return false;
+
+        // Reject parent directory traversal segments ("..").
+        var segments = path.Substring(3).Split('\\', '/');
+        foreach (var seg in segments)
+        {
+            if (seg == "..") return false;
+        }
+        return true;
+    }
+
+    private static string? ResolveExistingSafeLocalFile(string? iconFile, string? fileName)
+    {
+        if (IsSafeLocalFilePath(iconFile) && File.Exists(iconFile))
+            return iconFile;
+        if (IsSafeLocalFilePath(fileName) && File.Exists(fileName))
+            return fileName;
+        return null;
     }
 
     private static bool LooksLikeFilePath(string? value)

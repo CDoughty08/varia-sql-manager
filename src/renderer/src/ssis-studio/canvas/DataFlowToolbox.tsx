@@ -7,11 +7,10 @@ import {
   type SsisDataFlowToolboxCategory,
   type SsisDataFlowToolboxItem
 } from '../../../../shared/ssis-studio/dataflow'
-import {
-  isValidExtensionIconDataUrl,
-  type SsisExtensionComponentRole,
-  type SsisExtensionComponentView,
-  type SsisExtensionsCatalogResult
+import type {
+  SsisExtensionComponentRole,
+  SsisExtensionComponentView,
+  SsisExtensionsCatalogResult
 } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -239,7 +238,6 @@ export default function DataFlowToolbox({
           {extensions?.installed && filteredExtensions.map(ext => {
             const canInsert = !disabled && !!onInsertExtension
             const tone = roleTone(ext.role)
-            const hasCustomIcon = isValidExtensionIconDataUrl(ext.iconDataUrl)
             return <div
               key={ext.id || ext.creationName}
               className={`ssis-toolbox-item${!canInsert ? ' is-disabled' : ''}`}
@@ -263,7 +261,7 @@ export default function DataFlowToolbox({
                 }
               }}
             >
-              <span className={`ssis-toolbox-ic tone-${tone}${hasCustomIcon ? ' has-custom-icon' : ''}`} aria-hidden="true">
+              <span className={`ssis-toolbox-ic tone-${tone}`} aria-hidden="true">
                 <SsisComponentIcon iconDataUrl={ext.iconDataUrl} fallback={extensionCompIcon(ext)} size={16} />
               </span>
               <span className="ssis-toolbox-copy">

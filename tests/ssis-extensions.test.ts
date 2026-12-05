@@ -505,12 +505,13 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
     const badValues = [
       '',
       'data:image/png;base64,short',
+      'data:image/png;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
       'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/',
       'https://example.com/icon.png',
       'javascript:alert(1)',
-      'data:image/png;base64,abc<script>alert(1)</script>',
-      `data:image/png;base64,${'A'.repeat(maxExtensionIconDataUrlChars)}`
+      'data:image/png;base64,iVBORw0KGgo<script>alert(1)</script>',
+      `data:image/png;base64,iVBORw0KGgo${'A'.repeat(maxExtensionIconDataUrlChars)}`
     ]
     for (const bad of badValues) {
       expect(isValidExtensionIconDataUrl(bad), bad.slice(0, 48)).toBe(false)
@@ -525,7 +526,7 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
   })
 
   it('sanitizes invalid iconDataUrl values and enforces the 512 KiB total icon budget in SsisHostExtensionsClient', async () => {
-    const oversizedChunk = `data:image/png;base64,${'A'.repeat(20_000)}`
+    const oversizedChunk = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(20_000)}`
     const tasks = Array.from({ length: 30 }, (_, i) => ({
       id: `task-${i}`,
       name: `Task ${i}`,
@@ -789,14 +790,15 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
     expect(tabHost.querySelectorAll('img.ssis-comp-icon-img')).toHaveLength(1)
   })
 
-  it('caches PixiJS component icon textures with bounded LRU eviction, error fallback, and clean disposal', () => {
+  it('caches PixiJS component icon textures with bounded LRU eviction, pre-destroy eviction callback, error fallback, and clean disposal', () => {
     const images: IconImageLike[] = []
-    const destroyed: string[] = []
+    const events: string[] = []
     const onReady = vi.fn()
 
     const cache = new ComponentIconTextureCache<DisposableTexture & { readonly id: string }>({
       maxEntries: 2,
       onTextureReady: onReady,
+      onTextureEvicted: texture => { events.push(`evict:${texture.id}`) },
       createImage: () => {
         const img: IconImageLike = {
           src: '',
@@ -810,7 +812,7 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
       },
       createTexture: img => ({
         id: img.src,
-        destroy: () => { destroyed.push(img.src) }
+        destroy: () => { events.push(`destroy:${img.src}`) }
       })
     })
 
@@ -830,10 +832,10 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
     ;(images[1]!.onload as () => void)()
     expect(cache.size).toBe(2)
 
-    // Load a third icon -> evicts oldest (validTestPng) and calls destroy(true)!
+    // Load a third icon -> notifies onTextureEvicted BEFORE calling destroy(true) on oldest (validTestPng)!
     const validTestPng3 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAQAAAD8IX00AAAADElEQVR42mNkYGBgAAAABAABJzQnCgAAAABJRU5ErkJggg=='
     expect(cache.getOrLoad(validTestPng3)).toBeUndefined()
-    expect(destroyed).toContain(validTestPng)
+    expect(events).toEqual([`evict:${validTestPng}`, `destroy:${validTestPng}`])
     // Error on third icon marks it failed cleanly without retry loops
     ;(images[2]!.onerror as () => void)()
     expect(cache.getOrLoad(validTestPng3)).toBeUndefined()
@@ -845,7 +847,7 @@ describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
 
     // dispose() destroys all remaining textures cleanly
     cache.dispose()
-    expect(destroyed).toContain(validTestPng2)
+    expect(events).toContain(`destroy:${validTestPng2}`)
     expect(cache.size).toBe(0)
   })
 })

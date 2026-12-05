@@ -9,7 +9,8 @@ export type SsisExtensionComponentRole = 'source' | 'transform' | 'destination'
 export const maxExtensionIconDataUrlChars = 24_576
 export const maxTotalExtensionIconDataUrlChars = 512 * 1024
 const extensionIconDataUrlPrefix = 'data:image/png;base64,'
-const extensionIconDataUrlPattern = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/
+// Enforce the 8-byte PNG signature (89 50 4E 47 0D 0A 1A 0A -> base64 prefix iVBORw0KGg[opqr]) at TS/Zod boundaries too.
+const extensionIconDataUrlPattern = /^data:image\/png;base64,iVBORw0KGg[opqr][A-Za-z0-9+/=]+$/
 
 export const ssisExtensionIconDataUrlSchema = z.string()
   .min(extensionIconDataUrlPrefix.length + 12)

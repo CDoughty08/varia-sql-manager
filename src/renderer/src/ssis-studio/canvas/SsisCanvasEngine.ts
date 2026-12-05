@@ -137,7 +137,15 @@ export class SsisCanvasEngine {
     return sprite
   }, sprite => { sprite.visible = false }, sprite => sprite.destroy(), 256)
   private readonly iconTextures = new ComponentIconTextureCache({
-    onTextureReady: () => this.invalidate()
+    onTextureReady: () => this.invalidate(),
+    onTextureEvicted: evicted => {
+      for (const child of this.iconsLayer.children) {
+        if (child instanceof Sprite && child.texture === evicted) {
+          child.texture = Texture.EMPTY
+          child.visible = false
+        }
+      }
+    }
   })
   private readonly iconPool = new LabelPool<Sprite>(() => {
     const sprite = new Sprite(Texture.EMPTY)

@@ -6291,7 +6291,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-toolbox-ic.tone-teal { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .ssis-toolbox-ic.tone-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-toolbox-ic.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
-.ssis-toolbox-ic.has-custom-icon, .ssis-cm-kind-ic.has-custom-icon { background: var(--varia-button-secondaryHoverBackground); border: 1px solid var(--varia-button-border); }
+.ssis-toolbox-ic:has(> .ssis-comp-icon-img), .ssis-cm-kind-ic:has(> .ssis-comp-icon-img) { background: var(--varia-button-secondaryHoverBackground); border: 1px solid var(--varia-button-border); }
 .ssis-comp-icon-img { display: block; object-fit: contain; pointer-events: none; user-select: none; image-rendering: auto; }
 .ssis-toolbox-copy { display: flex; flex-direction: column; min-width: 0; }
 .ssis-toolbox-name { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

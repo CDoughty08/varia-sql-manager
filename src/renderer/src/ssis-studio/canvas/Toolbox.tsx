@@ -7,10 +7,9 @@ import {
   type SsisToolboxCategory,
   type SsisToolboxItem
 } from '../../../../shared/ssis-studio/graph'
-import {
-  isValidExtensionIconDataUrl,
-  type SsisExtensionsCatalogResult,
-  type SsisExtensionTaskView
+import type {
+  SsisExtensionsCatalogResult,
+  SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -221,7 +220,6 @@ export default function Toolbox({
           {extensions?.installed && filteredExtensions.map(ext => {
             const canInsert = !disabled && !!onInsertExtension
             const iconName = extensionIconFor(ext)
-            const hasCustomIcon = isValidExtensionIconDataUrl(ext.iconDataUrl)
             return <div
               key={ext.id || ext.creationName}
               className={`ssis-toolbox-item${!canInsert ? ' is-disabled' : ''}`}
@@ -245,7 +243,7 @@ export default function Toolbox({
                 }
               }}
             >
-              <span className={`ssis-toolbox-ic ${ext.isThirdParty ? 'tone-blue' : 'tone-muted'}${hasCustomIcon ? ' has-custom-icon' : ''}`} aria-hidden="true">
+              <span className={`ssis-toolbox-ic ${ext.isThirdParty ? 'tone-blue' : 'tone-muted'}`} aria-hidden="true">
                 <SsisComponentIcon iconDataUrl={ext.iconDataUrl} fallback={iconName} size={16} />
               </span>
               <span className="ssis-toolbox-copy">

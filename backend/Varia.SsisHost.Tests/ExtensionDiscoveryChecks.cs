@@ -526,13 +526,29 @@ public static class ExtensionDiscoveryChecks
             var secondBudgeted = extractor.TryExtractDataUrl(new MockDirectBitmapInfo(greenBmp), tinyBudget);
             check(firstBudgeted is not null && secondBudgeted is null, "IconPayloadBudget stops emitting icons once total budget is reached");
 
-            // 5. Validation guards & native Win32 safety checks.
+            // 5. Validation guards & native Win32 safety checks (resource ID bounds + strict local path containment).
             check(!ComponentIconExtractor.IsValidPngDataUrl("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), "Rejects SVG data URI");
             check(!ComponentIconExtractor.IsValidPngDataUrl("javascript:alert(1)"), "Rejects javascript: URI");
             check(!ComponentIconExtractor.IsValidPngDataUrl("data:image/png;base64," + Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 })), "Rejects non-PNG magic bytes");
             check(ComponentIconExtractor.TryExtractFromNativeModule(@"C:\does-not-exist\missing.dll", -201) is null, "Missing native DLL returns null cleanly");
             check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, int.MinValue) is null, "int.MinValue native resource ID guarded cleanly");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, -70000) is null, "Negative Win32 resource ID < -65535 guarded cleanly (no pointer deref)");
             check(ComponentIconExtractor.TryExtractFromNativeModule(typeof(object).Assembly.Location, 9999) is null, "Out-of-range native icon index returns null (no generic shell icon)");
+
+            // Strict local file path checks: reject UNC, NT/Win32 device paths, relative paths, ADS, and '..' traversal.
+            check(ComponentIconExtractor.IsSafeLocalFilePath(@"C:\Program Files\Microsoft SQL Server\170\DTS\Binn\DTS.dll"), "Accepts rooted local drive path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\evil-server\share\icon.dll"), "Rejects UNC share path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath("//evil-server/share/icon.dll"), "Rejects forward-slash UNC path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\?\C:\Windows\System32\shell32.dll"), "Rejects Win32 extended device path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\\.\PhysicalDrive0"), "Rejects Win32 device namespace path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"\??\C:\Windows\System32\shell32.dll"), "Rejects NT device path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath("shell32.dll"), "Rejects bare/relative DLL path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"..\icon.ico"), "Rejects relative traversal path");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"C:\temp\..\Windows\System32\shell32.dll"), "Rejects rooted path with '..' segment");
+            check(!ComponentIconExtractor.IsSafeLocalFilePath(@"C:\temp\icon.dll:ads"), "Rejects NTFS alternate data stream path");
+            check(ComponentIconExtractor.TryExtractFromNativeModule(@"\\evil-server\share\icon.dll", -201) is null, "TryExtractFromNativeModule refuses UNC path");
+            check(ComponentIconExtractor.TryExtractFromNativeModule("shell32.dll", 0) is null, "TryExtractFromNativeModule refuses relative DLL path");
+            check(ComponentIconExtractor.TryExtractFromImageFile(@"\\evil-server\share\icon.ico") is null, "TryExtractFromImageFile refuses UNC path");
 
             // 6. End-to-end ExtensionDiscoveryHandler icon population & 3rd-party priority under tight budget.
             MockCatalogStore.Reset();

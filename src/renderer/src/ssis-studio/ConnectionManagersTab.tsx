@@ -233,7 +233,7 @@ export default function ConnectionManagersTab({
 
           return <article key={conn.id} className="ssis-cm-card" data-connection-id={conn.id}>
             <div className="ssis-cm-card-top">
-              <span className={`ssis-cm-kind-ic kind-${conn.kind}${customIconUrl ? ' has-custom-icon' : ''}`} aria-hidden="true">
+              <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
                 <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
               </span>
               <span className="ssis-cm-card-name" title={conn.name}>{conn.name}</span>

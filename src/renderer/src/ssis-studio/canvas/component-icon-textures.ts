@@ -25,6 +25,7 @@ type CacheEntry<T extends DisposableTexture> =
 export interface ComponentIconTextureCacheOptions<T extends DisposableTexture = Texture> {
   readonly maxEntries?: number
   readonly onTextureReady?: () => void
+  readonly onTextureEvicted?: (texture: T) => void
   readonly createImage?: () => IconImageLike
   readonly createTexture?: (image: IconImageLike) => T
 }
@@ -33,6 +34,7 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
   private readonly entries = new Map<string, CacheEntry<T>>()
   private readonly maxEntries: number
   private readonly onTextureReady: (() => void) | undefined
+  private readonly onTextureEvicted: ((texture: T) => void) | undefined
   private readonly createImage: () => IconImageLike
   private readonly createTexture: (image: IconImageLike) => T
   private disposed = false
@@ -40,6 +42,7 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
   constructor(options: ComponentIconTextureCacheOptions<T> = {}) {
     this.maxEntries = Math.max(1, options.maxEntries ?? 128)
     this.onTextureReady = options.onTextureReady
+    this.onTextureEvicted = options.onTextureEvicted
     this.createImage = options.createImage ?? (() => new Image())
     this.createTexture = options.createTexture ?? (image => new Texture({
       source: new ImageSource({
@@ -120,6 +123,7 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
       const oldest = this.entries.get(oldestKey)
       this.entries.delete(oldestKey)
       if (oldest?.state === 'ready') {
+        try { this.onTextureEvicted?.(oldest.texture) } catch { /* Isolate eviction hook errors. */ }
         try { oldest.texture.destroy(true) } catch { /* Already destroyed. */ }
       }
     }
