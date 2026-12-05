@@ -21,7 +21,7 @@ import UserMappingPage from './pages/UserMappingPage'
 import UnlockLoginPage from './pages/UnlockLoginPage'
 import { AgentServicePage, StartJobPage } from './pages/AgentPages'
 import { AgentGeneralPage, AgentHistoryPage } from './pages/AgentPropertiesPages'
-import { findInWindows, returnFocusTo } from '../core/focus'
+import { findInWindows, focusToReturn, returnFocusTo } from '../core/focus'
 
 /** A page of an object dialog: the open dialog's snapshot, and whether its controls may change now. */
 export interface PageProps { readonly open: OpenObjectDialog; readonly editable: boolean }
@@ -104,20 +104,41 @@ export function scriptAvailable(phase: DialogPhase, usable: boolean): boolean {
 export default function ObjectDialog() {
   const { dialogs, explorer } = useWorkbench()
   const { open } = useServiceSnapshot(dialogs)
-  // A dialog its own OK closed (the action succeeded) leaves focus nowhere: it returns to the tree, whose selection the
-  // listing folder's reload has kept or moved to the folder.
-  const shown = useRef(false)
+  // Capture where focus came from when the dialog opens (before ObjectDialogFrame's mount effect moves focus into the dialog).
+  // Kept across dialog hand-offs (e.g. Unlock -> Login Properties) until the dialog closes completely.
+  const opener = useRef<{ readonly element: HTMLElement | null; readonly fromTree: boolean } | undefined>(undefined)
+  if (open && !opener.current) {
+    const candidate = focusToReturn()
+    const element = candidate && candidate !== candidate.ownerDocument.body && !candidate.closest('[aria-modal="true"]') ? candidate : null
+    opener.current = { element, fromTree: !!element?.closest('[data-explorer-tree]') }
+  }
+  const restoreFocus = (origin: { readonly element: HTMLElement | null; readonly fromTree: boolean } | undefined, selectNodeId?: number) => {
+    if (origin?.fromTree) {
+      if (selectNodeId !== undefined && explorer.menuNode(selectNodeId)) explorer.select(selectNodeId, { reveal: true })
+      returnFocusTo(findInWindows('[data-explorer-tree]'))
+      return
+    }
+    const target = origin?.element
+    if (target?.isConnected && !target.ownerDocument.defaultView?.closed) {
+      returnFocusTo(target)
+      if (target.ownerDocument.activeElement === target) return
+    }
+    returnFocusTo(findInWindows('[data-explorer-tree]'))
+  }
+  // A dialog its own OK closed (the action succeeded) leaves focus nowhere: return to the opener, or to the tree when opened from it.
   useEffect(() => {
-    if (open) { shown.current = true; return }
-    if (!shown.current) return
-    shown.current = false
-    if (!document.activeElement || document.activeElement === document.body) returnFocusTo(findInWindows('[data-explorer-tree]'))
+    if (open) return
+    const origin = opener.current
+    if (!origin) return
+    opener.current = undefined
+    if (!document.activeElement || document.activeElement === document.body) restoreFocus(origin)
   }, [open])
   if (!open) return null
   const close = () => {
     if (!dialogs.close()) return
-    if (explorer.menuNode(open.nodeId)) explorer.select(open.nodeId, { reveal: true })
-    document.querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
+    const origin = opener.current
+    opener.current = undefined
+    restoreFocus(origin, open.nodeId)
   }
   return <ObjectDialogFrame key={open.id} open={open} close={close} />
 }

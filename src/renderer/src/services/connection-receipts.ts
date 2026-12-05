@@ -1,7 +1,8 @@
 import type { ApiResult, ProviderConnectionOptions } from '../../../shared/contracts'
 import type { ConnectionDetails } from '../../../shared/connection-targets'
-import { adoptConnection, type OpenedConnection } from './connection-opening'
+import { adoptConnection, whenConnectionDocumentsIdle, type OpenedConnection } from './connection-opening'
 import type { ConnectionAttempt, ConnectionService, TargetConnectionInfo } from './connections'
+import type { DocumentService } from './documents'
 
 interface ConnectionReceiptApi {
   acceptConnectionRequest(requestId: string): Promise<ApiResult<{ readonly accepted: boolean; readonly retained: boolean }>>
@@ -71,4 +72,54 @@ export async function acceptConnectionReceipt({ api, connections, info, options,
   } finally {
     if (!transferred) association.abandon(explicitlyCancelled())
   }
+}
+
+export const interactiveConnectChangedMessage = 'This connection changed while connecting. Select it again to reconnect.'
+
+/**
+ * Completes an interactive Connect receipt: waits for any active main-window document task (Open, Save As, close prompt)
+ * to finish before adopting the receipt so the newly opened connection is not silently discarded, while Stop still aborts
+ * immediately through `signal`.
+ */
+export async function acceptInteractiveConnection({ api, connections, documents, info, options, details, attempt, requestId, signal }: {
+  api: ConnectionReceiptApi
+  connections: ConnectionService
+  documents: Pick<DocumentService, 'getSnapshot' | 'subscribe'>
+  info: TargetConnectionInfo & { readonly credentialUpdated?: true }
+  options: ProviderConnectionOptions
+  details: ConnectionDetails
+  attempt: ConnectionAttempt
+  requestId: string
+  signal: AbortSignal
+}): Promise<OpenedConnection | undefined> {
+  while (documents.getSnapshot().busy) {
+    if (!await whenConnectionDocumentsIdle(documents, signal)) {
+      connections.failAttempt(attempt, signal.aborted ? 'cancelled' : 'unknown')
+      await api.cancelConnectionRequests([requestId]).catch(() => {})
+      return undefined
+    }
+  }
+  if (signal.aborted) {
+    connections.failAttempt(attempt, 'cancelled')
+    await api.cancelConnectionRequests([requestId]).catch(() => {})
+    return undefined
+  }
+  const opened = await acceptConnectionReceipt({
+    api, connections, info, options, details, attempt, requestId,
+    current: () => !signal.aborted,
+    explicitlyCancelled: () => signal.aborted,
+    signal
+  })
+  if (!opened) return undefined
+  while (documents.getSnapshot().busy) {
+    if (!await whenConnectionDocumentsIdle(documents, signal)) {
+      opened.association?.abandon(true)
+      return undefined
+    }
+  }
+  if (signal.aborted) {
+    opened.association?.abandon(true)
+    return undefined
+  }
+  return opened
 }

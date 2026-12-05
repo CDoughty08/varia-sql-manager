@@ -311,7 +311,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private readonly limits: ExplorerServiceLimits
   private readonly loader: ExplorerLoader
   private readonly nodes = new Map<number, TreeNode>()
-  /** Each connection's Agent node found last (`agentMenuNode`); checked on use, since a node can go. */
+  /** Each connection's attached SQL Server Agent node, maintained on create/detach/remove so hits and misses are O(1). */
   private readonly agentNodes = new Map<string, number>()
   private readonly states = new Map<number, NodeState>()
   private roots: number[] = []
@@ -959,12 +959,18 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
    * `sample` (the monitor's own service probe, which draws its banner) wins over the tree's state and startup type, so the two never
    * disagree; a cluster fact from either counts.
    */
+  private liveAgentNode(connectionId: string): TreeNode | undefined {
+    const id = this.agentNodes.get(connectionId)
+    if (id === undefined) return undefined
+    const node = this.nodes.get(id)
+    if (node && node.kind === 'agent' && node.connectionId === connectionId && this.attached(node)) return node
+    this.agentNodes.delete(connectionId)
+    return undefined
+  }
   agentMenuNode(connectionId: string, sample?: { readonly state?: number; readonly startup?: number; readonly clustered?: boolean }): ExplorerMenuNode | undefined {
     if (!this.connectionOf(connectionId)) return undefined
-    // The node found last is asked first: a monitor's banner asks again on every tree and status publish.
-    const cached = this.agentNodes.get(connectionId), known = cached === undefined ? undefined : this.nodes.get(cached)
-    let found = known?.kind === 'agent' && known.connectionId === connectionId ? this.menuNode(known.id) : undefined
-    if (!found) for (const node of this.nodes.values()) if (node.kind === 'agent' && node.connectionId === connectionId && (found = this.menuNode(node.id))) { this.agentNodes.set(connectionId, node.id); break }
+    const known = this.liveAgentNode(connectionId)
+    const found = known ? this.menuNode(known.id) : undefined
     const menu = found ?? { ...this.objectNode(connectionId, { kind: 'agent' }, 'SQL Server Agent'), id: 0, agent: this.agentFacts(connectionId) }
     const facts = menu.agent ?? this.agentFacts(connectionId)
     return { ...menu, agent: { ...facts, ...(sample?.state !== undefined ? { state: sample.state } : {}), ...(sample?.startup !== undefined ? { startup: sample.startup } : {}), ...(!facts.clustered && sample?.clustered ? { clustered: true } : {}) } }
@@ -996,8 +1002,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   /** A connection's loaded SQL Server Agent node as a menu target (the Agent overview's Properties and Start fixes, AG-15); undefined until the
    *  server's node lists it. */
   agentNodeOf(connectionId: string): ExplorerMenuNode | undefined {
-    for (const node of this.nodes.values()) if (node.kind === 'agent' && node.connectionId === connectionId && this.attached(node)) return this.menuNode(node.id)
-    return undefined
+    const known = this.liveAgentNode(connectionId)
+    return known ? this.menuNode(known.id) : undefined
   }
   /**
    * An object Object Explorer has not necessarily loaded (a Search Objects result) as a context menu's node: what it is, and the
@@ -1212,6 +1218,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     for (const root of this.roots) this.bury(root)
     this.roots = []
     this.rootByConnection.clear()
+    this.agentNodes.clear()
     this.selected = undefined
     this.multiSelected = []
     this.multiSelectNotice = undefined
@@ -1231,6 +1238,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.unsubscribeGrouping?.()
     this.unsubscribeBigQueryStarred?.()
     this.sessionProjects.clear()
+    this.agentNodes.clear()
     this.loader.dispose()
     for (const state of this.states.values()) this.timers.clearTimeout(state.loadingTimer)
     this.running.clear()
@@ -1278,6 +1286,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         const session = this.sessionProjects.get(previousId)
         if (session) { this.sessionProjects.delete(previousId); this.sessionProjects.set(connection.id, session) }
         this.rootByConnection.delete(previousId)
+        this.agentNodes.delete(previousId)
         root.connectionId = connection.id
         this.rootByConnection.set(connection.id, root.id)
       }
@@ -1464,6 +1473,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const filters = this.filters.get(connectionId)
     if (filters) { this.filterCount -= filters.size; this.filters.delete(connectionId) }
     this.sessionProjects.delete(connectionId)
+    this.agentNodes.delete(connectionId)
     this.rootByConnection.delete(connectionId)
     this.roots = this.roots.filter(id => id !== rootId)
     this.bury(rootId)
@@ -1476,6 +1486,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     // An expand on this server ends: its aborted load never settles, and the reconnect's own expand is not the user's.
     if (this.opened && this.within(this.opened.id, root.id)) this.opened = undefined
     this.abortWhere(task => task.connectionId === root.connectionId)
+    this.agentNodes.delete(root.connectionId)
     this.detach(root, root.children ?? [])
     Object.assign(root, { lost: true, hasChildren: false, expanded: false, children: undefined, load: 'none', more: 'none', cursor: undefined, total: undefined, error: undefined, connectionError: undefined, staticCount: 0, updatedAt: undefined, staleSince: undefined, note: undefined })
     root.generation++
@@ -2051,6 +2062,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       descendants: 0
     }
     this.nodes.set(node.id, node)
+    if (kind === 'agent') this.agentNodes.set(connectionId, node.id)
     return node
   }
   /** A database row's runtime state, stamped with when it was listed, so a newer live status sample can replace it. */
@@ -2268,6 +2280,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     for (const child of children) {
       removed += 1 + child.descendants
       child.detached = true
+      if (child.kind === 'agent' && this.agentNodes.get(child.connectionId) === child.id) this.agentNodes.delete(child.connectionId)
     }
     this.abortDetached()
     // Unless the caller took them out of the children already (`listed` false).
@@ -2307,6 +2320,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         const node = top.list[top.next++], id = node.id
         if (this.nodes.get(id) !== node) continue
         this.nodes.delete(id)
+        if (node.kind === 'agent' && this.agentNodes.get(node.connectionId) === id) this.agentNodes.delete(node.connectionId)
         const state = this.states.get(id)
         if (state) { this.timers.clearTimeout(state.loadingTimer); this.states.delete(id) }
         this.stalled.delete(id)

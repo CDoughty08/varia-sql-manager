@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions } from '../src/shared/contracts'
 import { ConnectionService, detailsOf } from '../src/renderer/src/services/connections'
-import { acceptConnectionReceipt } from '../src/renderer/src/services/connection-receipts'
+import { acceptConnectionReceipt, acceptInteractiveConnection } from '../src/renderer/src/services/connection-receipts'
 import { deferred } from './fixtures/documents'
 import { bigQueryTargetOptions, type BigQueryTargetOptions, type SqlServerTargetOptions } from '../src/shared/connection-targets'
 
@@ -203,5 +203,45 @@ describe('authenticated connection receipt adoption', () => {
     expect(setup.connections.connectionTargets.getSnapshot()).toHaveLength(1)
     expect(setup.connections.connectionTargets.get(id(1))?.credential).toEqual(after)
     expect(setup.connections.get(id(1))?.login).toBe('Friendly account')
+  })
+
+  it('interactive connect waits for a busy main-window document task before accepting the receipt', async () => {
+    const setup = fixture()
+    let busy = true
+    const listeners = new Set<() => void>()
+    const documents = {
+      getSnapshot: () => ({ documents: [], activeId: '', busy }),
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+    }
+    const controller = new AbortController()
+    const pending = acceptInteractiveConnection({ ...setup, documents, signal: controller.signal })
+    await Promise.resolve()
+    // While documents are busy, the receipt is neither accepted nor cancelled yet.
+    expect(setup.api.acceptConnectionRequest).not.toHaveBeenCalled()
+    expect(setup.api.cancelConnectionRequests).not.toHaveBeenCalled()
+    busy = false
+    for (const listener of [...listeners]) listener()
+    const opened = await pending
+    expect(opened).toMatchObject({ targetId: id(1), id: setup.info.id })
+    expect(setup.api.acceptConnectionRequest).toHaveBeenCalledWith(setup.requestId)
+    expect(setup.api.cancelConnectionRequests).not.toHaveBeenCalled()
+  })
+
+  it('interactive connect cancels cleanly if Stop aborts while waiting for busy documents, and returns undefined on non-abort decline', async () => {
+    const aborted = fixture()
+    const busyDocs = { getSnapshot: () => ({ documents: [], activeId: '', busy: true }), subscribe: () => () => {} }
+    const controller = new AbortController()
+    const waiting = acceptInteractiveConnection({ ...aborted, documents: busyDocs, signal: controller.signal })
+    controller.abort()
+    expect(await waiting).toBeUndefined()
+    expect(aborted.api.cancelConnectionRequests).toHaveBeenCalledWith([aborted.requestId])
+    expect(aborted.api.acceptConnectionRequest).not.toHaveBeenCalled()
+
+    const declined = fixture()
+    declined.api.acceptConnectionRequest.mockResolvedValueOnce({ ok: true, value: { accepted: false, retained: false } })
+    const idleDocs = { getSnapshot: () => ({ documents: [], activeId: '', busy: false }), subscribe: () => () => {} }
+    const liveSignal = new AbortController().signal
+    expect(await acceptInteractiveConnection({ ...declined, documents: idleDocs, signal: liveSignal })).toBeUndefined()
+    expect(liveSignal.aborted).toBe(false)
   })
 })

@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { advancedCount, advancedSummary, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber , type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
+import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
 import EnvironmentTag from '../src/renderer/src/EnvironmentTag'
-import { advancedDefaults, advancedToStore } from '../src/shared/connections'
+import { advancedDefaults, advancedToStore, connectionDefaults } from '../src/shared/connections'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
 import { stylesheetRules } from './fixtures/css-rules'
 
@@ -129,7 +129,8 @@ describe('Connect dialog v2 form', () => {
       patch: { server: 'localhost', authentication: 'windows' },
       advancedPatch: {},
       matchedCount: 2,
-      passwordOmitted: true
+      passwordOmitted: true,
+      ignoredKeys: []
     })
     expect(parseConnectionString('Server=az.database.windows.net;Authentication=Active Directory Interactive').patch).toEqual({
       server: 'az.database.windows.net',
@@ -144,6 +145,62 @@ describe('Connect dialog v2 form', () => {
     expect(parseConnectionString('Server=srv;TrustedConnection=Yes').patch).toEqual({ server: 'srv', authentication: 'windows' })
     expect(parseConnectionString('Server=srv;Authentication=Active Directory Service Principal').patch).toEqual({ server: 'srv', authentication: 'entraServicePrincipal' })
     expect(parseConnectionString('Server=srv;Authentication=Active Directory Managed Identity').patch).toEqual({ server: 'srv', authentication: 'entraManagedIdentity' })
+  })
+  it('tracks unknown and unsupported connection string keywords by sanitized key name only and resets stale state on full strings', () => {
+    const parsed = parseConnectionString('Server=prod-sql;Column Encryption Setting=Enabled;Server SPN=MSSQLSvc/prod;Authentication=Active Directory Device Code Flow;Encrypt=bogus;Packet Size=10;ApiToken=top-secret-token-value;Pwd=super-secret')
+    expect(parsed.matchedCount).toBe(1)
+    expect(parsed.passwordOmitted).toBe(true)
+    expect(parsed.ignoredKeys).toEqual(['Column Encryption Setting', 'Server SPN', 'Authentication', 'Encrypt', 'Packet Size', 'ApiToken'])
+    expect(parsed.ignoredKeys.join(' ')).not.toContain('top-secret-token-value')
+    expect(parsed.ignoredKeys.join(' ')).not.toContain('super-secret')
+    expect(parsed.ignoredKeys.join(' ')).not.toContain('Device Code Flow')
+
+    // Bounds key length and count, strips control chars, and deduplicates case/space-insensitively.
+    const many = Array.from({ length: 30 }, (_, index) => `Custom\x00Key${index}_${'k'.repeat(80)}=secret${index}`).join(';')
+    const bounded = parseConnectionString(`${many};custom key0_${'k'.repeat(80)}=dup`)
+    expect(bounded.ignoredKeys).toHaveLength(20)
+    expect(bounded.ignoredKeys.every(key => key.length <= 64 && !/[\x00-\x1f\x7f]/.test(key))).toBe(true)
+    expect(bounded.ignoredKeys.join(' ')).not.toContain('secret0')
+
+    // Full connection string (with Server) resets SqlClient-governed fields to defaults even for the same server.
+    const defaults = connectionDefaults('win32')
+    const staleForm = {
+      server: 'prod-sql', database: 'OldDb', authentication: 'sql' as const, username: 'sa', password: 'old',
+      encrypt: 'optional' as const, trustServerCertificate: true, hostNameInCertificate: 'old.cert',
+      advanced: { failoverPartner: 'old-partner', connectTimeout: 99 }
+    }
+    const fullOutcome = applyParsedConnectionString(staleForm, parsed, defaults)
+    expect(fullOutcome.applied).toBe(true)
+    expect(fullOutcome.resetFull).toBe(true)
+    expect(fullOutcome.server).toBe('prod-sql')
+    expect(fullOutcome.patch).toEqual({
+      database: defaults.database,
+      authentication: defaults.authentication,
+      username: defaults.username,
+      encrypt: defaults.encrypt,
+      trustServerCertificate: false,
+      hostNameInCertificate: undefined,
+      advanced: undefined,
+      password: ''
+    })
+    expect(fullOutcome.notice).toContain('Password was omitted for security.')
+    expect(fullOutcome.notice).toContain('Ignored: Column Encryption Setting, Server SPN, Authentication, Encrypt, Packet Size, …')
+    expect(fullOutcome.notice).not.toContain('top-secret-token-value')
+
+    // Partial snippet (no Server) keeps existing form settings and merges advanced options.
+    const partial = parseConnectionString('Database=Sales;Connect Timeout=45;Network Library=dbmssocn')
+    const partialOutcome = applyParsedConnectionString(staleForm, partial, defaults)
+    expect(partialOutcome.applied).toBe(true)
+    expect(partialOutcome.resetFull).toBe(false)
+    expect(partialOutcome.patch).toEqual({ database: 'Sales', password: '', advanced: { failoverPartner: 'old-partner', connectTimeout: 45 } })
+    expect(partialOutcome.notice).toContain('Ignored: Network Library.')
+
+    // Unrecognized-only string (matchedCount === 0) still reports ignored keys and omitted password.
+    const none = parseConnectionString('Network Library=dbmssocn;Pwd=secret-val')
+    const noneOutcome = applyParsedConnectionString(staleForm, none, defaults)
+    expect(noneOutcome.applied).toBe(false)
+    expect(noneOutcome.notice).toBe('No recognized connection string settings were found. Password was omitted for security. Ignored: Network Library.')
+    expect(noneOutcome.notice).not.toContain('secret-val')
   })
   it('preserves pending reconnect/execute state on plain raise and routes mid-session requests through ConnectDialog', () => {
     const serverA = { server: 'srv-a', database: '', authentication: 'windows' as const, trustServerCertificate: false }
