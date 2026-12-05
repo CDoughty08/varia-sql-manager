@@ -27,6 +27,7 @@ import {
   listEventHandlerTargets,
   moveNodesLayoutOnly,
   nodesInMarquee,
+  rekeySidecarLayoutsOnRename,
   renameExecutable,
   toggleContainerCollapsedLayoutOnly,
   toggleExecutablesDisabled,
@@ -258,6 +259,37 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     // Duplicate sibling rename is refused so DTS:refId never collides
     const dupAttempt = renameExecutable(renamed, '{T1}', 'step b')
     expect(dupAttempt.executables[0]!.executables[0]!.objectName).toBe('Step A')
+
+    // Re-keying eventHandlers & dataFlows sidecar layouts preserves geometry after rename
+    const sidecarBefore: SsisLayoutSidecarDto = {
+      schemaVersion: 1,
+      packageName: 'Demo',
+      seededFromDesignTime: false,
+      controlFlow: movedLayout,
+      dataFlows: {
+        'Package\\Batch\\Step A': { nodes: { Src: { x: 10, y: 20, width: 180, height: 50 } }, annotations: [] }
+      },
+      eventHandlers: {
+        'Package\\Batch.EventHandlers[OnError]': {
+          nodes: { 'Package\\Batch.EventHandlers[OnError]\\Log': { x: 40, y: 60, width: 228, height: 64 } },
+          annotations: []
+        }
+      }
+    }
+    const sidecarAfter = rekeySidecarLayoutsOnRename(sidecarBefore, 'Package\\Batch', 'Package\\Nightly Batch')
+    expect(sidecarAfter.dataFlows['Package\\Nightly Batch\\Step A']).toBeDefined()
+    expect(sidecarAfter.dataFlows['Package\\Batch\\Step A']).toBeUndefined()
+    expect(sidecarAfter.eventHandlers['Package\\Nightly Batch.EventHandlers[OnError]']?.nodes['Package\\Nightly Batch.EventHandlers[OnError]\\Log']).toBeDefined()
+
+    // autoLayoutCanvasOnly respects collapsed containers and lays them out at collapsed bounds without huge gaps
+    const tAfter = makeTask('{TA}', 'After Batch', 'ExecuteSql', 'Package')
+    const afterEdge = makeConstraint('{CA}', seq.refId, tAfter.refId)
+    const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq, tAfter], [afterEdge], emptyLayout, '{SEQ1}')
+    const autoCollapsed = autoLayoutCanvasOnly([seq, tAfter], [afterEdge], collapsedLayout)
+    expect(autoCollapsed.nodes[seq.refId]?.collapsed).toBe(true)
+    expect(autoCollapsed.nodes[seq.refId]?.width).toBe(CONTAINER_COLLAPSED_WIDTH)
+    expect(autoCollapsed.nodes[seq.refId]?.height).toBe(CONTAINER_COLLAPSED_HEIGHT)
+    expect(autoCollapsed.nodes[tAfter.refId]!.y).toBeLessThan(autoCollapsed.nodes[seq.refId]!.y + CONTAINER_COLLAPSED_HEIGHT + 120)
   })
 
   it('supports toolbox insertion, constraint wiring, toggle disable, delete, and auto-layout', () => {

@@ -20,15 +20,18 @@ import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import {
+  CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
   addExecutableFromToolbox,
   addPrecedenceConstraint,
   autoLayoutCanvasOnly,
+  buildControlFlowScene,
   createEventHandler,
   deleteGraphSelection,
   findExecutableById,
   listEventHandlerTargets,
   moveNodesLayoutOnly,
+  rekeySidecarLayoutsOnRename,
   renameExecutable,
   toggleContainerCollapsedLayoutOnly,
   toggleExecutablesDisabled,
@@ -88,6 +91,29 @@ function collectAllNodeIds(list: readonly SsisExecutableDto[], out: string[] = [
   return out
 }
 
+function collectModelEntityIds(model: PackageDesignerModel): { readonly nodes: Set<string>; readonly constraints: Set<string> } {
+  const nodes = new Set<string>()
+  const constraints = new Set<string>()
+  const walkExecs = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      nodes.add(exec.id)
+      for (const pc of exec.precedenceConstraints) constraints.add(pc.id)
+      walkExecs(exec.executables)
+      for (const eh of exec.eventHandlers) {
+        walkExecs(eh.executables)
+        for (const pc of eh.precedenceConstraints) constraints.add(pc.id)
+      }
+    }
+  }
+  walkExecs(model.executables)
+  for (const pc of model.precedenceConstraints) constraints.add(pc.id)
+  for (const eh of model.eventHandlers) {
+    walkExecs(eh.executables)
+    for (const pc of eh.precedenceConstraints) constraints.add(pc.id)
+  }
+  return { nodes, constraints }
+}
+
 export default function PackageDesignerTab({
   packageId,
   packageName,
@@ -121,18 +147,30 @@ export default function PackageDesignerTab({
   // Inline rename input state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
+  const [exprDraft, setExprDraft] = useState('')
 
   const canvasHandleRef = useRef<ControlFlowCanvasHandle | null>(null)
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
+      if (layoutTimerRef.current) {
+        clearTimeout(layoutTimerRef.current)
+        layoutTimerRef.current = null
+        // Flush any pending debounced .varia.json layout save cleanly on unmount
+        const pending = pendingLayoutRef.current
+        pendingLayoutRef.current = null
+        if (pending) {
+          void ssisStudio.savePackageLayout({ packageId, layout: pending }).catch(() => {})
+        }
+      }
     }
-  }, [])
+  }, [packageId, ssisStudio])
 
   // Load package graph from backend via SsisStudioService
   useEffect(() => {
@@ -173,8 +211,10 @@ export default function PackageDesignerTab({
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto) => {
     if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
+    pendingLayoutRef.current = nextLayout
     layoutTimerRef.current = setTimeout(() => {
       layoutTimerRef.current = null
+      pendingLayoutRef.current = null
       if (!mountedRef.current) return
       const savedLayoutRev = historyRef.current?.layoutRevision
       setLayoutSaving(true)
@@ -200,6 +240,7 @@ export default function PackageDesignerTab({
       clearTimeout(layoutTimerRef.current)
       layoutTimerRef.current = null
     }
+    pendingLayoutRef.current = null
     const cur = hist.current
     const savedLogicalRev = hist.logicalRevision
     const savedLayoutRev = hist.layoutRevision
@@ -289,7 +330,8 @@ export default function PackageDesignerTab({
 
   const commitScopeMutation = useCallback((
     kind: 'logical' | 'layout',
-    transform: (scope: GraphScopeState, scopeKey: string) => GraphScopeState
+    transform: (scope: GraphScopeState, scopeKey: string) => GraphScopeState,
+    postLayoutTransform?: (layout: SsisLayoutSidecarDto) => SsisLayoutSidecarDto
   ) => {
     const hist = historyRef.current
     if (!hist || !graphMeta) return
@@ -298,16 +340,29 @@ export default function PackageDesignerTab({
     let nextModel: PackageDesignerModel
     if (subTab === 'controlFlow') {
       const scopeKey = graphMeta.refId || 'Package'
-      const nextScope = transform({
+      const prevScope: GraphScopeState = {
         executables: cur.executables,
         precedenceConstraints: cur.precedenceConstraints,
         layout: cur.layout.controlFlow
-      }, scopeKey)
+      }
+      const nextScope = transform(prevScope, scopeKey)
+      // Short-circuit no-op mutations so rejected operations never dirty .dtsx or pollute Undo
+      if (
+        nextScope === prevScope
+        || (
+          nextScope.executables === prevScope.executables
+          && nextScope.precedenceConstraints === prevScope.precedenceConstraints
+          && nextScope.layout === prevScope.layout
+        )
+      ) {
+        return
+      }
+      const baseLayout: SsisLayoutSidecarDto = { ...cur.layout, controlFlow: nextScope.layout }
       nextModel = {
         ...cur,
         executables: nextScope.executables,
         precedenceConstraints: nextScope.precedenceConstraints,
-        layout: { ...cur.layout, controlFlow: nextScope.layout }
+        layout: postLayoutTransform ? postLayoutTransform(baseLayout) : baseLayout
       }
     } else if (subTab === 'eventHandlers') {
       const targets = listEventHandlerTargets(graphMeta.packageName, graphMeta.refId, cur.eventHandlers, cur.executables)
@@ -316,11 +371,22 @@ export default function PackageDesignerTab({
       if (!existingHandler) return
       const scopeKey = existingHandler.refId || `${target.targetRefId}.EventHandlers[${ehEventName}]`
       const curLayout = cur.layout.eventHandlers[scopeKey] ?? cur.layout.eventHandlers[existingHandler.id] ?? emptyCanvasLayout
-      const nextScope = transform({
+      const prevScope: GraphScopeState = {
         executables: existingHandler.executables,
         precedenceConstraints: existingHandler.precedenceConstraints,
         layout: curLayout
-      }, scopeKey)
+      }
+      const nextScope = transform(prevScope, scopeKey)
+      if (
+        nextScope === prevScope
+        || (
+          nextScope.executables === prevScope.executables
+          && nextScope.precedenceConstraints === prevScope.precedenceConstraints
+          && nextScope.layout === prevScope.layout
+        )
+      ) {
+        return
+      }
 
       const updateHandler = (list: readonly SsisEventHandlerDto[]): readonly SsisEventHandlerDto[] =>
         list.map(eh => eh.id === existingHandler.id ? {
@@ -341,14 +407,15 @@ export default function PackageDesignerTab({
           return exec
         })
 
+      const baseLayout: SsisLayoutSidecarDto = {
+        ...cur.layout,
+        eventHandlers: { ...cur.layout.eventHandlers, [scopeKey]: nextScope.layout }
+      }
       nextModel = {
         ...cur,
         executables: target.isPackage ? cur.executables : updateExecHandlers(cur.executables),
         eventHandlers: target.isPackage ? updateHandler(cur.eventHandlers) : cur.eventHandlers,
-        layout: {
-          ...cur.layout,
-          eventHandlers: { ...cur.layout.eventHandlers, [scopeKey]: nextScope.layout }
-        }
+        layout: postLayoutTransform ? postLayoutTransform(baseLayout) : baseLayout
       }
     } else {
       return
@@ -364,25 +431,55 @@ export default function PackageDesignerTab({
     setRevisionTick(t => t + 1)
   }, [graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
 
+  const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
+    const valid = collectModelEntityIds(nextModel)
+    setSelectedNodes(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.nodes.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+    setSelectedConstraints(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.constraints.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
     if (!hist) return
+    const beforeLayout = hist.current.layout
     const prev = hist.undo()
     if (!prev) return
     setModel(prev)
+    pruneSelectionAgainst(prev)
     setRevisionTick(t => t + 1)
-    scheduleLayoutSave(prev.layout)
-  }, [scheduleLayoutSave])
+    if (hist.isLayoutDirty && prev.layout !== beforeLayout) {
+      scheduleLayoutSave(prev.layout)
+    }
+  }, [scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
     if (!hist) return
+    const beforeLayout = hist.current.layout
     const next = hist.redo()
     if (!next) return
     setModel(next)
+    pruneSelectionAgainst(next)
     setRevisionTick(t => t + 1)
-    scheduleLayoutSave(next.layout)
-  }, [scheduleLayoutSave])
+    if (hist.isLayoutDirty && next.layout !== beforeLayout) {
+      scheduleLayoutSave(next.layout)
+    }
+  }, [scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -399,15 +496,38 @@ export default function PackageDesignerTab({
 
   const handleInsertFromToolbox = useCallback((kind: SsisExecutableKind) => {
     const center = canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 160, y: 120 }
-    // If a single expanded container is selected, insert right inside it!
+    // If a single EXPANDED container is selected, insert at a clean interior position inside it!
     let parentId: string | null = null
+    let insertPos: Point = center
+    const jitter = ((activeScope?.state.executables.length ?? 0) % 5) * 18
     if (selectedNodes.size === 1 && activeScope) {
       const onlyId = [...selectedNodes][0]!
       const exec = findExecutableById(activeScope.state.executables, onlyId)
-      if (exec?.isContainer) parentId = exec.id
+      if (exec?.isContainer) {
+        const geom = activeScope.state.layout.nodes[exec.refId] ?? activeScope.state.layout.nodes[exec.id]
+        if (!geom?.collapsed) {
+          const placedScene = buildControlFlowScene(
+            activeScope.state.executables,
+            activeScope.state.precedenceConstraints,
+            activeScope.state.layout,
+            activeScope.scopeKey
+          )
+          const placedContainer = placedScene.nodeById.get(exec.id)
+          parentId = exec.id
+          if (placedContainer) {
+            const childJitter = (exec.executables.length % 5) * 20
+            insertPos = {
+              x: Math.round(placedContainer.x + 24 + childJitter),
+              y: Math.round(placedContainer.y + CONTAINER_HEADER_HEIGHT + 24 + childJitter)
+            }
+          }
+        }
+      }
     }
-    const jitter = ((activeScope?.state.executables.length ?? 0) % 5) * 18
-    handleDropToolboxItem(kind, { x: center.x + jitter, y: center.y + jitter }, parentId)
+    if (!parentId) {
+      insertPos = { x: center.x + jitter, y: center.y + jitter }
+    }
+    handleDropToolboxItem(kind, insertPos, parentId)
   }, [selectedNodes, activeScope, handleDropToolboxItem])
 
   const handleCommitDrag = useCallback((dx: number, dy: number) => {
@@ -438,11 +558,32 @@ export default function PackageDesignerTab({
     }
   }, [commitScopeMutation])
 
-  const handleDeleteSelection = useCallback(() => {
-    if (selectedNodes.size === 0 && selectedConstraints.size === 0) return
-    commitScopeMutation('logical', scope => deleteGraphSelection(scope, selectedNodes, selectedConstraints))
-    setSelectedNodes(new Set())
-    setSelectedConstraints(new Set())
+  const handleDeleteSelection = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
+    let nodesToDelete = selectedNodes
+    let constraintsToDelete = selectedConstraints
+    if (targetNodeId) {
+      if (!(selectedNodes.size > 1 && selectedNodes.has(targetNodeId))) {
+        nodesToDelete = new Set([targetNodeId])
+        constraintsToDelete = new Set()
+      }
+    } else if (targetConstraintId) {
+      if (!(selectedConstraints.size > 1 && selectedConstraints.has(targetConstraintId))) {
+        nodesToDelete = new Set()
+        constraintsToDelete = new Set([targetConstraintId])
+      }
+    }
+    if (nodesToDelete.size === 0 && constraintsToDelete.size === 0) return
+    commitScopeMutation('logical', scope => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete))
+    setSelectedNodes(prev => {
+      const next = new Set(prev)
+      for (const id of nodesToDelete) next.delete(id)
+      return next
+    })
+    setSelectedConstraints(prev => {
+      const next = new Set(prev)
+      for (const id of constraintsToDelete) next.delete(id)
+      return next
+    })
   }, [selectedNodes, selectedConstraints, commitScopeMutation])
 
   const handleSelectAll = useCallback(() => {
@@ -557,7 +698,22 @@ export default function PackageDesignerTab({
     if (!renamingNodeId) return
     const trimmed = renameDraft.trim()
     if (trimmed) {
-      commitScopeMutation('logical', scope => renameExecutable(scope, renamingNodeId, trimmed))
+      let oldRefId = ''
+      let newRefId = ''
+      commitScopeMutation(
+        'logical',
+        scope => {
+          const before = findExecutableById(scope.executables, renamingNodeId)
+          const next = renameExecutable(scope, renamingNodeId, trimmed)
+          if (next !== scope && before) {
+            const after = findExecutableById(next.executables, renamingNodeId)
+            oldRefId = before.refId
+            newRefId = after?.refId ?? ''
+          }
+          return next
+        },
+        sidecar => rekeySidecarLayoutsOnRename(sidecar, oldRefId, newRefId)
+      )
     }
     setRenamingNodeId(null)
   }, [renamingNodeId, renameDraft, commitScopeMutation])
@@ -625,6 +781,17 @@ export default function PackageDesignerTab({
     const id = [...selectedConstraints][0]!
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
+
+  useEffect(() => {
+    setExprDraft(selectedSingleConstraint?.expression ?? '')
+  }, [selectedSingleConstraint?.id, selectedSingleConstraint?.expression])
+
+  const commitConstraintExprDraft = useCallback(() => {
+    if (!selectedSingleConstraint) return
+    if (exprDraft !== (selectedSingleConstraint.expression ?? '')) {
+      handleUpdateConstraint(selectedSingleConstraint.id, { expression: exprDraft })
+    }
+  }, [selectedSingleConstraint, exprDraft, handleUpdateConstraint])
 
   const dataFlowTasks = useMemo(
     () => (model ? collectDataFlowTasks(model.executables) : []),
@@ -735,7 +902,7 @@ export default function PackageDesignerTab({
           title="Delete Selected (Del)"
           aria-label="Delete Selected"
           disabled={selectedNodes.size === 0 && selectedConstraints.size === 0}
-          onClick={handleDeleteSelection}
+          onClick={() => handleDeleteSelection()}
         >
           <Icon name="trash" />
         </button>
@@ -853,7 +1020,7 @@ export default function PackageDesignerTab({
           <Icon name="circle-slash" />
           <span>Toggle Disabled</span>
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={handleDeleteSelection}>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
           <Icon name="trash" />
           <span>Delete All</span>
         </button>
@@ -899,8 +1066,17 @@ export default function PackageDesignerTab({
             type="text"
             aria-label="Constraint expression"
             placeholder="@[User::RowCount] > 0"
-            value={selectedSingleConstraint.expression ?? ''}
-            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { expression: event.target.value })}
+            value={exprDraft}
+            onChange={event => setExprDraft(event.target.value)}
+            onBlur={commitConstraintExprDraft}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitConstraintExprDraft()
+              } else if (event.key === 'Escape') {
+                setExprDraft(selectedSingleConstraint.expression ?? '')
+              }
+            }}
           />
           <button
             type="button"
@@ -913,9 +1089,12 @@ export default function PackageDesignerTab({
                 packageId,
                 targetLabel: selectedSingleConstraint.objectName || 'Precedence Constraint',
                 propertyName: 'Expression',
-                initialExpression: selectedSingleConstraint.expression ?? ''
+                initialExpression: exprDraft
               }).then(res => {
-                if (res.accepted) handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
+                if (res.accepted) {
+                  setExprDraft(res.expression)
+                  handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
+                }
               })
             }}
           >

@@ -90,7 +90,10 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.save() }
     }),
     commands.register('ssisCanvas.delete', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.deleteSelection() }
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.deleteSelection(target?.nodeId, target?.constraintId)
+      }
     }),
     commands.register('ssisCanvas.selectAll', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectAll() }

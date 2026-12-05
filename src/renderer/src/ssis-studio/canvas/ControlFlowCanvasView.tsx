@@ -172,8 +172,10 @@ export default function ControlFlowCanvasView({
     const selNodes = latestRef.current.selectedNodes
     const selConstraints = latestRef.current.selectedConstraints
 
-    if (engine && lastPointerRef.current) {
-      const hit = engine.hitTestClient(lastPointerRef.current.x, lastPointerRef.current.y)
+    const pointer = lastPointerRef.current
+    lastPointerRef.current = null
+    if (engine && pointer) {
+      const hit = engine.hitTestClient(pointer.x, pointer.y)
       if (hit.kind === 'node') {
         const node = curScene.nodeById.get(hit.nodeId)
         if (node) {
@@ -335,9 +337,6 @@ export default function ControlFlowCanvasView({
     ref={menuTargetRef}
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
     data-ssis-canvas="true"
-    onPointerDownCapture={event => {
-      lastPointerRef.current = { x: event.clientX, y: event.clientY }
-    }}
     onContextMenuCapture={event => {
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
     }}
@@ -397,7 +396,7 @@ export default function ControlFlowCanvasView({
       <button
         type="button"
         className={`ssis-hud-btn${interactionMode === 'pan' ? ' is-active' : ''}`}
-        title="Pan Mode (or hold Space + drag)"
+        title="Pan Mode (or Middle-click + drag)"
         aria-pressed={interactionMode === 'pan'}
         onClick={() => onInteractionModeChange('pan')}
       >

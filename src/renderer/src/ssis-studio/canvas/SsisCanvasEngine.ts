@@ -122,7 +122,6 @@ export class SsisCanvasEngine {
   private nodeDrag?: { readonly id: number; startWorld: Point; lastDx: number; lastDy: number; moved: boolean }
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; x: number; y: number; overNodeId: string | null }
-  private dragOffset: Point = { x: 0, y: 0 }
 
   private owner: Window
   private ownerDocument: Document
@@ -434,8 +433,8 @@ export class SsisCanvasEngine {
     this.options.root.focus({ preventScroll: true })
     this.options.root.setPointerCapture(event.pointerId)
 
-    // Middle-button or explicit Pan mode always pans
-    if (event.button === 1 || (this.options.interactionMode === 'pan' && hit.kind === 'canvas')) {
+    // Middle-button always pans
+    if (event.button === 1) {
       this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
       this.options.root.style.cursor = 'grabbing'
       return
@@ -444,6 +443,13 @@ export class SsisCanvasEngine {
     if (hit.kind === 'collapseButton') {
       this.options.onToggleContainerCollapse(hit.nodeId)
       if (this.options.root.hasPointerCapture(event.pointerId)) this.options.root.releasePointerCapture(event.pointerId)
+      return
+    }
+
+    // Explicit Pan mode pans anywhere on the canvas (including over nodes & constraints)
+    if (this.options.interactionMode === 'pan') {
+      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.options.root.style.cursor = 'grabbing'
       return
     }
 
@@ -465,7 +471,6 @@ export class SsisCanvasEngine {
         this.options.onSelectNodes(new Set([hit.nodeId]))
       }
       this.nodeDrag = { id: event.pointerId, startWorld: world, lastDx: 0, lastDy: 0, moved: false }
-      this.dragOffset = { x: 0, y: 0 }
       return
     }
 
@@ -526,7 +531,6 @@ export class SsisCanvasEngine {
       if (this.nodeDrag.moved && (dx !== this.nodeDrag.lastDx || dy !== this.nodeDrag.lastDy)) {
         this.nodeDrag.lastDx = dx
         this.nodeDrag.lastDy = dy
-        this.dragOffset = { x: dx, y: dy }
         this.options.onPreviewDrag(dx, dy)
         this.invalidate()
       }
@@ -549,7 +553,7 @@ export class SsisCanvasEngine {
       const nextPort = hit.kind === 'port' ? { nodeId: hit.nodeId, port: hit.port } : null
 
       if (this.options.interactionMode === 'pan') {
-        this.options.root.style.cursor = hit.kind === 'port' ? 'crosshair' : hit.kind === 'collapseButton' ? 'pointer' : 'grab'
+        this.options.root.style.cursor = hit.kind === 'collapseButton' ? 'pointer' : 'grab'
       } else if (hit.kind === 'port') {
         this.options.root.style.cursor = 'crosshair'
       } else if (hit.kind === 'node' || hit.kind === 'collapseButton' || hit.kind === 'constraint') {
@@ -599,7 +603,6 @@ export class SsisCanvasEngine {
     if (this.nodeDrag?.id === event.pointerId) {
       const { moved, lastDx, lastDy } = this.nodeDrag
       this.nodeDrag = undefined
-      this.dragOffset = { x: 0, y: 0 }
       if (moved && (lastDx !== 0 || lastDy !== 0)) {
         this.options.onCommitDrag(lastDx, lastDy)
       }
@@ -629,7 +632,6 @@ export class SsisCanvasEngine {
     if (this.connectDrag?.id === event.pointerId) this.connectDrag = undefined
     if (this.nodeDrag?.id === event.pointerId) {
       this.nodeDrag = undefined
-      this.dragOffset = { x: 0, y: 0 }
       this.options.onPreviewDrag(0, 0)
     }
     if (this.marqueeDrag?.id === event.pointerId) this.marqueeDrag = undefined
@@ -707,8 +709,9 @@ export class SsisCanvasEngine {
   private drawDotGrid(): void {
     const c = this.options.colors
     this.grid.clear()
-    const step = gridPitch * this.camera.scale
-    if (step < 8) return
+    let step = gridPitch * this.camera.scale
+    if (!Number.isFinite(step) || step <= 0) return
+    while (step < 16) step *= 2
     const ox = ((this.camera.x % step) + step) % step
     const oy = ((this.camera.y % step) + step) % step
     for (let x = ox; x < this.width; x += step) {
@@ -846,7 +849,6 @@ export class SsisCanvasEngine {
     if (this.pool.end()) TexturePool.clear(true)
     this.app.render()
     this.pruneTextCache()
-    void this.dragOffset
   }
 
   private drawContainerCard(
@@ -887,7 +889,7 @@ export class SsisCanvasEngine {
     }
 
     // Outer border (dashed when disabled)
-    const strokeColor = selected ? c.accent : hovered ? c.borderStrong : c.borderStrong
+    const strokeColor = selected || hovered ? c.accent : c.borderStrong
     if (node.executable.disabled) {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected ? 2 : 1.5, alpha)
     } else {

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -284,12 +285,14 @@ internal static class PackageGraphMapper
 
         var parentRef = string.IsNullOrWhiteSpace(package.RefId) ? "Package" : package.RefId;
         var counts = new GraphCounters();
+        var claims = new GraphClaims();
 
         var mergedExecs = MergeExecutableList(
             incomingExecutables,
             parentRef,
             depth: 0,
             counts,
+            claims,
             existingExecByDtsId,
             existingExecByRefId,
             existingPcByDtsId,
@@ -301,6 +304,7 @@ internal static class PackageGraphMapper
             incomingConstraints,
             parentRef,
             counts,
+            claims,
             existingPcByDtsId,
             existingPcByRefId);
 
@@ -309,6 +313,7 @@ internal static class PackageGraphMapper
             parentRef,
             depth: 0,
             counts,
+            claims,
             existingExecByDtsId,
             existingExecByRefId,
             existingPcByDtsId,
@@ -331,11 +336,22 @@ internal static class PackageGraphMapper
         public int EventHandlers;
     }
 
+    private sealed class GraphClaims
+    {
+        public HashSet<DtsxExecutable> ExecInstances { get; } = new(ReferenceEqualityComparer.Instance);
+        public HashSet<DtsxPrecedenceConstraint> ConstraintInstances { get; } = new(ReferenceEqualityComparer.Instance);
+        public HashSet<DtsxEventHandler> HandlerInstances { get; } = new(ReferenceEqualityComparer.Instance);
+        public HashSet<string> ExecDtsIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> ConstraintDtsIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> HandlerDtsIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
     private static List<DtsxExecutable> MergeExecutableList(
         List<SsisStudioExecutableDto> dtos,
         string parentRefId,
         int depth,
         GraphCounters counts,
+        GraphClaims claims,
         Dictionary<string, DtsxExecutable> existingByDtsId,
         Dictionary<string, DtsxExecutable> existingByRefId,
         Dictionary<string, DtsxPrecedenceConstraint> existingPcByDtsId,
@@ -364,11 +380,16 @@ internal static class PackageGraphMapper
             if (existing is null && !string.IsNullOrWhiteSpace(dto.RefId))
                 existingByRefId.TryGetValue(dto.RefId, out existing);
 
+            if (existing is not null && !claims.ExecInstances.Add(existing))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate or cyclic executable reference '{dto.ObjectName}'.");
+
             var dtsId = !string.IsNullOrWhiteSpace(dto.DtsId)
                 ? dto.DtsId
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)
                     ? existing.DtsId
                     : $"{{{Guid.NewGuid().ToString("D").ToUpperInvariant()}}}");
+            if (!claims.ExecDtsIds.Add(dtsId))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate executable DtsId '{dtsId}'.");
 
             var refId = !string.IsNullOrWhiteSpace(dto.RefId)
                 ? dto.RefId
@@ -416,6 +437,7 @@ internal static class PackageGraphMapper
                 refId,
                 depth + 1,
                 counts,
+                claims,
                 existingByDtsId,
                 existingByRefId,
                 existingPcByDtsId,
@@ -429,6 +451,7 @@ internal static class PackageGraphMapper
                 dto.PrecedenceConstraints ?? [],
                 refId,
                 counts,
+                claims,
                 existingPcByDtsId,
                 existingPcByRefId);
             target.PrecedenceConstraints.Clear();
@@ -439,6 +462,7 @@ internal static class PackageGraphMapper
                 refId,
                 depth + 1,
                 counts,
+                claims,
                 existingByDtsId,
                 existingByRefId,
                 existingPcByDtsId,
@@ -458,6 +482,7 @@ internal static class PackageGraphMapper
         List<SsisStudioPrecedenceConstraintDto> dtos,
         string parentRefId,
         GraphCounters counts,
+        GraphClaims claims,
         Dictionary<string, DtsxPrecedenceConstraint> existingByDtsId,
         Dictionary<string, DtsxPrecedenceConstraint> existingByRefId)
     {
@@ -480,6 +505,9 @@ internal static class PackageGraphMapper
             if (existing is null && !string.IsNullOrWhiteSpace(dto.RefId))
                 existingByRefId.TryGetValue(dto.RefId, out existing);
 
+            if (existing is not null && !claims.ConstraintInstances.Add(existing))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate precedence constraint reference '{dto.ObjectName}'.");
+
             var objectName = string.IsNullOrWhiteSpace(dto.ObjectName)
                 ? (existing is not null && !string.IsNullOrWhiteSpace(existing.ObjectName)
                     ? existing.ObjectName
@@ -492,6 +520,8 @@ internal static class PackageGraphMapper
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)
                     ? existing.DtsId
                     : $"{{{Guid.NewGuid().ToString("D").ToUpperInvariant()}}}");
+            if (!claims.ConstraintDtsIds.Add(dtsId))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate precedence constraint DtsId '{dtsId}'.");
 
             var refId = !string.IsNullOrWhiteSpace(dto.RefId)
                 ? dto.RefId
@@ -526,6 +556,7 @@ internal static class PackageGraphMapper
         string parentRefId,
         int depth,
         GraphCounters counts,
+        GraphClaims claims,
         Dictionary<string, DtsxExecutable> existingExecByDtsId,
         Dictionary<string, DtsxExecutable> existingExecByRefId,
         Dictionary<string, DtsxPrecedenceConstraint> existingPcByDtsId,
@@ -548,11 +579,16 @@ internal static class PackageGraphMapper
             if (existing is null && !string.IsNullOrWhiteSpace(dto.RefId))
                 existingEhByRefId.TryGetValue(dto.RefId, out existing);
 
+            if (existing is not null && !claims.HandlerInstances.Add(existing))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate event handler reference '{dto.EventName}'.");
+
             var dtsId = !string.IsNullOrWhiteSpace(dto.DtsId)
                 ? dto.DtsId
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)
                     ? existing.DtsId
                     : $"{{{Guid.NewGuid().ToString("D").ToUpperInvariant()}}}");
+            if (!claims.HandlerDtsIds.Add(dtsId))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate event handler DtsId '{dtsId}'.");
 
             var refId = !string.IsNullOrWhiteSpace(dto.RefId)
                 ? dto.RefId
@@ -576,6 +612,7 @@ internal static class PackageGraphMapper
                 refId,
                 depth + 1,
                 counts,
+                claims,
                 existingExecByDtsId,
                 existingExecByRefId,
                 existingPcByDtsId,
@@ -589,6 +626,7 @@ internal static class PackageGraphMapper
                 dto.PrecedenceConstraints ?? [],
                 refId,
                 counts,
+                claims,
                 existingPcByDtsId,
                 existingPcByRefId);
             target.PrecedenceConstraints.Clear();
@@ -720,7 +758,8 @@ internal static class PackageGraphMapper
         if (SsisProjectInspector.HasEncryptedXml(doc))
         {
             var rawProt = doc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-            if (rawProt is "1" or "2")
+            if (SsisEnumParsing.TryParseProtectionLevel(rawProt, out var parsedProt)
+                && parsedProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
             {
                 throw new SsisCoreException(
                     SsisCryptoErrorCodes.UnsupportedProtectionLevel,
@@ -737,6 +776,59 @@ internal static class PackageGraphMapper
         }
 
         return (DtsxSerializer.Parse(xml), passwordUsed);
+    }
+
+    /// <summary>
+    /// Writes the layout sidecar while preserving any extra top-level JSON sections on disk (such as PR 4A-1's
+    /// <c>scripts</c>) and preserving existing <c>dataFlows</c> entries when the incoming layout carries none.
+    /// </summary>
+    public static void WriteSidecarPreservingUnknownSections(
+        string canonicalRoot,
+        string sidecarPath,
+        VariaLayoutSidecar incoming)
+    {
+        var freshJson = VariaLayoutSerializer.WriteJson(incoming);
+        var safePath = SsisPathGuard.ResolveContainedPath(canonicalRoot, sidecarPath);
+
+        if (File.Exists(safePath))
+        {
+            var info = new FileInfo(safePath);
+            if (info.Length <= VariaLayoutSerializer.MaxSidecarBytes)
+            {
+                try
+                {
+                    var existingNode = JsonNode.Parse(File.ReadAllText(safePath, Encoding.UTF8)) as JsonObject;
+                    var freshNode = JsonNode.Parse(freshJson) as JsonObject;
+                    if (existingNode is not null && freshNode is not null)
+                    {
+                        foreach (var prop in existingNode)
+                        {
+                            if (!freshNode.ContainsKey(prop.Key) && prop.Value is not null)
+                            {
+                                freshNode[prop.Key] = prop.Value.DeepClone();
+                            }
+                        }
+                        if (incoming.DataFlows.Count == 0
+                            && existingNode["dataFlows"] is JsonObject existingDf
+                            && existingDf.Count > 0)
+                        {
+                            freshNode["dataFlows"] = existingDf.DeepClone();
+                        }
+                        var merged = freshNode.ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" })
+                            .Replace("\r\n", "\n");
+                        if (!merged.EndsWith('\n')) merged += "\n";
+                        WriteTextAtomic(canonicalRoot, safePath, merged);
+                        return;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Fall back to writing clean canonical JSON if the prior sidecar was malformed.
+                }
+            }
+        }
+
+        WriteTextAtomic(canonicalRoot, safePath, freshJson);
     }
 }
 
@@ -801,7 +893,7 @@ internal sealed class SavePackageLayoutHandler : ISsisStudioHandler
 
         var sidecar = PackageGraphMapper.FromLayoutDto(args.Layout);
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
-        PackageGraphMapper.WriteTextAtomic(canonicalRoot, sidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
+        PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
 
         // Strictly Clean Git Separation: .dtsx is NEVER touched when saving geometry/pan/zoom/collapse layout!
         return Task.FromResult<object>(new SsisStudioSavePackageLayoutResult(Saved: true));
@@ -883,7 +975,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         {
             var sidecar = PackageGraphMapper.FromLayoutDto(args.Layout);
             var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
-            PackageGraphMapper.WriteTextAtomic(canonicalRoot, sidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
             layoutSaved = true;
         }
 

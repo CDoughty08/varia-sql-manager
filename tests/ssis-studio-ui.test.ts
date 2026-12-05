@@ -366,6 +366,23 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(ssisService.getSnapshot().error).toBe('')
     expect(ssisService.dirtyCloseGuard.dirtyDocuments()).toEqual([])
 
+    // 1b. closePackageGuarded prompts before closing a dirty package tab (cancel keeps open; save saves and closes)
+    ssisService.openPackage({ id: 'pkg-dirty', name: 'DirtyPkg.dtsx', projectId: 'proj-startup' })
+    const onSavePkg = vi.fn(async () => true)
+    ssisService.registerDirtyDocument(
+      { id: 'pkg:pkg-dirty', name: 'DirtyPkg.dtsx', revision: 1, projectId: 'proj-startup' },
+      onSavePkg
+    )
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    await expect(ssisService.closePackageGuarded('pkg-dirty')).resolves.toBe(false)
+    expect(ssisService.getSnapshot().openPackages.some(p => p.id === 'pkg-dirty')).toBe(true)
+    expect(onSavePkg).not.toHaveBeenCalled()
+
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'save' })
+    await expect(ssisService.closePackageGuarded('pkg-dirty')).resolves.toBe(true)
+    expect(onSavePkg).toHaveBeenCalledOnce()
+    expect(ssisService.getSnapshot().openPackages.some(p => p.id === 'pkg-dirty')).toBe(false)
+
     // 2. Concurrent edit during saveDocument(): newer dirty revision is NOT deleted and closeSolution reports conflict.
     let workspaceListener: ((ws: SsisWorkspaceSnapshot) => void) | undefined
     const ssisService2 = new SsisStudioService({

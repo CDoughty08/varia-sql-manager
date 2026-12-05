@@ -6215,6 +6215,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-status-spacer { flex: 1; }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
+.ssis-pkg-tab { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 100%; padding: 0 var(--varia-space-2); font-size: var(--varia-size-sm); }
+.ssis-pkg-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }
+.ssis-pkg-tab-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; cursor: pointer; }
+.ssis-pkg-tab-close:hover { background: var(--varia-button-secondaryHoverBackground); }
 .ssis-package-designer { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-designer-state { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-2); height: 100%; padding: var(--varia-space-5); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .ssis-designer-state.is-error { color: var(--varia-errorForeground); }

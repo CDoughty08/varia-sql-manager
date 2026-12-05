@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react'
+import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from 'dockview-react'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -288,10 +288,37 @@ function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: 
   />
 }
 
+function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly packageId: string; readonly packageName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  const dirty = state.dirtyDocuments.some(doc => doc.id === `pkg:${params.packageId}`)
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{api.title ?? params.packageName}</span>
+    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved logical .dtsx changes" aria-label="Unsaved changes" />}
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${params.packageName}`}
+      title={`Close ${params.packageName}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        void ssisStudio.closePackageGuarded(params.packageId)
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
   ssisPackage: SsisPackagePanel
+}
+
+const tabComponents = {
+  ssisPackageTab: SsisPackageTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
@@ -430,6 +457,7 @@ export default function SsisStudioShell({
           id: panelId,
           title: pkg.name,
           component: 'ssisPackage',
+          tabComponent: 'ssisPackageTab',
           renderer: 'always',
           params: { packageId: pkg.id, packageName: pkg.name, projectId: pkg.projectId },
           ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
@@ -486,6 +514,7 @@ export default function SsisStudioShell({
         className="dock-workbench ssis-dock"
         theme={dockThemes[themeType]}
         components={components}
+        tabComponents={tabComponents}
         defaultRenderer="always"
         disableFloatingGroups
         dndStrategy="pointer"

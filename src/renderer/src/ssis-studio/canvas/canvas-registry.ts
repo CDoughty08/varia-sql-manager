@@ -7,7 +7,7 @@ export interface SsisCanvasCommandHandler {
   undo(): void
   redo(): void
   save(): void
-  deleteSelection(): void
+  deleteSelection(targetNodeId?: string, targetConstraintId?: string): void
   selectAll(): void
   zoomFit(): void
   zoomIn(): void

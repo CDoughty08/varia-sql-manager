@@ -321,7 +321,8 @@ export function buildControlFlowScene(
   executables: readonly SsisExecutableDto[],
   constraints: readonly SsisPrecedenceConstraintDto[],
   layout: SsisCanvasLayoutDto,
-  rootScopeKey = 'Package'
+  rootScopeKey = 'Package',
+  collapsedOverride?: ReadonlySet<string>
 ): ControlFlowScene {
   const placedList: PlacedControlFlowNode[] = []
   const nodeById = new Map<string, PlacedControlFlowNode>()
@@ -342,7 +343,7 @@ export function buildControlFlowScene(
         })
         continue
       }
-      const collapsed = !!geom?.collapsed
+      const collapsed = collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed
       if (collapsed) {
         measuredSizes.set(exec.id, { width: CONTAINER_COLLAPSED_WIDTH, height: CONTAINER_COLLAPSED_HEIGHT })
         continue
@@ -390,7 +391,7 @@ export function buildControlFlowScene(
     for (const exec of list) {
       const geom = findGeometry(exec, layout.nodes)
       const isContainer = exec.isContainer || isContainerKind(exec.kind)
-      const collapsed = isContainer && !!geom?.collapsed
+      const collapsed = isContainer && (collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed)
       const autoPos = autoPositions.get(exec.id) ?? { x: originX, y: originY }
       const x = geom ? geom.x : autoPos.x
       const y = geom ? geom.y : autoPos.y
@@ -1075,6 +1076,49 @@ export function updatePrecedenceConstraint(
   }
 }
 
+/**
+ * Re-keys matching entries in `eventHandlers` and `dataFlows` sidecar layouts after an executable is renamed
+ * so event handler & data flow canvas geometry stays attached to the renamed `RefId`.
+ */
+export function rekeySidecarLayoutsOnRename(
+  layout: SsisLayoutSidecarDto,
+  oldRefId: string,
+  newRefId: string
+): SsisLayoutSidecarDto {
+  if (!oldRefId || !newRefId || oldRefId === newRefId) return layout
+  const renamePrefix = (ref: string): string => {
+    if (ref === oldRefId) return newRefId
+    if (ref.startsWith(`${oldRefId}\\`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    if (ref.startsWith(`${oldRefId}.`)) return `${newRefId}${ref.slice(oldRefId.length)}`
+    return ref
+  }
+  const rekeyCanvas = (canvas: SsisCanvasLayoutDto): SsisCanvasLayoutDto => {
+    let changed = false
+    const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+    for (const [k, geom] of Object.entries(canvas.nodes)) {
+      const nk = renamePrefix(k)
+      if (nk !== k) changed = true
+      nextNodes[nk] = geom
+    }
+    return changed ? { ...canvas, nodes: nextNodes } : canvas
+  }
+  const rekeyMap = (map: Readonly<Record<string, SsisCanvasLayoutDto>>): Readonly<Record<string, SsisCanvasLayoutDto>> => {
+    let changed = false
+    const next: Record<string, SsisCanvasLayoutDto> = {}
+    for (const [k, v] of Object.entries(map)) {
+      const nk = renamePrefix(k)
+      const nv = rekeyCanvas(v)
+      if (nk !== k || nv !== v) changed = true
+      next[nk] = nv
+    }
+    return changed ? next : map
+  }
+  const nextEh = rekeyMap(layout.eventHandlers)
+  const nextDf = rekeyMap(layout.dataFlows)
+  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows) return layout
+  return { ...layout, eventHandlers: nextEh, dataFlows: nextDf }
+}
+
 /** Pure layout-only auto-layout: recomputes tidy layered positions for all visible nodes without touching `.dtsx`. */
 export function autoLayoutCanvasOnly(
   executables: readonly SsisExecutableDto[],
@@ -1082,24 +1126,34 @@ export function autoLayoutCanvasOnly(
   layout: SsisCanvasLayoutDto,
   rootScopeKey = 'Package'
 ): SsisCanvasLayoutDto {
-  // Preserve collapsed flags while resetting x/y to clean topological layout
-  const collapsedOnly: Record<string, SsisNodeGeometryDto> = {}
+  // Collect collapsed container IDs so auto-layout measures them at collapsed bounds instead of expanded bounds.
+  const collapsedIds = new Set<string>()
+  const collectCollapsed = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      const isContainer = exec.isContainer || isContainerKind(exec.kind)
+      if (isContainer && findGeometry(exec, layout.nodes)?.collapsed) {
+        collapsedIds.add(exec.id)
+      }
+      if (exec.executables.length > 0) collectCollapsed(exec.executables)
+    }
+  }
+  collectCollapsed(executables)
+
   const emptyLayout: SsisCanvasLayoutDto = {
-    nodes: collapsedOnly,
+    nodes: {},
     annotations: layout.annotations,
     ...(layout.viewport ? { viewport: layout.viewport } : {})
   }
-  const freshScene = buildControlFlowScene(executables, constraints, emptyLayout, rootScopeKey)
+  const freshScene = buildControlFlowScene(executables, constraints, emptyLayout, rootScopeKey, collapsedIds)
   const nextNodes: Record<string, SsisNodeGeometryDto> = {}
   for (const node of freshScene.nodes) {
     const key = layoutKeyOf(node.executable)
-    const prev = findGeometry(node.executable, layout.nodes)
     nextNodes[key] = {
       x: Math.round(node.x),
       y: Math.round(node.y),
       width: Math.round(node.width),
       height: Math.round(node.height),
-      ...(prev?.collapsed ? { collapsed: true } : {})
+      ...(collapsedIds.has(node.id) ? { collapsed: true } : {})
     }
   }
   return { ...layout, nodes: nextNodes }

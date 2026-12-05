@@ -259,11 +259,42 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
   }
 
+  async confirmDirtyDocument(docId: string): Promise<boolean> {
+    const entry = this.dirtyMap.get(docId)
+    if (!entry) return true
+    const { doc } = entry
+    const decision = unwrap(await this.api.confirmClose(doc.name))
+    if (this.disposed || decision === 'cancel') return false
+    if (decision === 'save') {
+      const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+      if (!saved || this.disposed) return false
+      if (this.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+        this.patch({ error: `${doc.name} changed while saving. Review the latest changes before closing.` })
+        return false
+      }
+    } else {
+      const current = this.dirtyMap.get(doc.id)
+      if (current && current.doc.revision !== doc.revision) {
+        this.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before closing.` })
+        return false
+      }
+      this.markDocumentClean(doc.id)
+    }
+    return true
+  }
+
   closePackage(packageId: string): void {
     const cur = this.getSnapshot()
     const openPackages = cur.openPackages.filter(item => item.id !== packageId)
     const activePackageId = cur.activePackageId === packageId ? (openPackages[openPackages.length - 1]?.id ?? null) : cur.activePackageId
     this.patch({ openPackages, activePackageId })
+  }
+
+  async closePackageGuarded(packageId: string): Promise<boolean> {
+    const ok = await this.confirmDirtyDocument(`pkg:${packageId}`)
+    if (!ok || this.disposed) return false
+    this.closePackage(packageId)
+    return true
   }
 
   async loadPackageGraph(packageId: string): Promise<SsisPackageGraphDto> {
