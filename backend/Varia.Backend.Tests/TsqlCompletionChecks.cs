@@ -666,6 +666,18 @@ internal static class TsqlCompletionChecks
             var bracketed = CompleteBig("SELECT * FROM Weird|");
             check(bracketed.IsIncomplete && bracketed.Items[0].Label == "[Sales].[Weird]]Name]",
                 "large active DB object with embedded right bracket ranks first when matched");
+
+            // 5. Schema-contains branch (`ale` inside `Sales`) ranks matching-schema objects ahead of non-matching dbo objects.
+            var schemaContains = CompleteBig("SELECT * FROM ale|");
+            check(schemaContains.IsIncomplete
+                && schemaContains.Items[0].Label == "[Sales].[Alpha_0000]"
+                && schemaContains.Items.Take(303).Any(i => i.Label == "[Sales].[ZetaTargetPrefix]"),
+                "large active DB schema-contains prefix ranks matching-schema objects ahead of non-matching dbo objects via ObjectMatchRank");
+
+            // 6. Cross-schema+name subsequence branch (`SalZet` spanning `Sales` + `ZetaTargetPrefix`) ranks ahead of non-matches.
+            var crossSubseq = CompleteBig("SELECT * FROM SalZet|");
+            check(crossSubseq.IsIncomplete && crossSubseq.Items[0].Label == "[Sales].[ZetaTargetPrefix]",
+                "large active DB cross-schema+name subsequence ranks first via IsSubsequencePair");
         }
         finally
         {

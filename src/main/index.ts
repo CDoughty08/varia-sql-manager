@@ -1606,7 +1606,7 @@ app.whenReady().then(async () => {
   handle('varia:ssis-cancel', value => ({ cancelled: ssisRequests.cancel(ssisCancelSchema.parse(value).requestIds) }))
   // Closing an Activity Monitor session's Details: its read stops in SQL Server (an attention) and answers CANCELLED.
   handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))
-  // Cancelling a waiting language hover or lookup stops its backend wait at once while any cold load in flight continues.
+  // Cancelling a waiting language completion, hover or lookup stops its backend wait at once while any cold load in flight continues.
   handle('varia:language-cancel', value => ({ cancelled: languageRequests.cancel(languageCancelSchema.parse(value).requestIds) }))
   // The Connect dialog's Stop: a connect waiting for SQL Server or for a Microsoft Entra sign-in in the browser ends at once.
   handle('varia:connections-cancel', async value => {
