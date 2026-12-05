@@ -145,6 +145,15 @@ namespace Varia.Ssis.ScriptProxyShim
     }
 
     /// <summary>
+    /// Extension of <see cref="ISsisPipelineBufferAdapter"/> for synchronous SSIS Data Flow transforms where
+    /// input and output share a single in-place <c>PipelineBuffer</c> seekable via <see cref="CurrentRow"/>.
+    /// </summary>
+    public interface ISsisSynchronousBufferAdapter : ISsisPipelineBufferAdapter
+    {
+        int CurrentRow { get; set; }
+    }
+
+    /// <summary>
     /// Wire-compatible <c>net472</c> binary codec and 10,000-row <c>PipelineBuffer</c> batch bridge.
     /// </summary>
     public static class ProxyBatchCodec
@@ -421,6 +430,167 @@ namespace Varia.Ssis.ScriptProxyShim
             }
 
             return totalRows;
+        }
+
+        /// <summary>
+        /// Streams rows from a synchronous SSIS <c>PipelineBuffer</c> in chunks of <paramref name="batchSize"/>,
+        /// sends each chunk to the Tier B worker, and applies writable column mutations and DirectRow routing
+        /// back in-place using <see cref="ISsisSynchronousBufferAdapter.CurrentRow"/>.
+        /// </summary>
+        public static long PumpSynchronousBatches(
+            Stream pipeStream,
+            ISsisSynchronousBufferAdapter buffer,
+            int batchSize = DefaultBatchSize)
+        {
+            var effectiveBatchSize = Math.Max(1, Math.Min(batchSize, MaxRowsPerBatch));
+            var schema = buffer.Schema;
+            var batch = new List<ShimRow>(Math.Min(effectiveBatchSize, 1024));
+            var rowIndexes = new List<int>(Math.Min(effectiveBatchSize, 1024));
+            long totalRows = 0;
+
+            while (buffer.NextRow())
+            {
+                rowIndexes.Add(buffer.CurrentRow);
+                var row = new ShimRow(schema.Count);
+                for (var c = 0; c < schema.Count; c++)
+                {
+                    if (!buffer.IsNull(c))
+                    {
+                        row.SetValue(c, buffer.GetValue(c));
+                    }
+                }
+                batch.Add(row);
+                totalRows++;
+
+                if (batch.Count >= effectiveBatchSize)
+                {
+                    FlushSynchronousBatch(pipeStream, schema, batch, rowIndexes, endOfRowset: false, buffer);
+                    batch.Clear();
+                    rowIndexes.Clear();
+                }
+            }
+
+            if (batch.Count > 0 || buffer.EndOfRowset)
+            {
+                FlushSynchronousBatch(pipeStream, schema, batch, rowIndexes, endOfRowset: buffer.EndOfRowset, buffer);
+                batch.Clear();
+                rowIndexes.Clear();
+            }
+
+            return totalRows;
+        }
+
+        /// <summary>
+        /// Requests source batches via <see cref="ShimMessageKind.SourcePull"/> and writes every received
+        /// <see cref="ShimMessageKind.BatchOutput"/> frame into <paramref name="output"/> until <c>endOfRowset</c>.
+        /// </summary>
+        public static long PullSourceBatches(
+            Stream pipeStream,
+            ISsisPipelineBufferAdapter output)
+        {
+            if (output == null) throw new ArgumentNullException(nameof(output));
+            WriteFrame(pipeStream, ShimMessageKind.SourcePull, Array.Empty<byte>());
+            long totalRows = 0;
+            while (true)
+            {
+                if (!TryReadFrame(pipeStream, out var replyKind, out _, out var replyPayload))
+                {
+                    throw new EndOfStreamException("Tier B script source proxy closed pipe before endOfRowset.");
+                }
+                if (replyKind == ShimMessageKind.Error)
+                {
+                    throw new InvalidOperationException("Tier B script source proxy error: " + Encoding.UTF8.GetString(replyPayload));
+                }
+                if (replyKind != ShimMessageKind.BatchOutput)
+                {
+                    throw new InvalidDataException($"Expected BatchOutput reply from Tier B script source proxy, received {replyKind}.");
+                }
+                DecodeBatch(replyPayload, out var outSchema, out var outRows, out var endOfRowset);
+                if (outSchema.Length > output.Schema.Count)
+                {
+                    throw new InvalidDataException($"Tier B script source batch column count ({outSchema.Length}) exceeds output buffer schema count ({output.Schema.Count}).");
+                }
+                if (outRows.Count == 0 && !endOfRowset)
+                {
+                    throw new InvalidDataException("Tier B script source proxy sent an empty BatchOutput frame without endOfRowset.");
+                }
+                for (var r = 0; r < outRows.Count; r++)
+                {
+                    var outRow = outRows[r];
+                    output.AddRow();
+                    for (var c = 0; c < outSchema.Length; c++)
+                    {
+                        if (outRow.Nulls[c]) output.SetNull(c);
+                        else output.SetValue(c, outRow.Values[c]);
+                    }
+                    totalRows++;
+                }
+                if (endOfRowset)
+                {
+                    output.SetEndOfRowset();
+                    break;
+                }
+            }
+            return totalRows;
+        }
+
+        private static void FlushSynchronousBatch(
+            Stream pipeStream,
+            IReadOnlyList<ShimColumnSchema> schema,
+            List<ShimRow> batch,
+            List<int> rowIndexes,
+            bool endOfRowset,
+            ISsisSynchronousBufferAdapter buffer)
+        {
+            var encoded = EncodeBatch(schema, batch, endOfRowset);
+            WriteFrame(pipeStream, ShimMessageKind.BatchInput, encoded);
+
+            if (!TryReadFrame(pipeStream, out var replyKind, out _, out var replyPayload))
+            {
+                throw new EndOfStreamException("Tier B script proxy closed pipe before answering synchronous batch.");
+            }
+            if (replyKind == ShimMessageKind.Error)
+            {
+                throw new InvalidOperationException("Tier B script proxy error: " + Encoding.UTF8.GetString(replyPayload));
+            }
+            if (replyKind != ShimMessageKind.BatchOutput)
+            {
+                throw new InvalidDataException($"Expected BatchOutput reply from Tier B script proxy, received {replyKind}.");
+            }
+
+            DecodeBatch(replyPayload, out var outSchema, out var outRows, out _);
+            if (outRows.Count != rowIndexes.Count)
+            {
+                throw new InvalidDataException($"Synchronous transform batch row count mismatch: sent {rowIndexes.Count} row(s), received {outRows.Count}.");
+            }
+            if (outSchema.Length > schema.Count)
+            {
+                throw new InvalidDataException($"Synchronous transform batch column count ({outSchema.Length}) exceeds buffer schema count ({schema.Count}).");
+            }
+            var savedRow = rowIndexes.Count > 0 ? rowIndexes[rowIndexes.Count - 1] : -1;
+            for (var r = 0; r < rowIndexes.Count; r++)
+            {
+                buffer.CurrentRow = rowIndexes[r];
+                var outRow = outRows[r];
+                for (var c = 0; c < outSchema.Length; c++)
+                {
+                    if (schema[c].IsReadOnly) continue;
+                    if (outRow.Nulls[c]) buffer.SetNull(c);
+                    else buffer.SetValue(c, outRow.Values[c]);
+                }
+                if (outRow.DirectedOutputId < 0)
+                {
+                    buffer.DirectRowToError(outRow.ErrorCode, outRow.ErrorColumn, outRow.DirectedOutputId);
+                }
+                else if (outRow.DirectedOutputId > 0)
+                {
+                    buffer.DirectRow(outRow.DirectedOutputId);
+                }
+            }
+            if (savedRow >= 0)
+            {
+                buffer.CurrentRow = savedRow;
+            }
         }
 
         private static void FlushBatchToPipe(

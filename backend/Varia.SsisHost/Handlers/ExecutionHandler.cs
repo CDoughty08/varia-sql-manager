@@ -376,7 +376,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         {
             if (kind == "project")
             {
-                loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword);
+                loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword, eventsProxy);
                 if (loadedProject is null)
                     return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR");
                 loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!);
@@ -447,28 +447,35 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
     }
 
-    private static object? OpenProjectInMemory(Assembly managedDts, byte[] rawBytes, int rawLength, string? password)
+    private static object? OpenProjectInMemory(Assembly managedDts, byte[] rawBytes, int rawLength, string? password, object? eventsProxy = null)
     {
         var projType = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.Project", throwOnError: false, ignoreCase: false);
         if (projType is null)
             throw new RequestException("SSIS_RUNTIME_ERROR", "Microsoft.SqlServer.Dts.Runtime.Project type was not found.");
 
-        MethodInfo? best = null;
+        // ManagedDTS Project.OpenProject(Stream) defaults to AccessMode.ReadWrite, which throws IOException on a
+        // non-writable MemoryStream. Prefer the AccessMode overload with AccessMode.Read (0) whenever available,
+        // and fall back cleanly to shorter overloads (including test mocks).
+        MethodInfo? accessModeOverload = null;
+        MethodInfo? fallbackOverload = null;
         foreach (var method in projType.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
             if (method.Name != "OpenProject") continue;
             var ps = method.GetParameters();
-            if (ps.Length >= 1 && typeof(Stream).IsAssignableFrom(ps[0].ParameterType))
+            if (ps.Length == 0 || !typeof(Stream).IsAssignableFrom(ps[0].ParameterType)) continue;
+
+            if (ps.Length >= 2 && ps[1].ParameterType.IsEnum)
             {
-                if (best is null || ps.Length < best.GetParameters().Length)
-                    best = method;
-                if (!string.IsNullOrEmpty(password) && ps.Length == 3)
-                {
-                    best = method;
-                    break;
-                }
+                if (accessModeOverload is null || ps.Length > accessModeOverload.GetParameters().Length)
+                    accessModeOverload = method;
+            }
+            else if (fallbackOverload is null || ps.Length < fallbackOverload.GetParameters().Length)
+            {
+                fallbackOverload = method;
             }
         }
+
+        var best = accessModeOverload ?? fallbackOverload;
         if (best is null)
             throw new RequestException("SSIS_RUNTIME_ERROR", "Project.OpenProject(Stream, ...) was not found on runtime assembly.");
 
@@ -478,14 +485,38 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             var parameters = best.GetParameters();
             var args = new object?[parameters.Length];
             args[0] = stream;
-            if (parameters.Length >= 2)
+            for (var i = 1; i < parameters.Length; i++)
             {
-                args[1] = parameters[1].ParameterType.IsEnum
-                    ? Enum.ToObject(parameters[1].ParameterType, 1) // StorageAccessMode.Read
-                    : (object?)null;
+                var pt = parameters[i].ParameterType;
+                if (pt.IsEnum)
+                {
+                    // Project.AccessMode.Read is 0 (ReadWrite is 1). Resolve case-insensitively by name first, defaulting to 0.
+                    string? readEnumName = null;
+                    foreach (var enumName in Enum.GetNames(pt))
+                    {
+                        if (string.Equals(enumName, "Read", StringComparison.OrdinalIgnoreCase))
+                        {
+                            readEnumName = enumName;
+                            break;
+                        }
+                    }
+                    args[i] = readEnumName is not null
+                        ? Enum.Parse(pt, readEnumName, ignoreCase: false)
+                        : Enum.ToObject(pt, 0);
+                }
+                else if (pt == typeof(string))
+                {
+                    args[i] = password;
+                }
+                else if (eventsProxy is not null && pt.IsInstanceOfType(eventsProxy))
+                {
+                    args[i] = eventsProxy;
+                }
+                else
+                {
+                    args[i] = null;
+                }
             }
-            if (parameters.Length >= 3)
-                args[2] = password;
 
             return best.Invoke(null, args);
         }

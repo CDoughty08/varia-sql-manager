@@ -232,6 +232,8 @@ internal static class SsisDeployChecks
             check(names.SequenceEqual(["@Project.manifest", "DailyLoad.dtsx", "Project.params", "WarehouseSql.conmgr", "[Content_Types].xml"]),
                 "OPC .ispac contains canonical [Content_Types].xml, @Project.manifest, Project.params, *.conmgr, and *.dtsx: " + string.Join(", ", names));
 
+            using var manifestReader = new StreamReader(zip.GetEntry("@Project.manifest")!.Open());
+            var manifestXml = manifestReader.ReadToEnd();
             using var paramsReader = new StreamReader(zip.GetEntry("Project.params")!.Open());
             var paramsXml = paramsReader.ReadToEnd();
             using var connReader = new StreamReader(zip.GetEntry("WarehouseSql.conmgr")!.Open());
@@ -239,6 +241,13 @@ internal static class SsisDeployChecks
             check(!paramsXml.Contains("SUPER_SECRET_TOKEN_98765", StringComparison.Ordinal)
                 && !connXml.Contains("TOP_SECRET_CONN_PW_123!", StringComparison.Ordinal),
                 "DontSaveSensitive strips sensitive parameter values and connection passwords from .ispac");
+            check(manifestXml.Contains("SSIS:ProtectionLevel=\"DontSaveSensitive\"", StringComparison.Ordinal)
+                && !manifestXml.Contains("SSIS:Name=\"ProtectionLevel\">DontSaveSensitive", StringComparison.Ordinal)
+                && manifestXml.Contains("SSIS:Name=\"TargetServerVersion\">160<", StringComparison.Ordinal)
+                && manifestXml.Contains("SSIS:Name=\"FormatVersion\">1<", StringComparison.Ordinal)
+                && manifestXml.Contains("<SSIS:DeploymentInfo>", StringComparison.Ordinal)
+                && manifestXml.Contains("<SSIS:PackageMetaData SSIS:Name=\"DailyLoad.dtsx\">", StringComparison.Ordinal),
+                "OPC @Project.manifest uses SQL Server ManagedDTS/SSISDB-compatible properties and DeploymentInfo metadata");
         }
 
         // 2. EncryptSensitiveWithPassword round-trip via SsisPasswordCryptoProvider
