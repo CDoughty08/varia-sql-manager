@@ -137,6 +137,27 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         if (!pending) return { suggestions: [], incomplete: true }
         const foreground = this.beginForeground(capture.request.documentId)
         const activity = this.activity(capture, token, 'loading')
+        let released = false
+        let completionRequestId: string | undefined
+        const releaseAtCancel = () => {
+          if (released) return
+          released = true
+          const activeId = completionRequestId
+          completionRequestId = undefined
+          if (activeId) void this.api.languageCancel?.([activeId]).catch(() => {})
+          activity.dispose()
+          pending.finish()
+          foreground.dispose()
+        }
+        const cancelSub = token.onCancellationRequested(releaseAtCancel)
+        const sendComplete = () => {
+          const id = crypto.randomUUID()
+          completionRequestId = id
+          const call = this.track(capture.request.documentId, api.languageComplete({ ...capture.request, requestId: id }))
+          const clearId = () => { if (completionRequestId === id) completionRequestId = undefined }
+          void call.then(clearId, clearId)
+          return this.waitForValue(call, token)
+        }
         try {
           if (pending.previous && !await this.waitFor(pending.previous, token)) return { suggestions: [] }
           const closing = this.closing.get(capture.request.documentId)
@@ -145,13 +166,13 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           if (refreshing && !await this.waitFor(refreshing.settled, token)) return { suggestions: [] }
           if (!this.current(capture, token)) return { suggestions: [] }
           this.used.add(capture.request.documentId)
-          let result = await this.track(capture.request.documentId, api.languageComplete(capture.request))
-          if (!this.current(capture, token)) return { suggestions: [] }
+          let result = await sendComplete()
+          if (!result || !this.current(capture, token)) return { suggestions: [] }
           const connId = capture.request.context.connectionId
           if (result.ok && result.value.items.length === 0 && connId && this.isInitialIndexBuilding(connId)) {
             if (!await this.waitForIndexStateStep(connId, token) || !this.current(capture, token)) return { suggestions: [] }
-            result = await this.track(capture.request.documentId, api.languageComplete(capture.request))
-            if (!this.current(capture, token)) return { suggestions: [] }
+            result = await sendComplete()
+            if (!result || !this.current(capture, token)) return { suggestions: [] }
           }
           if (!result.ok) { this.failure(capture.request.documentId, result.error); return { suggestions: [] } }
           this.failure(capture.request.documentId)
@@ -163,7 +184,15 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return { suggestions: [] }
-        } finally { activity.dispose(); pending.finish(); foreground.dispose() }
+        } finally {
+          cancelSub.dispose()
+          if (!released) {
+            released = true
+            activity.dispose()
+            pending.finish()
+            foreground.dispose()
+          }
+        }
       },
       resolveCompletionItem: async (item, token) => this.resolveSuggestion(item, token)
     }), monaco.languages.registerHoverProvider('sql', {
