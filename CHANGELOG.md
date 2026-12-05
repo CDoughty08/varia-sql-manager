@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery `jobs.insert` request is still in flight now waits for the insert to settle and retries `jobs.cancel` until BigQuery reports the job, instead of sending a single cancel that can arrive before the job exists.
+- **Re-attached BigQuery `ORDER BY` queries keep their row order:** Re-attaching to a BigQuery query with a top-level `ORDER BY` (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory and Save Results As instead of interleaving up to four streams.
 
 ## [0.10.1] - 2026-12-04
 

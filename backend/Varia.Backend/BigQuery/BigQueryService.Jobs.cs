@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -19,12 +20,18 @@ internal sealed class BigQueryJobException(ErrorProto result, IReadOnlyList<Erro
 /// <summary>
 /// One <c>jobs.getQueryResults</c> answer, parsed from its bytes rather than into Google's object model, so a page costs
 /// its JSON once and its rows are decoded straight into the result's pages (<see cref="BigQueryColumnPlan"/>). Holds the
-/// response's bytes until disposed; <see cref="Bytes"/> is what the caller charges to the query's budget meanwhile.
+/// response's pooled buffer until disposed; <see cref="RetainedBytes"/> is the buffer capacity charged to the query's
+/// budget meanwhile, while <see cref="Bytes"/> is the payload length.
 /// </summary>
-internal sealed class BigQueryPage(JsonDocument document, long bytes) : IDisposable
+internal sealed class BigQueryPage(JsonDocument document, long bytes, byte[]? pooledBuffer = null) : IDisposable
 {
     private readonly JsonElement root = document.RootElement;
+    private byte[]? pooledBuffer = pooledBuffer;
+    private int disposed;
+
     public long Bytes { get; } = bytes;
+    /// <summary>Retained backing buffer capacity while the page is live (at least <see cref="Bytes"/>).</summary>
+    public long RetainedBytes { get; } = Math.Max(bytes, pooledBuffer?.Length ?? 0L);
     /// <summary>The whole answer, for a reader of another shape (Job History's job listings).</summary>
     public JsonElement Root => root;
     public bool JobComplete => root.TryGetProperty("jobComplete", out var value) && value.ValueKind == JsonValueKind.True;
@@ -45,11 +52,20 @@ internal sealed class BigQueryPage(JsonDocument document, long bytes) : IDisposa
     long? Count(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && long.TryParse(value.GetString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count) ? count
         : root.TryGetProperty(name, out value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out count) && count >= 0 ? count : null;
 
-    /// <summary>The page's memory while its rows are decoded: its bytes, and the parsed document's index, about 12 bytes per
-    /// JSON element, where a row is an object, its "f" array and an object and value per cell.</summary>
-    public long Cost(int columns) => Bytes + 12L * RowCount * (2 + 2L * Math.Max(1, columns));
+    /// <summary>The page's memory while its rows are decoded: its retained buffer capacity, and the parsed document's index,
+    /// about 12 bytes per JSON element, where a row is an object, its "f" array and an object and value per cell.</summary>
+    public long Cost(int columns) => RetainedBytes + 12L * RowCount * (2 + 2L * Math.Max(1, columns));
 
-    public void Dispose() => document.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        try { document.Dispose(); }
+        finally
+        {
+            var buffer = Interlocked.Exchange(ref pooledBuffer, null);
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 }
 
 /// <summary>
@@ -238,7 +254,7 @@ internal sealed partial class BigQueryService
     /// credential and the library's own retries).</summary>
     internal async Task<BigQueryPage> SendRawAsync(Google.Apis.Bigquery.v2.BigqueryService service, Google.Apis.Requests.IClientServiceRequest request, CancellationToken token, int? limit = null)
     {
-        var cap = Math.Min(limit ?? MaxPageBytes, MaxPageBytes);
+        var cap = Math.Max(0, Math.Min(limit ?? MaxPageBytes, MaxPageBytes));
         Exception Over() => limit is not null ? new BigQueryOverLimit() : TooLarge();
         using var message = request.CreateRequest();
         using var response = await service.HttpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
@@ -247,17 +263,55 @@ internal sealed partial class BigQueryService
             var error = await service.DeserializeError(response);
             throw new GoogleApiException(service.Name, error.Message ?? "BigQuery refused the request.") { Error = error, HttpStatusCode = response.StatusCode };
         }
-        if (response.Content.Headers.ContentLength > cap) throw Over();
+        var contentLength = response.Content.Headers.ContentLength;
+        if (contentLength > cap) throw Over();
         await using var stream = await response.Content.ReadAsStreamAsync(token);
-        using var body = new MemoryStream();
-        var buffer = new byte[81920];
-        for (int read; (read = await stream.ReadAsync(buffer, token)) > 0;)
+        const int ReadBufferBytes = 81_920;
+        const int DefaultBodyBufferBytes = 65_536;
+        var initial = contentLength is > 0 ? (int)contentLength : Math.Min(cap, DefaultBodyBufferBytes);
+        var readBuffer = ArrayPool<byte>.Shared.Rent(ReadBufferBytes);
+        byte[]? body = initial > 0 ? ArrayPool<byte>.Shared.Rent(initial) : null;
+        var bytes = 0;
+        try
         {
-            if (body.Length + read > cap) throw Over();
-            body.Write(buffer, 0, read);
+            for (int read; (read = await stream.ReadAsync(readBuffer, token)) > 0;)
+            {
+                if (read > cap - bytes) throw Over();
+                var needed = bytes + read;
+                if (body is null || needed > body.Length)
+                {
+                    var nextSize = body is null
+                        ? Math.Max(needed, Math.Min(cap, DefaultBodyBufferBytes))
+                        : (int)Math.Min((long)cap, Math.Max((long)needed, (long)body.Length * 2));
+                    var grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                    if (body is not null)
+                    {
+                        Buffer.BlockCopy(body, 0, grown, 0, bytes);
+                        ArrayPool<byte>.Shared.Return(body);
+                    }
+                    body = grown;
+                }
+                Buffer.BlockCopy(readBuffer, 0, body, bytes, read);
+                bytes = needed;
+            }
+            var document = JsonDocument.Parse(body is null ? ReadOnlyMemory<byte>.Empty : body.AsMemory(0, bytes), new JsonDocumentOptions { MaxDepth = 256 });
+            try
+            {
+                var page = new BigQueryPage(document, bytes, body);
+                body = null;
+                return page;
+            }
+            catch
+            {
+                document.Dispose();
+                throw;
+            }
         }
-        var bytes = body.Length;
-        return new BigQueryPage(JsonDocument.Parse(body.GetBuffer().AsMemory(0, (int)bytes), new JsonDocumentOptions { MaxDepth = 256 }), bytes);
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(readBuffer);
+            if (body is not null) ArrayPool<byte>.Shared.Return(body);
+        }
     }
 
     RequestException TooLarge() => new("BACKEND_ERROR", "BigQuery answered with a result page larger than " + BigQueryCost.Bytes(MaxPageBytes) + ", which Varia does not read.");
