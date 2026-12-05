@@ -346,6 +346,8 @@ const api: VariaApi = {
     pickIspacFile: () => ipcRenderer.invoke('varia:ssis-studio-pick-ispac-file'),
     importProject: input => ipcRenderer.invoke('varia:ssis-studio-import-project', input),
     listExtensions: input => ipcRenderer.invoke('varia:ssis-studio-list-extensions', input),
+    searchSolution: input => ipcRenderer.invoke('varia:ssis-studio-search', input),
+    findAllReferences: input => ipcRenderer.invoke('varia:ssis-studio-find-references', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

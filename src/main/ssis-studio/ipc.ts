@@ -32,6 +32,7 @@ import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
 import { registerSsisStudioDeployIpc } from './deploy-handlers'
 import { registerSsisStudioExtensionsIpc, type SsisExtensionsService } from './extensions'
+import { registerSsisStudioSearchIpc } from './search'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -256,6 +257,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }
   registerSsisStudioDeployIpc(deps)
+  registerSsisStudioSearchIpc(deps)
   if (deps.extensions) {
     registerSsisStudioExtensionsIpc({ ipcMain, trusted, extensions: deps.extensions })
   }

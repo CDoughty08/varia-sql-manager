@@ -278,6 +278,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.diffDeploy': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000 },
   'ssisStudio.deployProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0 },
   'ssisStudio.importProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
+  'ssisStudio.search.query': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.search.references': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -297,7 +299,8 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.loadPackageGraph', 'ssisStudio.savePackageGraph', 'ssisStudio.savePackageLayout',
   'ssisStudio.readPackageXml', 'ssisStudio.applyPackageXml',
   'ssisStudio.loadDataFlow', 'ssisStudio.saveDataFlow', 'ssisStudio.refreshMetadata',
-  'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject',
+  'ssisStudio.search.query', 'ssisStudio.search.references'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

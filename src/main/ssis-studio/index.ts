@@ -49,3 +49,9 @@ export {
   type SsisExtensionsServiceDeps,
   type SsisStudioExtensionsIpcDeps
 } from './extensions'
+export {
+  findSsisReferences,
+  registerSsisStudioSearchIpc,
+  searchSsisSolution,
+  type SsisStudioSearchIpcDeps
+} from './search'

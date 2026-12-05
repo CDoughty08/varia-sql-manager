@@ -53,7 +53,8 @@ const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'shift+escape': "Close Activity Monitor (activityMonitorFocus), SSMS's key: the monitor is outside the editor, so Monaco's Shift+Escape (closing a widget, leaving a snippet) keeps it in editor text",
   'mod+shift+l': "Make Lowercase (SSMS, editorTextFocus) and Clear Filters in a results grid (outputGridFocus); Change All Occurrences keeps Ctrl+F2 / ⌘F2",
   'mod+[': "Toggle Brackets in a SQL editor (editorTextFocus) and Integration Services Go Back on macOS (!textInputFocus); Shift+Tab handles outdenting in editor text",
-  'meta+]': "Integration Services Go Forward on macOS only outside text input (activeDocumentIsSsisOperations && !textInputFocus); Monaco's Indent Line keeps ⌘] in editor text"
+  'meta+]': "Integration Services Go Forward on macOS only outside text input (activeDocumentIsSsisOperations && !textInputFocus); Monaco's Indent Line keeps ⌘] in editor text",
+  'shift+f12': "Find All SSIS References on ssisOnlyWorkspace only: Monaco's go-to-references keeps Shift+F12 in SQL Workbench editors"
 }
 
 const keyNames: Readonly<Record<string, string>> = {

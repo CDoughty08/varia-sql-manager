@@ -10,6 +10,25 @@ namespace Varia.Backend.SsisStudio;
 /// </summary>
 internal sealed class SsisStudioDispatcher : IDisposable
 {
+    private static readonly HashSet<string> ReadOnlySearchSafeMethods = new(StringComparer.Ordinal)
+    {
+        "ssisStudio.search.query",
+        "ssisStudio.search.references",
+        "ssisStudio.getProjectParams",
+        "ssisStudio.getPackageVariables",
+        "ssisStudio.evaluateExpression",
+        "ssisStudio.listConnections",
+        "ssisStudio.testConnection",
+        "ssisStudio.loadPackageGraph",
+        "ssisStudio.loadDataFlow",
+        "ssisStudio.readPackageXml",
+        "ssisStudio.scripts.inspect",
+        "ssisStudio.scripts.stageTierA",
+        "ssisStudio.scripts.stageTierB",
+        "ssisStudio.scripts.discoverRefs",
+        "ssisStudio.diffDeploy",
+    };
+
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
     internal SsisStudioWorkspaceState State { get; }
 
@@ -60,6 +79,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new DiffDeployHandler(effectiveDeploy));
         Register(new DeployProjectHandler(effectiveDeploy));
         Register(new ImportProjectHandler(effectiveDeploy));
+        Register(new SsisSearchQueryHandler(State));
+        Register(new SsisFindReferencesHandler(State));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);
@@ -79,7 +100,12 @@ internal sealed class SsisStudioDispatcher : IDisposable
 
         try
         {
-            return await handler.HandleAsync(parameters, json, token).ConfigureAwait(false);
+            var result = await handler.HandleAsync(parameters, json, token).ConfigureAwait(false);
+            if (!ReadOnlySearchSafeMethods.Contains(method))
+            {
+                InvalidateSearchCacheForMutation(parameters);
+            }
+            return result;
         }
         catch (RequestException)
         {
@@ -97,6 +123,19 @@ internal sealed class SsisStudioDispatcher : IDisposable
         {
             throw new RequestException("PERMISSION_DENIED", "Access to the requested SSIS file or folder was denied.");
         }
+    }
+
+    private void InvalidateSearchCacheForMutation(JsonElement parameters)
+    {
+        if (parameters.ValueKind == JsonValueKind.Object
+            && parameters.TryGetProperty("solutionSessionId", out var sessionEl)
+            && sessionEl.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(sessionEl.GetString()))
+        {
+            State.InvalidateSearchSnapshot(sessionEl.GetString()!);
+            return;
+        }
+        State.InvalidateAllSearchSnapshots();
     }
 
     public void CancelAll() => State.ClearAll();

@@ -2071,6 +2071,26 @@ export const commandCatalog = {
     title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+  },
+  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
+  // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
+  // and window.close on Linux; dedicated SSIS search shortcuts are mod+shift+f and shift+f12 on ssisOnlyWorkspace.
+  'ssis.findInSolution': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find in SSIS Solution…', category: 'Integration Services', icon: 'search',
+    keywords: ['ssis', 'search', 'find', 'impact', 'solution', 'sql', 'expression'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to search it.',
+    keybindings: [{ key: 'mod+shift+f' }]
+  },
+  'ssis.findAllReferences': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find All SSIS References', category: 'Integration Services', icon: 'references',
+    keywords: ['ssis', 'references', 'usages', 'impact', 'variable', 'parameter', 'connection'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to find references.',
+    keybindings: [{ key: 'shift+f12' }],
+    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

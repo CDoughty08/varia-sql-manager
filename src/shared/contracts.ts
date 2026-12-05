@@ -62,6 +62,11 @@ import type {
 } from './ssis-studio/contracts.ts'
 import type { SsisStudioScriptMainMethods } from './ssis-studio/scripts.ts'
 import type {
+  SsisFindReferencesInput,
+  SsisSolutionSearchInput,
+  SsisSolutionSearchResult
+} from './ssis-studio/search.ts'
+import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
@@ -1622,6 +1627,8 @@ export interface SsisStudioApi {
   pickIspacFile?(): Promise<ApiResult<SsisPickedIspacFile | null>>
   importProject?(input: SsisImportProjectInput): Promise<ApiResult<SsisImportProjectView>>
   listExtensions?(input?: SsisListExtensionsInput): Promise<ApiResult<SsisExtensionsCatalogResult>>
+  searchSolution?(input: SsisSolutionSearchInput): Promise<ApiResult<SsisSolutionSearchResult>>
+  findAllReferences?(input: SsisFindReferencesInput): Promise<ApiResult<SsisSolutionSearchResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

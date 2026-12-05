@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (560)
+## Commands (562)
 
 ### File
 
@@ -517,6 +517,8 @@ keys it uses are listed below.
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
 | Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
 | Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
+| Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References |
 
 ### Tools
 
@@ -1348,6 +1350,7 @@ Right-click a task, container, precedence constraint, or empty background on an 
 | `2_view` | **Z**oom to Fit | `ssisCanvas.zoomFit` | `ssisCanvasTargetKind == 'canvas'` |
 | `2_view` | Select **A**ll | `ssisCanvas.selectAll` | `ssisCanvasTargetKind == 'canvas'` |
 | `3_events` | E**v**ent Handlers (OnError)… | `ssisCanvas.openEventHandlers` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'canvas') && !ssisCanvasIsDataFlow` |
+| `3_events` | **F**ind All References | `ssis.findAllReferences` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
 | `9_delete` | **D**elete | `ssisCanvas.delete` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)

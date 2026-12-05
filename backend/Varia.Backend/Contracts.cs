@@ -2388,3 +2388,66 @@ internal sealed record SsisStudioImportProjectResult(
     long TotalUncompressedBytes,
     long ElapsedMs,
     List<string> Warnings);
+internal sealed record SsisStudioSearchProjectTargetDto(
+    string ProjectKey,
+    string ProjectName,
+    string RootPath,
+    string ProjectPath,
+    bool Locked = false,
+    bool Unloaded = false);
+internal sealed record SsisStudioSearchStandaloneTargetDto(
+    string RootPath,
+    string PackagePath,
+    string PackageName,
+    bool Locked = false);
+internal sealed record SsisStudioSearchQueryArgs(
+    string SolutionSessionId,
+    string Pattern,
+    List<SsisStudioSearchProjectTargetDto>? Projects = null,
+    SsisStudioSearchStandaloneTargetDto? StandalonePackage = null,
+    List<string>? Categories = null,
+    string? ProjectKey = null,
+    bool? CaseSensitive = null,
+    bool? WholeWord = null,
+    bool? UseRegex = null,
+    int? MaxMatches = null,
+    bool? ForceRefresh = null);
+internal sealed record SsisStudioFindReferencesArgs(
+    string SolutionSessionId,
+    string SymbolName,
+    string? SymbolKind = null,
+    List<SsisStudioSearchProjectTargetDto>? Projects = null,
+    SsisStudioSearchStandaloneTargetDto? StandalonePackage = null,
+    string? ProjectKey = null,
+    int? MaxMatches = null,
+    bool? ForceRefresh = null);
+internal sealed record SsisStudioSearchMatchDto(
+    string Category,
+    string ProjectKey,
+    string ProjectName,
+    string? PackageRelativePath,
+    string? PackageName,
+    string Surface,
+    string? NodeId,
+    string? ParentTaskId,
+    string? ScriptRelativePath,
+    int Line,
+    int Column,
+    string SymbolName,
+    string LocationLabel,
+    string Snippet,
+    int MatchStart,
+    int MatchLength,
+    string? ReferenceKind = null);
+internal sealed record SsisStudioSearchResultDto(
+    List<SsisStudioSearchMatchDto> Matches,
+    int TotalMatches,
+    bool Truncated,
+    bool TimedOut,
+    int FilesIndexed,
+    bool FilesTruncated,
+    bool FromCache,
+    List<string> LockedProjectsSkipped,
+    long ElapsedMs,
+    string? NormalizedSymbol = null,
+    string? SymbolKind = null);
