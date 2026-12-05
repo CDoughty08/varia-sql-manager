@@ -71,7 +71,7 @@ import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSes
 import { remapEditorGroups } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
-import { anyPopoutWindowName, dialogWindowKind } from '../shared/popouts'
+import { anyPopoutWindowName, dialogWindowKind, dialogWindowName } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
 import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
@@ -1966,6 +1966,11 @@ app.whenReady().then(async () => {
   handle('varia:popout-close', value => {
     const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
     popouts.closeByName(name)
+  })
+  // Toggles maximize/restore on one of the page's own maximizable dialog windows (`varia-dialog-<kind>-<uuid>`).
+  handle('varia:dialog-toggle-maximize', value => {
+    const name = z.string().refine(text => dialogWindowName.test(text), 'Invalid dialog window name.').parse(value)
+    return popouts.toggleDialogMaximize(name) ?? { maximized: false }
   })
   // Read-only geometry of visible Varia windows in top-to-bottom MRU z-order, plus Wayland/mixed-DPI metadata for cross-window drag & drop.
   handle('varia:window-rects', () => {

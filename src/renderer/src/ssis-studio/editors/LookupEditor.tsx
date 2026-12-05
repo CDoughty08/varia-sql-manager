@@ -1,7 +1,7 @@
 // Calm Pro native Data Flow Lookup Transform Editor (PR 3C-1).
 // Cache Mode, Connection Type, Connection Manager picker, Monaco T-SQL / Table selector,
 // No-Match Behavior, Join Input -> Lookup Column mapping, and Output Columns (Add / Replace).
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
@@ -39,6 +39,17 @@ export default function LookupEditor({
 }: LookupEditorProps) {
   const [tab, setTab] = useState<'general' | 'connection' | 'columns'>('general')
   const [config, setConfig] = useState<LookupConfig>(() => parseLookupConfig(component))
+
+  const matchedConnection = useMemo(() => {
+    const ref = config.connectionManagerRef.trim().toLowerCase()
+    const id = (config.connectionManagerId ?? '').trim().toLowerCase()
+    if (!ref && !id) return undefined
+    return connections.find(c => {
+      const fullRef = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase()
+      return (ref && (fullRef === ref || c.name.toLowerCase() === ref || c.dtsId.toLowerCase() === ref))
+        || (id && (formatDfConnectionManagerId(c).toLowerCase() === id || c.dtsId.toLowerCase() === id))
+    })
+  }, [config.connectionManagerRef, config.connectionManagerId, connections])
 
   const addJoin = () => {
     const firstCol = upstreamColumns[0]
@@ -235,12 +246,13 @@ export default function LookupEditor({
             value={config.tableName}
             onChange={event => setConfig(prev => ({ ...prev, tableName: event.target.value }))}
           />
-        </label> : <div className="ssis-ed-field ssis-ed-field-grow">
+        </label> : <div className="ssis-ed-field ssis-ed-field-grow ssis-ed-sql-field">
           <span className="ssis-ed-label">Lookup SQL Query (T-SQL)</span>
           <MonacoSqlField
             ariaLabel="Lookup SQL Query"
             value={config.sqlCommand}
-            height={176}
+            connection={matchedConnection}
+            connectionName={matchedConnection?.name || config.connectionManagerRef || undefined}
             onChange={sql => setConfig(prev => ({ ...prev, sqlCommand: sql }))}
           />
         </div>}

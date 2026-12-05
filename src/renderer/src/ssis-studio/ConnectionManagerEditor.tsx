@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   buildSsisConnectionString,
   classifySsisConnectionKind,
@@ -20,8 +20,10 @@ import {
 import type { SsisPackageNode, SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface ConnectionManagerEditorProps {
@@ -135,8 +137,15 @@ export default function ConnectionManagerEditor({
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
 
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const nameRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  const [nameEl, setNameEl] = useState<HTMLInputElement | null>(null)
+  const setNameInput = useCallback((el: HTMLInputElement | null) => {
+    nameRef.current = el
+    setNameEl(el)
+  }, [])
   const aliveRef = useRef(true)
   // Always allocate an ephemeral draft slot so Test Connection + Cancel never mutates the live stored password.
   const [draftSlotId] = useState<string>(() =>
@@ -148,7 +157,6 @@ export default function ConnectionManagerEditor({
 
   useEffect(() => {
     aliveRef.current = true
-    nameRef.current?.focus()
     return () => {
       aliveRef.current = false
       if (stagedDraftSecretRef.current) {
@@ -157,6 +165,10 @@ export default function ConnectionManagerEditor({
       }
     }
   }, [project.id, draftSlotId])
+
+  useEffect(() => {
+    nameEl?.focus()
+  }, [nameEl])
 
   const effectiveCreationName = kind === 'custom'
     ? (customCreationName.trim() || 'OLEDB')
@@ -339,10 +351,10 @@ export default function ConnectionManagerEditor({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !saving) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !saving) {
       event.preventDefault()
       event.stopPropagation()
-      if (addingExpr) {
+      if (event.key === 'Escape' && addingExpr) {
         setAddingExpr(false)
         return
       }
@@ -356,7 +368,9 @@ export default function ConnectionManagerEditor({
   const effectiveHasPassword = (!clearPassword && (hadStoredPassword || passwordInput.length > 0))
   const detectedKindLabel = connectionKindLabel(classifySsisConnectionKind(effectiveCreationName, computedConnectionString))
 
-  return <div className="modal-backdrop">
+  const headingTitle = mode === 'create' ? 'New Connection Manager' : `Edit Connection Manager — ${initialConnection?.name ?? ''}`
+
+  return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={() => { if (!saving) close() }}>
     <form
       className="connection-modal ssis-modal ssis-cm-editor-modal"
       role="dialog"
@@ -366,27 +380,24 @@ export default function ConnectionManagerEditor({
       onSubmit={event => { event.preventDefault(); void handleSubmit() }}
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="plug" /></span>
-          <h2 id="ssis-cm-editor-title">
-            {mode === 'create' ? 'New Connection Manager' : `Edit Connection Manager — ${initialConnection?.name ?? ''}`}
-          </h2>
-          <span className={`ssis-pill ${scope === 'project' ? 'accent' : 'neutral'}`}>
-            {scope === 'project' ? 'Project' : 'Package'}
-          </span>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Connection Manager Editor" disabled={saving} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-cm-editor-title"
+        title={headingTitle}
+        icon="plug"
+        badges={<span className={`ssis-pill ${scope === 'project' ? 'accent' : 'neutral'}`}>
+          {scope === 'project' ? 'Project' : 'Package'}
+        </span>}
+        closeLabel="Close Connection Manager Editor"
+        disabled={saving}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body ssis-cm-editor-body">
         <div className="ssis-cm-form-grid">
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-name">Name</label>
             <input
-              ref={nameRef}
+              ref={setNameInput}
               id="ssis-cm-name"
               type="text"
               value={name}
@@ -861,5 +872,5 @@ export default function ConnectionManagerEditor({
         </>}
       />
     </form>
-  </div>
+  </DialogWindow>
 }

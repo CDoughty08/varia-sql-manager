@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ssisDeploymentModels,
   ssisProtectionLevels,
@@ -10,8 +10,10 @@ import {
   type SsisTargetServerVersion
 } from '../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface NewProjectModalProps {
@@ -69,16 +71,27 @@ export default function NewProjectModal({
   const [cleanGitMode, setCleanGitMode] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const nameRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef<HTMLInputElement | null>(null)
+  const [nameEl, setNameEl] = useState<HTMLInputElement | null>(null)
+  const setNameInput = useCallback((el: HTMLInputElement | null) => {
+    nameRef.current = el
+    setNameEl(el)
+  }, [])
   const aliveRef = useRef(true)
 
   useEffect(() => {
     aliveRef.current = true
-    nameRef.current?.focus()
-    nameRef.current?.select()
     return () => { aliveRef.current = false }
   }, [])
+
+  useEffect(() => {
+    if (!nameEl) return
+    nameEl.focus()
+    nameEl.select()
+  }, [nameEl])
 
   const close = () => {
     setPassword('')
@@ -132,14 +145,14 @@ export default function NewProjectModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
       event.preventDefault()
       event.stopPropagation()
       close()
     }
   }
 
-  return <div className="modal-backdrop">
+  return <DialogWindow kind="ssisNewProject" title="New SSIS Project" onClose={() => { if (!busy) close() }}>
     <form
       className="connection-modal ssis-modal ssis-new-project-modal"
       role="dialog"
@@ -150,15 +163,14 @@ export default function NewProjectModal({
       onSubmit={event => { event.preventDefault(); void submit() }}
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-package" /></span>
-          <h2 id="ssis-new-project-title">New SSIS Project</h2>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close New SSIS Project" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-new-project-title"
+        title="New SSIS Project"
+        icon="ssis-package"
+        closeLabel="Close New SSIS Project"
+        disabled={busy}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-new-project-desc">
@@ -207,7 +219,7 @@ export default function NewProjectModal({
           <div className="ssis-form-field">
             <label htmlFor="ssis-new-project-name">Project name</label>
             <input
-              ref={nameRef}
+              ref={setNameInput}
               id="ssis-new-project-name"
               type="text"
               value={projectName}
@@ -340,5 +352,5 @@ export default function NewProjectModal({
         </button>
       </>} />
     </form>
-  </div>
+  </DialogWindow>
 }

@@ -397,7 +397,7 @@ export default function ExecuteSqlEditor({
           </label>
         </div>
 
-        <div className={`ssis-ed-field${config.sqlSourceType === 'DirectInput' ? ' ssis-ed-field-grow' : ''}`}>
+        <div className={`ssis-ed-field${config.sqlSourceType === 'DirectInput' ? ' ssis-ed-field-grow ssis-ed-sql-field' : ''}`}>
           <div className="ssis-ed-label-row">
             <span className="ssis-ed-label">
               {config.sqlSourceType === 'DirectInput'
@@ -420,7 +420,8 @@ export default function ExecuteSqlEditor({
           {config.sqlSourceType === 'DirectInput' ? <MonacoSqlField
             ariaLabel="Execute SQL T-SQL Statement"
             value={config.sqlStatementSource}
-            height={186}
+            connection={matchedConnection}
+            connectionName={matchedConnection?.name || config.connection || undefined}
             onChange={sql => setConfig(prev => ({ ...prev, sqlStatementSource: sql }))}
           /> : <input
             type="text"
