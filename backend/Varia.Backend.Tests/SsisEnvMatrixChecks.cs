@@ -245,6 +245,31 @@ internal static partial class SsisEnvMatrixChecks
         check(exact4000.Refusals.Count == 0 && exact4000.OperationCount == 1,
             "sync generator accepts exactly 4,000-character String values");
 
+        // 5b. Comment breakout & CR/LF injection defense in sensitive placeholder blocks and identifiers
+        var multiLineSensitive = SsisEnvSyncScriptGenerator.Generate(
+        [
+            new(SsisEnvSyncOpKind.CreateVariable, "Finance", EnvironmentName: "Prod", VariableName: "ApiSecret",
+                DataType: "String", Sensitive: true, Value: "DO_NOT_LEAK",
+                Description: "First line\nEXEC sp_executesql N'DROP TABLE x';\r\nEXEC xp_cmdshell 'whoami';"),
+        ]);
+        var bodyAfterHeader = multiLineSensitive.Script.Split("SET NOCOUNT ON;\n", 2)[1];
+        var nonEmptyBodyLines = bodyAfterHeader.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        check(multiLineSensitive.Refusals.Count == 0
+            && multiLineSensitive.SensitivePlaceholderCount == 1
+            && nonEmptyBodyLines.Length == 3
+            && nonEmptyBodyLines.All(line => line.StartsWith("-- ", StringComparison.Ordinal))
+            && !multiLineSensitive.Script.Contains("DO_NOT_LEAK", StringComparison.Ordinal),
+            "sensitive placeholder with multi-line Description never breaks out into an uncommented executable line");
+
+        var crlfIdentGen = SsisEnvSyncScriptGenerator.Generate(
+        [
+            new(SsisEnvSyncOpKind.CreateVariable, "Fin\nEXEC p", EnvironmentName: "Prod", VariableName: "V1", DataType: "String", Sensitive: true),
+            new(SsisEnvSyncOpKind.SetVariableValue, "Finance", EnvironmentName: "Prod\r\nEXEC p", VariableName: "V2", DataType: "String", Sensitive: true),
+            new(SsisEnvSyncOpKind.SetParameterLiteral, "Finance", ProjectName: "Sales", ParameterName: "P1\nEXEC p", ObjectType: 20, DataType: "String", Sensitive: true),
+        ]);
+        check(crlfIdentGen.OperationCount == 0 && crlfIdentGen.Refusals.Count == 3,
+            "sync generator rejects CR/LF characters in folder, environment, variable, project, and parameter identifiers");
+
         // 6. Backend service offline gates: Workspace Trust, SensitiveMethods, LaneOf
         using var sqlService = new SqlService(ResultStore.FromSystem(null, null), hooks: false, publish: null);
         check(sqlService.Sensitive("ssisStudio.envMatrix.applySync")

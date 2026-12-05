@@ -12,13 +12,15 @@ import {
   generateSsisEnvSyncScript,
   loadSsisEnvMatrix
 } from '../src/main/ssis-studio/env-matrix'
-import EnvMatrixTab from '../src/renderer/src/ssis-studio/EnvMatrixTab'
+import EnvMatrixTab, { buildSyncOperationsForItems } from '../src/renderer/src/ssis-studio/EnvMatrixTab'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import {
   buildProjectEnvPreview,
   groupServerColumnSpecs,
   makeLoadGroupKey,
   makeServerColumnKey,
+  makeUnavailableEnvMatrixView,
   mergeMultiServerEnvMatrices,
   type SsisEnvServerColumnSpec
 } from '../src/renderer/src/ssis-studio/env-matrix-merge'
@@ -326,5 +328,180 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(multiHtml).toContain('PROD')
     expect(multiHtml).toContain('Finance / AppEnv')
     expect(multiHtml).toContain('Add Server / Environment')
+  })
+
+  it('handles Absolute (A) cross-folder references (Finance project -> SharedEnvs/Prod) across grouping, merging, and sync operation folders', () => {
+    const prodConn = '33333333-3333-4333-8333-333333333333'
+    const spec: SsisEnvServerColumnSpec = {
+      key: makeServerColumnKey(prodConn, 'SharedEnvs', 'Prod'),
+      connectionId: prodConn,
+      serverLabel: 'SQL-PROD',
+      serverEnvironment: 'Production',
+      folderName: 'SharedEnvs',
+      projectFolderName: 'Finance',
+      projectName: 'SalesEtl',
+      environmentName: 'Prod'
+    }
+
+    const groups = groupServerColumnSpecs([spec])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.projectFolderName).toBe('Finance')
+    expect(groups[0]!.selectedEnvironments).toEqual([{ folderName: 'SharedEnvs', environmentName: 'Prod' }])
+
+    const absView: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      folderName: 'Finance',
+      projectName: 'SalesEtl',
+      columns: [
+        { columnId: 'SharedEnvs/Prod', folderName: 'SharedEnvs', environmentName: 'Prod', displayLabel: 'SharedEnvs / Prod', isReferenced: true, referenceType: 'A', referenceId: 7, existsInCatalog: true, variableCount: 1 }
+      ],
+      rows: [
+        {
+          ...sampleMatrix.rows[0]!,
+          referencedVariableName: null,
+          remoteValueType: null,
+          cells: [
+            {
+              columnId: 'SharedEnvs/Prod',
+              folderName: 'SharedEnvs',
+              environmentName: 'Prod',
+              status: 'UnreferencedLocalParam',
+              variableName: null,
+              variableDataType: null,
+              variableSensitive: null,
+              displayValue: null,
+              isBoundReference: false,
+              hasVariable: false,
+              needsBinding: true,
+              detail: 'Missing in SharedEnvs/Prod'
+            }
+          ]
+        }
+      ]
+    }
+
+    const merged = mergeMultiServerEnvMatrices([spec], {
+      [makeLoadGroupKey(prodConn, 'Finance', 'SalesEtl')]: absView
+    })
+    expect(merged.columns).toHaveLength(1)
+    expect(merged.columns[0]!.folderName).toBe('SharedEnvs')
+    expect(merged.columns[0]!.projectFolderName).toBe('Finance')
+    expect(merged.columns[0]!.referenceType).toBe('A')
+    expect(merged.rows).toHaveLength(1)
+    const cell = merged.rows[0]!.cells[0]!
+    expect(cell.folderName).toBe('SharedEnvs')
+    expect(cell.projectFolderName).toBe('Finance')
+
+    const ops = buildSyncOperationsForItems([
+      {
+        key: `${merged.rows[0]!.rowId}::${cell.columnKey}`,
+        row: merged.rows[0]!,
+        cell,
+        actionKind: 'createVariable',
+        draftValue: '50000'
+      }
+    ], 'SalesEtl')
+    expect(ops).toHaveLength(2)
+    expect(ops[0]).toMatchObject({ kind: 'createVariable', folderName: 'SharedEnvs', environmentName: 'Prod', variableName: 'BatchSize' })
+    expect(ops[1]).toMatchObject({ kind: 'bindParameterToEnvVar', folderName: 'Finance', projectName: 'SalesEtl', parameterName: 'BatchSize', referencedVariableName: 'BatchSize' })
+  })
+
+  it('builds per-cell sync operations independently across servers without leaking Server A referencedVariableName onto Server B', () => {
+    const devConn = '11111111-1111-4111-8111-111111111111'
+    const qaConn = '22222222-2222-4222-8222-222222222222'
+    const specs: readonly SsisEnvServerColumnSpec[] = [
+      { key: makeServerColumnKey(devConn, 'Finance', 'Dev'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' },
+      { key: makeServerColumnKey(qaConn, 'Finance', 'QA'), connectionId: qaConn, serverLabel: 'SQL-QA', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'QA' }
+    ]
+
+    const devView: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      columns: [{ columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', displayLabel: 'Dev', isReferenced: true, referenceType: 'R', referenceId: 1, existsInCatalog: true, variableCount: 1 }],
+      rows: [{
+        ...sampleMatrix.rows[0]!,
+        referencedVariableName: 'VarA_DevOnly',
+        cells: [{
+          columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev',
+          status: 'Matched', variableName: 'VarA_DevOnly', variableDataType: 'Int32', variableSensitive: false,
+          displayValue: '1000', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Matched'
+        }]
+      }]
+    }
+    const qaView: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      columns: [{ columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA', displayLabel: 'QA', isReferenced: true, referenceType: 'R', referenceId: 2, existsInCatalog: true, variableCount: 1 }],
+      rows: [{
+        ...sampleMatrix.rows[0]!,
+        referencedVariableName: null,
+        cells: [{
+          columnId: 'Finance/QA', folderName: 'Finance', environmentName: 'QA',
+          status: 'UnreferencedLocalParam', variableName: 'VarB_Qa', variableDataType: null, variableSensitive: null,
+          displayValue: null, isBoundReference: false, hasVariable: false, needsBinding: true, detail: 'Unbound in QA'
+        }]
+      }]
+    }
+
+    const merged = mergeMultiServerEnvMatrices(specs, {
+      [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: devView,
+      [makeLoadGroupKey(qaConn, 'Finance', 'SalesEtl')]: qaView
+    })
+    const qaCell = merged.rows[0]!.cells[1]!
+    const qaOps = buildSyncOperationsForItems([
+      {
+        key: `${merged.rows[0]!.rowId}::${qaCell.columnKey}`,
+        row: merged.rows[0]!,
+        cell: qaCell,
+        actionKind: 'createVariable',
+        draftValue: '5000'
+      }
+    ], 'SalesEtl')
+    expect(qaOps).toHaveLength(2)
+    expect(qaOps[0]).toMatchObject({ kind: 'createVariable', variableName: 'VarB_Qa' })
+    expect(qaOps[1]).toMatchObject({ kind: 'bindParameterToEnvVar', folderName: 'Finance', referencedVariableName: 'VarB_Qa' })
+  })
+
+  it('keeps healthy servers visible when one server returns an unavailable fallback and preserves pinned multi-server preview on refresh', async () => {
+    const devConn = '11111111-1111-4111-8111-111111111111'
+    const badConn = '99999999-9999-4999-8999-999999999999'
+    const specs: readonly SsisEnvServerColumnSpec[] = [
+      { key: makeServerColumnKey(devConn, 'Finance', 'Dev'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' },
+      { key: makeServerColumnKey(badConn, 'Finance', 'Prod'), connectionId: badConn, serverLabel: 'SQL-BROKEN', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Prod' }
+    ]
+
+    const merged = mergeMultiServerEnvMatrices(specs, {
+      [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: sampleMatrix,
+      [makeLoadGroupKey(badConn, 'Finance', 'SalesEtl')]: makeUnavailableEnvMatrixView('SalesEtl', 'Finance', 'TCP connection timed out')
+    })
+    expect(merged.columns[0]!.catalogError).toBeNull()
+    expect(merged.columns[1]!.catalogError).toBe('TCP connection timed out')
+    const batchRow = merged.rows.find(r => r.parameterName === 'BatchSize')!
+    expect(batchRow.cells[0]!.displayValue).toBe('1000')
+    expect(batchRow.cells[1]!.unavailableReason).toBe('TCP connection timed out')
+
+    // SsisStudioService.loadEnvMatrix must not overwrite an existing pinned multi-server column key on refresh.
+    const pinnedKey = makeServerColumnKey(devConn, 'Finance', 'Prod')
+    const svc = new SsisStudioService({
+      ssisStudio: {
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        getWorkspace: async () => ({ ok: false as const, error: 'none' }),
+        listRecent: async () => ({ ok: true as const, value: [] }),
+        listVault: async () => ({ ok: true as const, value: [] }),
+        loadEnvMatrix: vi.fn(async () => ({ ok: true as const, value: sampleMatrix }))
+      }
+    } as never)
+    try {
+      svc.setProjectEnvPreview('proj-1', {
+        columnKey: pinnedKey,
+        envLabel: 'SQL-PROD · Finance/Prod',
+        overrides: { BatchSize: '50000' },
+        statuses: { BatchSize: { status: 'OverrideActive', detail: 'Prod override' } }
+      })
+      await svc.loadEnvMatrix({ connectionId: devConn, projectId: 'proj-1' })
+      expect(svc.getSnapshot().envPreviewColumnByProject['proj-1']).toBe(pinnedKey)
+      expect(svc.getSnapshot().envPreviewByProject['proj-1']?.envLabel).toBe('SQL-PROD · Finance/Prod')
+    } finally {
+      svc.dispose()
+    }
   })
 })

@@ -73,9 +73,42 @@ public static class SsisEnvSyncScriptGenerator
         return "N'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
     }
 
-    /// <summary>Strips CR/LF so a name interpolated into a single-line SQL comment cannot break out into executable SQL.</summary>
+    /// <summary>Strips CR/LF and Unicode line separators so text interpolated into a single-line SQL comment cannot break out into executable SQL.</summary>
     public static string SanitizeCommentToken(string text) =>
-        (text ?? string.Empty).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+        (text ?? string.Empty)
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("\u0085", " ", StringComparison.Ordinal)
+            .Replace("\u2028", " ", StringComparison.Ordinal)
+            .Replace("\u2029", " ", StringComparison.Ordinal);
+
+    private static bool ContainsLineBreak(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029') return true;
+        }
+        return false;
+    }
+
+    private static string QuoteNStringForComment(string value) =>
+        QuoteNString(SanitizeCommentToken(value));
+
+    private static string CommentBlock(params string[] lines)
+    {
+        var sb = new StringBuilder();
+        var first = true;
+        foreach (var line in lines)
+        {
+            var sanitized = SanitizeCommentToken(line);
+            if (!first) sb.Append('\n');
+            sb.Append("-- ");
+            sb.Append(sanitized);
+            first = false;
+        }
+        return sb.ToString();
+    }
 
     /// <summary>
     /// Parses a decimal literal string and computes exact SQL Server <c>decimal(p, s)</c> precision and scale:
@@ -376,7 +409,7 @@ public static class SsisEnvSyncScriptGenerator
         ArgumentNullException.ThrowIfNull(operations);
 
         var db = string.IsNullOrWhiteSpace(catalogDatabase) ? "SSISDB" : catalogDatabase.Trim();
-        if (db.Length > MaxIdentifierChars || db.Contains('\0'))
+        if (db.Length > MaxIdentifierChars || db.Contains('\0') || ContainsLineBreak(db))
             throw new ArgumentException("Invalid catalog database name.", nameof(catalogDatabase));
 
         var warnings = new List<string>();
@@ -450,16 +483,17 @@ public static class SsisEnvSyncScriptGenerator
                         sensitivePlaceholders++;
                         var safeName = SanitizeCommentToken(op.VariableName!);
                         var placeholderCast = PlaceholderCastFor(canonicalType);
-                        statements.Add(
-                            $"-- TODO: supply sensitive value for {safeName}\n"
-                            + $"-- DECLARE {varToken} sql_variant = {placeholderCast};\n"
-                            + $"-- EXEC [catalog].[create_environment_variable] @folder_name = {QuoteNString(op.FolderName)}, "
-                            + $"@environment_name = {QuoteNString(op.EnvironmentName!)}, "
-                            + $"@variable_name = {QuoteNString(op.VariableName!)}, "
-                            + $"@data_type = {QuoteNString(canonicalType)}, "
-                            + $"@sensitive = 1, "
+                        var safeDescArg = op.Description is null ? "NULL" : QuoteNStringForComment(op.Description);
+                        statements.Add(CommentBlock(
+                            $"TODO: supply sensitive value for {safeName}",
+                            $"DECLARE {varToken} sql_variant = {placeholderCast};",
+                            $"EXEC [catalog].[create_environment_variable] @folder_name = {QuoteNStringForComment(op.FolderName)}, "
+                            + $"@environment_name = {QuoteNStringForComment(op.EnvironmentName!)}, "
+                            + $"@variable_name = {QuoteNStringForComment(op.VariableName!)}, "
+                            + $"@data_type = {QuoteNStringForComment(canonicalType)}, "
+                            + "@sensitive = 1, "
                             + $"@value = {varToken}, "
-                            + $"@description = {descArg};");
+                            + $"@description = {safeDescArg};"));
                         continue;
                     }
 
@@ -503,13 +537,13 @@ public static class SsisEnvSyncScriptGenerator
                         sensitivePlaceholders++;
                         var safeName = SanitizeCommentToken(op.VariableName!);
                         var placeholderCast = PlaceholderCastFor(canonicalType);
-                        statements.Add(
-                            $"-- TODO: supply sensitive value for {safeName}\n"
-                            + $"-- DECLARE {varToken} sql_variant = {placeholderCast};\n"
-                            + $"-- EXEC [catalog].[set_environment_variable_value] @folder_name = {QuoteNString(op.FolderName)}, "
-                            + $"@environment_name = {QuoteNString(op.EnvironmentName!)}, "
-                            + $"@variable_name = {QuoteNString(op.VariableName!)}, "
-                            + $"@value = {varToken};");
+                        statements.Add(CommentBlock(
+                            $"TODO: supply sensitive value for {safeName}",
+                            $"DECLARE {varToken} sql_variant = {placeholderCast};",
+                            $"EXEC [catalog].[set_environment_variable_value] @folder_name = {QuoteNStringForComment(op.FolderName)}, "
+                            + $"@environment_name = {QuoteNStringForComment(op.EnvironmentName!)}, "
+                            + $"@variable_name = {QuoteNStringForComment(op.VariableName!)}, "
+                            + $"@value = {varToken};"));
                         continue;
                     }
 
@@ -601,16 +635,17 @@ public static class SsisEnvSyncScriptGenerator
                         sensitivePlaceholders++;
                         var safeName = SanitizeCommentToken(op.ParameterName!);
                         var placeholderCast = PlaceholderCastFor(canonicalType);
-                        statements.Add(
-                            $"-- TODO: supply sensitive value for {safeName}\n"
-                            + $"-- DECLARE {varToken} sql_variant = {placeholderCast};\n"
-                            + $"-- EXEC [catalog].[set_object_parameter_value] @object_type = {op.ObjectType.Value.ToString(CultureInfo.InvariantCulture)}, "
-                            + $"@folder_name = {QuoteNString(op.FolderName)}, "
-                            + $"@project_name = {QuoteNString(op.ProjectName!)}, "
-                            + $"@parameter_name = {QuoteNString(op.ParameterName!)}, "
+                        var safeObjArg = op.ObjectType == 20 ? "NULL" : QuoteNStringForComment(op.ObjectName!);
+                        statements.Add(CommentBlock(
+                            $"TODO: supply sensitive value for {safeName}",
+                            $"DECLARE {varToken} sql_variant = {placeholderCast};",
+                            $"EXEC [catalog].[set_object_parameter_value] @object_type = {op.ObjectType.Value.ToString(CultureInfo.InvariantCulture)}, "
+                            + $"@folder_name = {QuoteNStringForComment(op.FolderName)}, "
+                            + $"@project_name = {QuoteNStringForComment(op.ProjectName!)}, "
+                            + $"@parameter_name = {QuoteNStringForComment(op.ParameterName!)}, "
                             + $"@parameter_value = {varToken}, "
-                            + $"@object_name = {objArg}, "
-                            + "@value_type = 'V';");
+                            + $"@object_name = {safeObjArg}, "
+                            + "@value_type = 'V';"));
                         continue;
                     }
 
@@ -668,7 +703,7 @@ public static class SsisEnvSyncScriptGenerator
     }
 
     private static bool ValidateIdentifier(string? value, int maxLen) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= maxLen && !value.Contains('\0');
+        !string.IsNullOrWhiteSpace(value) && value.Length <= maxLen && !value.Contains('\0') && !ContainsLineBreak(value);
 
     private static bool ValidateOptionalString(string? value, int maxLen) =>
         value is null || (value.Length <= maxLen && !value.Contains('\0'));

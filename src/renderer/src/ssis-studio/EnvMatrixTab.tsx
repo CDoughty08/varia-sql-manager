@@ -21,6 +21,7 @@ import {
   groupServerColumnSpecs,
   makeLoadGroupKey,
   makeServerColumnKey,
+  makeUnavailableEnvMatrixView,
   mergeMultiServerEnvMatrices,
   type SsisEnvServerColumnSpec,
   type SsisMultiServerCellView,
@@ -47,7 +48,7 @@ export interface EnvMatrixTabProps {
   readonly onBeginLongRun?: (connectionId: string, server: string, onRefused: (message: string) => void) => Disposable
 }
 
-interface QueuedCellSync {
+export interface QueuedCellSync {
   readonly key: string
   readonly row: SsisMultiServerRowView
   readonly cell: SsisMultiServerCellView
@@ -130,7 +131,7 @@ function serverEnvOf(conn: LiveConnection): string | undefined {
   return conn.environment ?? conn.options.environment
 }
 
-function buildSyncOperationsForItems(
+export function buildSyncOperationsForItems(
   queued: readonly QueuedCellSync[],
   localProjectName: string,
   sensitiveValues?: Readonly<Record<string, string>>
@@ -140,7 +141,8 @@ function buildSyncOperationsForItems(
 
   for (const item of queued) {
     const { row, cell, actionKind } = item
-    const varName = row.referencedVariableName || cell.variableName || row.parameterName
+    // Strictly per-cell variable name: never inherit another server's `row.referencedVariableName`.
+    const varName = cell.variableName || row.parameterName
     const effectiveValue = row.sensitive
       ? sensitiveValues?.[item.key]
       : item.draftValue
@@ -156,13 +158,13 @@ function buildSyncOperationsForItems(
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
         description: `Synced from ${localProjectName}`
       })
-      if (cell.projectDeployed && cell.needsBinding && !row.referencedVariableName) {
-        const bindKey = `${cell.connectionId}::${cell.folderName}::${cell.projectName}::${row.rowId}::${varName}`
+      if (cell.projectDeployed && cell.needsBinding) {
+        const bindKey = `${cell.connectionId}::${cell.projectFolderName}::${cell.projectName}::${row.rowId}::${varName}`
         if (!boundKeys.has(bindKey)) {
           boundKeys.add(bindKey)
           ops.push({
             kind: 'bindParameterToEnvVar',
-            folderName: cell.folderName,
+            folderName: cell.projectFolderName,
             projectName: cell.projectName,
             objectType: row.objectType === 30 ? 30 : 20,
             ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
@@ -182,12 +184,12 @@ function buildSyncOperationsForItems(
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {})
       })
     } else if (actionKind === 'bindParameterToEnvVar' && cell.projectDeployed) {
-      const bindKey = `${cell.connectionId}::${cell.folderName}::${cell.projectName}::${row.rowId}::${varName}`
+      const bindKey = `${cell.connectionId}::${cell.projectFolderName}::${cell.projectName}::${row.rowId}::${varName}`
       if (!boundKeys.has(bindKey)) {
         boundKeys.add(bindKey)
         ops.push({
           kind: 'bindParameterToEnvVar',
-          folderName: cell.folderName,
+          folderName: cell.projectFolderName,
           projectName: cell.projectName,
           objectType: row.objectType === 30 ? 30 : 20,
           ...(row.objectType === 30 ? { objectName: row.objectName } : {}),
@@ -264,6 +266,7 @@ export default function EnvMatrixTab({
         serverEnvironment: serverEnvOf(conn),
         serverColor: conn.color,
         folderName: col.folderName,
+        projectFolderName: cachedMatrix.folderName || col.folderName,
         projectName: cachedMatrix.projectName || projectName,
         environmentName: col.environmentName
       }))
@@ -335,16 +338,24 @@ export default function EnvMatrixTab({
     setError('')
     try {
       const groups = groupServerColumnSpecs(specs)
+      const groupErrors: string[] = []
       const entries = await Promise.all(groups.map(async group => {
-        const res = await onLoadMatrixRef.current({
-          connectionId: group.connectionId,
-          projectId,
-          folderName: group.folderName,
-          projectName: group.projectName,
-          selectedEnvironments: group.selectedEnvironments,
-          includePackageParameters: includePkg
-        })
-        return [group.groupKey, group.connectionId, res] as const
+        try {
+          const res = await onLoadMatrixRef.current({
+            connectionId: group.connectionId,
+            projectId,
+            folderName: group.projectFolderName,
+            projectName: group.projectName,
+            selectedEnvironments: group.selectedEnvironments,
+            includePackageParameters: includePkg
+          })
+          return [group.groupKey, group.connectionId, res] as const
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to load SSISDB Environment Matrix.'
+          const label = specs.find(s => s.connectionId === group.connectionId)?.serverLabel || group.connectionId
+          groupErrors.push(`${label}: ${msg}`)
+          return [group.groupKey, group.connectionId, makeUnavailableEnvMatrixView(group.projectName, group.projectFolderName, msg)] as const
+        }
       }))
       if (!mountedRef.current || loadSeqRef.current !== seq) return
       const nextResults: Record<string, SsisEnvMatrixLoadView> = {}
@@ -355,10 +366,13 @@ export default function EnvMatrixTab({
       setCatalogByConn(prev => {
         const nextCatalog: Record<string, SsisEnvMatrixLoadView> = { ...prev }
         for (const [, connId, res] of entries) {
-          nextCatalog[connId] = res
+          if (res.catalogAvailable || !nextCatalog[connId]) {
+            nextCatalog[connId] = res
+          }
         }
         return nextCatalog
       })
+      if (groupErrors.length > 0) setError(groupErrors.join(' · '))
       setQueuedMap({})
       setApplyResultsByConn({})
     } catch (err) {
@@ -387,15 +401,23 @@ export default function EnvMatrixTab({
       setError('')
       try {
         // Probe up to 8 open SQL Server connections in parallel to seed multi-server columns automatically.
+        // Catch per-connection failures so one unreachable server never blanks out healthy servers.
         const probeConns = sqlConnectionsRef.current.slice(0, ssisEnvMatrixLimits.maxSelectedEnvironments)
+        const probeErrors: string[] = []
         const probed = await Promise.all(probeConns.map(async conn => {
-          const res = await onLoadMatrixRef.current({
-            connectionId: conn.id,
-            projectId,
-            projectName,
-            includePackageParameters: includePackageParams
-          })
-          return { conn, res }
+          try {
+            const res = await onLoadMatrixRef.current({
+              connectionId: conn.id,
+              projectId,
+              projectName,
+              includePackageParameters: includePackageParams
+            })
+            return { conn, res }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to inspect SSISDB catalog.'
+            probeErrors.push(`${serverLabelOf(conn)}: ${msg}`)
+            return { conn, res: makeUnavailableEnvMatrixView(projectName, '', msg) }
+          }
         }))
         if (!mountedRef.current || loadSeqRef.current !== seq) return
 
@@ -407,7 +429,8 @@ export default function EnvMatrixTab({
 
         for (const { conn, res } of probed) {
           nextCatalog[conn.id] = res
-          const groupKey = makeLoadGroupKey(conn.id, res.folderName, res.projectName || projectName)
+          const resolvedProjectFolder = res.folderName || ''
+          const groupKey = makeLoadGroupKey(conn.id, resolvedProjectFolder, res.projectName || projectName)
           nextResults[groupKey] = res
           if (!res.catalogAvailable) continue
           // When multiple servers are open, take up to 2 primary environments per server (first referenced) so all servers fit within 8 columns;
@@ -427,6 +450,7 @@ export default function EnvMatrixTab({
               serverEnvironment: serverEnvOf(conn),
               serverColor: conn.color,
               folderName: col.folderName,
+              projectFolderName: res.folderName || col.folderName,
               projectName: res.projectName || projectName,
               environmentName: col.environmentName
             })
@@ -436,6 +460,7 @@ export default function EnvMatrixTab({
         setCatalogByConn(nextCatalog)
         setResultsByGroup(nextResults)
         setColumnSpecs(nextSpecs)
+        if (probeErrors.length > 0) setError(probeErrors.join(' · '))
       } catch (err) {
         if (mountedRef.current && loadSeqRef.current === seq) {
           setError(err instanceof Error ? err.message : 'Failed to inspect SSISDB environments.')
@@ -475,7 +500,7 @@ export default function EnvMatrixTab({
       setPickerFolder(folder)
       setPickerProject(cached.projectName || projectName)
       const firstEnv = cached.environments.find(e => e.folderName.toLowerCase() === folder.toLowerCase()) ?? cached.environments[0]
-      setPickerEnv(firstEnv?.environmentName ?? '')
+      setPickerEnv(firstEnv ? `${firstEnv.folderName}/${firstEnv.environmentName}` : '')
       return
     }
     const seq = ++pickerSeqRef.current
@@ -493,7 +518,7 @@ export default function EnvMatrixTab({
       setPickerFolder(folder)
       setPickerProject(res.projectName || projectName)
       const firstEnv = res.environments.find(e => e.folderName.toLowerCase() === folder.toLowerCase()) ?? res.environments[0]
-      setPickerEnv(firstEnv?.environmentName ?? '')
+      setPickerEnv(firstEnv ? `${firstEnv.folderName}/${firstEnv.environmentName}` : '')
     } catch (err) {
       if (mountedRef.current && pickerSeqRef.current === seq) {
         setError(err instanceof Error ? err.message : 'Could not inspect SQL Server SSISDB catalog.')
@@ -518,9 +543,14 @@ export default function EnvMatrixTab({
     }
     const conn = sqlConnections.find(c => c.id === pickerConnId)
     if (!conn || !pickerFolder.trim() || !pickerEnv.trim()) return
-    const key = makeServerColumnKey(conn.id, pickerFolder, pickerEnv)
+    const selectedCatalogEnv = pickerEnvsForFolder.find(
+      e => `${e.folderName}/${e.environmentName}` === pickerEnv
+    )
+    const envFolderName = (selectedCatalogEnv?.folderName ?? pickerFolder).trim()
+    const envName = (selectedCatalogEnv?.environmentName ?? pickerEnv).trim()
+    const key = makeServerColumnKey(conn.id, envFolderName, envName)
     if (columnSpecs.some(c => c.key === key)) {
-      setNotice(`${serverLabelOf(conn)} · ${pickerFolder}/${pickerEnv} is already in the matrix.`)
+      setNotice(`${serverLabelOf(conn)} · ${envFolderName}/${envName} is already in the matrix.`)
       return
     }
     const nextSpec: SsisEnvServerColumnSpec = {
@@ -529,9 +559,10 @@ export default function EnvMatrixTab({
       serverLabel: serverLabelOf(conn),
       serverEnvironment: serverEnvOf(conn),
       serverColor: conn.color,
-      folderName: pickerFolder.trim(),
+      folderName: envFolderName,
+      projectFolderName: pickerFolder.trim(),
       projectName: pickerProject.trim() || projectName,
-      environmentName: pickerEnv.trim()
+      environmentName: envName
     }
     const nextSpecs = [...columnSpecs, nextSpec]
     setColumnSpecs(nextSpecs)
@@ -765,7 +796,8 @@ export default function EnvMatrixTab({
   const pickerEnvsForFolder = useMemo(() => {
     if (!pickerCatalog) return []
     const inFolder = pickerCatalog.environments.filter(e => e.folderName.toLowerCase() === pickerFolder.toLowerCase())
-    return inFolder.length > 0 ? inFolder : pickerCatalog.environments
+    const otherFolders = pickerCatalog.environments.filter(e => e.folderName.toLowerCase() !== pickerFolder.toLowerCase())
+    return [...inFolder, ...otherFolders]
   }, [pickerCatalog, pickerFolder])
 
   const distinctServerCount = useMemo(
@@ -892,7 +924,8 @@ export default function EnvMatrixTab({
             const nextFolder = event.target.value
             setPickerFolder(nextFolder)
             const firstEnv = pickerCatalog?.environments.find(e => e.folderName.toLowerCase() === nextFolder.toLowerCase())
-            setPickerEnv(firstEnv?.environmentName ?? '')
+              ?? pickerCatalog?.environments[0]
+            setPickerEnv(firstEnv ? `${firstEnv.folderName}/${firstEnv.environmentName}` : '')
           }}
         >
           {(pickerCatalog?.folders ?? []).length === 0
@@ -913,9 +946,13 @@ export default function EnvMatrixTab({
         >
           {pickerEnvsForFolder.length === 0
             ? <option value="">(No environments)</option>
-            : pickerEnvsForFolder.map(e => <option key={`${e.folderName}/${e.environmentName}`} value={e.environmentName}>
-              {e.environmentName} ({e.variableCount})
-            </option>)}
+            : pickerEnvsForFolder.map(e => {
+              const envKey = `${e.folderName}/${e.environmentName}`
+              const crossFolder = e.folderName.toLowerCase() !== pickerFolder.toLowerCase()
+              return <option key={envKey} value={envKey}>
+                {crossFolder ? `${e.folderName} / ${e.environmentName}` : e.environmentName} ({e.variableCount})
+              </option>
+            })}
         </select>
       </label>
 

@@ -13,7 +13,10 @@ export interface SsisEnvServerColumnSpec {
   readonly serverLabel: string
   readonly serverEnvironment?: string
   readonly serverColor?: string
+  /** SSISDB folder owning the environment (may differ from `projectFolderName` for Absolute `'A'` refs). */
   readonly folderName: string
+  /** SSISDB folder owning the deployed project (defaults to `folderName` when omitted for Relative `'R'` refs). */
+  readonly projectFolderName?: string
   readonly projectName: string
   readonly environmentName: string
 }
@@ -21,7 +24,8 @@ export interface SsisEnvServerColumnSpec {
 export interface SsisEnvLoadGroup {
   readonly groupKey: string
   readonly connectionId: string
-  readonly folderName: string
+  /** SSISDB folder owning the deployed project; sent as `folderName` to `ssisStudio.envMatrix.load`. */
+  readonly projectFolderName: string
   readonly projectName: string
   readonly selectedEnvironments: readonly SsisEnvSelectionInput[]
 }
@@ -32,7 +36,10 @@ export interface SsisMultiServerColumnView {
   readonly serverLabel: string
   readonly serverEnvironment?: string
   readonly serverColor?: string
+  /** SSISDB folder owning the environment. */
   readonly folderName: string
+  /** SSISDB folder owning the deployed project. */
+  readonly projectFolderName: string
   readonly projectName: string
   readonly environmentName: string
   readonly catalogDatabase: string
@@ -50,6 +57,8 @@ export interface SsisMultiServerCellView extends SsisEnvMatrixCellView {
   readonly columnKey: string
   readonly connectionId: string
   readonly serverLabel: string
+  /** SSISDB folder owning the deployed project (used by `bindParameterToEnvVar`). */
+  readonly projectFolderName: string
   readonly projectName: string
   readonly catalogDatabase: string
   readonly projectDeployed: boolean
@@ -81,28 +90,73 @@ export function makeServerColumnKey(connectionId: string, folderName: string, en
   return `${connectionId}::${folderName.trim().toLowerCase()}/${environmentName.trim().toLowerCase()}`
 }
 
-/** Grouping key for batching `ssisStudio.envMatrix.load` calls per distinct (connectionId, folderName, projectName). */
-export function makeLoadGroupKey(connectionId: string, folderName: string, projectName: string): string {
-  return `${connectionId}::${folderName.trim().toLowerCase()}::${projectName.trim().toLowerCase()}`
+/** Synthesizes a fallback `catalogAvailable: false` payload so a single failing server does not blank healthy servers. */
+export function makeUnavailableEnvMatrixView(
+  localProjectName: string,
+  projectFolderName: string,
+  errorMessage: string
+): SsisEnvMatrixLoadView {
+  return {
+    catalogAvailable: false,
+    catalogDatabase: 'SSISDB',
+    localProjectName,
+    localLocked: false,
+    authMode: 'unknown',
+    engineEdition: 0,
+    windowsAuthBlocked: false,
+    windowsAuthMessage: null,
+    catalogError: errorMessage,
+    catalogErrorCode: 'LOAD_FAILED',
+    folderName: projectFolderName,
+    projectName: localProjectName,
+    projectDeployed: false,
+    folders: [],
+    environments: [],
+    columns: [],
+    rows: [],
+    summary: {
+      totalParameterRows: 0,
+      totalOrphanRows: 0,
+      matchedCells: 0,
+      overrideActiveCells: 0,
+      missingRequiredCells: 0,
+      typeMismatchCells: 0,
+      sensitivityMismatchCells: 0,
+      unreferencedLocalParamCells: 0,
+      orphanEnvVariableCells: 0
+    },
+    warnings: []
+  }
 }
 
-/** Groups up to 8 multi-server column specs into minimal per-(connectionId, folderName, projectName) load requests. */
+/** Resolves the project's SSISDB folder for a column spec, falling back to the environment folder for Relative refs. */
+export function projectFolderOf(spec: Pick<SsisEnvServerColumnSpec, 'folderName' | 'projectFolderName'>): string {
+  return (spec.projectFolderName?.trim() || spec.folderName.trim())
+}
+
+/** Grouping key for batching `ssisStudio.envMatrix.load` calls per distinct (connectionId, projectFolderName, projectName). */
+export function makeLoadGroupKey(connectionId: string, projectFolderName: string, projectName: string): string {
+  return `${connectionId}::${projectFolderName.trim().toLowerCase()}::${projectName.trim().toLowerCase()}`
+}
+
+/** Groups up to 8 multi-server column specs into minimal per-(connectionId, projectFolderName, projectName) load requests. */
 export function groupServerColumnSpecs(specs: readonly SsisEnvServerColumnSpec[]): readonly SsisEnvLoadGroup[] {
   const map = new Map<string, {
     readonly connectionId: string
-    readonly folderName: string
+    readonly projectFolderName: string
     readonly projectName: string
     readonly envs: SsisEnvSelectionInput[]
     readonly seenEnv: Set<string>
   }>()
 
   for (const spec of specs.slice(0, ssisEnvMatrixLimits.maxSelectedEnvironments)) {
-    const groupKey = makeLoadGroupKey(spec.connectionId, spec.folderName, spec.projectName)
+    const projectFolderName = projectFolderOf(spec)
+    const groupKey = makeLoadGroupKey(spec.connectionId, projectFolderName, spec.projectName)
     let entry = map.get(groupKey)
     if (!entry) {
       entry = {
         connectionId: spec.connectionId,
-        folderName: spec.folderName,
+        projectFolderName,
         projectName: spec.projectName,
         envs: [],
         seenEnv: new Set<string>()
@@ -119,7 +173,7 @@ export function groupServerColumnSpecs(specs: readonly SsisEnvServerColumnSpec[]
   return [...map.entries()].map(([groupKey, entry]) => ({
     groupKey,
     connectionId: entry.connectionId,
-    folderName: entry.folderName,
+    projectFolderName: entry.projectFolderName,
     projectName: entry.projectName,
     selectedEnvironments: entry.envs
   }))
@@ -141,7 +195,8 @@ export function mergeMultiServerEnvMatrices(
   const cellByRowAndCol = new Map<string, Map<string, SsisMultiServerCellView>>()
 
   for (const spec of capped) {
-    const groupKey = makeLoadGroupKey(spec.connectionId, spec.folderName, spec.projectName)
+    const projectFolder = projectFolderOf(spec)
+    const groupKey = makeLoadGroupKey(spec.connectionId, projectFolder, spec.projectName)
     const view = resultsByGroupKey[groupKey]
 
     if (view) {
@@ -164,6 +219,7 @@ export function mergeMultiServerEnvMatrices(
       serverEnvironment: spec.serverEnvironment,
       serverColor: spec.serverColor,
       folderName: spec.folderName,
+      projectFolderName: view?.folderName || projectFolder,
       projectName: view?.projectName || spec.projectName,
       environmentName: spec.environmentName,
       catalogDatabase: view?.catalogDatabase || 'SSISDB',
@@ -199,6 +255,7 @@ export function mergeMultiServerEnvMatrices(
         columnKey: spec.key,
         connectionId: spec.connectionId,
         serverLabel: spec.serverLabel,
+        projectFolderName: colView.projectFolderName,
         projectName: colView.projectName,
         catalogDatabase: colView.catalogDatabase,
         projectDeployed: colView.projectDeployed,
@@ -258,6 +315,7 @@ export function mergeMultiServerEnvMatrices(
           columnKey: col.key,
           connectionId: col.connectionId,
           serverLabel: col.serverLabel,
+          projectFolderName: col.projectFolderName,
           projectName: col.projectName,
           catalogDatabase: col.catalogDatabase,
           projectDeployed: col.projectDeployed,
@@ -288,6 +346,7 @@ export function mergeMultiServerEnvMatrices(
         columnKey: col.key,
         connectionId: col.connectionId,
         serverLabel: col.serverLabel,
+        projectFolderName: col.projectFolderName,
         projectName: col.projectName,
         catalogDatabase: col.catalogDatabase,
         projectDeployed: col.projectDeployed,

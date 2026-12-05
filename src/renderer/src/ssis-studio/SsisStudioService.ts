@@ -1997,9 +1997,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!this.disposed) {
       const current = this.getSnapshot()
       const existingPreview = current.envPreviewColumnByProject[input.projectId]
-      const validPreview = existingPreview && view.columns.some(c => c.columnId === existingPreview)
+      const hasMultiServerPreview = Boolean(existingPreview?.includes('::') || current.envPreviewByProject[input.projectId])
+      const validPreview = hasMultiServerPreview
         ? existingPreview
-        : (view.columns.find(c => c.isReferenced)?.columnId ?? view.columns[0]?.columnId)
+        : (existingPreview && view.columns.some(c => c.columnId === existingPreview)
+          ? existingPreview
+          : (view.columns.find(c => c.isReferenced)?.columnId ?? view.columns[0]?.columnId))
       this.patch({
         envMatrixByProject: { ...current.envMatrixByProject, [input.projectId]: view },
         ...(validPreview ? { envPreviewColumnByProject: { ...current.envPreviewColumnByProject, [input.projectId]: validPreview } } : {})
