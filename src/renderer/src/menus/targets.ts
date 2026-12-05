@@ -205,6 +205,8 @@ export interface SsisExplorerTarget {
   readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar'
   readonly rootId: string
   readonly projectId?: string
+  readonly packageId?: string
+  readonly relativePath?: string
   readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
   readonly isStartup?: boolean
   readonly trusted?: boolean

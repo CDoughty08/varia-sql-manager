@@ -8135,3 +8135,798 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   font-size: var(--varia-size-sm);
   color: var(--varia-descriptionForeground);
 }
+
+/* PR 7E — Semantic SSIS Git Diff (Calm Pro Dark & Light tokens) */
+.ssis-diff-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--varia-editor-background);
+  color: var(--varia-foreground);
+  overflow: hidden;
+}
+.ssis-sdiff-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  flex-shrink: 0;
+}
+.ssis-diff-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ssis-diff-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--varia-size-md);
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-diff-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-editor-background);
+  border: 1px solid var(--varia-panel-border);
+}
+.ssis-diff-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.ssis-diff-mode-btn:hover {
+  color: var(--varia-foreground);
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-diff-mode-btn.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  font-weight: 600;
+}
+.ssis-diff-controls-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-diff-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-field.is-grow {
+  flex: 1 1 320px;
+  min-width: 220px;
+}
+.ssis-diff-field.is-compact {
+  flex: 0 1 150px;
+}
+.ssis-diff-field input,
+.ssis-diff-field select,
+.ssis-diff-controls-row > select {
+  height: 28px;
+  min-width: 176px;
+  padding: 0 8px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-input-border);
+  background: var(--varia-input-background);
+  color: var(--varia-input-foreground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-arrow {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-foreground);
+  cursor: pointer;
+}
+.ssis-diff-pr-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-editorWidget-background);
+  border: 1px solid var(--varia-panel-border);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-pr-title {
+  color: var(--varia-settings-headerForeground);
+  font-size: var(--varia-size-sm);
+}
+.ssis-diff-pr-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ssis-diff-pr-meta {
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-notice,
+.ssis-diff-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--varia-radius-sm);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-notice {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+}
+.ssis-diff-error {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-diff-notice > span,
+.ssis-diff-error > span {
+  flex: 1;
+  min-width: 0;
+}
+.ssis-diff-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.ssis-diff-files-pane {
+  width: 248px;
+  min-width: 200px;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  min-height: 0;
+}
+.ssis-diff-files-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+.ssis-diff-files-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+.ssis-diff-files-search input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-input-border);
+  background: var(--varia-input-background);
+  color: var(--varia-input-foreground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-files-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-diff-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.ssis-diff-file-row:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-diff-file-row.is-selected {
+  background: var(--varia-list-activeSelectionBackground);
+  border-color: var(--varia-focusBorder);
+}
+.ssis-diff-status-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--varia-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.ssis-diff-status-dot.is-added {
+  color: var(--varia-successForeground);
+  border: 1px solid var(--varia-successForeground);
+}
+.ssis-diff-status-dot.is-modified,
+.ssis-diff-status-dot.is-renamed {
+  color: var(--varia-warningForeground);
+  border: 1px solid var(--varia-warningForeground);
+}
+.ssis-diff-status-dot.is-removed {
+  color: var(--varia-errorForeground);
+  border: 1px solid var(--varia-errorForeground);
+}
+.ssis-diff-file-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ssis-diff-file-name {
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssis-diff-file-path {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssis-diff-kind-tag {
+  font-size: var(--varia-size-xs);
+  padding: 1px 5px;
+  border-radius: var(--varia-radius-pill);
+  border: 1px solid var(--varia-panel-border);
+  color: var(--varia-descriptionForeground);
+  flex-shrink: 0;
+}
+.ssis-diff-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ssis-diff-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-editorWidget-background);
+  font-size: var(--varia-size-xs);
+  flex-shrink: 0;
+}
+.ssis-diff-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.ssis-diff-sides-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-summary-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ssis-diff-count.is-added { color: var(--varia-successForeground); }
+.ssis-diff-count.is-modified { color: var(--varia-warningForeground); }
+.ssis-diff-count.is-removed { color: var(--varia-errorForeground); }
+.ssis-diff-content-stack {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ssis-diff-canvas-section {
+  display: flex;
+  flex-direction: column;
+  height: 230px;
+  min-height: 170px;
+  max-height: 44%;
+  border-bottom: 1px solid var(--varia-panel-border);
+  flex-shrink: 0;
+}
+.ssis-diff-surface-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  overflow-x: auto;
+}
+.ssis-diff-surface-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+  cursor: pointer;
+}
+.ssis-diff-surface-tab.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  border-color: var(--varia-focusBorder);
+  font-weight: 600;
+}
+.ssis-diff-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--varia-editor-background);
+}
+.ssis-diff-canvas-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.ssis-diff-legend,
+.ssis-diff-canvas-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+.ssis-diff-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-menu-background);
+  border: 1px solid var(--varia-panel-border);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+}
+.ssis-diff-legend-chip.is-added { color: var(--varia-successForeground); border-color: var(--varia-successForeground); }
+.ssis-diff-legend-chip.is-modified { color: var(--varia-warningForeground); border-color: var(--varia-warningForeground); }
+.ssis-diff-legend-chip.is-removed { color: var(--varia-errorForeground); border-color: var(--varia-errorForeground); border-style: dashed; }
+.ssis-diff-canvas-host {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+.ssis-diff-canvas-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 40px 14px 12px;
+  overflow-y: auto;
+}
+.ssis-diff-fallback-node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 168px;
+  padding: 8px 12px;
+  border-radius: var(--varia-radius-lg);
+  background: var(--varia-editorWidget-background);
+  border: 1.5px solid var(--varia-panel-border);
+  color: var(--varia-foreground);
+  cursor: pointer;
+}
+.ssis-diff-fallback-node.is-added { border-color: var(--varia-successForeground); }
+.ssis-diff-fallback-node.is-modified { border-color: var(--varia-warningForeground); }
+.ssis-diff-fallback-node.is-removed { border-color: var(--varia-errorForeground); border-style: dashed; opacity: 0.75; }
+.ssis-diff-fallback-node.is-selected { box-shadow: 0 0 0 2px var(--varia-focusBorder); }
+.ssis-diff-node-name { font-size: var(--varia-size-xs); font-weight: 600; }
+.ssis-diff-node-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-diff-inspector-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.ssis-diff-tree-pane {
+  width: 310px;
+  min-width: 240px;
+  max-width: 42%;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--varia-panel-border);
+  min-height: 0;
+}
+.ssis-diff-tree-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-diff-filter-pills {
+  display: inline-flex;
+  gap: 3px;
+}
+.ssis-diff-filter-pill {
+  padding: 2px 6px;
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-pill);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+  text-transform: capitalize;
+  cursor: pointer;
+}
+.ssis-diff-filter-pill.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  border-color: var(--varia-focusBorder);
+}
+.ssis-diff-tree-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-diff-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.ssis-diff-item-row:hover { background: var(--varia-list-hoverBackground); }
+.ssis-diff-item-row.is-selected {
+  background: var(--varia-list-activeSelectionBackground);
+  border-color: var(--varia-focusBorder);
+}
+.ssis-diff-change-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--varia-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.ssis-diff-change-badge.is-added { color: var(--varia-successForeground); border: 1px solid var(--varia-successForeground); }
+.ssis-diff-change-badge.is-modified { color: var(--varia-warningForeground); border: 1px solid var(--varia-warningForeground); }
+.ssis-diff-change-badge.is-removed { color: var(--varia-errorForeground); border: 1px solid var(--varia-errorForeground); }
+.ssis-diff-item-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-diff-item-name {
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssis-diff-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-detail-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px;
+  gap: 8px;
+  overflow-y: auto;
+}
+.ssis-diff-detail-hdr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-diff-prop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 132px;
+  overflow-y: auto;
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-sm);
+  padding: 4px;
+  background: var(--varia-sideBar-background);
+}
+.ssis-diff-prop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+  cursor: pointer;
+  text-align: left;
+}
+.ssis-diff-prop-row:hover { background: var(--varia-list-hoverBackground); }
+.ssis-diff-prop-row.is-selected {
+  background: var(--varia-list-inactiveSelectionBackground);
+  border-color: var(--varia-focusBorder);
+}
+.ssis-diff-prop-path {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--varia-font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssis-diff-prop-lang {
+  font-size: var(--varia-size-xs);
+  padding: 1px 6px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-editor-background);
+  border: 1px solid var(--varia-panel-border);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-prop-kind {
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  text-transform: capitalize;
+}
+.ssis-diff-prop-kind.is-added { color: var(--varia-successForeground); }
+.ssis-diff-prop-kind.is-modified { color: var(--varia-warningForeground); }
+.ssis-diff-prop-kind.is-removed { color: var(--varia-errorForeground); }
+.ssis-diff-redacted-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--varia-radius-lg);
+  border: 1px solid var(--varia-warningForeground);
+  background: var(--varia-editorWidget-background);
+  font-size: var(--varia-size-sm);
+}
+.ssis-diff-redacted-box p {
+  margin: 2px 0 0;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-script-surface {
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+}
+.ssis-diff-monaco {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 180px;
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-lg);
+  overflow: hidden;
+  background: var(--varia-editor-background);
+}
+.ssis-diff-monaco-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  font-size: var(--varia-size-xs);
+  flex-shrink: 0;
+}
+.ssis-diff-monaco-meta {
+  display: flex;
+  flex: 1 1 120px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ssis-diff-monaco-title {
+  color: var(--varia-settings-headerForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.ssis-diff-monaco-sides {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--varia-descriptionForeground);
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.ssis-diff-monaco-side {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ssis-diff-monaco-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.ssis-diff-lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--varia-radius-pill);
+  border: 1px solid var(--varia-focusBorder);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+}
+.ssis-diff-lang-tag {
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--varia-statusPill-infoForeground);
+}
+.ssis-diff-lang-select {
+  border: none;
+  background: transparent;
+  color: var(--varia-statusPill-infoForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.ssis-diff-monaco-host {
+  flex: 1;
+  min-height: 150px;
+  width: 100%;
+}
+.ssis-diff-monaco-fallback {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex: 1;
+  min-height: 150px;
+  overflow: auto;
+}
+.ssis-diff-fallback-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--varia-panel-border);
+}
+.ssis-diff-fallback-pane:last-child { border-right: none; }
+.ssis-diff-fallback-hdr {
+  padding: 4px 8px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  background: var(--varia-editorWidget-background);
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+.ssis-diff-fallback-pre {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ssis-diff-empty-state,
+.ssis-diff-locked-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px;
+  text-align: center;
+  color: var(--varia-descriptionForeground);
+}
+.ssis-diff-empty-state strong,
+.ssis-diff-locked-state strong {
+  color: var(--varia-settings-headerForeground);
+  font-size: var(--varia-size-md);
+}
+.ssis-diff-empty-state p,
+.ssis-diff-locked-state p {
+  max-width: 460px;
+  margin: 0;
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-empty-list {
+  padding: 14px 10px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  text-align: center;
+}

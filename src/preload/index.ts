@@ -364,6 +364,11 @@ const api: VariaApi = {
     instantiateBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-instantiate', input),
     deleteBlueprint: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-delete', input),
     insertSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-blueprints-insert-shared-script', input),
+    getDiffContext: input => ipcRenderer.invoke('varia:ssis-studio-diff-context', input ?? {}),
+    listBranchDiffFiles: input => ipcRenderer.invoke('varia:ssis-studio-diff-list-branch-files', input),
+    loadPrDiff: input => ipcRenderer.invoke('varia:ssis-studio-diff-load-pr', input),
+    pickDiffLocalFile: () => ipcRenderer.invoke('varia:ssis-studio-diff-pick-file'),
+    computeSemanticDiff: input => ipcRenderer.invoke('varia:ssis-studio-diff-compare', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

@@ -43,6 +43,7 @@ import { registerSsisStudioDiagnosticsIpc, type SsisDiagnosticsService } from '.
 import { registerSsisStudioSearchIpc } from './search'
 import { registerSsisStudioEnvMatrixIpc } from './env-matrix'
 import { registerSsisStudioBlueprintsIpc } from './blueprints'
+import { registerSsisStudioDiffIpc, type SsisDiffService } from './diff'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -54,6 +55,7 @@ export interface SsisStudioIpcDeps {
   readonly execution?: SsisExecutionService
   readonly extensions?: SsisExtensionsService
   readonly diagnostics?: SsisDiagnosticsService
+  readonly diff?: SsisDiffService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
   readonly bundledSdkDir?: string
@@ -165,6 +167,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
 
   register('varia:ssis-studio-close-solution', () => {
     deps.execution?.scrubDataViewers()
+    deps.diff?.reset()
     return session.closeSolution()
   }, 'Could not close SSIS solution.')
 
@@ -379,5 +382,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   }
   if (deps.diagnostics) {
     registerSsisStudioDiagnosticsIpc({ ipcMain, trusted, diagnostics: deps.diagnostics })
+  }
+  if (deps.diff) {
+    registerSsisStudioDiffIpc({ ipcMain, trusted, diff: deps.diff })
   }
 }

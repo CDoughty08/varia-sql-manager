@@ -883,6 +883,7 @@ if (liveGroup is null)
         ("SsisSolutionSearch", () => SsisSolutionSearchChecks.RunAsync(Check, json)),
         ("SsisEnvMatrix", () => SsisEnvMatrixChecks.RunAsync(Check, json)),
         ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
+        ("SsisSemanticDiff", () => SsisSemanticDiffChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

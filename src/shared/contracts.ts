@@ -89,6 +89,17 @@ import type {
   SsisStudioBlueprintsMainMethods
 } from './ssis-studio/blueprints.ts'
 import type {
+  SsisBranchDiffListResult,
+  SsisDiffCompareInput,
+  SsisDiffContextInput,
+  SsisDiffListBranchFilesInput,
+  SsisDiffLoadPrInput,
+  SsisDiffPickedFile,
+  SsisGitDiffContextResult,
+  SsisPrDiffResolution,
+  SsisSemanticDiffResultDto
+} from './ssis-studio/diff.ts'
+import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
@@ -1690,6 +1701,11 @@ export interface SsisStudioApi {
   instantiateBlueprint?(input: SsisBlueprintInstantiateInput): Promise<ApiResult<SsisBlueprintInstantiateResult>>
   deleteBlueprint?(input: SsisBlueprintDeleteInput): Promise<ApiResult<SsisBlueprintDeleteResult>>
   insertSharedScript?(input: SsisInsertSharedScriptInput): Promise<ApiResult<SsisInsertSharedScriptResult>>
+  getDiffContext?(input?: SsisDiffContextInput): Promise<ApiResult<SsisGitDiffContextResult>>
+  listBranchDiffFiles?(input: SsisDiffListBranchFilesInput): Promise<ApiResult<SsisBranchDiffListResult>>
+  loadPrDiff?(input: SsisDiffLoadPrInput): Promise<ApiResult<SsisPrDiffResolution>>
+  pickDiffLocalFile?(): Promise<ApiResult<SsisDiffPickedFile | null>>
+  computeSemanticDiff?(input: SsisDiffCompareInput): Promise<ApiResult<SsisSemanticDiffResultDto>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
