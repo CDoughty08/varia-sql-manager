@@ -1,0 +1,217 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Xml.Linq;
+
+namespace Varia.Ssis.Core.Scripts;
+
+public enum SsisScriptKind
+{
+    ScriptTask = 0,
+    ScriptComponent = 1,
+}
+
+public enum SsisScriptTier
+{
+    TierA = 0,
+    TierB = 1,
+}
+
+public static class SsisScriptLimits
+{
+    public const int MaxSourceItems = 512;
+    public const int MaxBinaryItems = 128;
+    public const int MaxSourceFileChars = 1_000_000;
+    public const long MaxTotalSourceChars = 16_000_000;
+    public const int MaxBinaryBytes = 32 * 1024 * 1024;
+    public const long MaxTotalBinaryBytes = 64L * 1024 * 1024;
+    public const int MaxSharedLibraries = 32;
+    public const int MaxPackageReferences = 128;
+    public const int MaxVariables = 512;
+    public const int MaxManifestBytes = 1024 * 1024;
+}
+
+public sealed record SsisScriptSourceItem(
+    string RelativePath,
+    string Content,
+    string Encoding = "UTF8");
+
+public sealed record SsisScriptBinaryItem(
+    string Name,
+    byte[] Bytes);
+
+public sealed class ScriptTaskProject
+{
+    public required string ProjectName { get; set; }
+    public int VstaMajorVersion { get; set; } = 17;
+    public int VstaMinorVersion { get; set; }
+    public string Language { get; set; } = "CSharp";
+    public string EntryPoint { get; set; } = "Main";
+    public List<string> ReadOnlyVariables { get; init; } = [];
+    public List<string> ReadWriteVariables { get; init; } = [];
+    public List<SsisScriptSourceItem> ProjectItems { get; init; } = [];
+    public List<SsisScriptBinaryItem> BinaryItems { get; init; } = [];
+    public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
+    public List<XElement> UnknownElements { get; init; } = [];
+}
+
+public sealed class ScriptComponentProject
+{
+    public required string VstaProjectName { get; set; }
+    public string Language { get; set; } = "CSharp";
+    public string UserComponentTypeName { get; set; } = "Microsoft.ScriptComponentHost";
+    public string MetadataChecksum140 { get; set; } = string.Empty;
+    public List<string> ReadOnlyVariables { get; init; } = [];
+    public List<string> ReadWriteVariables { get; init; } = [];
+    public List<SsisScriptSourceItem> SourceItems { get; init; } = [];
+    public List<SsisScriptBinaryItem> BinaryItems { get; init; } = [];
+    public List<string> Breakpoints { get; init; } = [];
+}
+
+public sealed record ScriptNuGetPackageRef(
+    string Id,
+    string Version);
+
+public sealed record ScriptSharedLibraryRef(
+    string Path,
+    string? TargetFramework = null);
+
+/// <summary>
+/// Persisted as <c>varia.script.json</c> inside the externalized script folder referenced by
+/// <see cref="VariaScriptBinding.SourcePath"/>.
+/// </summary>
+public sealed class SsisScriptManifest
+{
+    public const int CurrentSchemaVersion = 1;
+    public const string FileName = "varia.script.json";
+
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public required string Kind { get; set; }
+    public required string VstaProjectName { get; set; }
+    public string Language { get; set; } = "CSharp";
+    public string TargetServerVersion { get; set; } = "SQLServer2022";
+    public string Tier { get; set; } = "tierA";
+    public string EntryPoint { get; set; } = "Main";
+    public List<string> ReadOnlyVariables { get; init; } = [];
+    public List<string> ReadWriteVariables { get; init; } = [];
+    public List<ScriptNuGetPackageRef> Packages { get; init; } = [];
+    public List<ScriptSharedLibraryRef> SharedLibraries { get; init; } = [];
+    public bool UseILRepackIfCached { get; set; }
+}
+
+public static class SsisScriptManifestSerializer
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = true,
+        NewLine = "\n",
+        MaxDepth = 16,
+    };
+
+    public static SsisScriptManifest Parse(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        try
+        {
+            var manifest = JsonSerializer.Deserialize<SsisScriptManifest>(json, JsonOptions);
+            if (manifest is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script manifest JSON is empty.");
+            }
+            if (manifest.SchemaVersion != SsisScriptManifest.CurrentSchemaVersion)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script manifest schemaVersion '{manifest.SchemaVersion}'.");
+            }
+            Validate(manifest);
+            return manifest;
+        }
+        catch (JsonException error)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script manifest JSON is malformed: " + error.Message, error);
+        }
+    }
+
+    public static string Write(SsisScriptManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        Validate(manifest);
+        var normalized = JsonSerializer.Serialize(manifest, JsonOptions).Replace("\r\n", "\n");
+        return normalized.EndsWith('\n') ? normalized : normalized + "\n";
+    }
+
+    public static void Validate(SsisScriptManifest manifest)
+    {
+        if (manifest.Kind is not ("scriptTask" or "scriptComponent"))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script manifest kind '{manifest.Kind}'.");
+        }
+        if (string.IsNullOrWhiteSpace(manifest.VstaProjectName) || manifest.VstaProjectName.Length > 128)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "VstaProjectName is required and must be at most 128 characters.");
+        }
+        if (manifest.Tier is not ("tierA" or "tierB"))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script tier '{manifest.Tier}'.");
+        }
+        if (manifest.Packages.Count > SsisScriptLimits.MaxPackageReferences)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script manifest exceeds maximum of {SsisScriptLimits.MaxPackageReferences} package references.");
+        }
+        if (manifest.SharedLibraries.Count > SsisScriptLimits.MaxSharedLibraries)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script manifest exceeds maximum of {SsisScriptLimits.MaxSharedLibraries} shared libraries.");
+        }
+        foreach (var pkg in manifest.Packages)
+        {
+            if (string.IsNullOrWhiteSpace(pkg.Id) || string.IsNullOrWhiteSpace(pkg.Version))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Package reference requires both id and version.");
+            }
+            if (pkg.Id.Length > 128 || pkg.Version.Length > 64)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Package reference id or version exceeds maximum length.");
+            }
+            if (pkg.Id.Any(ch => !char.IsLetterOrDigit(ch) && ch is not ('.' or '_' or '-')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Package reference id '{pkg.Id}' contains invalid characters.");
+            }
+            if (pkg.Version.Any(ch => !char.IsLetterOrDigit(ch) && ch is not ('.' or '-' or '+')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Package reference version '{pkg.Version}' contains invalid characters.");
+            }
+        }
+        foreach (var lib in manifest.SharedLibraries)
+        {
+            _ = SsisPathGuard.NormalizeRelativeSsisPath(lib.Path);
+            if (lib.TargetFramework is not null && !IsAllowedTierASharedTfm(lib.TargetFramework))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library target framework '{lib.TargetFramework}' is not supported for Tier A (allowed: netstandard2.0, net472).");
+            }
+        }
+    }
+
+    internal static bool IsAllowedTierASharedTfm(string tfm) =>
+        tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
+        || tfm.Equals("net472", StringComparison.OrdinalIgnoreCase);
+
+    internal static List<string> ParseVariableCsv(string? csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv))
+        {
+            return [];
+        }
+        var result = new List<string>();
+        foreach (var raw in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!string.IsNullOrWhiteSpace(raw) && !result.Contains(raw, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(raw);
+            }
+        }
+        return result;
+    }
+
+    internal static string FormatVariableCsv(IReadOnlyList<string> variables) =>
+        variables.Count == 0 ? string.Empty : string.Join(',', variables.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim()));
+}

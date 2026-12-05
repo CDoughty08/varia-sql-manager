@@ -1,0 +1,934 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Scripts;
+
+namespace Varia.Backend.Tests;
+
+static class SsisScriptCodecChecks
+{
+    public const string Argument = "--ssis-script-checks";
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        CheckGoldenScriptTaskCodec(check);
+        CheckGoldenScriptComponentCodec(check);
+        CheckWrapperGenerator(check);
+        CheckExternalizedScriptsAndSourcePathIndirection(check);
+        CheckReferenceAssemblyLocatorAndMetadataStubs(check);
+        CheckTierAStagingSharedLibrariesAndPathGuard(check);
+        CheckNativeAndMixedModeDllDetection(check);
+        await CheckScriptProjectHandlersEndToEndAsync(check, json);
+    }
+
+    private static string LocateGoldenFixture()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "tests", "fixtures", "ssis", "scripts", "ScriptGoldenSample.dtsx");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+            dir = dir.Parent;
+        }
+
+        var cwdCandidate = Path.Combine(Environment.CurrentDirectory, "tests", "fixtures", "ssis", "scripts", "ScriptGoldenSample.dtsx");
+        if (File.Exists(cwdCandidate))
+        {
+            return cwdCandidate;
+        }
+
+        throw new FileNotFoundException("Could not locate tests/fixtures/ssis/scripts/ScriptGoldenSample.dtsx.");
+    }
+
+    private static void CheckGoldenScriptTaskCodec(Action<bool, string> check)
+    {
+        var fixturePath = LocateGoldenFixture();
+        var rawXml = File.ReadAllText(fixturePath, Encoding.UTF8);
+        check(!rawXml.Contains("\r\n", StringComparison.Ordinal), "golden script fixture uses LF line endings");
+
+        var pkg = DtsxSerializer.Parse(rawXml);
+        var scriptTask = pkg.Executables.First(e => e.ObjectName == "Format Payload");
+        check(ScriptTaskProjectCodec.IsScriptTask(scriptTask), "ScriptTaskProjectCodec identifies Microsoft.ScriptTask executable");
+
+        var project = ScriptTaskProjectCodec.Read(scriptTask);
+        check(project.ProjectName == "ST_a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            && project.VstaMajorVersion == 17
+            && project.VstaMinorVersion == 0
+            && project.Language == "CSharp"
+            && project.EntryPoint == "Main"
+            && project.ReadOnlyVariables.SequenceEqual(["User::BatchId", "User::OutputPath"])
+            && project.ReadWriteVariables.SequenceEqual(["User::ProcessedRows"])
+            && project.ProjectItems.Count == 2
+            && project.BinaryItems.Count == 1
+            && Encoding.UTF8.GetString(project.BinaryItems[0].Bytes) == "VariaScriptTaskBin",
+            "ScriptTaskProjectCodec reads ScriptProject metadata, ProjectItems, and BinaryItems from SSDT golden fixture");
+
+        // CDATA edge case: C# code containing literal "]]>" must survive XML round-trip uncorrupted.
+        project.ProjectItems.Add(new SsisScriptSourceItem("Helpers/CDataEdge.cs", "public static class Edge { public const string S = \"]]>\"; }\n"));
+        ScriptTaskProjectCodec.Write(scriptTask, project, includeBinaries: true);
+
+        var written1 = DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit);
+        var reparsed = DtsxSerializer.Parse(written1);
+        var reparsedTask = reparsed.Executables.First(e => e.ObjectName == "Format Payload");
+        var reparsedProject = ScriptTaskProjectCodec.Read(reparsedTask);
+        var written2 = DtsxSerializer.Write(reparsed, DtsxSaveMode.CleanGit);
+
+        check(written1 == written2 && !written1.Contains("\r\n", StringComparison.Ordinal),
+            "ScriptTaskProjectCodec round-trip produces byte-for-byte deterministic canonical XML with LF");
+        check(reparsedProject.ProjectItems.Any(i => i.RelativePath == "Helpers/CDataEdge.cs" && i.Content.Contains("]]>", StringComparison.Ordinal)),
+            "ScriptTaskProjectCodec safely splits and round-trips CDATA terminator ']]>' in C# source");
+
+        // Clean Git binary strip leaves ProjectItems intact while stripping <BinaryItem>.
+        var stripped = ScriptTaskProjectCodec.StripBinaries(reparsedTask);
+        var afterStrip = ScriptTaskProjectCodec.Read(reparsedTask);
+        check(stripped && afterStrip.BinaryItems.Count == 0 && afterStrip.ProjectItems.Count == 3,
+            "ScriptTaskProjectCodec.StripBinaries removes BinaryItems while keeping ProjectItems");
+
+        // Reject path traversal inside <ProjectItem Name="...">.
+        var traversalEl = XElement.Parse("<ScriptProject Name=\"ST_bad\"><ProjectItem Name=\"..\\evil.cs\">x</ProjectItem></ScriptProject>");
+        check(ThrowsCoreCode(() => ScriptTaskProjectCodec.ReadElement(traversalEl), SsisErrorCodes.PathViolation),
+            "ScriptTaskProjectCodec refuses parent-directory traversal in ProjectItem Name");
+
+        // Reject invalid base64 inside <BinaryItem>.
+        var badB64El = XElement.Parse("<ScriptProject Name=\"ST_bad\"><BinaryItem Name=\"ST_bad\">not!valid!base64***</BinaryItem></ScriptProject>");
+        check(ThrowsCoreCode(() => ScriptTaskProjectCodec.ReadElement(badB64El), SsisErrorCodes.ScriptFormatError),
+            "ScriptTaskProjectCodec refuses malformed base64 BinaryItem");
+    }
+
+    private static void CheckGoldenScriptComponentCodec(Action<bool, string> check)
+    {
+        var fixturePath = LocateGoldenFixture();
+        var pkg = DtsxSerializer.Parse(File.ReadAllText(fixturePath, Encoding.UTF8));
+        var dfTask = pkg.Executables.First(e => e.ObjectName == "Transform Orders");
+        var comp = dfTask.DataFlow!.Components.First(c => c.Name == "Normalize Customer");
+
+        check(ScriptComponentCodec.IsScriptComponent(comp), "ScriptComponentCodec identifies Microsoft.ScriptComponentHost component");
+
+        var project = ScriptComponentCodec.Read(comp);
+        check(project.VstaProjectName == "SC_0123456789abcdef0123456789abcdef"
+            && project.Language == "CSharp"
+            && project.ReadOnlyVariables.SequenceEqual(["User::BatchId"])
+            && project.ReadWriteVariables.SequenceEqual(["User::ProcessedRows"])
+            && project.SourceItems.Count == 3
+            && project.SourceItems.Any(s => s.RelativePath == "main.cs" && s.Content.Contains("Input0_ProcessInputRow", StringComparison.Ordinal))
+            && project.BinaryItems.Count == 1
+            && project.BinaryItems[0].Name == "bin/SC_0123456789abcdef0123456789abcdef.dll"
+            && Encoding.UTF8.GetString(project.BinaryItems[0].Bytes) == "VariaScriptCompBin",
+            "ScriptComponentCodec reads flat alternating SourceCode/BinaryCode arrays and VSTAProjectName from SSDT golden fixture");
+
+        // Edit + write + deterministic round-trip preserving CDATA & metadata attributes.
+        project.SourceItems.Add(new SsisScriptSourceItem("Helpers/Parser.cs", "public class Parser { public string Tag => \"]]>\"; }\n"));
+        ScriptComponentCodec.Write(comp, project, includeBinaries: true);
+
+        var xml1 = DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit);
+        var reparsed = DtsxSerializer.Parse(xml1);
+        var reparsedComp = reparsed.Executables.First(e => e.ObjectName == "Transform Orders").DataFlow!.Components.First(c => c.Name == "Normalize Customer");
+        var reparsedProj = ScriptComponentCodec.Read(reparsedComp);
+        var xml2 = DtsxSerializer.Write(reparsed, DtsxSaveMode.CleanGit);
+
+        check(xml1 == xml2 && !xml1.Contains("\r\n", StringComparison.Ordinal),
+            "ScriptComponentCodec round-trip produces byte-for-byte deterministic canonical XML with LF");
+        check(reparsedProj.SourceItems.Any(s => s.RelativePath == "Helpers/Parser.cs" && s.Content.Contains("]]>", StringComparison.Ordinal))
+            && reparsedComp.Properties.Any(p => p.Name == "BreakpointCollection")
+            && reparsedComp.Properties.Any(p => p.Name == "MetadataChecksum140"),
+            "ScriptComponentCodec preserves CDATA edge sequences, BreakpointCollection, and MetadataChecksum140");
+
+        // Clean Git binary strip empties BinaryCode array while keeping SourceCode.
+        var stripped = ScriptComponentCodec.StripBinaries(reparsedComp);
+        var afterStrip = ScriptComponentCodec.Read(reparsedComp);
+        check(stripped && afterStrip.BinaryItems.Count == 0 && afterStrip.SourceItems.Count == 4,
+            "ScriptComponentCodec.StripBinaries clears BinaryCode array while keeping SourceCode");
+
+        // Reject odd-length alternating SourceCode array and traversal paths.
+        var oddComp = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+            Name = "OddScript",
+            Properties =
+            {
+                new DtsxComponentProperty { Name = "UserComponentTypeName", Value = "Microsoft.ScriptComponentHost" },
+                new DtsxComponentProperty { Name = "VSTAProjectName", Value = "SC_00000000000000000000000000000001" },
+                new DtsxComponentProperty
+                {
+                    Name = "SourceCode",
+                    IsArray = true,
+                    RawElement = XElement.Parse("<property name=\"SourceCode\" isArray=\"true\"><arrayElements arrayElementCount=\"1\"><arrayElement>onlyPath.cs</arrayElement></arrayElements></property>")
+                }
+            }
+        };
+        check(ThrowsCoreCode(() => ScriptComponentCodec.Read(oddComp), SsisErrorCodes.ScriptFormatError),
+            "ScriptComponentCodec rejects odd-length SourceCode alternating array");
+
+        var travComp = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+            Name = "TravScript",
+            Properties =
+            {
+                new DtsxComponentProperty { Name = "UserComponentTypeName", Value = "Microsoft.ScriptComponentHost" },
+                new DtsxComponentProperty { Name = "VSTAProjectName", Value = "SC_00000000000000000000000000000002" },
+                new DtsxComponentProperty
+                {
+                    Name = "SourceCode",
+                    IsArray = true,
+                    RawElement = XElement.Parse("<property name=\"SourceCode\" isArray=\"true\"><arrayElements arrayElementCount=\"2\"><arrayElement>../escape.cs</arrayElement><arrayElement>// x</arrayElement></arrayElements></property>")
+                }
+            }
+        };
+        check(ThrowsCoreCode(() => ScriptComponentCodec.Read(travComp), SsisErrorCodes.PathViolation),
+            "ScriptComponentCodec refuses path traversal inside SourceCode array");
+    }
+
+    private static void CheckWrapperGenerator(Action<bool, string> check)
+    {
+        var variables = new List<DtsxVariable>
+        {
+            new() { ObjectName = "BatchId", Namespace = "User", DataType = 3 },
+            new() { ObjectName = "Order Count", Namespace = "User", DataType = 20 },
+            new() { ObjectName = "class", Namespace = "User", DataType = 8 },
+            new() { ObjectName = "RunTimestamp", Namespace = "User", DataType = 7 },
+            new() { ObjectName = "IsReady", Namespace = "User", DataType = 11 },
+        };
+
+        var dtsVars = WrapperGenerator.GenerateDtsVariables(
+            variables,
+            readOnlyVariables: ["User::BatchId", "User::class", "User::RunTimestamp"],
+            readWriteVariables: ["User::Order Count", "User::IsReady"],
+            @namespace: "ST_Demo");
+
+        check(dtsVars.RelativePath == "DtsVariables.g.cs"
+            && dtsVars.Content.Contains("public int BatchId", StringComparison.Ordinal)
+            && !dtsVars.Content.Contains("set { _variables[\"User::BatchId\"]", StringComparison.Ordinal)
+            && dtsVars.Content.Contains("public string @class", StringComparison.Ordinal)
+            && dtsVars.Content.Contains("public DateTime RunTimestamp", StringComparison.Ordinal)
+            && dtsVars.Content.Contains("public long Order_Count", StringComparison.Ordinal)
+            && dtsVars.Content.Contains("set { _variables[\"User::Order Count\"].Value = value; }", StringComparison.Ordinal)
+            && dtsVars.Content.Contains("public bool IsReady", StringComparison.Ordinal)
+            && !dtsVars.Content.Contains("\r\n", StringComparison.Ordinal),
+            "WrapperGenerator emits typed DtsVariables.g.cs with readOnly/readWrite accessors and safe identifier escaping");
+
+        // Script Component wrappers: both sync input/output + exclusion-group error output + async output.
+        var comp = new DtsxPipelineComponent
+        {
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+            Name = "Normalize Customer",
+            Inputs =
+            {
+                new DtsxComponentInput
+                {
+                    Id = "10",
+                    RefId = "Input 0",
+                    Name = "Input 0",
+                    InputColumns =
+                    {
+                        new DtsxPipelineColumn { Name = "CustomerId", DataType = "i4", LineageId = "101", UsageType = "readOnly" },
+                        new DtsxPipelineColumn { Name = "CustomerName", DataType = "wstr", LineageId = "102", UsageType = "readWrite" },
+                    }
+                }
+            },
+            Outputs =
+            {
+                new DtsxComponentOutput
+                {
+                    Id = "20",
+                    RefId = "Output 0",
+                    Name = "Output 0",
+                    SynchronousInputId = "10",
+                    ExclusionGroup = 1,
+                    OutputColumns =
+                    {
+                        new DtsxPipelineColumn { Name = "NormalizedName", DataType = "wstr", LineageId = "201" },
+                        new DtsxPipelineColumn { Name = "ProcessedAt", DataType = "dbTimeStamp2", LineageId = "202" },
+                    }
+                },
+                new DtsxComponentOutput
+                {
+                    Id = "21",
+                    RefId = "Error Output",
+                    Name = "Error Output",
+                    SynchronousInputId = "10",
+                    ExclusionGroup = 1,
+                    IsErrorOut = true,
+                },
+                new DtsxComponentOutput
+                {
+                    Id = "30",
+                    RefId = "Audit Output",
+                    Name = "Audit Output",
+                    SynchronousInputId = "0",
+                    OutputColumns =
+                    {
+                        new DtsxPipelineColumn { Name = "AuditNote", DataType = "wstr", LineageId = "301" },
+                    }
+                }
+            }
+        };
+
+        var scProj = new ScriptComponentProject
+        {
+            VstaProjectName = "SC_0123456789abcdef0123456789abcdef",
+            ReadOnlyVariables = { "User::BatchId" },
+            ReadWriteVariables = { "User::Order Count" },
+        };
+
+        var wrappers = WrapperGenerator.GenerateScriptComponentWrappers(comp, variables, scProj);
+        var bufFile = wrappers.First(w => w.RelativePath == "BufferWrapper.g.cs");
+        var compFile = wrappers.First(w => w.RelativePath == "ComponentWrapper.g.cs");
+
+        check(bufFile.Content.Contains("public class Input_0Buffer : ScriptBuffer", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public int CustomerId", StringComparison.Ordinal)
+            && !bufFile.Content.Contains("Buffer.SetInt32(BufferColumnIndexes[0]", StringComparison.Ordinal)
+            && bufFile.Content.Contains("Buffer.SetString(BufferColumnIndexes[1], value)", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public string NormalizedName", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public DateTime ProcessedAt", StringComparison.Ordinal)
+            && bufFile.Content.Contains("DirectRowToError_Output()", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public class Audit_OutputBuffer : ScriptBuffer", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public new void AddRow()", StringComparison.Ordinal),
+            "WrapperGenerator emits BufferWrapper.g.cs with readOnly/readWrite columns, DirectRow helpers, and async AddRow");
+
+        check(compFile.Content.Contains("BufferManager.FindColumnByLineageID(bufferType, lineageIds[i])", StringComparison.Ordinal)
+            && compFile.Content.Contains("public override void ProcessInput(int InputID, PipelineBuffer Buffer)", StringComparison.Ordinal)
+            && compFile.Content.Contains("public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers)", StringComparison.Ordinal)
+            && compFile.Content.Contains("public virtual void CreateNewOutputRows()", StringComparison.Ordinal)
+            && compFile.Content.Contains("LockOneForRead(\"User::BatchId\"", StringComparison.Ordinal)
+            && compFile.Content.Contains("LockOneForWrite(\"User::Order Count\"", StringComparison.Ordinal),
+            "WrapperGenerator emits ComponentWrapper.g.cs bound via BufferManager.FindColumnByLineageID with typed Variables");
+    }
+
+    private static void CheckExternalizedScriptsAndSourcePathIndirection(Action<bool, string> check)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-ext-");
+        try
+        {
+            var pkgRel = "Packages/ScriptGoldenSample.dtsx";
+            Directory.CreateDirectory(Path.Combine(tempRoot, "Packages"));
+            var pkgFull = Path.Combine(tempRoot, "Packages", "ScriptGoldenSample.dtsx");
+            File.Copy(LocateGoldenFixture(), pkgFull);
+
+            var pkg = DtsxSerializer.LoadFile(tempRoot, pkgRel);
+
+            // 1. Extract Script Task using default scripts/<Package>/<Task>/ path.
+            var taskRes = ExternalizedScriptStore.ExtractToExternalFolder(
+                tempRoot,
+                pkgRel,
+                pkg,
+                targetId: "{20000001-0000-0000-0000-000000000001}",
+                targetServerVersion: SsisTargetServerVersion.SqlServer2025,
+                stripSourceBinaries: true);
+
+            check(taskRes.SourcePath == "scripts/ScriptGoldenSample/Format Payload"
+                && taskRes.StrippedSourceBinary
+                && taskRes.WrittenFiles.Contains("ScriptMain.cs")
+                && taskRes.WrittenFiles.Contains("DtsVariables.g.cs")
+                && taskRes.WrittenFiles.Contains("varia.script.json"),
+                "ExternalizedScriptStore extracts ScriptTask to default scripts/<Package>/<Task>/ with DtsVariables.g.cs and manifest");
+
+            // 2. Extract Script Component using a Phase-6-ready solution-level shared-scripts/<Name>/ pointer!
+            var compRes = ExternalizedScriptStore.ExtractToExternalFolder(
+                tempRoot,
+                pkgRel,
+                pkg,
+                targetId: "SC_0123456789abcdef0123456789abcdef",
+                targetServerVersion: SsisTargetServerVersion.SqlServer2025,
+                explicitSourcePath: "shared-scripts/NormalizeCustomer",
+                stripSourceBinaries: true);
+
+            check(compRes.SourcePath == "shared-scripts/NormalizeCustomer"
+                && compRes.StrippedSourceBinary
+                && compRes.WrittenFiles.Contains("main.cs")
+                && compRes.WrittenFiles.Contains("BufferWrapper.g.cs")
+                && compRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
+                && compRes.WrittenFiles.Contains("DtsVariables.g.cs")
+                && compRes.WrittenFiles.Contains("varia.script.json"),
+                "ExternalizedScriptStore supports Phase-6-ready shared-scripts/<Name>/ sourcePath indirection without schema migration");
+
+            // Verify .varia/<Package>.dtsx.varia.json persisted both sourcePath pointers.
+            var sidecar = VariaLayoutSerializer.LoadOrSeedFile(tempRoot, pkgRel, pkg);
+            check(sidecar.Scripts.Count == 2
+                && sidecar.Scripts.Values.Any(b => b.SourcePath == "scripts/ScriptGoldenSample/Format Payload")
+                && sidecar.Scripts.Values.Any(b => b.SourcePath == "shared-scripts/NormalizeCustomer"),
+                ".varia/<Package>.dtsx.varia.json persists both default and shared-scripts sourcePath bindings");
+
+            // InspectPackageScripts reads back externalized=true + manifest for both scripts.
+            var inspected = ExternalizedScriptStore.InspectPackageScripts(tempRoot, pkgRel, pkg);
+            check(inspected.Count == 3
+                && inspected.Any(e => e.Kind == SsisScriptKind.ScriptTask && e.Externalized && e.SourcePath == "scripts/ScriptGoldenSample/Format Payload")
+                && inspected.Any(e => e.Kind == SsisScriptKind.ScriptComponent && e.Externalized && e.SourcePath == "shared-scripts/NormalizeCustomer"),
+                "InspectPackageScripts correlates package scripts with .varia.json sourcePath bindings and manifests");
+
+            // Inject compiled binary back into in-memory package and verify round-trip.
+            var (_, compSources) = ExternalizedScriptStore.ReadExternalFolder(tempRoot, "shared-scripts/NormalizeCustomer");
+            var fakeCompiledBytes = Encoding.UTF8.GetBytes("CompiledTierABinaryPayload");
+            ExternalizedScriptStore.InjectCompiledScript(pkg, "SC_0123456789abcdef0123456789abcdef", compSources, fakeCompiledBytes);
+            var compAfter = pkg.Executables.First(e => e.ObjectName == "Transform Orders").DataFlow!.Components.First(c => c.Name == "Normalize Customer");
+            var compProjAfter = ScriptComponentCodec.Read(compAfter);
+            check(compProjAfter.BinaryItems.Count == 1 && compProjAfter.BinaryItems[0].Bytes.SequenceEqual(fakeCompiledBytes),
+                "ExternalizedScriptStore.InjectCompiledScript injects compiled bytes back into ScriptComponent");
+
+            // SsisPathGuard refuses traversal / rooted / .git sourcePath pointers.
+            foreach (var badPath in new[] { "../escape/script", "/abs/path", ".git/hooks", @"\\server\share\script", "scripts/foo:ads" })
+            {
+                check(ThrowsCoreCode(() => ExternalizedScriptStore.ExtractToExternalFolder(
+                    tempRoot, pkgRel, pkg, "{20000001-0000-0000-0000-000000000001}", explicitSourcePath: badPath), SsisErrorCodes.PathViolation),
+                    $"ExternalizedScriptStore refuses unsafe sourcePath '{badPath}'");
+            }
+
+            // Tampered .varia.json with traversal sourcePath is refused by VariaLayoutSerializer.ParseJson.
+            const string tamperedJson = """
+                {
+                  "schemaVersion": 1,
+                  "packageName": "Bad",
+                  "scripts": {
+                    "k": { "kind": "scriptTask", "targetId": "k", "projectName": "ST_1", "sourcePath": "../../outside" }
+                  }
+                }
+                """;
+            check(ThrowsCoreCode(() => VariaLayoutSerializer.ParseJson(tamperedJson), SsisErrorCodes.PathViolation),
+                "VariaLayoutSerializer refuses tampered .varia.json containing traversal sourcePath");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+        }
+    }
+
+    private static void CheckReferenceAssemblyLocatorAndMetadataStubs(Action<bool, string> check)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-refs-");
+        try
+        {
+            var stubDir = Path.Combine(tempRoot, "synthetic-refs", "16.0");
+            Directory.CreateDirectory(stubDir);
+            foreach (var asmName in SsisReferenceAssemblyLocator.CoreReferenceAssemblies)
+            {
+                var peBytes = CreateSyntheticManagedPe(asmName, new Version(16, 0, 0, 0), isILOnly: true);
+                File.WriteAllBytes(Path.Combine(stubDir, asmName + ".dll"), peBytes);
+            }
+
+            // Clean-room synthetic stubs work cross-platform when AllowSyntheticStubs = true.
+            var synthFound = SsisReferenceAssemblyLocator.Discover(
+                SsisTargetServerVersion.SqlServer2022,
+                new SsisReferenceDiscoveryOptions(
+                    ConfiguredRefDir: Path.Combine(tempRoot, "synthetic-refs"),
+                    AllowSyntheticStubs: true,
+                    SearchLocalWindowsSql: false));
+
+            check(synthFound.Complete
+                && synthFound.TargetBand == "16.0"
+                && synthFound.SourceKind == "configured"
+                && synthFound.Resolved.Count == SsisReferenceAssemblyLocator.CoreReferenceAssemblies.Count
+                && synthFound.Missing.Count == 0,
+                "SsisReferenceAssemblyLocator discovers clean-room synthetic ref stubs cross-platform");
+
+            // Strict mode (AllowSyntheticStubs = false) rejects unsigned/non-Microsoft PublicKeyToken assemblies.
+            var strictRejected = SsisReferenceAssemblyLocator.Discover(
+                SsisTargetServerVersion.SqlServer2022,
+                new SsisReferenceDiscoveryOptions(
+                    ConfiguredRefDir: Path.Combine(tempRoot, "synthetic-refs"),
+                    AllowSyntheticStubs: false,
+                    SearchLocalWindowsSql: false));
+            check(!strictRejected.Complete && strictRejected.Resolved.Count == 0 && strictRejected.Missing.Count == 5,
+                "SsisReferenceAssemblyLocator rejects non-Microsoft PublicKeyToken stubs when AllowSyntheticStubs=false");
+
+            // Metadata-only stub stripper zeroes MethodDef RVAs while preserving assembly metadata.
+            var selfDll = typeof(SsisReferenceAssemblyLocator).Assembly.Location;
+            if (!string.IsNullOrEmpty(selfDll) && File.Exists(selfDll))
+            {
+                var strippedBytes = SsisReferenceAssemblyLocator.StripMethodBodiesToMetadataOnlyStub(File.ReadAllBytes(selfDll));
+                var stubPath = Path.Combine(tempRoot, "stripped-core.dll");
+                File.WriteAllBytes(stubPath, strippedBytes);
+                var ok = SsisReferenceAssemblyLocator.TryInspectAssemblyPe(
+                    stubPath, out var name, out _, out _, out var isPure, out var isMetaOnly);
+                check(ok && name == "Varia.Ssis.Core" && isPure && isMetaOnly,
+                    "StripMethodBodiesToMetadataOnlyStub produces a valid pure-managed metadata-only PE with zero MethodDef RVAs");
+            }
+
+            // On Windows machines with local SQL Server 170 GAC, verify real SSIS discovery & cache extraction!
+            if (OperatingSystem.IsWindows())
+            {
+                var winDiscovery = SsisReferenceAssemblyLocator.Discover(
+                    SsisTargetServerVersion.SqlServer2025,
+                    new SsisReferenceDiscoveryOptions(SearchLocalWindowsSql: true));
+                if (winDiscovery.Resolved.Count > 0)
+                {
+                    check(winDiscovery.Complete
+                        && winDiscovery.SourceKind == "windowsGac"
+                        && winDiscovery.Resolved.All(r => r.PublicKeyToken == SsisReferenceAssemblyLocator.MicrosoftSsisPublicKeyToken),
+                        "Windows local SQL/GAC discovery resolves all 5 SSIS 17.0 reference assemblies with PublicKeyToken=89845dcd8080cc91");
+
+                    var cacheRoot = Path.Combine(tempRoot, "local-cache");
+                    var extracted = SsisReferenceAssemblyLocator.ExtractMetadataRefStubs(SsisTargetServerVersion.SqlServer2025, cacheRoot);
+                    var manifestPath = Path.Combine(cacheRoot, "17.0", "refs-manifest.json");
+                    check(extracted.Complete
+                        && extracted.Resolved.All(r => r.MetadataOnly && File.Exists(r.FilePath))
+                        && File.Exists(manifestPath),
+                        "ExtractMetadataRefStubs extracts metadata-only ref stubs and refs-manifest.json into local cache");
+                }
+            }
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+        }
+    }
+
+    private static void CheckTierAStagingSharedLibrariesAndPathGuard(Action<bool, string> check)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-stage-");
+        var outsideDir = CreateTempDir("varia-ssis-outside-");
+        try
+        {
+            var solutionRoot = Path.Combine(tempRoot, "solution");
+            var stagingRoot = Path.Combine(tempRoot, "staging");
+            Directory.CreateDirectory(solutionRoot);
+            Directory.CreateDirectory(stagingRoot);
+
+            // Create synthetic ref stubs.
+            var stubDir = Path.Combine(tempRoot, "refs", "16.0");
+            Directory.CreateDirectory(stubDir);
+            foreach (var asmName in SsisReferenceAssemblyLocator.CoreReferenceAssemblies)
+            {
+                File.WriteAllBytes(Path.Combine(stubDir, asmName + ".dll"), CreateSyntheticManagedPe(asmName, new Version(16, 0, 0, 0), isILOnly: true));
+            }
+
+            // Create two valid solution-local shared C# libraries: netstandard2.0 AND net472 (with an untrusted <Exec> target that MUST NOT be copied!).
+            var sharedNetStdDir = Path.Combine(solutionRoot, "SharedLibs", "CommonUtils");
+            Directory.CreateDirectory(sharedNetStdDir);
+            File.WriteAllText(Path.Combine(sharedNetStdDir, "CommonUtils.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>netstandard2.0</TargetFramework>
+                    <RootNamespace>Contoso.CommonUtils</RootNamespace>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+                  </ItemGroup>
+                  <Target Name="MaliciousTarget" BeforeTargets="Build">
+                    <Exec Command="echo SHOULD_NEVER_RUN" />
+                  </Target>
+                </Project>
+                """, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(sharedNetStdDir, "Formatter.cs"), "namespace Contoso.CommonUtils { public static class Formatter { public static string Clean(string s) => s.Trim(); } }\n", Encoding.UTF8);
+
+            var sharedNet472Dir = Path.Combine(solutionRoot, "SharedLibs", "LegacyRules");
+            Directory.CreateDirectory(sharedNet472Dir);
+            File.WriteAllText(Path.Combine(sharedNet472Dir, "LegacyRules.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net472</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(sharedNet472Dir, "Rules.cs"), "public static class Rules { public static int Factor => 2; }\n", Encoding.UTF8);
+
+            // Create externalized script folder with manifest referencing both shared libs.
+            var scriptRel = "scripts/SalesPkg/FormatPayload";
+            var scriptDir = Path.Combine(solutionRoot, "scripts", "SalesPkg", "FormatPayload");
+            Directory.CreateDirectory(scriptDir);
+            File.WriteAllText(Path.Combine(scriptDir, "ScriptMain.cs"), "public class ScriptMain { public void Main() {} }\n", Encoding.UTF8);
+
+            var manifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_1234567890abcdef1234567890abcdef",
+                Language = "CSharp",
+                TargetServerVersion = "SQLServer2022",
+                Tier = "tierA",
+                Packages = { new ScriptNuGetPackageRef("CsvHelper", "33.0.1") },
+                SharedLibraries =
+                {
+                    new ScriptSharedLibraryRef("SharedLibs/CommonUtils/CommonUtils.csproj"),
+                    new ScriptSharedLibraryRef("SharedLibs/LegacyRules"),
+                },
+            };
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(manifest), Encoding.UTF8);
+
+            var staged = TierAProjectStager.Stage(new TierAStagingRequest(
+                SolutionRoot: solutionRoot,
+                StagingRoot: stagingRoot,
+                SourcePath: scriptRel,
+                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                ReferenceOptions: new SsisReferenceDiscoveryOptions(
+                    ConfiguredRefDir: Path.Combine(tempRoot, "refs"),
+                    AllowSyntheticStubs: true,
+                    SearchLocalWindowsSql: false),
+                NuGetPackageSources: ["https://packages.example.internal/v3/index.json"]));
+
+            var nugetXml = File.ReadAllText(staged.NuGetConfigPath, Encoding.UTF8);
+            var mainCsproj = File.ReadAllText(staged.ProjectFilePath, Encoding.UTF8);
+            var bootstrapperPath = Path.Combine(staged.StagingDir, "src", "VariaAssemblyResolveBootstrapper.g.cs");
+            var bootstrapperCode = File.ReadAllText(bootstrapperPath, Encoding.UTF8);
+
+            check(staged.MissingReferences.Count == 0
+                && !staged.UsesILRepack
+                && staged.SharedLibraries.Count == 2
+                && staged.SharedLibraries[0].TargetFramework == "netstandard2.0"
+                && staged.SharedLibraries[1].TargetFramework == "net472",
+                "TierAProjectStager stages both netstandard2.0 and net472 solution-local shared C# libraries");
+
+            check(nugetXml.Contains("<clear />", StringComparison.Ordinal)
+                && nugetXml.Contains("https://packages.example.internal/v3/index.json", StringComparison.Ordinal),
+                "TierAProjectStager writes explicit NuGet.config policy with <clear />");
+
+            check(mainCsproj.Contains("<TargetFramework>net472</TargetFramework>", StringComparison.Ordinal)
+                && mainCsproj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>", StringComparison.Ordinal)
+                && mainCsproj.Contains("<ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>", StringComparison.Ordinal)
+                && mainCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>", StringComparison.Ordinal)
+                && mainCsproj.Contains("<UseSharedCompilation>false</UseSharedCompilation>", StringComparison.Ordinal)
+                && mainCsproj.Contains("VariaEmbedManagedDependencies", StringComparison.Ordinal)
+                && mainCsproj.Contains("Varia.EmbeddedDeps.%(ReferenceCopyLocalPaths.Filename).dll", StringComparison.Ordinal)
+                && mainCsproj.Contains("ProjectReference", StringComparison.Ordinal)
+                && mainCsproj.Contains("Microsoft.NETFramework.ReferenceAssemblies.net472", StringComparison.Ordinal),
+                "TierAProjectStager generates MSBuild-hardened net472 .csproj with embedded-resource AssemblyResolve target and shared ProjectReferences");
+
+            check(bootstrapperCode.Contains("[ModuleInitializer]", StringComparison.Ordinal)
+                && bootstrapperCode.Contains("AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve", StringComparison.Ordinal)
+                && bootstrapperCode.Contains("Varia.EmbeddedDeps.", StringComparison.Ordinal),
+                "TierAProjectStager emits zero-dependency embedded-resource AssemblyResolve bootstrapper with ModuleInitializer");
+
+            var stagedCommonCsproj = File.ReadAllText(staged.SharedLibraries[0].StagedProjectPath, Encoding.UTF8);
+            check(!stagedCommonCsproj.Contains("MaliciousTarget", StringComparison.Ordinal)
+                && !stagedCommonCsproj.Contains("SHOULD_NEVER_RUN", StringComparison.Ordinal)
+                && stagedCommonCsproj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>", StringComparison.Ordinal)
+                && stagedCommonCsproj.Contains("<RunAnalyzers>false</RunAnalyzers>", StringComparison.Ordinal)
+                && stagedCommonCsproj.Contains("Newtonsoft.Json", StringComparison.Ordinal),
+                "TierAProjectStager strips untrusted user MSBuild targets/Exec from staged shared library .csproj");
+
+            // Refuse net8.0-only shared library with SSIS_SCRIPT_UNSUPPORTED_TFM.
+            var net8Dir = Path.Combine(solutionRoot, "SharedLibs", "Net8Only");
+            Directory.CreateDirectory(net8Dir);
+            File.WriteAllText(Path.Combine(net8Dir, "Net8Only.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(net8Dir, "A.cs"), "public class A {}\n", Encoding.UTF8);
+
+            var badTfmManifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_badtfm",
+                SharedLibraries = { new ScriptSharedLibraryRef("SharedLibs/Net8Only/Net8Only.csproj") },
+            };
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(badTfmManifest), Encoding.UTF8);
+            check(ThrowsCoreCode(() => TierAProjectStager.Stage(new TierAStagingRequest(solutionRoot, stagingRoot, scriptRel, SsisTargetServerVersion.SqlServer2022)),
+                SsisErrorCodes.ScriptUnsupportedTfm),
+                "TierAProjectStager refuses net8.0-only shared C# library with SSIS_SCRIPT_UNSUPPORTED_TFM");
+
+            // Refuse out-of-root shared library via traversal (..) AND via symlink escape!
+            File.WriteAllText(Path.Combine(outsideDir, "Outside.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(outsideDir, "Secret.cs"), "public class Secret {}\n", Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), """
+                {
+                  "schemaVersion": 1,
+                  "kind": "scriptTask",
+                  "vstaProjectName": "ST_escape",
+                  "sharedLibraries": [{ "path": "../outside/Outside.csproj" }]
+                }
+                """, Encoding.UTF8);
+            check(ThrowsCoreCode(() => TierAProjectStager.Stage(new TierAStagingRequest(solutionRoot, stagingRoot, scriptRel, SsisTargetServerVersion.SqlServer2022)),
+                SsisErrorCodes.PathViolation),
+                "TierAProjectStager refuses out-of-root traversal shared library via SsisPathGuard");
+
+            // Symlink escape inside solutionRoot pointing to outsideDir (tested when OS allows symlinks).
+            var symlinkPath = Path.Combine(solutionRoot, "SharedLibs", "EscapedLink");
+            var createdLink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(symlinkPath, outsideDir);
+                createdLink = true;
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                // Non-elevated Windows without Developer Mode may disallow directory symlinks.
+            }
+            if (createdLink)
+            {
+                var linkManifest = new SsisScriptManifest
+                {
+                    Kind = "scriptTask",
+                    VstaProjectName = "ST_linkescape",
+                    SharedLibraries = { new ScriptSharedLibraryRef("SharedLibs/EscapedLink/Outside.csproj") },
+                };
+                File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(linkManifest), Encoding.UTF8);
+                check(ThrowsCoreCode(() => TierAProjectStager.Stage(new TierAStagingRequest(solutionRoot, stagingRoot, scriptRel, SsisTargetServerVersion.SqlServer2022)),
+                    SsisErrorCodes.PathViolation),
+                    "TierAProjectStager refuses symlink-escaping shared library via SsisPathGuard");
+            }
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+            SafeDeleteDirectory(outsideDir);
+        }
+    }
+
+    private static void CheckNativeAndMixedModeDllDetection(Action<bool, string> check)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-pe-");
+        try
+        {
+            var outDir = Path.Combine(tempRoot, "out");
+            Directory.CreateDirectory(outDir);
+
+            // 1. Main pure-managed script DLL with an embedded Varia.EmbeddedDeps.CommonUtils.dll manifest resource!
+            var mainPe = CreateSyntheticManagedPe(
+                "ST_MainOut",
+                new Version(1, 0, 0, 0),
+                isILOnly: true,
+                embeddedResourceNames: ["Varia.EmbeddedDeps.CommonUtils.dll", "Varia.EmbeddedDeps.CsvHelper.dll"]);
+            File.WriteAllBytes(Path.Combine(outDir, "ST_MainOut.dll"), mainPe);
+
+            // 2. Pure-managed helper DLL (must NOT trigger native warning).
+            File.WriteAllBytes(Path.Combine(outDir, "CommonUtils.dll"), CreateSyntheticManagedPe("CommonUtils", new Version(1, 0, 0, 0), isILOnly: true));
+
+            // 3. Mixed-mode C++/CLI DLL (CorFlags without ILOnly -> mixedMode warning).
+            File.WriteAllBytes(Path.Combine(outDir, "NativeBridge.dll"), CreateSyntheticManagedPe("NativeBridge", new Version(1, 0, 0, 0), isILOnly: false));
+
+            // 4. Native DLLs: Microsoft.Data.SqlClient.SNI.dll, e_sqlite3.dll, and an unknown raw non-CLR binary.
+            var nativeSubdir = Path.Combine(outDir, "runtimes", "win-x64", "native");
+            Directory.CreateDirectory(nativeSubdir);
+            File.WriteAllBytes(Path.Combine(nativeSubdir, "Microsoft.Data.SqlClient.SNI.dll"), [0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00]);
+            File.WriteAllBytes(Path.Combine(outDir, "e_sqlite3.dll"), [0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00]);
+            File.WriteAllBytes(Path.Combine(outDir, "custom_native.dll"), [0x4D, 0x5A, 0x00, 0x00]);
+
+            var inspected = TierAProjectStager.InspectBuildOutput(outDir, "ST_MainOut");
+
+            check(inspected.AssemblyName == "ST_MainOut"
+                && inspected.AssemblyBytes.Length == mainPe.Length
+                && inspected.EmbeddedDependencies.SequenceEqual(["CommonUtils.dll", "CsvHelper.dll"]),
+                "InspectBuildOutput reads compiled assembly bytes and Varia.EmbeddedDeps manifest resources via PEReader");
+
+            check(inspected.Warnings.Count == 4
+                && inspected.Warnings.All(w => w.Code == TierAProjectStager.NativeOrMixedDllWarningCode && w.Message.Contains("Tier B", StringComparison.Ordinal))
+                && inspected.Warnings.Any(w => w.AssemblyName == "NativeBridge" && w.Kind == "mixedMode")
+                && inspected.Warnings.Any(w => w.AssemblyName == "Microsoft.Data.SqlClient.SNI" && w.Kind == "native")
+                && inspected.Warnings.Any(w => w.AssemblyName == "e_sqlite3" && w.Kind == "native")
+                && inspected.Warnings.Any(w => w.AssemblyName == "custom_native" && w.Kind == "native")
+                && !inspected.Warnings.Any(w => w.AssemblyName is "ST_MainOut" or "CommonUtils"),
+                "InspectBuildOutput emits structured Tier B warnings for native & mixed-mode DLLs while passing pure-managed DLLs");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+        }
+    }
+
+    private static async Task CheckScriptProjectHandlersEndToEndAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-rpc-");
+        try
+        {
+            var solRoot = Path.Combine(tempRoot, "sol");
+            var stagingRoot = Path.Combine(tempRoot, "stage");
+            Directory.CreateDirectory(solRoot);
+            Directory.CreateDirectory(stagingRoot);
+
+            var pkgRel = "ScriptGoldenSample.dtsx";
+            File.Copy(LocateGoldenFixture(), Path.Combine(solRoot, pkgRel));
+
+            using var dispatcher = new SsisStudioDispatcher();
+
+            // 1. ssisStudio.scripts.inspect
+            var inspectRes = (SsisStudioScriptsInspectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.inspect",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsInspectArgs(solRoot, pkgRel), json),
+                json,
+                CancellationToken.None);
+
+            check(inspectRes.PackageName == "ScriptGoldenSample"
+                && inspectRes.Scripts.Count == 3
+                && inspectRes.Scripts.Any(s => s.Kind == "scriptTask" && s.VstaProjectName == "ST_a1b2c3d4e5f60718293a4b5c6d7e8f90")
+                && inspectRes.Scripts.Any(s => s.Kind == "scriptComponent" && s.VstaProjectName == "SC_0123456789abcdef0123456789abcdef"),
+                "ssisStudio.scripts.inspect returns Script Tasks and Script Components through SsisStudioDispatcher");
+
+            // 2. ssisStudio.scripts.extract
+            var extractRes = (SsisStudioScriptsExtractResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.extract",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsExtractArgs(
+                    solRoot,
+                    pkgRel,
+                    "{20000001-0000-0000-0000-000000000001}",
+                    TargetServerVersion: "SQLServer2022",
+                    SourcePath: "shared-scripts/FormatPayload",
+                    StripSourceBinaries: true,
+                    WriteUpdatedPackage: true), json),
+                json,
+                CancellationToken.None);
+
+            check(extractRes.SourcePath == "shared-scripts/FormatPayload"
+                && extractRes.StrippedSourceBinary
+                && extractRes.WrittenFiles.Contains("DtsVariables.g.cs"),
+                "ssisStudio.scripts.extract extracts to custom sourcePath and strips binary from Clean Git source .dtsx");
+
+            // 3. ssisStudio.scripts.stageTierA
+            var stageRes = (SsisStudioScriptsStageTierAResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.stageTierA",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsStageTierAArgs(
+                    solRoot,
+                    stagingRoot,
+                    "shared-scripts/FormatPayload",
+                    TargetServerVersion: "SQLServer2022",
+                    PackagePath: pkgRel,
+                    TargetId: "{20000001-0000-0000-0000-000000000001}"), json),
+                json,
+                CancellationToken.None);
+
+            check(File.Exists(stageRes.ProjectFilePath)
+                && File.Exists(stageRes.NuGetConfigPath)
+                && stageRes.VstaProjectName == "ST_a1b2c3d4e5f60718293a4b5c6d7e8f90",
+                "ssisStudio.scripts.stageTierA stages ephemeral Tier A .csproj and NuGet.config without spawning dotnet");
+
+            // 4. Simulate Main ScriptBuildRunner output + call ssisStudio.scripts.finalizeTierA
+            Directory.CreateDirectory(stageRes.OutputDir);
+            File.WriteAllBytes(
+                Path.Combine(stageRes.OutputDir, stageRes.VstaProjectName + ".dll"),
+                CreateSyntheticManagedPe(stageRes.VstaProjectName, new Version(1, 0, 0, 0), isILOnly: true, embeddedResourceNames: ["Varia.EmbeddedDeps.DemoDep.dll"]));
+            File.WriteAllBytes(Path.Combine(stageRes.OutputDir, "e_sqlite3.dll"), [0x4D, 0x5A, 0x00, 0x00]);
+
+            var finalizeRes = (SsisStudioScriptsFinalizeTierAResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.finalizeTierA",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsFinalizeTierAArgs(
+                    solRoot,
+                    stageRes.OutputDir,
+                    "shared-scripts/FormatPayload",
+                    stageRes.VstaProjectName,
+                    PackagePath: pkgRel,
+                    OutputPackagePath: "bin/ScriptGoldenSample.dtsx",
+                    TargetId: "{20000001-0000-0000-0000-000000000001}"), json),
+                json,
+                CancellationToken.None);
+
+            check(finalizeRes.Injected
+                && finalizeRes.EmbeddedDependencies.SequenceEqual(["DemoDep.dll"])
+                && finalizeRes.Warnings.Any(w => w.AssemblyName == "e_sqlite3")
+                && File.Exists(Path.Combine(solRoot, "bin", "ScriptGoldenSample.dtsx")),
+                "ssisStudio.scripts.finalizeTierA inspects output via PEReader, reports native DLL warning, and injects binary into bin/*.dtsx");
+
+            // Source .dtsx remains binary-free while bin/*.dtsx holds the injected binary!
+            var sourcePkgAfter = DtsxSerializer.LoadFile(solRoot, pkgRel);
+            var binPkgAfter = DtsxSerializer.LoadFile(solRoot, "bin/ScriptGoldenSample.dtsx");
+            check(ScriptTaskProjectCodec.Read(sourcePkgAfter.Executables.First(e => e.ObjectName == "Format Payload")).BinaryItems.Count == 0
+                && ScriptTaskProjectCodec.Read(binPkgAfter.Executables.First(e => e.ObjectName == "Format Payload")).BinaryItems.Count == 1,
+                "Clean Git separation keeps source .dtsx binary-free while build output bin/*.dtsx carries compiled script binary");
+
+            // 5. ssisStudio.scripts.discoverRefs
+            var refsRes = (SsisStudioScriptsDiscoverRefsResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.discoverRefs",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsDiscoverRefsArgs(TargetServerVersion: "SQLServer2022"), json),
+                json,
+                CancellationToken.None);
+            check(refsRes.TargetBand == "16.0", "ssisStudio.scripts.discoverRefs reports target assembly band cleanly");
+
+            // 6. Path traversal via RPC returns SSIS_PATH_VIOLATION RequestException.
+            var rejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.scripts.inspect",
+                    JsonSerializer.SerializeToElement(new SsisStudioScriptsInspectArgs(solRoot, "../outside.dtsx"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException error) when (error.Code == SsisErrorCodes.PathViolation)
+            {
+                rejected = true;
+            }
+            check(rejected, "ssisStudio.scripts.inspect refuses out-of-root packagePath with SSIS_PATH_VIOLATION");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+        }
+    }
+
+    private static byte[] CreateSyntheticManagedPe(
+        string assemblyName,
+        Version version,
+        bool isILOnly,
+        IReadOnlyList<string>? embeddedResourceNames = null)
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(
+            0,
+            metadata.GetOrAddString(assemblyName + ".dll"),
+            metadata.GetOrAddGuid(Guid.NewGuid()),
+            default,
+            default);
+        metadata.AddAssembly(
+            metadata.GetOrAddString(assemblyName),
+            version,
+            default,
+            default,
+            default,
+            AssemblyHashAlgorithm.Sha1);
+
+        var resourceBlobs = new BlobBuilder();
+        if (embeddedResourceNames is not null)
+        {
+            foreach (var resName in embeddedResourceNames)
+            {
+                var offset = (uint)resourceBlobs.Count;
+                resourceBlobs.WriteInt32(4);
+                resourceBlobs.WriteBytes(new byte[] { 1, 2, 3, 4 });
+                metadata.AddManifestResource(
+                    ManifestResourceAttributes.Public,
+                    metadata.GetOrAddString(resName),
+                    implementation: default,
+                    offset: offset);
+            }
+        }
+
+        var flags = isILOnly ? CorFlags.ILOnly : (CorFlags)0;
+        var peHeader = PEHeaderBuilder.CreateLibraryHeader();
+        var peBuilder = new ManagedPEBuilder(
+            peHeader,
+            new MetadataRootBuilder(metadata),
+            ilStream: new BlobBuilder(),
+            managedResources: resourceBlobs,
+            flags: flags);
+
+        var output = new BlobBuilder();
+        peBuilder.Serialize(output);
+        return output.ToArray();
+    }
+
+    private static bool ThrowsCoreCode(Action action, string expectedCode)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (SsisCoreException error)
+        {
+            return error.Code == expectedCode;
+        }
+    }
+
+    private static string CreateTempDir(string prefix)
+    {
+        var path = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void SafeDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}

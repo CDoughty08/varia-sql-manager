@@ -614,7 +614,12 @@ describe('IPC validation', () => {
       'ssisStudio.unloadProject',
       'ssisStudio.unlockProject',
       'ssisStudio.openStandalonePackage',
-      'ssisStudio.setSecret'
+      'ssisStudio.setSecret',
+      'ssisStudio.scripts.inspect',
+      'ssisStudio.scripts.extract',
+      'ssisStudio.scripts.stageTierA',
+      'ssisStudio.scripts.finalizeTierA',
+      'ssisStudio.scripts.discoverRefs'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

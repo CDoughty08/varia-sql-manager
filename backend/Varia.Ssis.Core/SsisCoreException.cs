@@ -12,6 +12,9 @@ public static class SsisErrorCodes
     public const string InvalidPassword = "SSIS_INVALID_PASSWORD";
     public const string UnsupportedProtectionLevel = "SSIS_UNSUPPORTED_PROTECTION_LEVEL";
     public const string InvalidEncryptedPayload = "SSIS_INVALID_ENCRYPTED_PAYLOAD";
+    public const string ScriptFormatError = "SSIS_SCRIPT_FORMAT_ERROR";
+    public const string ScriptRefsMissing = "SSIS_SCRIPT_REFS_MISSING";
+    public const string ScriptUnsupportedTfm = "SSIS_SCRIPT_UNSUPPORTED_TFM";
 }
 
 public sealed class SsisCoreException : Exception

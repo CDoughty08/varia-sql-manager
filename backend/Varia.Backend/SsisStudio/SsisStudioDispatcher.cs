@@ -25,6 +25,11 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new UnlockProjectHandler(State));
         Register(new OpenStandalonePackageHandler(State));
         Register(new SetSecretHandler(State));
+        Register(new InspectPackageScriptsHandler());
+        Register(new ExtractScriptHandler());
+        Register(new StageTierAScriptHandler());
+        Register(new FinalizeTierAScriptHandler());
+        Register(new DiscoverScriptRefsHandler());
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

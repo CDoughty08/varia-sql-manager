@@ -1,2 +1,13 @@
 export { SsisStudioSessionService, type SsisBackendClient, type SsisHostLifecycleClient, type SsisStudioSessionDeps } from './session'
 export { promptExternalProjectAuthorization, registerSsisStudioIpc, type SsisStudioIpcDeps } from './ipc'
+export {
+  ScriptBuildRunner,
+  buildCompileArgs,
+  buildHardenedMsBuildFlags,
+  buildRestoreArgs,
+  buildScrubbedBuildEnv,
+  killProcessTree,
+  parseMsBuildDiagnostics,
+  type ScriptBuildCommandSpec,
+  type ScriptBuildRunnerOptions
+} from './script-build-runner'

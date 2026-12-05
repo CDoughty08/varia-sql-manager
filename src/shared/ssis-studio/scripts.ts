@@ -1,0 +1,187 @@
+// Shared contracts & validation schemas for SSIS Studio externalized scripts and Main-process Tier A builds.
+// Erasable TypeScript where imported by Node scripts.
+import { z } from 'zod'
+import { ssisStudioLimits, ssisTargetVersions, type SsisTargetServerVersion } from './contracts.ts'
+
+export const ssisScriptKinds = ['scriptTask', 'scriptComponent'] as const
+export type SsisScriptKind = typeof ssisScriptKinds[number]
+
+export const ssisScriptTiers = ['tierA', 'tierB'] as const
+export type SsisScriptTier = typeof ssisScriptTiers[number]
+
+export const ssisScriptBuildLimits = {
+  maxBuildTimeoutMs: 600_000,
+  defaultBuildTimeoutMs: 120_000,
+  maxOutputBytes: 256 * 1024,
+  maxDiagnostics: 256,
+  maxNuGetSources: 16,
+  maxSharedLibraries: 32
+} as const
+
+export interface SsisPackageScriptView {
+  readonly kind: SsisScriptKind
+  readonly targetId: string
+  readonly displayName: string
+  readonly vstaProjectName: string
+  readonly language: string
+  readonly sourcePath: string
+  readonly externalized: boolean
+  readonly hasBinary: boolean
+  readonly dataFlowRefId?: string
+  readonly readOnlyVariables: readonly string[]
+  readonly readWriteVariables: readonly string[]
+  readonly tier: SsisScriptTier
+  readonly sharedLibraries: readonly string[]
+}
+
+export interface SsisScriptBuildWarning {
+  readonly code: string
+  readonly kind: 'native' | 'mixedMode' | string
+  readonly assemblyName: string
+  readonly relativePath: string
+  readonly message: string
+}
+
+export interface SsisScriptBuildDiagnostic {
+  readonly severity: 'error' | 'warning'
+  readonly code?: string
+  readonly file?: string
+  readonly line?: number
+  readonly column?: number
+  readonly message: string
+}
+
+export interface SsisSharedLibraryStagedInfo {
+  readonly sourceRelativePath: string
+  readonly assemblyName: string
+  readonly targetFramework: string
+  readonly sourceFileCount: number
+}
+
+export interface SsisRefAssemblyInfo {
+  readonly assemblyName: string
+  readonly version: string
+  readonly publicKeyToken: string
+  readonly sourceKind: string
+  readonly metadataOnly: boolean
+}
+
+export interface SsisScriptBuildResult {
+  readonly ok: boolean
+  readonly buildId: string
+  readonly code?: 'WORKSPACE_UNTRUSTED' | 'BUILD_FAILED' | 'BUILD_CANCELLED' | 'BUILD_TIMEOUT' | 'BUILD_SPAWN_ERROR'
+  readonly error?: string
+  readonly exitCode?: number | null
+  readonly timedOut?: boolean
+  readonly cancelled?: boolean
+  readonly durationMs: number
+  readonly stdout: string
+  readonly stderr: string
+  readonly outputTruncated: boolean
+  readonly diagnostics: readonly SsisScriptBuildDiagnostic[]
+}
+
+// ============================================================================
+// Main-only Varia.Backend RPC shapes for SSIS Scripts (dedicated ssisStudio lane)
+// ============================================================================
+
+export interface SsisStudioScriptMainMethods {
+  'ssisStudio.scripts.inspect': {
+    params: { readonly rootPath: string; readonly packagePath: string }
+    result: { readonly packageName: string; readonly scripts: readonly SsisPackageScriptView[] }
+  }
+  'ssisStudio.scripts.extract': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly sourcePath?: string
+      readonly stripSourceBinaries?: boolean
+      readonly writeUpdatedPackage?: boolean
+      readonly cleanGitMode?: boolean
+    }
+    result: {
+      readonly sourcePath: string
+      readonly vstaProjectName: string
+      readonly writtenFiles: readonly string[]
+      readonly strippedSourceBinary: boolean
+    }
+  }
+  'ssisStudio.scripts.stageTierA': {
+    params: {
+      readonly rootPath: string
+      readonly stagingRoot: string
+      readonly sourcePath: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly packagePath?: string
+      readonly targetId?: string
+      readonly configuredRefDir?: string
+      readonly localRefCacheRoot?: string
+      readonly nuGetPackageSources?: readonly string[]
+      readonly preCachedILRepackExePath?: string
+    }
+    result: {
+      readonly stagingDir: string
+      readonly projectFilePath: string
+      readonly nuGetConfigPath: string
+      readonly outputDir: string
+      readonly vstaProjectName: string
+      readonly targetBand: string
+      readonly referenceSourceKind: string
+      readonly missingReferences: readonly string[]
+      readonly sharedLibraries: readonly SsisSharedLibraryStagedInfo[]
+      readonly usesILRepack: boolean
+      readonly warnings: readonly string[]
+    }
+  }
+  'ssisStudio.scripts.finalizeTierA': {
+    params: {
+      readonly rootPath: string
+      readonly outputDir: string
+      readonly sourcePath: string
+      readonly vstaProjectName: string
+      readonly packagePath?: string
+      readonly outputPackagePath?: string
+      readonly targetId?: string
+      readonly cleanGitMode?: boolean
+    }
+    result: {
+      readonly assemblyName: string
+      readonly assemblyByteLength: number
+      readonly embeddedDependencies: readonly string[]
+      readonly warnings: readonly SsisScriptBuildWarning[]
+      readonly injected: boolean
+      readonly writtenPackagePath?: string
+    }
+  }
+  'ssisStudio.scripts.discoverRefs': {
+    params: {
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly configuredRefDir?: string
+      readonly localRefCacheRoot?: string
+      readonly extractToCache?: boolean
+    }
+    result: {
+      readonly targetBand: string
+      readonly sourceKind: string
+      readonly complete: boolean
+      readonly resolved: readonly SsisRefAssemblyInfo[]
+      readonly missing: readonly string[]
+    }
+  }
+}
+
+export const ssisScriptBuildRequestSchema = z.object({
+  buildId: z.uuid(),
+  workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  projectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  nuGetConfigPath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  timeoutMs: z.number().int().min(100).max(ssisScriptBuildLimits.maxBuildTimeoutMs).optional(),
+  skipRestore: z.boolean().optional(),
+  allowCustomTargets: z.boolean().optional(),
+  targetServerVersion: z.enum(ssisTargetVersions).optional()
+}).strict()
+
+export type SsisScriptBuildRequest = z.infer<typeof ssisScriptBuildRequestSchema>

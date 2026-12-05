@@ -1512,3 +1512,106 @@ internal sealed record SsisStudioCloseSolutionResult(bool Closed);
 internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
 internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
 internal sealed record SsisStudioSetSecretResult(bool Stored);
+
+// SSIS Studio script staging/extract/inject RPC contracts (PR 4A-1; pure XML/staging only, never spawns dotnet/MSBuild)
+internal sealed record SsisStudioScriptsInspectArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioPackageScriptDto(
+    string Kind,
+    string TargetId,
+    string DisplayName,
+    string VstaProjectName,
+    string Language,
+    string SourcePath,
+    bool Externalized,
+    bool HasBinary,
+    string? DataFlowRefId,
+    List<string> ReadOnlyVariables,
+    List<string> ReadWriteVariables,
+    string Tier,
+    List<string> SharedLibraries);
+internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts);
+
+internal sealed record SsisStudioScriptsExtractArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? TargetServerVersion = null,
+    string? SourcePath = null,
+    bool? StripSourceBinaries = null,
+    bool? WriteUpdatedPackage = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioScriptsExtractResult(
+    string SourcePath,
+    string VstaProjectName,
+    List<string> WrittenFiles,
+    bool StrippedSourceBinary);
+
+internal sealed record SsisStudioScriptsStageTierAArgs(
+    string RootPath,
+    string StagingRoot,
+    string SourcePath,
+    string? TargetServerVersion = null,
+    string? PackagePath = null,
+    string? TargetId = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    List<string>? NuGetPackageSources = null,
+    string? PreCachedILRepackExePath = null);
+internal sealed record SsisStudioSharedLibraryStagedDto(
+    string SourceRelativePath,
+    string AssemblyName,
+    string TargetFramework,
+    int SourceFileCount);
+internal sealed record SsisStudioScriptsStageTierAResult(
+    string StagingDir,
+    string ProjectFilePath,
+    string NuGetConfigPath,
+    string OutputDir,
+    string VstaProjectName,
+    string TargetBand,
+    string ReferenceSourceKind,
+    List<string> MissingReferences,
+    List<SsisStudioSharedLibraryStagedDto> SharedLibraries,
+    bool UsesILRepack,
+    List<string> Warnings);
+
+internal sealed record SsisStudioScriptsFinalizeTierAArgs(
+    string RootPath,
+    string OutputDir,
+    string SourcePath,
+    string VstaProjectName,
+    string? PackagePath = null,
+    string? OutputPackagePath = null,
+    string? TargetId = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioScriptBuildWarningDto(
+    string Code,
+    string Kind,
+    string AssemblyName,
+    string RelativePath,
+    string Message);
+internal sealed record SsisStudioScriptsFinalizeTierAResult(
+    string AssemblyName,
+    int AssemblyByteLength,
+    List<string> EmbeddedDependencies,
+    List<SsisStudioScriptBuildWarningDto> Warnings,
+    bool Injected,
+    string? WrittenPackagePath);
+
+internal sealed record SsisStudioScriptsDiscoverRefsArgs(
+    string? TargetServerVersion = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    bool? ExtractToCache = null);
+internal sealed record SsisStudioRefAssemblyDto(
+    string AssemblyName,
+    string Version,
+    string PublicKeyToken,
+    string SourceKind,
+    bool MetadataOnly);
+internal sealed record SsisStudioScriptsDiscoverRefsResult(
+    string TargetBand,
+    string SourceKind,
+    bool Complete,
+    List<SsisStudioRefAssemblyDto> Resolved,
+    List<string> Missing);
