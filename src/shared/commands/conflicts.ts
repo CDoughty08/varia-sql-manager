@@ -56,6 +56,7 @@ export const focusSamples: readonly { readonly name: string; readonly keys: Part
   { name: 'optionsDialog', keys: { optionsDialogFocus: true }, modal: true },
   { name: 'optionsSearch', keys: { optionsDialogFocus: true, inputFocus: true, textInputFocus: true }, modal: true },
   { name: 'titleBar', keys: {} },
+  { name: 'ssisCanvas', keys: { ssisCanvasFocus: true } },
   { name: 'quickInput', keys: { inputFocus: true, textInputFocus: true } },
   { name: 'body', keys: {} }
 ]

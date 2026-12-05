@@ -35,6 +35,7 @@ export interface SolutionExplorerProps {
   readonly onTrustWorkspace: (projectId?: string) => void
   readonly onManageVault: () => void
   readonly onDismissError: () => void
+  readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -116,7 +117,8 @@ export default function SolutionExplorer({
   onUnlockProject,
   onTrustWorkspace,
   onManageVault,
-  onDismissError
+  onDismissError,
+  onOpenPackage
 }: SolutionExplorerProps) {
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
   const query = filter.trim().toLowerCase()
@@ -328,6 +330,7 @@ export default function SolutionExplorer({
           aria-selected={selectedNodeKey === `pkg:${workspace.standalonePackage.id}`}
           data-ssis-node-kind="package"
           onClick={() => onSelectNode(`pkg:${workspace.standalonePackage!.id}`)}
+          onDoubleClick={() => onOpenPackage?.({ id: workspace.standalonePackage!.id, name: workspace.standalonePackage!.name })}
         >
           <span className="ssis-tree-tw" aria-hidden="true" />
           <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
@@ -517,6 +520,7 @@ export default function SolutionExplorer({
                     data-ssis-project-id={project.id}
                     title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
                     onClick={() => onSelectNode(key)}
+                    onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
                   >
                     <TreeIndent depth={2} />
                     <span className="ssis-tree-tw" aria-hidden="true" />

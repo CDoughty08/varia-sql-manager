@@ -6214,6 +6214,94 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .status-bar > .ssis-status-segment + .ssis-status-segment { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 .ssis-status-spacer { flex: 1; }
 
+/* PR 3A: PixiJS Control Flow & Event Handlers Designer */
+.ssis-package-designer { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
+.ssis-designer-state { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-2); height: 100%; padding: var(--varia-space-5); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
+.ssis-designer-state.is-error { color: var(--varia-errorForeground); }
+.ssis-designer-bar { height: 36px; flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-editor-background); overflow-x: auto; }
+.ssis-sub-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--varia-input-background); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); flex: none; }
+.ssis-sub-tab { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
+.ssis-sub-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
+.ssis-sub-tab.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
+.ssis-sub-tab-count { font-size: var(--varia-size-xs); line-height: 15px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ssis-bar-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 4px; flex: none; }
+.ssis-bar-spacer { flex: 1; min-width: 8px; }
+.ssis-clean-git-status { display: inline-flex; align-items: center; margin-right: 4px; flex: none; }
+.ssis-designer-error { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-banner-warningBackground); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
+.ssis-designer-error > span { flex: 1; min-width: 0; }
+
+.ssis-selection-bar { flex: none; min-height: 34px; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; padding: 4px var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); }
+.ssis-sel-icon { display: grid; place-items: center; color: var(--varia-focusBorder); flex: none; }
+.ssis-sel-title { font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-sel-kind { color: var(--varia-descriptionForeground); }
+.ssis-inline-rename > input { height: 24px; min-width: 180px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-focusBorder); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
+.ssis-sel-field { display: inline-flex; align-items: center; gap: 5px; color: var(--varia-descriptionForeground); }
+.ssis-sel-field > select { height: 24px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+.ssis-sel-expr { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 200px; max-width: 380px; min-width: 140px; }
+.ssis-sel-expr > input { flex: 1; min-width: 0; height: 24px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+
+.ssis-designer-body { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.ssis-designer-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+/* Categorized SSIS Toolbox sidebar */
+.ssis-toolbox { width: 224px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-toolbox-header { height: 32px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
+.ssis-toolbox-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-sideBarTitle-foreground); }
+.ssis-toolbox-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-toolbox-search-row { padding: 6px var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); flex: none; }
+.ssis-toolbox-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 10px; }
+.ssis-toolbox-empty { padding: var(--varia-space-4); text-align: center; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-toolbox-section { display: flex; flex-direction: column; }
+.ssis-toolbox-cat { display: flex; align-items: center; gap: 4px; width: 100%; height: 26px; padding: 0 var(--varia-space-2); border: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; text-align: left; }
+.ssis-toolbox-cat:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
+.ssis-toolbox-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.ssis-toolbox-item { display: flex; align-items: center; gap: 8px; margin: 2px 6px; padding: 5px 7px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; cursor: grab; user-select: none; }
+.ssis-toolbox-item:hover:not(.is-disabled) { background: var(--varia-list-hoverBackground); border-color: var(--varia-editorWidget-border); }
+.ssis-toolbox-item:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.ssis-toolbox-item.is-disabled { opacity: 0.45; cursor: default; }
+.ssis-toolbox-ic { width: 22px; height: 22px; flex: none; border-radius: var(--varia-radius-sm); display: grid; place-items: center; background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); }
+.ssis-toolbox-ic.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
+.ssis-toolbox-ic.tone-blue { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-toolbox-ic.tone-purple { background: var(--varia-memoryPanel-packedBackground); color: var(--varia-memoryPanel-packedForeground); }
+.ssis-toolbox-ic.tone-teal { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.ssis-toolbox-ic.tone-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-toolbox-ic.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.ssis-toolbox-copy { display: flex; flex-direction: column; min-width: 0; }
+.ssis-toolbox-name { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-toolbox-desc { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* PixiJS Canvas Surface & HUDs */
+.ssis-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-editor-background); }
+.ssis-canvas-shell.is-drop-active { box-shadow: inset 0 0 0 2px var(--varia-focusBorder); }
+.ssis-canvas-surface { position: absolute; inset: 0; outline: none; overflow: hidden; }
+.ssis-canvas-surface > canvas { display: block; }
+.ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 4; }
+.ssis-canvas-empty-hint { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-radius: var(--varia-radius-pill); background: var(--varia-menu-background); border: 1px dashed var(--varia-editorWidget-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); pointer-events: none; z-index: 2; }
+.ssis-canvas-hud-bl { position: absolute; left: 10px; bottom: 10px; z-index: 4; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-editorWidget-border); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.ssis-hud-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+.ssis-hud-btn:hover { background: var(--varia-list-hoverBackground); }
+.ssis-hud-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); }
+.ssis-hud-zoom-pct { min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.ssis-hud-sep { width: 1px; height: 14px; background: var(--varia-toolbar-separatorBackground); margin: 0 2px; }
+
+/* Interactive <canvas> Minimap */
+.ssis-minimap { position: absolute; right: 10px; bottom: 10px; z-index: 4; padding: 6px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-editorWidget-border); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); display: flex; flex-direction: column; gap: 4px; }
+.ssis-minimap-label { font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--varia-descriptionForeground); line-height: 1; }
+.ssis-minimap-canvas { display: block; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); cursor: crosshair; }
+
+/* Event Handlers Sub-Tab */
+.ssis-eh-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-eh-bar { flex: none; height: 38px; display: flex; align-items: center; gap: var(--varia-space-3); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-eh-field { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-weight: 500; }
+.ssis-eh-field > select { height: 24px; min-width: 160px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+.ssis-eh-delete { margin-left: auto; }
+.ssis-eh-empty { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--varia-space-5); background: var(--varia-editor-background); }
+.ssis-eh-empty-card { max-width: 440px; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
+.ssis-eh-empty-icon { width: 40px; height: 40px; border-radius: var(--varia-radius-lg); background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); display: grid; place-items: center; }
+.ssis-eh-empty-card h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-eh-empty-card p { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-md); color: var(--varia-descriptionForeground); }
+.ssis-eh-empty-card code { font-family: var(--varia-font-mono); color: var(--varia-foreground); }
+
 @media (forced-colors: active) {
   .workspace-switch-btn.active, .workspace-switch-btn[aria-selected="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .ssis-start-card:hover:not(:disabled) { border-color: Highlight; }

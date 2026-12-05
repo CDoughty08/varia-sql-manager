@@ -60,6 +60,13 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
+import type {
+  SsisPackageGraphDto,
+  SsisSavePackageGraphInput,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutInput,
+  SsisSavePackageLayoutResult
+} from './ssis-studio/graph.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1503,6 +1510,9 @@ export interface SsisStudioApi {
   removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
   probeHost(): Promise<ApiResult<SsisHostStatusView>>
   setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
+  loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
+  savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
+  savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

@@ -1,6 +1,7 @@
 import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
-import { ssisExplorerOf } from '../menus/targets'
+import { ssisCanvasOf, ssisExplorerOf } from '../menus/targets'
+import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
@@ -76,6 +77,100 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
       run: args => {
         const target = ssisExplorerOf(args)
         return ssisStudio.revokeTrust(target?.nodeKind === 'project' ? target.projectId : undefined)
+      }
+    }),
+    // SSIS Studio Control Flow & Event Handlers Canvas commands (PR 3A)
+    commands.register('ssisCanvas.undo', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.undo() }
+    }),
+    commands.register('ssisCanvas.redo', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.redo() }
+    }),
+    commands.register('ssisCanvas.save', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.save() }
+    }),
+    commands.register('ssisCanvas.delete', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.deleteSelection() }
+    }),
+    commands.register('ssisCanvas.selectAll', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectAll() }
+    }),
+    commands.register('ssisCanvas.zoomFit', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomFit() }
+    }),
+    commands.register('ssisCanvas.zoomIn', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomIn() }
+    }),
+    commands.register('ssisCanvas.zoomOut', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomOut() }
+    }),
+    commands.register('ssisCanvas.rename', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.renameSelected(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.disable', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleDisable(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.enable', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleDisable(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.collapseContainer', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleCollapse(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.expandContainer', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleCollapse(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.openEventHandlers', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.openEventHandlers(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.autoLayout', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.autoLayout() }
+    }),
+    commands.register('ssisCanvas.constraintSuccess', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.setConstraintValue('Success', target?.constraintId)
+      }
+    }),
+    commands.register('ssisCanvas.constraintFailure', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.setConstraintValue('Failure', target?.constraintId)
+      }
+    }),
+    commands.register('ssisCanvas.constraintCompletion', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.setConstraintValue('Completion', target?.constraintId)
+      }
+    }),
+    commands.register('ssisCanvas.constraintLogicalOr', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
+      }
+    }),
+    commands.register('ssisCanvas.constraintLogicalAnd', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
       }
     })
   ]

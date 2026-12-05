@@ -6,6 +6,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import NewProjectModal from './NewProjectModal'
+import PackageDesignerTab from './canvas/PackageDesignerTab'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
@@ -48,6 +49,7 @@ interface SsisShellState {
   readonly setStartupProject: (projectId: string) => void
   readonly trustWorkspace: (projectId?: string) => void
   readonly manageVault: () => void
+  readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -90,6 +92,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onTrustWorkspace={shell.trustWorkspace}
     onManageVault={shell.manageVault}
     onDismissError={() => ssisStudio.clearError()}
+    onOpenPackage={shell.openPackage}
   />
 }
 
@@ -188,6 +191,12 @@ function SsisWorkspaceOverview() {
             <p className="ssis-project-card-meta">
               {workspace.standalonePackage.executableCount} control flow executables · {workspace.standalonePackage.hasLayoutSidecar ? 'Has .varia.json sidecar' : 'Canonical XML layout'}
             </p>
+            <div className="ssis-project-card-actions">
+              <button type="button" className="ui-button primary" onClick={() => shell.openPackage({ id: workspace.standalonePackage!.id, name: workspace.standalonePackage!.name })}>
+                <Icon name="ssis-controlflow" />
+                <span>Open Control Flow Designer</span>
+              </button>
+            </div>
           </article>
         </div>
       </section> : <section className="ssis-start-section" aria-label="Projects in solution">
@@ -228,6 +237,13 @@ function SsisWorkspaceOverview() {
                 <Icon name="circle-slash" />
                 <span>Unload</span>
               </button>}
+              {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => {
+                const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
+                shell.openPackage({ id: entry.id, name: entry.name, projectId: project.id })
+              }}>
+                <Icon name="ssis-controlflow" />
+                <span>Open {(project.packages.find(p => p.entryPoint) ?? project.packages[0]!).name}</span>
+              </button>}
               {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.setStartupProject(project.id)}>
                 <Icon name="star-full" />
                 <span>Set as Startup</span>
@@ -264,9 +280,18 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
   />
 }
 
+function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string }>) {
+  return <PackageDesignerTab
+    packageId={params.packageId}
+    packageName={params.packageName}
+    projectId={params.projectId}
+  />
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
-  ssisStart: SsisStartPanel
+  ssisStart: SsisStartPanel,
+  ssisPackage: SsisPackagePanel
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
@@ -304,6 +329,7 @@ export default function SsisStudioShell({
   const onLayoutRef = useRef(onActiveLayoutChange)
   onLayoutRef.current = onActiveLayoutChange
   const subscriptionRef = useRef<{ dispose(): void } | null>(null)
+  const dockApiRef = useRef<DockviewApi | null>(null)
 
   const recentViews = useMemo<readonly SsisRecentView[]>(() => {
     if (recentEntries && recentEntries.length > 0) {
@@ -366,7 +392,8 @@ export default function SsisStudioShell({
     openUnlockModal: id => { ssisStudio.openUnlockModal(id) },
     setStartupProject: id => { void ssisStudio.setStartupProject(id) },
     trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
-    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() })
+    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
+    openPackage: pkg => { ssisStudio.openPackage(pkg) }
   }), [
     platform,
     studioState.workspace,
@@ -384,10 +411,42 @@ export default function SsisStudioShell({
     ssisStudio
   ])
 
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    const desiredIds = new Set(studioState.openPackages.map(pkg => `ssis-pkg-${pkg.id}`))
+    // Close panels whose package is no longer open
+    for (const panel of [...api.panels]) {
+      if (panel.id.startsWith('ssis-pkg-') && !desiredIds.has(panel.id)) {
+        panel.api.close()
+      }
+    }
+    // Open panels for newly opened packages
+    for (const pkg of studioState.openPackages) {
+      const panelId = `ssis-pkg-${pkg.id}`
+      if (!api.getPanel(panelId)) {
+        const ref = api.getPanel('ssis-start')
+        api.addPanel({
+          id: panelId,
+          title: pkg.name,
+          component: 'ssisPackage',
+          renderer: 'always',
+          params: { packageId: pkg.id, packageName: pkg.name, projectId: pkg.projectId },
+          ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+        })
+      }
+    }
+    if (studioState.activePackageId) {
+      api.getPanel(`ssis-pkg-${studioState.activePackageId}`)?.api.setActive()
+    }
+    syncSinglePanelHeaders(api)
+  }, [studioState.openPackages, studioState.activePackageId])
+
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api = event.api
+    dockApiRef.current = api
     subscriptionRef.current?.dispose()
     api.addPanel({ id: 'ssis-start', title: 'Start Page', component: 'ssisStart', renderer: 'always', minimumWidth: 360, minimumHeight: 200 })
     api.addPanel({
@@ -401,13 +460,18 @@ export default function SsisStudioShell({
       position: { referencePanel: 'ssis-start', direction: 'left' }
     })
     syncSinglePanelHeaders(api)
+    const removed = api.onDidRemovePanel(panel => {
+      if (panel.id.startsWith('ssis-pkg-')) {
+        ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
+      }
+    })
     const layout = api.onDidLayoutChange(() => {
       if (!activeRef.current || api.width <= 0 || api.height <= 0) return
       syncSinglePanelHeaders(api)
       onLayoutRef.current?.()
     })
-    subscriptionRef.current = { dispose: () => { layout.dispose() } }
-  }, [])
+    subscriptionRef.current = { dispose: () => { removed.dispose(); layout.dispose() } }
+  }, [ssisStudio])
 
   const unlockProject = studioState.unlockModalProjectId
     ? studioState.workspace.projects.find(project => project.id === studioState.unlockModalProjectId)

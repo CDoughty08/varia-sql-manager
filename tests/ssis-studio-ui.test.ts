@@ -342,6 +342,9 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
         probeHost: vi.fn(),
         setSecret: vi.fn(),
         cancel: vi.fn(),
+        loadPackageGraph: vi.fn(),
+        savePackageGraph: vi.fn(),
+        savePackageLayout: vi.fn(),
         onWorkspaceChanged: () => () => {},
         onRecentChanged: () => () => {}
       }
@@ -391,6 +394,9 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
         probeHost: vi.fn(),
         setSecret: vi.fn(),
         cancel: vi.fn(),
+        loadPackageGraph: vi.fn(),
+        savePackageGraph: vi.fn(),
+        savePackageLayout: vi.fn(),
         onWorkspaceChanged: listener => { workspaceListener = listener; return () => {} },
         onRecentChanged: () => () => {}
       }

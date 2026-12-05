@@ -609,6 +609,86 @@ export class SsisStudioSessionService {
     for (const dispose of this.disposers.splice(0)) dispose()
   }
 
+  /** Resolves an opaque package handle ID strictly through `SsisWorkspaceRegistry` (never accepts renderer FS paths). */
+  resolvePackageTarget(packageId: string): {
+    readonly packageId: string
+    readonly projectId?: string
+    readonly projectKey?: string
+    readonly solutionSessionId?: string
+    readonly canonicalRoot: string
+    readonly canonicalPath: string
+    readonly relativePath: string
+  } {
+    const handle = this.deps.registry.get(packageId)
+    if (!handle || (handle.kind !== 'file' && handle.kind !== 'standalone')) {
+      throw new SsisPathViolationError('Package handle is not registered in the active workspace.')
+    }
+    if (this.active.standalonePackage?.id === packageId) {
+      return {
+        packageId,
+        ...(this.active.solutionSessionId ? { solutionSessionId: this.active.solutionSessionId } : {}),
+        canonicalRoot: handle.canonicalRoot,
+        canonicalPath: handle.canonicalPath,
+        relativePath: this.active.standalonePackage.relativePath
+      }
+    }
+    for (const rec of this.active.projects.values()) {
+      const pkg = rec.summary.packages.find(item => item.id === packageId)
+      if (pkg) {
+        if (rec.summary.state !== 'loaded') {
+          throw new Error(`Project "${rec.name}" must be loaded and unlocked before opening packages.`)
+        }
+        return {
+          packageId,
+          projectId: rec.handle.id,
+          projectKey: rec.projectKey,
+          ...(this.active.solutionSessionId ? { solutionSessionId: this.active.solutionSessionId } : {}),
+          canonicalRoot: handle.canonicalRoot,
+          canonicalPath: handle.canonicalPath,
+          relativePath: pkg.relativePath
+        }
+      }
+    }
+    throw new SsisPathViolationError('Package does not belong to the active SSIS workspace.')
+  }
+
+  /** Updates cached package counts/sidecar flags in memory and broadcasts workspace snapshot. */
+  updatePackageMetadata(packageId: string, patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean }): void {
+    let changed = false
+    if (this.active.standalonePackage?.id === packageId) {
+      const cur = this.active.standalonePackage
+      const next = { ...cur, ...patch }
+      if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar) {
+        this.active.standalonePackage = next
+        changed = true
+      }
+    } else {
+      for (const rec of this.active.projects.values()) {
+        const index = rec.summary.packages.findIndex(item => item.id === packageId)
+        if (index < 0) continue
+        const cur = rec.summary.packages[index]
+        const next = { ...cur, ...patch }
+        if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar) {
+          const packages = [...rec.summary.packages]
+          packages[index] = next
+          rec.summary = { ...rec.summary, packages }
+          changed = true
+        }
+        break
+      }
+    }
+    if (changed) void this.emitWorkspaceChanged()
+  }
+
+  /** Modular entry point for sibling SSIS Studio main handlers (`graph.ts`, etc.) to call tracked backend RPCs. */
+  invokeBackend<M extends SsisStudioBackendMethod>(
+    method: M,
+    params: SsisStudioMainMethods[M]['params'],
+    requestId?: string
+  ): Promise<SsisStudioMainMethods[M]['result']> {
+    return this.requestBackend(method, params, requestId)
+  }
+
   private async requestBackend<M extends SsisStudioBackendMethod>(
     method: M,
     params: SsisStudioMainMethods[M]['params'],

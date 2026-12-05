@@ -15,6 +15,7 @@ import {
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
+import { registerSsisStudioGraphIpc } from './graph'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -194,4 +195,6 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     const { requestIds } = ssisCancelSchema.parse(arg)
     return session.cancel(requestIds)
   }, 'Could not cancel SSIS Studio request.')
+
+  registerSsisStudioGraphIpc(deps)
 }

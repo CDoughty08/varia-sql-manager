@@ -1,0 +1,1037 @@
+// Package Designer Tab: hosts Control Flow, Data Flow (PR 3B slot), and Event Handlers sub-tabs,
+// Clean-Git .varia.json vs .dtsx separation, Undo/Redo, Toolbox, Minimap, and quick Calm Pro selection bar (PR 3A).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
+import {
+  ssisConstraintEvalOps,
+  ssisConstraintValues,
+  toolboxItemForKind,
+  type SsisCanvasLayoutDto,
+  type SsisConstraintEvalOp,
+  type SsisConstraintValue,
+  type SsisEventHandlerDto,
+  type SsisExecutableDto,
+  type SsisExecutableKind,
+  type SsisLayoutSidecarDto,
+  type SsisPackageGraphDto,
+  type SsisPrecedenceConstraintDto
+} from '../../../../shared/ssis-studio/graph'
+import { useWorkbench } from '../../core/WorkbenchContext'
+import Icon from '../../Icon'
+import type { Camera } from '../../plans/geometry'
+import {
+  ControlFlowHistory,
+  addExecutableFromToolbox,
+  addPrecedenceConstraint,
+  autoLayoutCanvasOnly,
+  createEventHandler,
+  deleteGraphSelection,
+  findExecutableById,
+  listEventHandlerTargets,
+  moveNodesLayoutOnly,
+  renameExecutable,
+  toggleContainerCollapsedLayoutOnly,
+  toggleExecutablesDisabled,
+  updatePrecedenceConstraint,
+  type ConstraintPatch,
+  type GraphScopeState,
+  type PackageDesignerModel,
+  type Point
+} from './ControlFlowGraph'
+import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
+import EventHandlersView from './EventHandlersView'
+import Toolbox from './Toolbox'
+import {
+  activateSsisCanvasController,
+  getSsisDataFlowView,
+  registerSsisCanvasController
+} from './canvas-registry'
+
+export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
+
+export interface PackageDesignerTabProps {
+  readonly packageId: string
+  readonly packageName: string
+  readonly projectId?: string
+  readonly initialSubTab?: PackageSubTab
+}
+
+const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+
+function findConstraintById(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  constraintId: string
+): SsisPrecedenceConstraintDto | undefined {
+  const direct = constraints.find(pc => pc.id === constraintId)
+  if (direct) return direct
+  for (const exec of executables) {
+    const nested = findConstraintById(exec.executables, exec.precedenceConstraints, constraintId)
+    if (nested) return nested
+  }
+  return undefined
+}
+
+function collectDataFlowTasks(list: readonly SsisExecutableDto[], out: SsisExecutableDto[] = []): SsisExecutableDto[] {
+  for (const exec of list) {
+    if (exec.hasDataFlow || exec.kind === 'DataFlow') out.push(exec)
+    if (exec.executables.length > 0) collectDataFlowTasks(exec.executables, out)
+  }
+  return out
+}
+
+function collectAllNodeIds(list: readonly SsisExecutableDto[], out: string[] = []): string[] {
+  for (const exec of list) {
+    out.push(exec.id)
+    if (exec.executables.length > 0) collectAllNodeIds(exec.executables, out)
+  }
+  return out
+}
+
+export default function PackageDesignerTab({
+  packageId,
+  packageName,
+  projectId,
+  initialSubTab = 'controlFlow'
+}: PackageDesignerTabProps) {
+  const { ssisStudio } = useWorkbench()
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [saveError, setSaveError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [layoutSaving, setLayoutSaving] = useState(false)
+  const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(null)
+
+  const historyRef = useRef<ControlFlowHistory | null>(null)
+  const [model, setModel] = useState<PackageDesignerModel | null>(null)
+  const [revisionTick, setRevisionTick] = useState(0)
+
+  const [subTab, setSubTab] = useState<PackageSubTab>(initialSubTab)
+  const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(() => new Set())
+  const [selectedConstraints, setSelectedConstraints] = useState<ReadonlySet<string>>(() => new Set())
+  const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
+  const [showToolbox, setShowToolbox] = useState(true)
+  const [showMinimap, setShowMinimap] = useState(true)
+  const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(null)
+
+  // Event Handlers tab state
+  const [ehTargetId, setEhTargetId] = useState('__package__')
+  const [ehEventName, setEhEventName] = useState('OnError')
+
+  // Inline rename input state
+  const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+
+  const canvasHandleRef = useRef<ControlFlowCanvasHandle | null>(null)
+  const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
+    }
+  }, [])
+
+  // Load package graph from backend via SsisStudioService
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setLoadError('')
+    void ssisStudio.loadPackageGraph(packageId).then(loaded => {
+      if (cancelled) return
+      const initial: PackageDesignerModel = {
+        executables: loaded.executables,
+        precedenceConstraints: loaded.precedenceConstraints,
+        eventHandlers: loaded.eventHandlers,
+        layout: loaded.layout
+      }
+      historyRef.current = new ControlFlowHistory(initial)
+      setGraphMeta({
+        packageName: loaded.packageName,
+        relativePath: loaded.relativePath,
+        dtsId: loaded.dtsId,
+        refId: loaded.refId,
+        protectionLevel: loaded.protectionLevel
+      })
+      setModel(initial)
+      setSelectedNodes(new Set())
+      setSelectedConstraints(new Set())
+      const dfTasks = collectDataFlowTasks(loaded.executables)
+      setActiveDataFlowId(dfTasks[0]?.id ?? null)
+      setRevisionTick(t => t + 1)
+      setLoading(false)
+    }).catch(error => {
+      if (cancelled) return
+      setLoadError(error instanceof Error ? error.message : 'Could not load SSIS package.')
+      setLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [packageId, ssisStudio])
+
+  // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
+  const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto) => {
+    if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
+    layoutTimerRef.current = setTimeout(() => {
+      layoutTimerRef.current = null
+      if (!mountedRef.current) return
+      const savedLayoutRev = historyRef.current?.layoutRevision
+      setLayoutSaving(true)
+      void ssisStudio.savePackageLayout({ packageId, layout: nextLayout }).then(() => {
+        if (!mountedRef.current) return
+        if (historyRef.current && historyRef.current.layoutRevision === savedLayoutRev) {
+          historyRef.current.markLayoutSaved()
+        }
+        setLayoutSaving(false)
+        setRevisionTick(t => t + 1)
+      }).catch(error => {
+        if (!mountedRef.current) return
+        setLayoutSaving(false)
+        setSaveError(error instanceof Error ? error.message : 'Could not save canvas layout sidecar.')
+      })
+    }, 350)
+  }, [packageId, ssisStudio])
+
+  const saveLogicalPackage = useCallback(async (): Promise<boolean> => {
+    const hist = historyRef.current
+    if (!hist) return true
+    if (layoutTimerRef.current) {
+      clearTimeout(layoutTimerRef.current)
+      layoutTimerRef.current = null
+    }
+    const cur = hist.current
+    const savedLogicalRev = hist.logicalRevision
+    const savedLayoutRev = hist.layoutRevision
+    setSaving(true)
+    setSaveError('')
+    try {
+      await ssisStudio.savePackageGraph({
+        packageId,
+        executables: cur.executables,
+        precedenceConstraints: cur.precedenceConstraints,
+        eventHandlers: cur.eventHandlers,
+        layout: cur.layout,
+        cleanGitMode: !cur.layout.seededFromDesignTime
+      })
+      if (!mountedRef.current) return true
+      if (hist.logicalRevision === savedLogicalRev) {
+        hist.markLogicalSaved()
+        ssisStudio.markDocumentClean(`pkg:${packageId}`)
+      }
+      if (hist.layoutRevision === savedLayoutRev) {
+        hist.markLayoutSaved()
+      }
+      setSaving(false)
+      setRevisionTick(t => t + 1)
+      return true
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaving(false)
+        setSaveError(error instanceof Error ? error.message : 'Could not save SSIS package.')
+      }
+      return false
+    }
+  }, [packageId, ssisStudio])
+
+  const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
+  const logicalRevision = historyRef.current?.logicalRevision ?? 0
+
+  // Integrate with PR 2A's dirty SSIS close guard ONLY when logical .dtsx XML is dirty (Clean Git!)
+  useEffect(() => {
+    if (!isLogicalDirty) {
+      ssisStudio.markDocumentClean(`pkg:${packageId}`)
+      return
+    }
+    const disp = ssisStudio.registerDirtyDocument({
+      id: `pkg:${packageId}`,
+      name: graphMeta?.packageName ? `${graphMeta.packageName}.dtsx` : packageName,
+      projectId,
+      revision: logicalRevision
+    }, saveLogicalPackage)
+    return () => disp.dispose()
+  }, [isLogicalDirty, logicalRevision, packageId, packageName, projectId, graphMeta?.packageName, ssisStudio, saveLogicalPackage])
+
+  // Helpers to read/write the currently active scope (Control Flow root vs active Event Handler)
+  const activeScope = useMemo((): {
+    readonly scopeKey: string
+    readonly state: GraphScopeState
+    readonly handlerExists: boolean
+  } | null => {
+    if (!model || !graphMeta) return null
+    if (subTab === 'controlFlow') {
+      return {
+        scopeKey: graphMeta.refId || 'Package',
+        handlerExists: true,
+        state: {
+          executables: model.executables,
+          precedenceConstraints: model.precedenceConstraints,
+          layout: model.layout.controlFlow
+        }
+      }
+    }
+    if (subTab === 'eventHandlers') {
+      const targets = listEventHandlerTargets(graphMeta.packageName, graphMeta.refId, model.eventHandlers, model.executables)
+      const target = targets.find(t => t.targetId === ehTargetId) ?? targets[0]!
+      const handler = target.eventHandlers.find(eh => eh.eventName.toLowerCase() === ehEventName.toLowerCase())
+      const scopeKey = handler?.refId || `${target.targetRefId}.EventHandlers[${ehEventName}]`
+      const layout = model.layout.eventHandlers[scopeKey] ?? (handler ? model.layout.eventHandlers[handler.id] : undefined) ?? emptyCanvasLayout
+      return {
+        scopeKey,
+        handlerExists: !!handler,
+        state: handler
+          ? { executables: handler.executables, precedenceConstraints: handler.precedenceConstraints, layout }
+          : { executables: [], precedenceConstraints: [], layout }
+      }
+    }
+    return null
+  }, [model, graphMeta, subTab, ehTargetId, ehEventName])
+
+  const commitScopeMutation = useCallback((
+    kind: 'logical' | 'layout',
+    transform: (scope: GraphScopeState, scopeKey: string) => GraphScopeState
+  ) => {
+    const hist = historyRef.current
+    if (!hist || !graphMeta) return
+    const cur = hist.current
+
+    let nextModel: PackageDesignerModel
+    if (subTab === 'controlFlow') {
+      const scopeKey = graphMeta.refId || 'Package'
+      const nextScope = transform({
+        executables: cur.executables,
+        precedenceConstraints: cur.precedenceConstraints,
+        layout: cur.layout.controlFlow
+      }, scopeKey)
+      nextModel = {
+        ...cur,
+        executables: nextScope.executables,
+        precedenceConstraints: nextScope.precedenceConstraints,
+        layout: { ...cur.layout, controlFlow: nextScope.layout }
+      }
+    } else if (subTab === 'eventHandlers') {
+      const targets = listEventHandlerTargets(graphMeta.packageName, graphMeta.refId, cur.eventHandlers, cur.executables)
+      const target = targets.find(t => t.targetId === ehTargetId) ?? targets[0]!
+      const existingHandler = target.eventHandlers.find(eh => eh.eventName.toLowerCase() === ehEventName.toLowerCase())
+      if (!existingHandler) return
+      const scopeKey = existingHandler.refId || `${target.targetRefId}.EventHandlers[${ehEventName}]`
+      const curLayout = cur.layout.eventHandlers[scopeKey] ?? cur.layout.eventHandlers[existingHandler.id] ?? emptyCanvasLayout
+      const nextScope = transform({
+        executables: existingHandler.executables,
+        precedenceConstraints: existingHandler.precedenceConstraints,
+        layout: curLayout
+      }, scopeKey)
+
+      const updateHandler = (list: readonly SsisEventHandlerDto[]): readonly SsisEventHandlerDto[] =>
+        list.map(eh => eh.id === existingHandler.id ? {
+          ...eh,
+          executables: nextScope.executables,
+          precedenceConstraints: nextScope.precedenceConstraints
+        } : eh)
+
+      const updateExecHandlers = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+        list.map(exec => {
+          if (exec.id === target.targetId) {
+            return { ...exec, eventHandlers: updateHandler(exec.eventHandlers) }
+          }
+          if (exec.executables.length > 0) {
+            const nextChildren = updateExecHandlers(exec.executables)
+            if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+          }
+          return exec
+        })
+
+      nextModel = {
+        ...cur,
+        executables: target.isPackage ? cur.executables : updateExecHandlers(cur.executables),
+        eventHandlers: target.isPackage ? updateHandler(cur.eventHandlers) : cur.eventHandlers,
+        layout: {
+          ...cur.layout,
+          eventHandlers: { ...cur.layout.eventHandlers, [scopeKey]: nextScope.layout }
+        }
+      }
+    } else {
+      return
+    }
+
+    if (kind === 'logical') {
+      hist.pushLogical(nextModel)
+    } else {
+      hist.pushLayout(nextModel)
+      scheduleLayoutSave(nextModel.layout)
+    }
+    setModel(nextModel)
+    setRevisionTick(t => t + 1)
+  }, [graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
+
+  const handleUndo = useCallback(() => {
+    const hist = historyRef.current
+    if (!hist) return
+    const prev = hist.undo()
+    if (!prev) return
+    setModel(prev)
+    setRevisionTick(t => t + 1)
+    scheduleLayoutSave(prev.layout)
+  }, [scheduleLayoutSave])
+
+  const handleRedo = useCallback(() => {
+    const hist = historyRef.current
+    if (!hist) return
+    const next = hist.redo()
+    if (!next) return
+    setModel(next)
+    setRevisionTick(t => t + 1)
+    scheduleLayoutSave(next.layout)
+  }, [scheduleLayoutSave])
+
+  const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
+    let createdId = ''
+    commitScopeMutation('logical', (scope, scopeKey) => {
+      const res = addExecutableFromToolbox(scope, kind, position, parentContainerId, scopeKey)
+      createdId = res.created.id
+      return res.state
+    })
+    if (createdId) {
+      setSelectedNodes(new Set([createdId]))
+      setSelectedConstraints(new Set())
+    }
+  }, [commitScopeMutation])
+
+  const handleInsertFromToolbox = useCallback((kind: SsisExecutableKind) => {
+    const center = canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 160, y: 120 }
+    // If a single expanded container is selected, insert right inside it!
+    let parentId: string | null = null
+    if (selectedNodes.size === 1 && activeScope) {
+      const onlyId = [...selectedNodes][0]!
+      const exec = findExecutableById(activeScope.state.executables, onlyId)
+      if (exec?.isContainer) parentId = exec.id
+    }
+    const jitter = ((activeScope?.state.executables.length ?? 0) % 5) * 18
+    handleDropToolboxItem(kind, { x: center.x + jitter, y: center.y + jitter }, parentId)
+  }, [selectedNodes, activeScope, handleDropToolboxItem])
+
+  const handleCommitDrag = useCallback((dx: number, dy: number) => {
+    if (selectedNodes.size === 0 || (dx === 0 && dy === 0)) return
+    commitScopeMutation('layout', (scope, scopeKey) => ({
+      ...scope,
+      layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, selectedNodes, dx, dy, scopeKey)
+    }))
+  }, [selectedNodes, commitScopeMutation])
+
+  const handleToggleContainerCollapse = useCallback((containerId: string) => {
+    commitScopeMutation('layout', (scope, scopeKey) => ({
+      ...scope,
+      layout: toggleContainerCollapsedLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, containerId, scopeKey)
+    }))
+  }, [commitScopeMutation])
+
+  const handleConnect = useCallback((fromNodeId: string, toNodeId: string) => {
+    let createdId: string | undefined
+    commitScopeMutation('logical', (scope, scopeKey) => {
+      const res = addPrecedenceConstraint(scope, fromNodeId, toNodeId, 'Success', scopeKey)
+      createdId = res.created?.id
+      return res.state
+    })
+    if (createdId) {
+      setSelectedNodes(new Set())
+      setSelectedConstraints(new Set([createdId]))
+    }
+  }, [commitScopeMutation])
+
+  const handleDeleteSelection = useCallback(() => {
+    if (selectedNodes.size === 0 && selectedConstraints.size === 0) return
+    commitScopeMutation('logical', scope => deleteGraphSelection(scope, selectedNodes, selectedConstraints))
+    setSelectedNodes(new Set())
+    setSelectedConstraints(new Set())
+  }, [selectedNodes, selectedConstraints, commitScopeMutation])
+
+  const handleSelectAll = useCallback(() => {
+    if (!activeScope) return
+    setSelectedNodes(new Set(collectAllNodeIds(activeScope.state.executables)))
+    setSelectedConstraints(new Set())
+  }, [activeScope])
+
+  const handleAutoLayout = useCallback(() => {
+    commitScopeMutation('layout', (scope, scopeKey) => ({
+      ...scope,
+      layout: autoLayoutCanvasOnly(scope.executables, scope.precedenceConstraints, scope.layout, scopeKey)
+    }))
+    requestAnimationFrame(() => canvasHandleRef.current?.zoomToFit())
+  }, [commitScopeMutation])
+
+  const handleToggleDisable = useCallback((targetNodeId?: string) => {
+    const ids = targetNodeId ? new Set([targetNodeId]) : selectedNodes
+    if (ids.size === 0) return
+    commitScopeMutation('logical', scope => toggleExecutablesDisabled(scope, ids))
+  }, [selectedNodes, commitScopeMutation])
+
+  const handleUpdateConstraint = useCallback((constraintId: string, patch: ConstraintPatch) => {
+    commitScopeMutation('logical', scope => updatePrecedenceConstraint(scope, constraintId, patch))
+  }, [commitScopeMutation])
+
+  const handleViewportChanged = useCallback((camera: Camera) => {
+    const hist = historyRef.current
+    if (!hist || !graphMeta) return
+    const cur = hist.current
+    const vp = { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Math.round(camera.scale * 1000) / 1000 }
+    let nextLayout: SsisLayoutSidecarDto
+    if (subTab === 'controlFlow') {
+      nextLayout = { ...cur.layout, controlFlow: { ...cur.layout.controlFlow, viewport: vp } }
+    } else if (subTab === 'eventHandlers' && activeScope) {
+      const existing = cur.layout.eventHandlers[activeScope.scopeKey] ?? emptyCanvasLayout
+      nextLayout = {
+        ...cur.layout,
+        eventHandlers: { ...cur.layout.eventHandlers, [activeScope.scopeKey]: { ...existing, viewport: vp } }
+      }
+    } else {
+      return
+    }
+    hist.replaceLayoutInPlace(nextLayout)
+    scheduleLayoutSave(nextLayout)
+  }, [graphMeta, subTab, activeScope, scheduleLayoutSave])
+
+  const handleCreateEventHandler = useCallback((targetId: string, targetRefId: string, eventName: string) => {
+    const hist = historyRef.current
+    if (!hist) return
+    const cur = hist.current
+    const created = createEventHandler(targetRefId, eventName)
+
+    const addToExec = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+      list.map(exec => {
+        if (exec.id === targetId) return { ...exec, eventHandlers: [...exec.eventHandlers, created] }
+        if (exec.executables.length > 0) {
+          const nextChildren = addToExec(exec.executables)
+          if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+        }
+        return exec
+      })
+
+    const nextModel: PackageDesignerModel = targetId === '__package__'
+      ? { ...cur, eventHandlers: [...cur.eventHandlers, created] }
+      : { ...cur, executables: addToExec(cur.executables) }
+
+    hist.pushLogical(nextModel)
+    setModel(nextModel)
+    setSelectedNodes(new Set())
+    setSelectedConstraints(new Set())
+    setRevisionTick(t => t + 1)
+  }, [])
+
+  const handleDeleteEventHandler = useCallback((targetId: string, eventName: string) => {
+    const hist = historyRef.current
+    if (!hist) return
+    const cur = hist.current
+    const drop = (list: readonly SsisEventHandlerDto[]) =>
+      list.filter(eh => eh.eventName.toLowerCase() !== eventName.toLowerCase())
+    const dropFromExec = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+      list.map(exec => {
+        if (exec.id === targetId) return { ...exec, eventHandlers: drop(exec.eventHandlers) }
+        if (exec.executables.length > 0) {
+          const nextChildren = dropFromExec(exec.executables)
+          if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+        }
+        return exec
+      })
+
+    const nextModel: PackageDesignerModel = targetId === '__package__'
+      ? { ...cur, eventHandlers: drop(cur.eventHandlers) }
+      : { ...cur, executables: dropFromExec(cur.executables) }
+
+    hist.pushLogical(nextModel)
+    setModel(nextModel)
+    setSelectedNodes(new Set())
+    setSelectedConstraints(new Set())
+    setRevisionTick(t => t + 1)
+  }, [])
+
+  const startRename = useCallback((targetNodeId?: string) => {
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id || !activeScope) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec) return
+    setRenamingNodeId(exec.id)
+    setRenameDraft(exec.objectName)
+  }, [selectedNodes, activeScope])
+
+  const commitRename = useCallback(() => {
+    if (!renamingNodeId) return
+    const trimmed = renameDraft.trim()
+    if (trimmed) {
+      commitScopeMutation('logical', scope => renameExecutable(scope, renamingNodeId, trimmed))
+    }
+    setRenamingNodeId(null)
+  }, [renamingNodeId, renameDraft, commitScopeMutation])
+
+  // Register active canvas controller for Varia's KeybindingService & MenuService commands
+  useEffect(() => {
+    return registerSsisCanvasController({
+      packageId,
+      undo: handleUndo,
+      redo: handleRedo,
+      save: () => { void saveLogicalPackage() },
+      deleteSelection: handleDeleteSelection,
+      selectAll: handleSelectAll,
+      zoomFit: () => canvasHandleRef.current?.zoomToFit(),
+      zoomIn: () => canvasHandleRef.current?.zoomIn(),
+      zoomOut: () => canvasHandleRef.current?.zoomOut(),
+      autoLayout: handleAutoLayout,
+      renameSelected: nodeId => startRename(nodeId),
+      toggleDisable: nodeId => handleToggleDisable(nodeId),
+      toggleCollapse: nodeId => {
+        const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+        if (id) handleToggleContainerCollapse(id)
+      },
+      setConstraintValue: (value, constraintId) => {
+        const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
+        if (id) handleUpdateConstraint(id, { value })
+      },
+      toggleConstraintLogicalAnd: constraintId => {
+        const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
+        if (!id || !activeScope) return
+        const pc = findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
+        if (pc) handleUpdateConstraint(id, { logicalAnd: !pc.logicalAnd })
+      },
+      openEventHandlers: targetNodeId => {
+        setSubTab('eventHandlers')
+        if (targetNodeId) setEhTargetId(targetNodeId)
+        setEhEventName('OnError')
+      }
+    })
+  }, [
+    packageId,
+    handleUndo,
+    handleRedo,
+    saveLogicalPackage,
+    handleDeleteSelection,
+    handleSelectAll,
+    handleAutoLayout,
+    startRename,
+    handleToggleDisable,
+    handleToggleContainerCollapse,
+    handleUpdateConstraint,
+    selectedNodes,
+    selectedConstraints,
+    activeScope
+  ])
+
+  const selectedSingleExec = useMemo(() => {
+    if (!activeScope || selectedNodes.size !== 1) return undefined
+    const id = [...selectedNodes][0]!
+    return findExecutableById(activeScope.state.executables, id)
+  }, [activeScope, selectedNodes])
+
+  const selectedSingleConstraint = useMemo(() => {
+    if (!activeScope || selectedConstraints.size !== 1) return undefined
+    const id = [...selectedConstraints][0]!
+    return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
+  }, [activeScope, selectedConstraints])
+
+  const dataFlowTasks = useMemo(
+    () => (model ? collectDataFlowTasks(model.executables) : []),
+    [model]
+  )
+
+  const canUndo = historyRef.current?.canUndo ?? false
+  const canRedo = historyRef.current?.canRedo ?? false
+  const totalEventHandlerCount = useMemo(() => {
+    if (!model) return 0
+    let count = model.eventHandlers.length
+    const walk = (list: readonly SsisExecutableDto[]) => {
+      for (const exec of list) {
+        count += exec.eventHandlers.length
+        walk(exec.executables)
+      }
+    }
+    walk(model.executables)
+    return count
+  }, [model])
+
+  const customDataFlowView = getSsisDataFlowView()
+
+  if (loading) {
+    return <div className="ssis-designer-state" role="status">
+      <Icon name="loading" spin />
+      <span>Loading {packageName}…</span>
+    </div>
+  }
+
+  if (loadError || !model || !graphMeta) {
+    return <div className="ssis-designer-state is-error" role="alert">
+      <Icon name="warning" />
+      <span>{loadError || 'Package could not be loaded.'}</span>
+    </div>
+  }
+
+  const fullGraphDto: SsisPackageGraphDto = {
+    packageId,
+    ...(projectId ? { projectId } : {}),
+    packageName: graphMeta.packageName,
+    relativePath: graphMeta.relativePath,
+    dtsId: graphMeta.dtsId,
+    refId: graphMeta.refId,
+    protectionLevel: graphMeta.protectionLevel,
+    executables: model.executables,
+    precedenceConstraints: model.precedenceConstraints,
+    eventHandlers: model.eventHandlers,
+    layout: model.layout
+  }
+
+  void revisionTick
+
+  return <div
+    className="ssis-package-designer"
+    onFocusCapture={() => activateSsisCanvasController(packageId)}
+    onPointerDownCapture={() => activateSsisCanvasController(packageId)}
+  >
+    {/* 36px Calm Pro Package Sub-Tab & Action Toolbar */}
+    <div className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
+      <div className="ssis-sub-tabs" role="tablist" aria-label="Package design surfaces">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'controlFlow'}
+          className={`ssis-sub-tab${subTab === 'controlFlow' ? ' is-active' : ''}`}
+          onClick={() => { setSubTab('controlFlow'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+        >
+          <Icon name="ssis-controlflow" />
+          <span>Control Flow</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'dataFlow'}
+          className={`ssis-sub-tab${subTab === 'dataFlow' ? ' is-active' : ''}`}
+          onClick={() => setSubTab('dataFlow')}
+        >
+          <Icon name="ssis-dataflow" />
+          <span>Data Flow</span>
+          {dataFlowTasks.length > 0 && <span className="ssis-sub-tab-count">{dataFlowTasks.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'eventHandlers'}
+          className={`ssis-sub-tab${subTab === 'eventHandlers' ? ' is-active' : ''}`}
+          onClick={() => { setSubTab('eventHandlers'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+        >
+          <Icon name="zap" />
+          <span>Event Handlers</span>
+          {totalEventHandlerCount > 0 && <span className="ssis-sub-tab-count">{totalEventHandlerCount}</span>}
+        </button>
+      </div>
+
+      <span className="ssis-bar-sep" aria-hidden="true" />
+
+      {subTab !== 'dataFlow' && <>
+        <button type="button" className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={handleUndo}>
+          <Icon name="discard" />
+        </button>
+        <button type="button" className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={handleRedo}>
+          <Icon name="redo" />
+        </button>
+        <button
+          type="button"
+          className="ui-button icon-button"
+          title="Delete Selected (Del)"
+          aria-label="Delete Selected"
+          disabled={selectedNodes.size === 0 && selectedConstraints.size === 0}
+          onClick={handleDeleteSelection}
+        >
+          <Icon name="trash" />
+        </button>
+        <span className="ssis-bar-sep" aria-hidden="true" />
+        <button type="button" className="ui-button" data-control-variant="secondary" title="Auto-Layout (writes only to .varia.json)" onClick={handleAutoLayout}>
+          <Icon name="layout" />
+          <span>Auto-Layout</span>
+        </button>
+        <button
+          type="button"
+          className={`ui-button icon-button${showToolbox ? ' is-active' : ''}`}
+          title="Toggle SSIS Toolbox"
+          aria-label="Toggle SSIS Toolbox"
+          aria-pressed={showToolbox}
+          onClick={() => setShowToolbox(v => !v)}
+        >
+          <Icon name="tools" />
+        </button>
+        <button
+          type="button"
+          className={`ui-button icon-button${showMinimap ? ' is-active' : ''}`}
+          title="Toggle Minimap"
+          aria-label="Toggle Minimap"
+          aria-pressed={showMinimap}
+          onClick={() => setShowMinimap(v => !v)}
+        >
+          <Icon name="window" />
+        </button>
+      </>}
+
+      <div className="ssis-bar-spacer" />
+
+      <span className="ssis-clean-git-status" title={isLogicalDirty ? 'Unsaved logical changes to .dtsx XML' : layoutSaving ? 'Saving geometry to .varia.json…' : 'Clean Git: layout lives in .varia.json without dirtying .dtsx'}>
+        {isLogicalDirty ? <span className="ssis-pill warn">Unsaved .dtsx</span>
+          : layoutSaving ? <span className="ssis-pill neutral">Saving .varia.json…</span>
+            : <span className="ssis-pill ok">.dtsx Clean</span>}
+      </span>
+
+      <button
+        type="button"
+        className={`ui-button${isLogicalDirty ? ' primary' : ''}`}
+        data-control-variant={isLogicalDirty ? undefined : 'secondary'}
+        disabled={saving || !isLogicalDirty}
+        title="Save logical changes to canonical .dtsx (Ctrl+S)"
+        onClick={() => { void saveLogicalPackage() }}
+      >
+        <Icon name="save" />
+        <span>{saving ? 'Saving…' : 'Save'}</span>
+      </button>
+    </div>
+
+    {saveError && <div className="ssis-designer-error" role="alert">
+      <Icon name="warning" />
+      <span>{saveError}</span>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setSaveError('')}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {/* Quick Calm Pro Selection Inspector Strip (rename, disable, precedence constraint Value/EvalOp/fx/AND-OR) */}
+    {subTab !== 'dataFlow' && (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected item properties">
+      {selectedSingleExec && <>
+        <span className="ssis-sel-icon" aria-hidden="true">
+          <Icon name={toolboxItemForKind(selectedSingleExec.kind).icon} />
+        </span>
+        {renamingNodeId === selectedSingleExec.id ? <form
+          className="ssis-inline-rename"
+          onSubmit={event => { event.preventDefault(); commitRename() }}
+        >
+          <input
+            type="text"
+            aria-label="Executable name"
+            value={renameDraft}
+            autoFocus
+            maxLength={260}
+            onChange={event => setRenameDraft(event.target.value)}
+            onBlur={commitRename}
+            onKeyDown={event => { if (event.key === 'Escape') setRenamingNodeId(null) }}
+          />
+        </form> : <>
+          <strong className="ssis-sel-title">{selectedSingleExec.objectName}</strong>
+          <span className="ssis-sel-kind">{toolboxItemForKind(selectedSingleExec.kind).label}</span>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
+            <Icon name="edit" />
+            <span>Rename</span>
+          </button>
+        </>}
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
+          <Icon name={selectedSingleExec.disabled ? 'play' : 'circle-slash'} />
+          <span>{selectedSingleExec.disabled ? 'Enable' : 'Disable'}</span>
+        </button>
+        {selectedSingleExec.isContainer && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          onClick={() => handleToggleContainerCollapse(selectedSingleExec.id)}
+        >
+          <Icon name="collapse-all" />
+          <span>Toggle Collapse</span>
+        </button>}
+        {selectedSingleExec.hasDataFlow && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          onClick={() => { setActiveDataFlowId(selectedSingleExec.id); setSubTab('dataFlow') }}
+        >
+          <Icon name="ssis-dataflow" />
+          <span>Open Data Flow</span>
+        </button>}
+      </>}
+
+      {selectedNodes.size > 1 && <>
+        <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
+          <Icon name="circle-slash" />
+          <span>Toggle Disabled</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={handleDeleteSelection}>
+          <Icon name="trash" />
+          <span>Delete All</span>
+        </button>
+      </>}
+
+      {selectedSingleConstraint && <>
+        <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
+          Precedence Constraint
+        </span>
+        <label className="ssis-sel-field">
+          <span>Value</span>
+          <select
+            aria-label="Constraint outcome value"
+            value={selectedSingleConstraint.value}
+            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { value: event.target.value as SsisConstraintValue })}
+          >
+            {ssisConstraintValues.map(v => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </label>
+        <label className="ssis-sel-field">
+          <span>Eval</span>
+          <select
+            aria-label="Constraint evaluation operation"
+            value={selectedSingleConstraint.evalOp}
+            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { evalOp: event.target.value as SsisConstraintEvalOp })}
+          >
+            {ssisConstraintEvalOps.map(op => <option key={op} value={op}>{op}</option>)}
+          </select>
+        </label>
+        <label className="ssis-sel-field">
+          <span>Logic</span>
+          <select
+            aria-label="Multiple constraints logic"
+            value={selectedSingleConstraint.logicalAnd ? 'AND' : 'OR'}
+            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { logicalAnd: event.target.value === 'AND' })}
+          >
+            <option value="AND">Logical AND</option>
+            <option value="OR">Logical OR</option>
+          </select>
+        </label>
+        {selectedSingleConstraint.evalOp !== 'Constraint' && <div className="ssis-sel-expr">
+          <input
+            type="text"
+            aria-label="Constraint expression"
+            placeholder="@[User::RowCount] > 0"
+            value={selectedSingleConstraint.expression ?? ''}
+            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { expression: event.target.value })}
+          />
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            title="Open Expression Editor"
+            onClick={() => {
+              void openExpressionEditor({
+                projectId: projectId ?? packageId,
+                packageId,
+                targetLabel: selectedSingleConstraint.objectName || 'Precedence Constraint',
+                propertyName: 'Expression',
+                initialExpression: selectedSingleConstraint.expression ?? ''
+              }).then(res => {
+                if (res.accepted) handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
+              })
+            }}
+          >
+            <Icon name="ssis-expression" />
+            <span>fx</span>
+          </button>
+        </div>}
+      </>}
+    </div>}
+
+    {/* Main Body: Toolbox + Active Sub-Tab Surface */}
+    <div className="ssis-designer-body">
+      {subTab !== 'dataFlow' && showToolbox && <Toolbox
+        disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}
+        onInsert={handleInsertFromToolbox}
+      />}
+
+      <div className="ssis-designer-stage">
+        {subTab === 'controlFlow' && <ControlFlowCanvasView
+          packageId={packageId}
+          scopeKey={graphMeta.refId || 'Package'}
+          executables={model.executables}
+          precedenceConstraints={model.precedenceConstraints}
+          layout={model.layout.controlFlow}
+          selectedNodes={selectedNodes}
+          selectedConstraints={selectedConstraints}
+          interactionMode={interactionMode}
+          showMinimap={showMinimap}
+          onInteractionModeChange={setInteractionMode}
+          onSelectNodes={ids => { setSelectedNodes(ids); if (ids.size > 0) setSelectedConstraints(new Set()) }}
+          onSelectConstraint={id => { setSelectedConstraints(id ? new Set([id]) : new Set()); if (id) setSelectedNodes(new Set()) }}
+          onToggleContainerCollapse={handleToggleContainerCollapse}
+          onCommitDrag={handleCommitDrag}
+          onConnect={handleConnect}
+          onDropToolboxItem={handleDropToolboxItem}
+          onDoubleClickNode={nodeId => {
+            const exec = findExecutableById(model.executables, nodeId)
+            if (exec?.hasDataFlow) {
+              setActiveDataFlowId(exec.id)
+              setSubTab('dataFlow')
+            } else {
+              startRename(nodeId)
+            }
+          }}
+          onDoubleClickConstraint={constraintId => {
+            setSelectedNodes(new Set())
+            setSelectedConstraints(new Set([constraintId]))
+          }}
+          onViewportChanged={handleViewportChanged}
+          canvasHandleRef={canvasHandleRef}
+          emptyMessage="Drag tasks or containers from the SSIS Toolbox onto the canvas, or double-click any item to insert."
+        />}
+
+        {subTab === 'eventHandlers' && <EventHandlersView
+          packageId={packageId}
+          packageName={graphMeta.packageName}
+          packageRefId={graphMeta.refId || 'Package'}
+          packageEventHandlers={model.eventHandlers}
+          executables={model.executables}
+          selectedTargetId={ehTargetId}
+          selectedEventName={ehEventName}
+          eventHandlerLayouts={model.layout.eventHandlers}
+          selectedNodes={selectedNodes}
+          selectedConstraints={selectedConstraints}
+          interactionMode={interactionMode}
+          showMinimap={showMinimap}
+          onSelectTargetId={id => { setEhTargetId(id); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+          onSelectEventName={name => { setEhEventName(name); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+          onCreateHandler={handleCreateEventHandler}
+          onDeleteHandler={handleDeleteEventHandler}
+          onInteractionModeChange={setInteractionMode}
+          onSelectNodes={ids => { setSelectedNodes(ids); if (ids.size > 0) setSelectedConstraints(new Set()) }}
+          onSelectConstraint={id => { setSelectedConstraints(id ? new Set([id]) : new Set()); if (id) setSelectedNodes(new Set()) }}
+          onToggleContainerCollapse={handleToggleContainerCollapse}
+          onCommitDrag={handleCommitDrag}
+          onConnect={handleConnect}
+          onDropToolboxItem={handleDropToolboxItem}
+          onDoubleClickNode={nodeId => startRename(nodeId)}
+          onDoubleClickConstraint={constraintId => { setSelectedNodes(new Set()); setSelectedConstraints(new Set([constraintId])) }}
+          onViewportChanged={handleViewportChanged}
+          canvasHandleRef={canvasHandleRef}
+        />}
+
+        {subTab === 'dataFlow' && (customDataFlowView ? customDataFlowView({
+          packageGraph: fullGraphDto,
+          dataFlowTasks,
+          activeTaskId: activeDataFlowId,
+          onSelectTask: setActiveDataFlowId
+        }) : <div className="ssis-eh-empty">
+          <div className="ssis-eh-empty-card">
+            <div className="ssis-eh-empty-icon" aria-hidden="true">
+              <Icon name="ssis-dataflow" />
+            </div>
+            <h3>Data Flow Designer Extension Slot</h3>
+            {dataFlowTasks.length > 0 ? <>
+              <label className="ssis-eh-field">
+                <span>Data Flow Task</span>
+                <select
+                  aria-label="Data Flow Task"
+                  value={activeDataFlowId ?? dataFlowTasks[0]!.id}
+                  onChange={event => setActiveDataFlowId(event.target.value)}
+                >
+                  {dataFlowTasks.map(task => <option key={task.id} value={task.id}>
+                    {task.objectName} ({task.dataFlowComponentCount} components)
+                  </option>)}
+                </select>
+              </label>
+              <p>
+                The PixiJS Data Flow canvas and interactive Column Lineage engine connect to this extension slot in PR 3B.
+              </p>
+            </> : <p>
+              This package has no Data Flow Tasks yet. Add a <strong>Data Flow Task</strong> from the SSIS Toolbox on the Control Flow tab.
+            </p>}
+          </div>
+        </div>)}
+      </div>
+    </div>
+  </div>
+}
