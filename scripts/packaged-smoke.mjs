@@ -36,9 +36,16 @@ if (!appImage) {
   if (!contents.has('out/main/index.js')) throw new Error(`${asar} does not hold out/main/index.js.`)
   const problems = asarProblems(contents)
   if (problems.length) throw new Error(`Packaged app.asar: ${problems.join('; ')}`)
-  // The backend is published ReadyToRun, and SQL language services run 100% in-process with zero bundled STS files.
+  // The backend is published ReadyToRun, while the lazy C# script language host stays IL-only beside it.
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(resolve(resources, 'backend', name)))
   if (interpreted.length) throw new Error(`Packaged backend assemblies are not ReadyToRun: ${interpreted.join(', ')}`)
+  const langHostExe = process.platform === 'win32' ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost'
+  if (!existsSync(resolve(resources, 'backend', langHostExe))) {
+    throw new Error(`Packaged application is missing resources/backend/${langHostExe}.`)
+  }
+  const langHostDll = resolve(resources, 'backend', 'Varia.Ssis.ScriptLangHost.dll')
+  if (!existsSync(langHostDll)) throw new Error('Packaged application is missing resources/backend/Varia.Ssis.ScriptLangHost.dll.')
+  if (isReadyToRun(langHostDll)) throw new Error('Packaged Varia.Ssis.ScriptLangHost.dll must remain IL-only (PublishReadyToRun=false).')
   if (existsSync(resolve(resources, 'sqltools-service'))) throw new Error('Packaged application must not bundle retired resources/sqltools-service files.')
   if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe'))) {
     throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.')

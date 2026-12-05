@@ -4,6 +4,8 @@ import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { asarProblems, bareImports, builtScripts, isReadyToRun, readAsar, readyToRunAssemblies } from '../scripts/packaged-contents.mjs'
+// @ts-expect-error The script is plain JavaScript without declarations.
+import { mergeDualApphosts } from '../scripts/package-prepare.mjs'
 
 /** An archive as electron-builder writes one: the header's size, the JSON header (both Chromium pickles), then the files. */
 function asar(files: Record<string, string>): Buffer {
@@ -108,7 +110,8 @@ describe('Packaging (issue #163)', () => {
     // Without locked mode, the RID's restore re-resolves packages silently instead of using the lock file.
     const prepare = await readFile('scripts/package-prepare.mjs', 'utf8')
     expect(pack).toContain('node scripts/package-prepare.mjs --rid ${{ inputs.rid }}')
-    expect(prepare).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o artifacts/release-backend')
+    expect(prepare).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
+    expect(prepare).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
     expect(readyToRunAssemblies).toContain('Varia.Backend.dll')
     // CI's Linux benchmarks publish the same way on every pull request and hand it to the node bench, which fails unless
     // those assemblies are ReadyToRun (tests/bench/backend.bench.ts).
@@ -152,5 +155,76 @@ describe('Packaging (issue #163)', () => {
     expect(builder).toContain('to: ssis-host')
     const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
     expect(smoke).toContain("resolve(resources, 'ssis-host', 'Varia.SsisHost.exe')")
+  })
+  it('isolates Varia.Ssis.ScriptLangHost with zero shared ProjectReferences, IL-only Roslyn, and en-only satellites', async () => {
+    const project = await readFile('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj')
+    expect(project).toContain('<TargetFramework>net11.0</TargetFramework>')
+    expect(project).toContain('<PublishReadyToRun>false</PublishReadyToRun>')
+    expect(project).toContain('<SatelliteResourceLanguages>en</SatelliteResourceLanguages>')
+    expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(project).toContain(`<EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>`)
+    expect(project).toContain(`<EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>`)
+    const stripped = project.replace(/<!--[\s\S]*?-->/g, '')
+    expect(stripped).not.toContain('<ProjectReference')
+    expect(stripped).not.toContain('InternalsVisibleTo')
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain('Varia.Ssis.ScriptLangHost.dll')
+    const appimage = await readFile('scripts/appimage-check.mjs', 'utf8')
+    expect(appimage).toContain('resources/backend/Varia.Ssis.ScriptLangHost')
+  })
+  it('merges staged dual apphosts deterministically while preserving R2R binaries and failing loudly on DLL version or hash conflicts', async () => {
+    await mkdir('artifacts', { recursive: true })
+    directory = await mkdtemp(join(resolve('artifacts'), 'dual-merge-test-'))
+    const backendDir = join(directory, 'staging-backend')
+    const langHostDir = join(directory, 'staging-langhost')
+    const outputDir = join(directory, 'release-backend')
+    await mkdir(join(langHostDir, 'en'), { recursive: true })
+    await mkdir(backendDir, { recursive: true })
+
+    const makeDeps = (pkgVersion: string, asmVersion: string, projectName: string) => ({
+      runtimeTarget: { name: '.NETCoreApp,Version=v11.0/win-x64' },
+      targets: {
+        '.NETCoreApp,Version=v11.0/win-x64': {
+          [`${projectName}/1.0.0`]: { runtime: { [`${projectName}.dll`]: {} } },
+          [`Shared.Pkg/${pkgVersion}`]: { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: asmVersion, fileVersion: asmVersion } } }
+        }
+      },
+      libraries: {
+        [`${projectName}/1.0.0`]: { type: 'project' },
+        [`Shared.Pkg/${pkgVersion}`]: { type: 'package' }
+      }
+    })
+
+    await writeFile(join(backendDir, 'Varia.Backend.exe'), 'backend-exe')
+    await writeFile(join(backendDir, 'Varia.Backend.dll'), 'backend-r2r')
+    await writeFile(join(backendDir, 'Varia.Backend.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Backend')))
+    await writeFile(join(backendDir, 'Shared.Pkg.dll'), 'SHARED-R2R-BINARY')
+    await writeFile(join(backendDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.exe'), 'langhost-exe')
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.dll'), 'langhost-il')
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    await writeFile(join(langHostDir, 'Shared.Pkg.dll'), 'SHARED-IL-ONLY-BINARY')
+    await writeFile(join(langHostDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+    await writeFile(join(langHostDir, 'Microsoft.CodeAnalysis.CSharp.dll'), 'roslyn-il')
+    await writeFile(join(langHostDir, 'en', 'Microsoft.CodeAnalysis.CSharp.resources.dll'), 'roslyn-en')
+
+    // Happy path: identical versions merge cleanly and preserve Varia.Backend's R2R binary (never overwritten by IL-only).
+    const summary = mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })
+    expect(summary.langHostUniqueFiles).toBe(5)
+    expect(await readFile(join(outputDir, 'Shared.Pkg.dll'), 'utf8')).toBe('SHARED-R2R-BINARY')
+    expect(await readFile(join(outputDir, 'Microsoft.CodeAnalysis.CSharp.dll'), 'utf8')).toBe('roslyn-il')
+    expect(await readFile(join(outputDir, 'en', 'Microsoft.CodeAnalysis.CSharp.resources.dll'), 'utf8')).toBe('roslyn-en')
+
+    // Conflict 1: package/assembly version mismatch in .deps.json fails loudly.
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('2.0.0', '2.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost \.deps\.json conflict[\s\S]*Shared\.Pkg/)
+
+    // Restore matching deps, then test Conflict 2: differing SHA-256 hash on an unverified overlapping binary fails loudly.
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    await writeFile(join(langHostDir, 'coreclr.dll'), 'MISMATCHED-NATIVE-CORECLR')
+    expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost file collision[\s\S]*coreclr\.dll/)
   })
 })

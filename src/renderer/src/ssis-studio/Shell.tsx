@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelProps } from 'dockview-react'
-import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import NewProjectModal from './NewProjectModal'
+import ScriptEditorTab from './ScriptEditorTab'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
@@ -48,6 +49,8 @@ interface SsisShellState {
   readonly setStartupProject: (projectId: string) => void
   readonly trustWorkspace: (projectId?: string) => void
   readonly manageVault: () => void
+  readonly openScript: (projectId: string, script: SsisScriptNode) => void
+  readonly closeScript: () => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -90,6 +93,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onTrustWorkspace={shell.trustWorkspace}
     onManageVault={shell.manageVault}
     onDismissError={() => ssisStudio.clearError()}
+    onOpenScript={shell.openScript}
   />
 }
 
@@ -246,6 +250,18 @@ function SsisWorkspaceOverview() {
 
 function SsisStartPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  if (state.activeScriptSession) {
+    return <ScriptEditorTab
+      key={state.activeScriptSession.sessionId}
+      session={state.activeScriptSession}
+      initialDiagnostics={state.activeScriptDiagnostics}
+      initialBuildOutcome={state.activeScriptBuildOutcome}
+      onTrustWorkspace={() => shell.trustWorkspace(state.activeScriptSession!.projectId)}
+      onClose={shell.closeScript}
+    />
+  }
   if (shell.workspace.kind !== 'none') return <SsisWorkspaceOverview />
   return <StartPage
     platform={shell.platform}
@@ -366,7 +382,16 @@ export default function SsisStudioShell({
     openUnlockModal: id => { ssisStudio.openUnlockModal(id) },
     setStartupProject: id => { void ssisStudio.setStartupProject(id) },
     trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
-    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() })
+    manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
+    openScript: (projectId, script) => {
+      void ssisStudio.openScript({
+        projectId,
+        sourcePath: script.relativePath,
+        scriptName: script.taskName || script.name,
+        packageName: script.packageName
+      })
+    },
+    closeScript: () => { void ssisStudio.closeScript() }
   }), [
     platform,
     studioState.workspace,

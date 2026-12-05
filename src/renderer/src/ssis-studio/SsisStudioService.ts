@@ -9,6 +9,12 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
+import type {
+  ScriptLangDiagnosticItem,
+  SsisScriptEditorSession,
+  SsisScriptOpenInput,
+  SsisScriptTierABuildOutcome
+} from '../../../shared/ssis-studio/script-lang'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -33,6 +39,9 @@ export interface SsisStudioSnapshot {
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
+  readonly activeScriptSession: SsisScriptEditorSession | null
+  readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
+  readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -108,7 +117,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       vaultModalOpen: false,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
-      dirtyDocuments: []
+      dirtyDocuments: [],
+      activeScriptSession: null,
+      activeScriptDiagnostics: [],
+      activeScriptBuildOutcome: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -137,7 +149,35 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const unlockStillValid = current.unlockModalProjectId && workspace.projects.some(p => p.id === current.unlockModalProjectId && p.state === 'locked')
       ? current.unlockModalProjectId
       : null
-    this.patch({ workspace, unlockModalProjectId: unlockStillValid })
+    let nextScriptSession = current.activeScriptSession
+    let nextScriptDiagnostics = current.activeScriptDiagnostics
+    let nextScriptBuildOutcome = current.activeScriptBuildOutcome
+    if (nextScriptSession) {
+      const scriptProject = workspace.projects.find(p => p.id === nextScriptSession!.projectId)
+      const invalid = workspace.kind === 'none'
+        || (workspace.kind === 'solution' && (!scriptProject || scriptProject.state !== 'loaded'))
+      if (invalid) {
+        const closingId = nextScriptSession.sessionId
+        nextScriptSession = null
+        nextScriptDiagnostics = []
+        nextScriptBuildOutcome = null
+        if (this.api.ssisStudio?.closeScriptSession) {
+          void this.api.ssisStudio.closeScriptSession({ sessionId: closingId }).catch(() => {})
+        }
+      } else {
+        const nextTrusted = scriptProject ? scriptProject.trusted : workspace.trusted
+        if (nextTrusted !== nextScriptSession.trusted) {
+          nextScriptSession = { ...nextScriptSession, trusted: nextTrusted }
+        }
+      }
+    }
+    this.patch({
+      workspace,
+      unlockModalProjectId: unlockStillValid,
+      activeScriptSession: nextScriptSession,
+      activeScriptDiagnostics: nextScriptDiagnostics,
+      activeScriptBuildOutcome: nextScriptBuildOutcome
+    })
     const solutionOpen = workspace.kind !== 'none'
     const trusted = workspace.trusted
     const prevContext = this.contextStore.getSnapshot()
@@ -173,8 +213,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  private async confirmDirty(projectId?: string): Promise<boolean> {
-    const docs = this.getSnapshot().dirtyDocuments.filter(doc => !projectId || doc.projectId === projectId)
+  private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[]): Promise<boolean> {
     for (const doc of docs) {
       const decision = unwrap(await this.api.confirmClose(doc.name))
       if (this.disposed || decision === 'cancel') return false
@@ -192,6 +231,17 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
     }
     return true
+  }
+
+  private async confirmDirty(projectId?: string): Promise<boolean> {
+    const docs = this.getSnapshot().dirtyDocuments.filter(doc => !projectId || doc.projectId === projectId)
+    return this.confirmDirtyDocs(docs)
+  }
+
+  private async confirmDirtyScript(sessionId: string): Promise<boolean> {
+    const prefix = `ssis-script:${sessionId}:`
+    const docs = this.getSnapshot().dirtyDocuments.filter(doc => doc.id.startsWith(prefix))
+    return this.confirmDirtyDocs(docs)
   }
 
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable {
@@ -324,7 +374,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.dirtyMap.clear()
       this.syncDirtyList()
       this.applyWorkspace(next)
-      this.patch({ filter: '', selectedNodeKey: null })
+      this.patch({ filter: '', selectedNodeKey: null, activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
     })
   }
 
@@ -434,6 +484,43 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.applyWorkspace(next)
       await this.refreshVault()
     })
+  }
+
+  async openScript(input: SsisScriptOpenInput): Promise<SsisScriptEditorSession | undefined> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.openScript) return undefined
+    this.workspace?.switchTo('ssis')
+    return this.runBusy(async () => {
+      const prev = this.getSnapshot().activeScriptSession
+      if (prev) {
+        if (!await this.confirmDirtyScript(prev.sessionId)) return undefined
+        if (ssis.closeScriptSession) {
+          await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
+        }
+      }
+      const opened = unwrap(await ssis.openScript!(input))
+      this.patch({ activeScriptSession: opened, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
+      return opened
+    })
+  }
+
+  setActiveScriptSession(
+    session: SsisScriptEditorSession | null,
+    diagnostics: readonly ScriptLangDiagnosticItem[] = [],
+    buildOutcome: SsisScriptTierABuildOutcome | null = null
+  ): void {
+    this.patch({ activeScriptSession: session, activeScriptDiagnostics: diagnostics, activeScriptBuildOutcome: buildOutcome })
+  }
+
+  async closeScript(): Promise<void> {
+    const prev = this.getSnapshot().activeScriptSession
+    if (!prev) return
+    if (!await this.confirmDirtyScript(prev.sessionId)) return
+    const ssis = this.api.ssisStudio
+    this.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
+    if (ssis?.closeScriptSession) {
+      await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
+    }
   }
 
   private async refreshSideLists(): Promise<void> {

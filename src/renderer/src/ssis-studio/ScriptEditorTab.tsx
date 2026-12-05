@@ -1,0 +1,833 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import type { SsisStudioApi } from '../../../shared/contracts'
+import type {
+  ScriptLangCompletionItem,
+  ScriptLangDiagnosticItem,
+  SsisScriptEditorFile,
+  SsisScriptEditorSession,
+  SsisScriptTierABuildOutcome
+} from '../../../shared/ssis-studio/script-lang'
+import { useWorkbench } from '../core/WorkbenchContext'
+import { typeScale } from '../../../shared/theme/metrics'
+import { editorFontFamily } from '../fonts'
+import Icon from '../Icon'
+
+export type ScriptEditorApi = Pick<
+  SsisStudioApi,
+  | 'updateScriptDocument'
+  | 'saveScriptFile'
+  | 'scriptDiagnostics'
+  | 'scriptComplete'
+  | 'scriptHover'
+  | 'scriptDefinition'
+  | 'buildScriptTierA'
+  | 'closeScriptSession'
+>
+
+export interface ScriptEditorTabProps {
+  readonly session: SsisScriptEditorSession
+  readonly api?: ScriptEditorApi
+  readonly onTrustWorkspace?: () => void
+  readonly onClose?: () => void
+  readonly initialDiagnostics?: readonly ScriptLangDiagnosticItem[]
+  readonly initialBuildOutcome?: SsisScriptTierABuildOutcome | null
+  readonly initialActiveFileKey?: string
+}
+
+export function scriptFileKey(projectId: string, relativePath: string): string {
+  return `${projectId}::${relativePath}`
+}
+
+function modelUriString(sessionId: string, projectId: string, relativePath: string): string {
+  const safePath = relativePath.replace(/^\/+/, '')
+  return `inmemory://ssis-script/${encodeURIComponent(sessionId)}/${encodeURIComponent(projectId)}/${safePath}`
+}
+
+function mapCompletionKind(monaco: typeof Monaco, kind: string): Monaco.languages.CompletionItemKind {
+  const k = monaco.languages.CompletionItemKind
+  switch (kind) {
+    case 'method': return k.Method
+    case 'property': return k.Property
+    case 'field': return k.Field
+    case 'constant': return k.Constant
+    case 'event': return k.Event
+    case 'variable': return k.Variable
+    case 'module': return k.Module
+    case 'interface': return k.Interface
+    case 'enum': return k.Enum
+    case 'struct': return k.Struct
+    case 'class': return k.Class
+    case 'keyword': return k.Keyword
+    default: return k.Text
+  }
+}
+
+function mapMarkerSeverity(monaco: typeof Monaco, severity: ScriptLangDiagnosticItem['severity']): Monaco.MarkerSeverity {
+  if (severity === 'error') return monaco.MarkerSeverity.Error
+  if (severity === 'warning') return monaco.MarkerSeverity.Warning
+  return monaco.MarkerSeverity.Info
+}
+
+function formatTargetSql(version: string): string {
+  if (version === 'SQLServer2019') return 'SQL 2019'
+  if (version === 'SQLServer2022') return 'SQL 2022'
+  if (version === 'SQLServer2025') return 'SQL 2025'
+  return version
+}
+
+const diagnosticsOwner = 'varia-ssis-roslyn'
+const editDebounceMs = 180
+
+/**
+ * Calm Pro inline Monaco C# editor for SSIS Script Tasks and Script Components.
+ * Connects lazily to the isolated `Varia.Ssis.ScriptLangHost` Roslyn `AdhocWorkspace` for live diagnostics,
+ * IntelliSense completion, hover tooltips, and cross-project Go-to-Definition into solution-local shared C# libraries.
+ * Build runs strictly through Main's Trust-gated `ScriptBuildRunner` and surfaces `PEReader` native-DLL warnings.
+ */
+export default function ScriptEditorTab({
+  session,
+  api,
+  onTrustWorkspace,
+  onClose,
+  initialDiagnostics = [],
+  initialBuildOutcome = null,
+  initialActiveFileKey
+}: ScriptEditorTabProps) {
+  const workbench = useWorkbench()
+  const resolvedApi: ScriptEditorApi | undefined = api ?? (typeof window !== 'undefined' ? window.varia?.ssisStudio : undefined)
+
+  const defaultFile = useMemo(() => {
+    if (initialActiveFileKey) {
+      const match = session.files.find(f => scriptFileKey(f.projectId, f.relativePath) === initialActiveFileKey)
+      if (match) return match
+    }
+    return session.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
+      ?? session.files[0]
+  }, [session.files, initialActiveFileKey])
+
+  const [activeKey, setActiveKey] = useState<string>(() => defaultFile ? scriptFileKey(defaultFile.projectId, defaultFile.relativePath) : '')
+  const [dirtyKeys, setDirtyKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const [diagnostics, setDiagnostics] = useState<readonly ScriptLangDiagnosticItem[]>(initialDiagnostics)
+  const [diagnosticsTruncated, setDiagnosticsTruncated] = useState(false)
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false)
+  const [buildOutcome, setBuildOutcome] = useState<SsisScriptTierABuildOutcome | null>(initialBuildOutcome)
+  const [building, setBuilding] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [bottomTab, setBottomTab] = useState<'problems' | 'build'>(initialBuildOutcome ? 'build' : 'problems')
+  const [statusMessage, setStatusMessage] = useState('')
+  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
+
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
+  const modelsRef = useRef<Map<string, Monaco.editor.ITextModel>>(new Map())
+  const fileByKeyRef = useRef<Map<string, SsisScriptEditorFile>>(new Map())
+  const savedTextRef = useRef<Map<string, string>>(new Map())
+  const dirtyRevisionsRef = useRef<Map<string, number>>(new Map())
+  const dirtyDisposersRef = useRef<Map<string, { dispose(): void }>>(new Map())
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const diagEpochRef = useRef(0)
+  const activeKeyRef = useRef(activeKey)
+  activeKeyRef.current = activeKey
+  const dirtyKeysRef = useRef(dirtyKeys)
+  dirtyKeysRef.current = dirtyKeys
+
+  const fileByKey = useMemo(() => {
+    const map = new Map<string, SsisScriptEditorFile>()
+    for (const file of session.files) map.set(scriptFileKey(file.projectId, file.relativePath), file)
+    return map
+  }, [session.files])
+  fileByKeyRef.current = fileByKey
+
+  const activeFile = fileByKey.get(activeKey) ?? defaultFile
+
+  const primaryFiles = useMemo(() => session.files.filter(f => !f.isSharedLibrary), [session.files])
+  const sharedGroups = useMemo(() => {
+    const grouped = new Map<string, { projectId: string; name: string; rootRelativePath: string; files: SsisScriptEditorFile[] }>()
+    for (const lib of session.sharedLibraries) {
+      grouped.set(lib.projectId, { projectId: lib.projectId, name: lib.name, rootRelativePath: lib.rootRelativePath, files: [] })
+    }
+    for (const file of session.files) {
+      if (!file.isSharedLibrary) continue
+      const existing = grouped.get(file.projectId)
+      if (existing) existing.files.push(file)
+      else grouped.set(file.projectId, { projectId: file.projectId, name: file.projectName, rootRelativePath: file.projectName, files: [file] })
+    }
+    return [...grouped.values()]
+  }, [session.files, session.sharedLibraries])
+
+  const diagCountsByFile = useMemo(() => {
+    const counts = new Map<string, { errors: number; warnings: number }>()
+    for (const item of diagnostics) {
+      const key = scriptFileKey(item.projectId, item.relativePath)
+      const current = counts.get(key) ?? { errors: 0, warnings: 0 }
+      if (item.severity === 'error') current.errors++
+      else if (item.severity === 'warning') current.warnings++
+      counts.set(key, current)
+    }
+    return counts
+  }, [diagnostics])
+
+  const errorCount = useMemo(() => diagnostics.filter(d => d.severity === 'error').length, [diagnostics])
+  const warningCount = useMemo(() => diagnostics.filter(d => d.severity === 'warning').length, [diagnostics])
+
+  const applyDiagnosticsMarkers = useCallback((items: readonly ScriptLangDiagnosticItem[]) => {
+    const monaco = workbench.monaco
+    const grouped = new Map<string, Monaco.editor.IMarkerData[]>()
+    for (const item of items) {
+      const key = scriptFileKey(item.projectId, item.relativePath)
+      const list = grouped.get(key) ?? []
+      list.push({
+        severity: mapMarkerSeverity(monaco, item.severity),
+        code: item.id,
+        message: item.message,
+        startLineNumber: Math.max(1, item.startLine),
+        startColumn: Math.max(1, item.startColumn),
+        endLineNumber: Math.max(1, item.endLine),
+        endColumn: Math.max(1, item.endColumn)
+      })
+      grouped.set(key, list)
+    }
+    for (const [key, model] of modelsRef.current.entries()) {
+      if (model.isDisposed()) continue
+      monaco.editor.setModelMarkers(model, diagnosticsOwner, grouped.get(key) ?? [])
+    }
+  }, [workbench.monaco])
+
+  const refreshDiagnostics = useCallback(async () => {
+    if (!resolvedApi?.scriptDiagnostics) return
+    const epoch = ++diagEpochRef.current
+    setDiagnosticsLoading(true)
+    try {
+      const result = await resolvedApi.scriptDiagnostics({ sessionId: session.sessionId })
+      if (epoch !== diagEpochRef.current) return
+      if (result.ok) {
+        setDiagnostics(result.value.items)
+        setDiagnosticsTruncated(result.value.truncated)
+        applyDiagnosticsMarkers(result.value.items)
+      }
+    } finally {
+      if (epoch === diagEpochRef.current) setDiagnosticsLoading(false)
+    }
+  }, [resolvedApi, session.sessionId, applyDiagnosticsMarkers])
+
+  const saveFileByKey = useCallback(async (key: string): Promise<boolean> => {
+    const file = fileByKeyRef.current.get(key)
+    const model = modelsRef.current.get(key)
+    if (!file || file.readOnly || !model || model.isDisposed() || !resolvedApi?.saveScriptFile) return true
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    setSaving(true)
+    try {
+      const content = model.getValue()
+      const res = await resolvedApi.saveScriptFile({
+        sessionId: session.sessionId,
+        projectId: file.projectId,
+        relativePath: file.relativePath,
+        content
+      })
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return false
+      }
+      savedTextRef.current.set(key, content)
+      setDirtyKeys(prev => {
+        if (!prev.has(key)) return prev
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      })
+      dirtyDisposersRef.current.get(key)?.dispose()
+      dirtyDisposersRef.current.delete(key)
+      setStatusMessage(`Saved ${file.relativePath}`)
+      void refreshDiagnostics()
+      return true
+    } finally {
+      setSaving(false)
+    }
+  }, [resolvedApi, session.sessionId, refreshDiagnostics])
+
+  const markFileDirtyState = useCallback((key: string, dirty: boolean) => {
+    const file = fileByKeyRef.current.get(key)
+    setDirtyKeys(prev => {
+      const has = prev.has(key)
+      if (has === dirty) return prev
+      const next = new Set(prev)
+      if (dirty) next.add(key)
+      else next.delete(key)
+      return next
+    })
+    if (dirty && file) {
+      const rev = (dirtyRevisionsRef.current.get(key) ?? 0) + 1
+      dirtyRevisionsRef.current.set(key, rev)
+      dirtyDisposersRef.current.get(key)?.dispose()
+      const docId = `ssis-script:${session.sessionId}:${key}`
+      const disposer = workbench.ssisStudio.registerDirtyDocument(
+        {
+          id: docId,
+          projectId: session.projectId,
+          name: `${session.scriptName}/${file.relativePath}`,
+          revision: rev
+        },
+        () => saveFileByKey(key)
+      )
+      dirtyDisposersRef.current.set(key, disposer)
+    } else {
+      dirtyDisposersRef.current.get(key)?.dispose()
+      dirtyDisposersRef.current.delete(key)
+    }
+  }, [session.projectId, session.scriptName, session.sessionId, workbench.ssisStudio, saveFileByKey])
+
+  const jumpToLocation = useCallback((projectId: string, relativePath: string, line: number, column: number) => {
+    const key = scriptFileKey(projectId, relativePath)
+    if (!fileByKeyRef.current.has(key)) return
+    setActiveKey(key)
+    const editor = editorRef.current
+    const model = modelsRef.current.get(key)
+    if (editor && model && !model.isDisposed()) {
+      if (editor.getModel() !== model) editor.setModel(model)
+      const target = { lineNumber: Math.max(1, line), column: Math.max(1, column) }
+      editor.setPosition(target)
+      editor.revealPositionInCenter(target)
+      editor.focus()
+    }
+  }, [])
+
+  const handleGoToDefinition = useCallback(async () => {
+    const editor = editorRef.current
+    const file = fileByKeyRef.current.get(activeKeyRef.current)
+    if (!editor || !file || file.language !== 'csharp' || !resolvedApi?.scriptDefinition) return
+    const pos = editor.getPosition()
+    if (!pos) return
+    const result = await resolvedApi.scriptDefinition({
+      sessionId: session.sessionId,
+      projectId: file.projectId,
+      relativePath: file.relativePath,
+      line: pos.lineNumber,
+      column: pos.column
+    })
+    if (!result.ok) {
+      setStatusMessage(result.error)
+      return
+    }
+    if (result.value.found && result.value.projectId && result.value.relativePath) {
+      jumpToLocation(result.value.projectId, result.value.relativePath, result.value.startLine, result.value.startColumn)
+      setStatusMessage(`Navigated to ${result.value.symbolName ?? result.value.relativePath}`)
+    } else {
+      setStatusMessage('No source definition found in script or shared libraries.')
+    }
+  }, [resolvedApi, session.sessionId, jumpToLocation])
+
+  const handleSaveActive = useCallback(async () => {
+    await saveFileByKey(activeKeyRef.current)
+  }, [saveFileByKey])
+
+  const handleBuildTierA = useCallback(async () => {
+    if (!resolvedApi?.buildScriptTierA) return
+    if (!session.trusted) {
+      setStatusMessage('Cannot build scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.')
+      setBottomTab('build')
+      return
+    }
+    setBuilding(true)
+    setBottomTab('build')
+    try {
+      // Save all dirty files before invoking Main's Tier A build pipeline.
+      for (const key of [...dirtyKeysRef.current]) {
+        const ok = await saveFileByKey(key)
+        if (!ok) return
+      }
+      const res = await resolvedApi.buildScriptTierA({ sessionId: session.sessionId })
+      if (res.ok) {
+        setBuildOutcome(res.value)
+        setStatusMessage(res.value.ok
+          ? `Tier A build succeeded (${res.value.assemblyName ?? session.scriptName}) in ${res.value.durationMs} ms.`
+          : (res.value.error ?? 'Tier A build failed.'))
+      } else {
+        setStatusMessage(res.error)
+      }
+    } finally {
+      setBuilding(false)
+    }
+  }, [resolvedApi, session.trusted, session.sessionId, session.scriptName, dirtyKeys, saveFileByKey])
+
+  // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    const monaco = workbench.monaco
+
+    const overflow = container.ownerDocument.createElement('div')
+    overflow.className = 'monaco-editor editor-overflow-widgets'
+    container.ownerDocument.body.appendChild(overflow)
+
+    const initialModels = new Map<string, Monaco.editor.ITextModel>()
+    const initialSaved = new Map<string, string>()
+    const contentListeners: Monaco.IDisposable[] = []
+
+    for (const file of session.files) {
+      const key = scriptFileKey(file.projectId, file.relativePath)
+      const uri = monaco.Uri.parse(modelUriString(session.sessionId, file.projectId, file.relativePath))
+      const existing = monaco.editor.getModel(uri)
+      const model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
+      if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
+      initialModels.set(key, model)
+      initialSaved.set(key, file.content)
+
+      if (!file.readOnly && file.language === 'csharp') {
+        contentListeners.push(model.onDidChangeContent(() => {
+          const text = model.getValue()
+          const isDirty = text !== (savedTextRef.current.get(key) ?? '')
+          markFileDirtyState(key, isDirty)
+          if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+          debounceTimerRef.current = setTimeout(async () => {
+            debounceTimerRef.current = null
+            if (!resolvedApi?.updateScriptDocument || model.isDisposed()) return
+            const updated = await resolvedApi.updateScriptDocument({
+              sessionId: session.sessionId,
+              projectId: file.projectId,
+              relativePath: file.relativePath,
+              content: model.getValue()
+            })
+            if (updated.ok) await refreshDiagnostics()
+          }, editDebounceMs)
+        }))
+      }
+    }
+
+    modelsRef.current = initialModels
+    savedTextRef.current = initialSaved
+
+    const startFile = fileByKeyRef.current.get(activeKeyRef.current) ?? session.files[0]
+    const startKey = startFile ? scriptFileKey(startFile.projectId, startFile.relativePath) : ''
+    const startModel = initialModels.get(startKey) ?? null
+
+    const instance = monaco.editor.create(container, {
+      model: startModel,
+      theme: 'varia',
+      overflowWidgetsDomNode: overflow,
+      fixedOverflowWidgets: true,
+      fontFamily: editorFontFamily,
+      fontSize: typeScale.md.size,
+      lineHeight: typeScale.md.line,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      contextmenu: false,
+      selectionClipboard: false,
+      glyphMargin: true,
+      readOnly: startFile?.readOnly ?? false,
+      readOnlyMessage: { value: 'Auto-generated wrapper file is read-only. Edit ScriptMain.cs or shared libraries instead.' },
+      ariaLabel: `C# script editor: ${session.scriptName}`
+    })
+    editorRef.current = instance
+
+    const cursorListener = instance.onDidChangeCursorPosition(ev => {
+      setCursorPos({ line: ev.position.lineNumber, column: ev.position.column })
+    })
+
+    const f12Action = instance.addAction({
+      id: `varia.ssis.script.gotoDefinition.${session.sessionId}`,
+      label: 'Go to Definition (Roslyn)',
+      keybindings: [monaco.KeyCode.F12],
+      run: () => { void handleGoToDefinition() }
+    })
+
+    const saveAction = instance.addAction({
+      id: `varia.ssis.script.save.${session.sessionId}`,
+      label: 'Save Script File',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      run: () => { void handleSaveActive() }
+    })
+
+    const sessionUriPrefix = `inmemory://ssis-script/${encodeURIComponent(session.sessionId)}/`
+
+    const completionProvider = monaco.languages.registerCompletionItemProvider('csharp', {
+      triggerCharacters: ['.'],
+      provideCompletionItems: async (model, position, context) => {
+        if (!model.uri.toString().startsWith(sessionUriPrefix) || !resolvedApi?.scriptComplete) {
+          return { suggestions: [] }
+        }
+        const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
+        if (!entry) return { suggestions: [] }
+        const file = fileByKeyRef.current.get(entry[0])
+        if (!file) return { suggestions: [] }
+        const res = await resolvedApi.scriptComplete({
+          sessionId: session.sessionId,
+          projectId: file.projectId,
+          relativePath: file.relativePath,
+          line: position.lineNumber,
+          column: position.column,
+          ...(context.triggerCharacter ? { triggerCharacter: context.triggerCharacter } : {})
+        })
+        if (!res.ok) return { suggestions: [] }
+        const word = model.getWordUntilPosition(position)
+        const range: Monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: word.startColumn,
+          endColumn: word.endColumn
+        }
+        const suggestions: Monaco.languages.CompletionItem[] = res.value.items.map((item: ScriptLangCompletionItem, index: number) => ({
+          label: item.label,
+          kind: mapCompletionKind(monaco, item.kind),
+          detail: item.detail,
+          documentation: item.documentation,
+          insertText: item.insertText ?? item.label,
+          sortText: `${String(item.sortOrder).padStart(3, '0')}_${String(index).padStart(4, '0')}_${item.label}`,
+          range
+        }))
+        return { suggestions, incomplete: res.value.isIncomplete }
+      }
+    })
+
+    const hoverProvider = monaco.languages.registerHoverProvider('csharp', {
+      provideHover: async (model, position) => {
+        if (!model.uri.toString().startsWith(sessionUriPrefix) || !resolvedApi?.scriptHover) {
+          return null
+        }
+        const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
+        if (!entry) return null
+        const file = fileByKeyRef.current.get(entry[0])
+        if (!file) return null
+        const res = await resolvedApi.scriptHover({
+          sessionId: session.sessionId,
+          projectId: file.projectId,
+          relativePath: file.relativePath,
+          line: position.lineNumber,
+          column: position.column
+        })
+        if (!res.ok || !res.value.found || !res.value.signature) return null
+        const contents: Monaco.IMarkdownString[] = [
+          { value: `\`\`\`csharp\n${res.value.signature}\n\`\`\`` }
+        ]
+        if (res.value.documentation) {
+          contents.push({ value: res.value.documentation })
+        }
+        return {
+          contents,
+          range: {
+            startLineNumber: Math.max(1, res.value.startLine),
+            startColumn: Math.max(1, res.value.startColumn),
+            endLineNumber: Math.max(1, res.value.endLine),
+            endColumn: Math.max(1, res.value.endColumn)
+          }
+        }
+      }
+    })
+
+    if (initialDiagnostics.length > 0) {
+      applyDiagnosticsMarkers(initialDiagnostics)
+    } else {
+      void refreshDiagnostics()
+    }
+
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+      completionProvider.dispose()
+      hoverProvider.dispose()
+      f12Action.dispose()
+      saveAction.dispose()
+      cursorListener.dispose()
+      contentListeners.forEach(d => d.dispose())
+      for (const disposer of dirtyDisposersRef.current.values()) disposer.dispose()
+      dirtyDisposersRef.current.clear()
+      instance.dispose()
+      editorRef.current = null
+      for (const model of initialModels.values()) {
+        if (!model.isDisposed()) {
+          monaco.editor.setModelMarkers(model, diagnosticsOwner, [])
+          model.dispose()
+        }
+      }
+      modelsRef.current.clear()
+      overflow.remove()
+    }
+  }, [session.sessionId])
+
+  // Sync active file model & read-only mode when user switches files in the left tree.
+  useEffect(() => {
+    const editor = editorRef.current
+    if (!editor || !activeFile) return
+    const key = scriptFileKey(activeFile.projectId, activeFile.relativePath)
+    const model = modelsRef.current.get(key)
+    if (model && !model.isDisposed() && editor.getModel() !== model) {
+      editor.setModel(model)
+    }
+    editor.updateOptions({ readOnly: activeFile.readOnly })
+  }, [activeFile])
+
+  const activeIsDirty = activeFile ? dirtyKeys.has(scriptFileKey(activeFile.projectId, activeFile.relativePath)) : false
+
+  return <section className="ssis-script-tab" aria-label={`C# Script Editor: ${session.scriptName}`}>
+    <header className="ssis-script-bar">
+      <div className="ssis-script-title-group">
+        <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
+        <strong className="ssis-script-title">{session.scriptName}</strong>
+        <span className="ssis-pill neutral">{session.kind === 'scriptComponent' ? 'Script Component' : 'Script Task'}</span>
+        <span className="ssis-pill accent">{session.tier === 'tierB' ? 'Tier B · .NET Proxy' : 'Tier A · net472'}</span>
+        <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
+        {!session.trusted && <span className="ssis-pill warn">
+          <Icon name="warning" />
+          <span>Restricted Mode</span>
+        </span>}
+      </div>
+
+      <div className="ssis-script-actions">
+        <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
+          <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
+          <span>
+            {diagnosticsLoading
+              ? 'Roslyn: analyzing...'
+              : errorCount > 0
+                ? `Roslyn: ${errorCount} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? `, ${warningCount} warn` : ''}`
+                : warningCount > 0
+                  ? `Roslyn: 0 errors, ${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`
+                  : 'Roslyn: 0 errors'}
+          </span>
+        </span>
+
+        {!session.trusted && onTrustWorkspace && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          onClick={onTrustWorkspace}
+        >
+          <Icon name="workspace-trusted" />
+          <span>Trust Workspace</span>
+        </button>}
+
+        <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!activeFile || activeFile.language !== 'csharp'}
+          title="Go to Definition (F12)"
+          onClick={() => { void handleGoToDefinition() }}
+        >
+          <Icon name="go-to-file" />
+          <span>Definition</span>
+        </button>
+
+        <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={saving || !activeFile || activeFile.readOnly || !activeIsDirty}
+          title="Save active script file (Ctrl+S)"
+          onClick={() => { void handleSaveActive() }}
+        >
+          <Icon name="save" />
+          <span>{saving ? 'Saving...' : activeIsDirty ? 'Save*' : 'Save'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="ui-button primary"
+          disabled={building || !session.trusted}
+          title={session.trusted ? 'Build Tier A (net472) script assembly via Main ScriptBuildRunner' : 'Trust this workspace folder to build scripts'}
+          onClick={() => { void handleBuildTierA() }}
+        >
+          <Icon name="tools" />
+          <span>{building ? 'Building...' : 'Build Script'}</span>
+        </button>
+
+        {onClose && <button
+          type="button"
+          className="ui-button icon-button"
+          aria-label="Close Script Editor"
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </button>}
+      </div>
+    </header>
+
+    <div className="ssis-script-split">
+      <aside className="ssis-script-files" aria-label="Script project files">
+        <div className="ssis-script-files-section">
+          <div className="ssis-script-files-heading">
+            <Icon name="folder-opened" />
+            <span>{session.scriptName}</span>
+          </div>
+          {primaryFiles.map(file => {
+            const key = scriptFileKey(file.projectId, file.relativePath)
+            const selected = activeKey === key
+            const isDirty = dirtyKeys.has(key)
+            const counts = diagCountsByFile.get(key)
+            return <button
+              key={key}
+              type="button"
+              className={`ssis-script-file-row${selected ? ' is-selected' : ''}${file.readOnly ? ' is-readonly' : ''}`}
+              aria-current={selected ? 'true' : undefined}
+              title={file.displayPath}
+              onClick={() => setActiveKey(key)}
+            >
+              <span className="ssis-script-file-ico" aria-hidden="true">
+                <Icon name={file.language === 'json' ? 'json' : file.readOnly ? 'lock' : 'file-code'} />
+              </span>
+              <span className="ssis-script-file-name">
+                {file.relativePath}{isDirty ? ' *' : ''}
+              </span>
+              {file.readOnly && file.language === 'csharp' && <span className="ssis-script-file-tag">gen</span>}
+              {counts && counts.errors > 0 && <span className="ssis-script-file-count is-error">{counts.errors}</span>}
+              {counts && counts.errors === 0 && counts.warnings > 0 && <span className="ssis-script-file-count is-warn">{counts.warnings}</span>}
+            </button>
+          })}
+        </div>
+
+        {sharedGroups.length > 0 && <div className="ssis-script-files-section">
+          <div className="ssis-script-files-heading is-shared">
+            <Icon name="folder-library" />
+            <span>Shared Libraries ({sharedGroups.length})</span>
+          </div>
+          {sharedGroups.map(group => <div key={group.projectId} className="ssis-script-lib-group">
+            <div className="ssis-script-lib-name" title={group.rootRelativePath}>
+              <Icon name="references" />
+              <span>{group.name}</span>
+            </div>
+            {group.files.map(file => {
+              const key = scriptFileKey(file.projectId, file.relativePath)
+              const selected = activeKey === key
+              const isDirty = dirtyKeys.has(key)
+              const counts = diagCountsByFile.get(key)
+              return <button
+                key={key}
+                type="button"
+                className={`ssis-script-file-row is-nested${selected ? ' is-selected' : ''}`}
+                aria-current={selected ? 'true' : undefined}
+                title={file.displayPath}
+                onClick={() => setActiveKey(key)}
+              >
+                <span className="ssis-script-file-ico" aria-hidden="true">
+                  <Icon name="file-code" />
+                </span>
+                <span className="ssis-script-file-name">
+                  {file.relativePath}{isDirty ? ' *' : ''}
+                </span>
+                {counts && counts.errors > 0 && <span className="ssis-script-file-count is-error">{counts.errors}</span>}
+                {counts && counts.errors === 0 && counts.warnings > 0 && <span className="ssis-script-file-count is-warn">{counts.warnings}</span>}
+              </button>
+            })}
+          </div>)}
+        </div>}
+
+        <div className="ssis-script-files-footer">
+          <span>AdhocWorkspace · {session.referenceCount} allowlisted refs</span>
+        </div>
+      </aside>
+
+      <div className="ssis-script-editor-col">
+        <div className="ssis-script-crumb">
+          <span className="ssis-script-crumb-path">{activeFile?.displayPath ?? session.sourcePath}</span>
+          {activeFile?.readOnly && <span className="ssis-pill neutral">
+            <Icon name="lock" />
+            <span>Read-only generated</span>
+          </span>}
+          {activeFile?.isSharedLibrary && <span className="ssis-pill info">
+            <Icon name="folder-library" />
+            <span>Shared Library: {activeFile.projectName}</span>
+          </span>}
+          <span className="ssis-script-crumb-spacer" />
+          <span className="ssis-script-crumb-meta">
+            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? 'net8.0' : 'net472'}
+          </span>
+        </div>
+
+        <div className="ssis-script-monaco" ref={containerRef} />
+
+        <div className="ssis-script-bottom">
+          <div className="ssis-script-bottom-bar" role="tablist" aria-label="Script diagnostics and build output">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bottomTab === 'problems'}
+              className={`ssis-script-bottom-tab${bottomTab === 'problems' ? ' is-active' : ''}`}
+              onClick={() => setBottomTab('problems')}
+            >
+              <Icon name={errorCount > 0 ? 'error' : 'warning'} />
+              <span>Problems ({diagnostics.length}{diagnosticsTruncated ? '+' : ''})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bottomTab === 'build'}
+              className={`ssis-script-bottom-tab${bottomTab === 'build' ? ' is-active' : ''}`}
+              onClick={() => setBottomTab('build')}
+            >
+              <Icon name="output" />
+              <span>Build Output{buildOutcome ? (buildOutcome.ok ? ' · Succeeded' : ' · Failed') : ''}</span>
+            </button>
+            <span className="ssis-script-bottom-status">{statusMessage}</span>
+          </div>
+
+          {bottomTab === 'problems' ? <div className="ssis-script-problems" role="tabpanel" aria-label="Roslyn Problems">
+            {diagnostics.length === 0
+              ? <div className="ssis-script-empty-panel">
+                <Icon name="pass" />
+                <span>No Roslyn compiler errors or warnings in this script or its referenced shared libraries.</span>
+              </div>
+              : <ul className="ssis-script-problem-list">
+                {diagnostics.map((item, idx) => <li key={`${item.projectId}:${item.relativePath}:${item.id}:${item.startLine}:${item.startColumn}:${idx}`}>
+                  <button
+                    type="button"
+                    className={`ssis-script-problem-row sev-${item.severity}`}
+                    onClick={() => jumpToLocation(item.projectId, item.relativePath, item.startLine, item.startColumn)}
+                  >
+                    <span className="ssis-script-problem-ico" aria-hidden="true">
+                      <Icon name={item.severity === 'error' ? 'error' : item.severity === 'warning' ? 'warning' : 'info'} />
+                    </span>
+                    <span className="ssis-script-problem-code">{item.id}</span>
+                    <span className="ssis-script-problem-msg">{item.message}</span>
+                    <span className="ssis-script-problem-loc">
+                      {item.projectId !== 'primary' ? `${item.projectId}/` : ''}{item.relativePath} ({item.startLine}, {item.startColumn})
+                    </span>
+                  </button>
+                </li>)}
+              </ul>}
+          </div> : <div className="ssis-script-build-panel" role="tabpanel" aria-label="Tier A Build Output">
+            {!buildOutcome ? <div className="ssis-script-empty-panel">
+              <Icon name="tools" />
+              <span>{session.trusted ? 'Click Build Script to compile this Tier A (net472) script via Main ScriptBuildRunner.' : 'Workspace is in Restricted Mode. Trust this workspace folder to run dotnet build.'}</span>
+            </div> : <div className="ssis-script-build-details">
+              <div className={`ssis-script-build-summary ${buildOutcome.ok ? 'is-ok' : 'is-error'}`}>
+                <Icon name={buildOutcome.ok ? 'pass' : 'error'} />
+                <strong>{buildOutcome.ok ? `Build succeeded in ${buildOutcome.durationMs} ms` : (buildOutcome.error ?? 'Build failed')}</strong>
+                {buildOutcome.assemblyName && <span>Assembly: {buildOutcome.assemblyName} ({buildOutcome.assemblyByteLength ?? 0} bytes)</span>}
+              </div>
+
+              {buildOutcome.warnings.length > 0 && <div className="ssis-script-native-warnings" role="alert">
+                <div className="ssis-script-native-warnings-head">
+                  <Icon name="warning" />
+                  <strong>Native / Mixed-Mode DLL Warnings ({buildOutcome.warnings.length})</strong>
+                </div>
+                <ul>
+                  {buildOutcome.warnings.map((warn, i) => <li key={`${warn.code}:${warn.assemblyName}:${i}`}>
+                    <code>{warn.assemblyName}</code>: {warn.message}
+                  </li>)}
+                </ul>
+              </div>}
+
+              {buildOutcome.diagnostics.length > 0 && <ul className="ssis-script-problem-list">
+                {buildOutcome.diagnostics.map((diag, i) => <li key={`${diag.code ?? 'MSBUILD'}:${i}`} className={`ssis-script-problem-row sev-${diag.severity}`}>
+                  <span className="ssis-script-problem-ico" aria-hidden="true">
+                    <Icon name={diag.severity === 'error' ? 'error' : 'warning'} />
+                  </span>
+                  <span className="ssis-script-problem-code">{diag.code ?? 'MSBUILD'}</span>
+                  <span className="ssis-script-problem-msg">{diag.message}</span>
+                  {diag.file && <span className="ssis-script-problem-loc">{diag.file}{diag.line ? ` (${diag.line}${diag.column ? `, ${diag.column}` : ''})` : ''}</span>}
+                </li>)}
+              </ul>}
+
+              {(buildOutcome.stdout || buildOutcome.stderr) && <pre className="ssis-script-build-log">
+                {buildOutcome.stdout}{buildOutcome.stderr ? `\n${buildOutcome.stderr}` : ''}
+              </pre>}
+            </div>}
+          </div>}
+        </div>
+      </div>
+    </div>
+  </section>
+}

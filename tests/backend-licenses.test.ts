@@ -29,10 +29,14 @@ const exceptions = new Map([
 ])
 
 describe('backend package licenses', () => {
-  it('aggregates all shipped backend lock files including Varia.Backend and Varia.SsisHost', () => {
+  it('aggregates all shipped backend lock files including Varia.Backend, Varia.Ssis.ScriptLangHost and Varia.SsisHost', () => {
     expect(lockFiles).toContain('backend/Varia.Backend/packages.lock.json')
+    expect(lockFiles).toContain('backend/Varia.Ssis.ScriptLangHost/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.SsisHost/packages.lock.json')
     expect(lockFiles.some(file => file.includes('.Tests/'))).toBe(false)
+    const roslyn = inventory.filter(entry => entry.id.startsWith('Microsoft.CodeAnalysis.'))
+    expect(roslyn.length).toBeGreaterThanOrEqual(4)
+    expect(roslyn.every(entry => entry.license === 'MIT')).toBe(true)
   })
   it('lists every package resolved across all backend lock files at its locked version (node scripts/package-licenses.mjs regenerates it)', () => {
     expect(inventory.map(({ id, version }) => ({ id, version }))).toEqual(lockedPackages(locks))

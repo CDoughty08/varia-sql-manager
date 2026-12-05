@@ -242,6 +242,12 @@ if (args is [SsisScriptCodecChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS script codec checks.");
     return;
 }
+if (args is [SsisScriptLangChecks.Argument])
+{
+    await SsisScriptLangChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS script language host checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -806,6 +812,7 @@ if (liveGroup is null)
         ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
         ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),
+        ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

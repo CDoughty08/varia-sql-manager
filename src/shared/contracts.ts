@@ -61,6 +61,22 @@ import type {
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
 import type { SsisStudioScriptMainMethods } from './ssis-studio/scripts.ts'
+import type {
+  ScriptLangState,
+  SsisScriptBuildTierAInput,
+  SsisScriptCloseInput,
+  SsisScriptCompleteResult,
+  SsisScriptDefinitionResult,
+  SsisScriptDiagnosticsInput,
+  SsisScriptDiagnosticsResult,
+  SsisScriptEditorSession,
+  SsisScriptHoverResult,
+  SsisScriptOpenInput,
+  SsisScriptPositionInput,
+  SsisScriptSaveFileInput,
+  SsisScriptTierABuildOutcome,
+  SsisScriptUpdateInput
+} from './ssis-studio/script-lang.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1507,6 +1523,16 @@ export interface SsisStudioApi {
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
+  scriptLangState?(): Promise<ApiResult<ScriptLangState>>
+  openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
+  updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>
+  saveScriptFile?(input: SsisScriptSaveFileInput): Promise<ApiResult<{ saved: true; version: number }>>
+  scriptDiagnostics?(input: SsisScriptDiagnosticsInput): Promise<ApiResult<SsisScriptDiagnosticsResult>>
+  scriptComplete?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptCompleteResult>>
+  scriptHover?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptHoverResult>>
+  scriptDefinition?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptDefinitionResult>>
+  closeScriptSession?(input: SsisScriptCloseInput): Promise<ApiResult<{ sessionId: string; closed: boolean }>>
+  buildScriptTierA?(input: SsisScriptBuildTierAInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

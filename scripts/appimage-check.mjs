@@ -95,7 +95,7 @@ async function inspect(appImage) {
     const extract = spawnSync(appImage, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'] })
     if (extract.status !== 0) throw new Error(`The AppImage did not extract (exit ${extract.status}).`)
     const root = join(work, 'squashfs-root'), appRun = readFileSync(join(root, 'AppRun'), 'utf8'), executable = appRunExecutable(appRun)
-    for (const file of [executable, 'resources/app.asar', 'resources/backend/Varia.Backend', 'chrome-sandbox']) {
+    for (const file of [executable, 'resources/app.asar', 'resources/backend/Varia.Backend', 'resources/backend/Varia.Ssis.ScriptLangHost', 'chrome-sandbox']) {
       if (!existsSync(join(root, file))) throw new Error(`The AppImage lacks ${file}.`)
     }
     if (existsSync(join(root, 'resources', 'sqltools-service'))) throw new Error('The AppImage must not bundle retired resources/sqltools-service files.')

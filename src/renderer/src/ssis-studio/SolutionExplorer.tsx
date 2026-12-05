@@ -3,6 +3,7 @@ import type {
   SsisHostStatusView,
   SsisProjectSummary,
   SsisRecentView,
+  SsisScriptNode,
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
@@ -35,6 +36,7 @@ export interface SolutionExplorerProps {
   readonly onTrustWorkspace: (projectId?: string) => void
   readonly onManageVault: () => void
   readonly onDismissError: () => void
+  readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -116,7 +118,8 @@ export default function SolutionExplorer({
   onUnlockProject,
   onTrustWorkspace,
   onManageVault,
-  onDismissError
+  onDismissError,
+  onOpenScript
 }: SolutionExplorerProps) {
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
   const query = filter.trim().toLowerCase()
@@ -559,11 +562,19 @@ export default function SolutionExplorer({
                     data-ssis-project-id={project.id}
                     title={`${script.relativePath} (${script.packageName} · ${script.taskName})`}
                     onClick={() => onSelectNode(key)}
+                    onDoubleClick={() => onOpenScript?.(project.id, script)}
                   >
                     <TreeIndent depth={2} />
                     <span className="ssis-tree-tw" aria-hidden="true" />
                     <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-script" /></span>
                     <span className="ssis-tree-lbl">{script.name}</span>
+                    {onOpenScript && <button
+                      type="button"
+                      className="ssis-inline-pill is-hover-only"
+                      onClick={ev => { ev.stopPropagation(); onOpenScript(project.id, script) }}
+                    >
+                      <span>Edit</span>
+                    </button>}
                   </div>
                 })}
               </>}

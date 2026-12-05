@@ -8,11 +8,12 @@ import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { ScriptBuildRunner, SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
+import { ScriptBuildRunner, SsisScriptEditorHost, SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -130,6 +131,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appScheme
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
+let scriptLang: ScriptLangSupervisor | undefined
+let ssisScriptEditorHost: SsisScriptEditorHost | undefined
 let ssisStudioSession: SsisStudioSessionService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
 let resultsPort: ResultsPortHost | undefined
@@ -210,6 +213,7 @@ let closeIntent: CloseIntent | undefined
 let quitting = false
 let backendStopped = false
 let ssisHostStopped = false
+let scriptLangStopped = false
 let scriptBuildsStopped = false
 let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
@@ -491,6 +495,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
+  ssisScriptEditorHost?.reset()
   void ssisScriptBuildRunner?.killAll(!relaunch)
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
@@ -1082,6 +1088,12 @@ app.whenReady().then(async () => {
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
     power: powerMonitor
   })
+  // Isolated .NET 11 Roslyn C# script language host: lazy-spawned (0 MB idle until a C# script opens).
+  scriptLang = new ScriptLangSupervisor(scriptLangSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+    appVersion: app.getVersion(),
+    trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+    power: powerMonitor
+  })
   const memoryLimit = new ResultMemoryLimit({
     request: (params, generation) => backend.request('results.setMemoryLimit', params, { generation }),
     onState: listener => backend.onState(listener), read: () => settings.current()['queryResults.grid.memoryLimitGiB']
@@ -1185,6 +1197,16 @@ app.whenReady().then(async () => {
     onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) }
   })
   registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession })
+  ssisScriptEditorHost = new SsisScriptEditorHost({
+    scriptLang,
+    registry: ssisRegistry,
+    trust: ssisTrust,
+    buildRunner: ssisScriptBuildRunner,
+    backend: {
+      request: (method, params) => backend.request(method, params)
+    }
+  })
+  registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
@@ -2002,15 +2024,16 @@ app.on('before-quit', event => {
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
   ssisStudioSession?.dispose()
-  // Stop Varia.SsisHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  // Stop Varia.SsisHost, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
     stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    stopScriptLang: !scriptLangStopped && scriptLang ? () => scriptLang!.stop() : undefined,
     stopScriptBuilds: !scriptBuildsStopped && ssisScriptBuildRunner ? () => ssisScriptBuildRunner!.killAll(true) : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),
-    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptBuildsStopped = true },
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)
   })
