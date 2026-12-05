@@ -120,6 +120,18 @@ function StopConfirm({ state, onAnswer }: { readonly state: SsisOperationsState;
   </div>
 }
 
+/** In-flight Stop Operation requests: lets the user cancel a stop waiting on SSISDB locks. */
+function StoppingBar({ stopping, onCancel }: { readonly stopping: readonly number[]; readonly onCancel: (operationId: number) => void }) {
+  if (stopping.length === 0) return null
+  return <>
+    {stopping.map(operationId => <div key={operationId} className="ssis-notice" role="status">
+      <Icon name="loading" spin />
+      <span className="ssis-notice-text">{operationsText.stoppingOperation(operationId)}</span>
+      <button type="button" className="ssis-tool" title={`Cancel stopping operation ${operationId}`} onClick={() => onCancel(operationId)}>Cancel</button>
+    </div>)}
+  </>
+}
+
 /** Why the view stopped, in place of its tiles, filters and rows: no catalog (nothing to retry here), or a failure Retry may get past. */
 function Ended({ end, onRetry }: { readonly end: SsisOperationsEnd; readonly onRetry: () => void }) {
   return <div className="ssis-operations-ended">
@@ -160,6 +172,7 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
     <div className="ssis-operations">
       <StopConfirm state={state} onAnswer={stop => service.answerStop(documentId, stop)} />
+      <StoppingBar stopping={state.stopping} onCancel={operationId => service.cancelStop(documentId, operationId)} />
       {state.notice && (state.notice.tone === 'error'
         ? <InlineError message={state.notice.text} code={state.notice.code} actions={[{ label: 'Dismiss', run: () => service.dismissNotice(documentId) }]} />
         : <div className="ssis-notice" role="status"><Icon name="info" /><span className="ssis-notice-text">{state.notice.text}</span><button type="button" aria-label="Dismiss notice" onClick={() => service.dismissNotice(documentId)}><Icon name="close" /></button></div>)}
@@ -625,6 +638,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     : readState(read, connected, <StatusPill tone={runTone(overview.status)} label={statusLabel(overview.status)} />)
   const body = <div className="ssis-page ssis-run" data-ssis-page="execution">
     <StopConfirm state={state} onAnswer={stop => operations.answerStop(documentId, stop)} />
+    <StoppingBar stopping={state.stopping} onCancel={operationId => operations.cancelStop(documentId, operationId)} />
     {state.notice && (state.notice.tone === 'error'
       ? <InlineError message={state.notice.text} code={state.notice.code} actions={[{ label: 'Dismiss', run: () => operations.dismissNotice(documentId) }]} />
       : <div className="ssis-notice" role="status"><Icon name="info" /><span className="ssis-notice-text">{state.notice.text}</span><button type="button" aria-label="Dismiss notice" onClick={() => operations.dismissNotice(documentId)}><Icon name="close" /></button></div>)}

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Stop blocked SSIS Execute Package and Stop Operation requests, and harden SSIS scripts and errors:** Execute Package now offers a **Stop** button while starting, and Operations shows an inline **Cancel** button while a Stop Operation request is waiting on SSISDB locks. Execute Package scripts emit an unquoted `<sensitive value>` placeholder with a header comment when sensitive values are present so an unedited script fails to parse instead of passing placeholder text as a secret. If Execute Package fails or is stopped after creating an execution, the error now names the created execution ID, and unexpected errors in SSIS action steps record failed/skipped steps and run Create Catalog cleanup cleanly.
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 
 ## [0.10.1] - 2026-12-04
