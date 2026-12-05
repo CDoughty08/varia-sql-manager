@@ -21,6 +21,7 @@ public static class ExtensionDiscoveryChecks
         CheckIncludeBuiltInAndExplicitBandAndValidation(check);
         CheckBoundsCapAndTruncation(check);
         CheckPackageLoadFromXmlAndConnectionBaseService(check);
+        CheckComInterfaceReflectorAndBadImageMessage(check);
     }
 
     private static void CheckDiscoveryFilteringSortingAndNoPathLeak(Action<bool, string> check)
@@ -215,6 +216,82 @@ public static class ExtensionDiscoveryChecks
         check(online, "IDtsConnectionBaseService.IsDesignerOnline returns true");
         var matched = baseConnType.GetMethod("GetConnectionsOfType")!.Invoke(svc, new object?[] { "AzureStorage" }) as ArrayList;
         check(matched is not null && matched.Count == 1, "IDtsConnectionBaseService.GetConnectionsOfType filters matching AzureStorage connection");
+    }
+
+    private interface IBaseComPipe
+    {
+        IEnumerable ComponentMetaDataCollection { get; }
+    }
+
+    private interface IDerivedComPipe : IBaseComPipe { }
+
+    private interface IBaseComWrapper
+    {
+        void AcquireConnections(object? transaction);
+        void ReinitializeMetaData();
+        void ReleaseConnections();
+    }
+
+    private interface IDerivedComWrapper : IBaseComWrapper { }
+
+    private sealed class ExplicitComOnlyPipe : IDerivedComPipe
+    {
+        private readonly List<object> items = new() { "comp-1" };
+        IEnumerable IBaseComPipe.ComponentMetaDataCollection => items;
+    }
+
+    private sealed class ExplicitComOnlyWrapper : IDerivedComWrapper
+    {
+        public bool Acquired { get; private set; }
+        public bool Reinitialized { get; private set; }
+        public bool Released { get; private set; }
+        void IBaseComWrapper.AcquireConnections(object? transaction) => Acquired = true;
+        void IBaseComWrapper.ReinitializeMetaData() => Reinitialized = true;
+        void IBaseComWrapper.ReleaseConnections() => Released = true;
+    }
+
+    private sealed class BadImageMockLocator : IManagedDtsLocator
+    {
+        public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => new[]
+        {
+            new ManagedDtsBandInfo("17.0", "2025", "17.0.0.0", true)
+        };
+
+        public Assembly LoadBand(string band) =>
+            throw new BadImageFormatException(@"Could not load file or assembly 'C:\Windows\Microsoft.NET\assembly\GAC_32\Microsoft.SqlServer.ManagedDTS\v4.0_17.0.0.0\Microsoft.SqlServer.ManagedDTS.dll'.");
+    }
+
+    private static void CheckComInterfaceReflectorAndBadImageMessage(Action<bool, string> check)
+    {
+        // Simulate System.__ComObject where CLR GetProperty/GetMethod return null and members live on inherited COM interfaces.
+        var pipe = new ExplicitComOnlyPipe();
+        check(pipe.GetType().GetProperty("ComponentMetaDataCollection") is null, "ExplicitComOnlyPipe hides CLR property like __ComObject");
+        var comps = DtsPipelineComReflector.ReadProperty(pipe, "ComponentMetaDataCollection", typeof(IDerivedComPipe)) as IEnumerable;
+        check(comps is not null && comps.Cast<object>().Count() == 1, "DtsPipelineComReflector reads inherited COM interface property");
+
+        var wrapper = new ExplicitComOnlyWrapper();
+        check(wrapper.GetType().GetMethod("ReinitializeMetaData") is null, "ExplicitComOnlyWrapper hides CLR method like __ComObject");
+        var acq = DtsPipelineComReflector.FindMethod(wrapper, "AcquireConnections", new[] { typeof(object) }, typeof(IDerivedComWrapper));
+        var reinit = DtsPipelineComReflector.FindMethod(wrapper, "ReinitializeMetaData", Type.EmptyTypes, typeof(IDerivedComWrapper));
+        var rel = DtsPipelineComReflector.FindMethod(wrapper, "ReleaseConnections", Type.EmptyTypes, typeof(IDerivedComWrapper));
+        check(acq is not null && reinit is not null && rel is not null, "DtsPipelineComReflector resolves inherited COM interface methods");
+        acq!.Invoke(wrapper, new object?[] { null });
+        reinit!.Invoke(wrapper, null);
+        rel!.Invoke(wrapper, null);
+        check(wrapper.Acquired && wrapper.Reinitialized && wrapper.Released, "DtsPipelineComReflector invokes inherited COM interface lifecycle methods");
+
+        // BadImageFormatException must never leak local GAC/filesystem paths in ExtensionDiscoveryHandler response.
+        var badDispatcher = new SsisHostDispatcher(new BadImageMockLocator());
+        var badRes = (Dictionary<string, object?>)badDispatcher.DispatchAsync(
+            "ssisHost.extensions.list",
+            new Dictionary<string, object?> { ["targetBand"] = "17.0" },
+            new RequestContext(99, "ssisHost.extensions.list", 30_000)).GetAwaiter().GetResult();
+        var badMsg = badRes["message"] as string ?? string.Empty;
+        check(badRes["installed"] is false, "ExtensionDiscoveryHandler marks installed=false on BadImageFormatException");
+        check(badMsg.IndexOf("architecture mismatch", StringComparison.OrdinalIgnoreCase) >= 0
+            && badMsg.IndexOf(@"C:\", StringComparison.OrdinalIgnoreCase) < 0
+            && badMsg.IndexOf(".dll", StringComparison.OrdinalIgnoreCase) < 0,
+            "ExtensionDiscoveryHandler BadImageFormatException message is path-free");
     }
 
     public sealed class FakeConnItem

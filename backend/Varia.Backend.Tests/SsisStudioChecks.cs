@@ -1790,6 +1790,71 @@ internal static class SsisStudioChecks
                 oversizedTypeThrew = true;
             }
             check(oversizedTypeThrew, "saveDataFlow enforces RequireBounded on column.dataType");
+
+            // 4f. 3rd-party assembly-qualified CreationName / ComponentClassId > 260 chars (up to 512) round-trips cleanly; > 512 rejected
+            var longTaskCreation = "Vendor.VeryLongNamespace.SubNamespace.IntegrationServices.Tasks." + new string('A', 220) + ", Vendor.LongAssembly, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35";
+            check(longTaskCreation.Length > 260 && longTaskCreation.Length <= 512, "test 3rd-party task creationName is in 261..512 range");
+            var longTaskDto = sqlExec with
+            {
+                Id = "Package\\LongVendorTask",
+                DtsId = "{55555555-5555-5555-5555-555555555551}",
+                RefId = "Package\\LongVendorTask",
+                ObjectName = "LongVendorTask",
+                CreationName = longTaskCreation,
+                ExecutableType = longTaskCreation,
+                Kind = "Other",
+                Description = "3rd-party task with >260 char assembly-qualified name",
+                ObjectDataXml = null,
+                HasProtectedObjectData = false,
+                Attributes = null,
+                ForEachXml = null,
+            };
+            await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(tempDir, pkgPath, [.. loaded.Executables, longTaskDto], loaded.PrecedenceConstraints, loaded.EventHandlers, loaded.Layout, CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            var reloadedLongTask = (SsisStudioLoadPackageGraphResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadPackageGraph",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(tempDir, pkgPath), json),
+                json,
+                CancellationToken.None);
+            check(reloadedLongTask.Executables.Any(e => e.ObjectName == "LongVendorTask" && e.CreationName == longTaskCreation),
+                "savePackageGraph accepts and round-trips >260-char (<=512) 3rd-party CreationName");
+
+            var longCompClass = "Vendor.VeryLongNamespace.SubNamespace.IntegrationServices.Components." + new string('B', 220) + ", Vendor.LongCompAsm, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35";
+            check(longCompClass.Length > 260 && longCompClass.Length <= 512, "test 3rd-party componentClassId is in 261..512 range");
+            var longCompEdit = new SsisStudioDataFlowComponentEditDto(
+                Id: "Package\\Load Sales DFT\\LongVendorSource",
+                Name: "LongVendorSource",
+                ComponentClassId: longCompClass,
+                RefId: "Package\\Load Sales DFT\\LongVendorSource",
+                Description: "3rd-party managed source");
+            var longDfSaved = (SsisStudioSaveDataFlowResult)await dispatcher.DispatchAsync(
+                "ssisStudio.saveDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT", [dcEdit, longCompEdit], [], CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(longDfSaved.Saved, "saveDataFlow accepts >260-char (<=512) 3rd-party ComponentClassId");
+            var longDfXml = File.ReadAllText(pkgPath);
+            check(longDfXml.Contains("Microsoft.ManagedComponentHost", StringComparison.Ordinal) && longDfXml.Contains(longCompClass, StringComparison.Ordinal),
+                "saveDataFlow wraps >260-char assembly-qualified 3rd-party component into Microsoft.ManagedComponentHost + UserComponentTypeName");
+
+            var tooLongClassThrew = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveDataFlow",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveDataFlowArgs(tempDir, pkgPath, "Package\\Load Sales DFT",
+                        [longCompEdit with { ComponentClassId = new string('Z', 513) }], [], CleanGitMode: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                tooLongClassThrew = true;
+            }
+            check(tooLongClassThrew, "saveDataFlow still rejects ComponentClassId exceeding 512 chars");
         }
         finally
         {

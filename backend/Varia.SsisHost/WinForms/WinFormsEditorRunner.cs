@@ -794,20 +794,8 @@ internal sealed class WinFormsEditorRunner
         }
     }
 
-    private static Assembly? TryLoadCompanionAssembly(string simpleName, string band)
-    {
-        foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
-        {
-            if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
-            var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
-            try { return Assembly.Load(new AssemblyName(strongName)); }
-            catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException)
-            {
-                return null;
-            }
-        }
-        return null;
-    }
+    private static Assembly? TryLoadCompanionAssembly(string simpleName, string band) =>
+        DtsPipelineComReflector.TryLoadCompanionAssembly(simpleName, band);
 
     private static bool IsMissingSsdtDesignAssembly(string message) =>
         message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0
@@ -826,41 +814,8 @@ internal sealed class WinFormsEditorRunner
         return $"This native SSIS editor requires {missingName} (installed with Visual Studio SSIS / SSDT), which is not installed on this machine. Use Varia's built-in Property Grid to edit properties directly.";
     }
 
-    private static object? ReadComOrClrProperty(object target, string propertyName, Type? comInterfaceHint)
-    {
-        var direct = target.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-        if (direct is not null) return direct.GetValue(target);
-
-        if (comInterfaceHint is not null)
-        {
-            var prop = FindInterfaceProperty(comInterfaceHint, propertyName);
-            if (prop is not null)
-            {
-                try { return prop.GetValue(target); } catch { }
-            }
-        }
-
-        try
-        {
-            return target.GetType().InvokeMember(propertyName, BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance, null, target, null);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static PropertyInfo? FindInterfaceProperty(Type iface, string propertyName)
-    {
-        var prop = iface.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-        if (prop is not null) return prop;
-        foreach (var parent in iface.GetInterfaces())
-        {
-            prop = parent.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-            if (prop is not null) return prop;
-        }
-        return null;
-    }
+    private static object? ReadComOrClrProperty(object target, string propertyName, Type? comInterfaceHint) =>
+        DtsPipelineComReflector.ReadProperty(target, propertyName, comInterfaceHint);
 
     private static string? NormalizeGuid(string? value)
     {

@@ -23,6 +23,7 @@ export class SsisHostExtensionsClient {
   private readonly cache = new Map<string, SsisExtensionsCatalogResult>()
   private readonly inflight = new Map<string, Promise<SsisExtensionsCatalogResult>>()
   private readonly now: () => number
+  private cacheEpoch = 0
 
   constructor(private readonly deps: SsisHostExtensionsClientDeps) {
     this.now = deps.now ?? Date.now
@@ -33,7 +34,9 @@ export class SsisHostExtensionsClient {
   }
 
   clearCache(): void {
+    this.cacheEpoch++
     this.cache.clear()
+    this.inflight.clear()
   }
 
   async listExtensions(options: HostListExtensionsOptions = {}): Promise<SsisExtensionsCatalogResult> {
@@ -64,7 +67,8 @@ export class SsisHostExtensionsClient {
       return existing
     }
 
-    const pending = this.fetchFresh(options, cacheKey).finally(() => {
+    const epoch = this.cacheEpoch
+    const pending = this.fetchFresh(options, cacheKey, epoch).finally(() => {
       if (this.inflight.get(cacheKey) === pending) {
         this.inflight.delete(cacheKey)
       }
@@ -73,7 +77,7 @@ export class SsisHostExtensionsClient {
     return pending
   }
 
-  private async fetchFresh(options: HostListExtensionsOptions, cacheKey: string): Promise<SsisExtensionsCatalogResult> {
+  private async fetchFresh(options: HostListExtensionsOptions, cacheKey: string, epoch: number): Promise<SsisExtensionsCatalogResult> {
     try {
       const raw = await this.deps.host.request('ssisHost.extensions.list', {
         ...(options.targetBand ? { targetBand: options.targetBand } : {}),
@@ -97,7 +101,7 @@ export class SsisHostExtensionsClient {
         ...(!raw.installed ? { reason: 'not-installed' as const } : {})
       }
 
-      if (result.installed) {
+      if (result.installed && epoch === this.cacheEpoch) {
         this.cache.set(cacheKey, result)
       }
       return result

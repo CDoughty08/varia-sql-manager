@@ -21,7 +21,7 @@ internal static class SsisGraphLimits
     public const int MaxNestingDepth = 16;
     public const int MaxNameChars = 260;
     public const int MaxRefIdChars = 1024;
-    public const int MaxCreationNameChars = 260;
+    public const int MaxCreationNameChars = 512;
     public const int MaxDescriptionChars = 4096;
     public const int MaxExpressionChars = 16_384;
     public const int MaxAnnotationChars = 8192;

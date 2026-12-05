@@ -13,7 +13,7 @@ import {
   type SsisRefreshMetadataResult
 } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
-import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
+import { parseExtensionComponentDragPayload, type SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { SsisCanvasTarget } from '../../menus/targets'
@@ -473,15 +473,42 @@ export default function DataFlowView({
     handleDropExtensionComponent(extension, computeNextToolboxPos())
   }, [computeNextToolboxPos, handleDropExtensionComponent])
 
-  // Lazy non-blocking scan of installed SSIS extensions when opening Data Flow on a Trusted Windows workspace.
-  const autoScannedExtRef = useRef(false)
+  // Lazy non-blocking scan of installed SSIS extensions when opening Data Flow on a Trusted Windows workspace
+  // (re-scans if active project targets a different SQL Server version band).
+  const ownerProjectTargetVersion = useMemo(
+    () => (packageGraph.projectId
+      ? studioState.workspace.projects.find(p => p.id === packageGraph.projectId)?.targetServerVersion
+      : undefined),
+    [packageGraph.projectId, studioState.workspace.projects]
+  )
+  const expectedExtensionsTargetKey = useMemo(
+    () => (ownerProjectTargetVersion
+      ? `version:${ownerProjectTargetVersion}`
+      : packageGraph.projectId
+        ? `project:${packageGraph.projectId}`
+        : 'default'),
+    [ownerProjectTargetVersion, packageGraph.projectId]
+  )
+  const autoScannedTargetKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (autoScannedExtRef.current) return
     if (platform !== 'win32' || !studioState.workspace.hostState.supported || !workspaceTrusted) return
-    if (studioState.extensions !== null || studioState.extensionsLoading) return
-    autoScannedExtRef.current = true
+    if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
+    if (studioState.extensions !== null && studioState.extensionsTargetKey === expectedExtensionsTargetKey) {
+      autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+      return
+    }
+    autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
     void ssisStudio.listExtensions(packageGraph.projectId ? { projectId: packageGraph.projectId } : undefined).catch(() => {})
-  }, [platform, studioState.workspace.hostState.supported, workspaceTrusted, studioState.extensions, studioState.extensionsLoading, ssisStudio, packageGraph.projectId])
+  }, [
+    platform,
+    studioState.workspace.hostState.supported,
+    workspaceTrusted,
+    studioState.extensions,
+    studioState.extensionsTargetKey,
+    expectedExtensionsTargetKey,
+    ssisStudio,
+    packageGraph.projectId
+  ])
 
   const handleScanExtensions = useCallback((forceRefresh = false) => {
     void ssisStudio.listExtensions({
@@ -1327,17 +1354,13 @@ export default function DataFlowView({
             setDropActive(false)
             const extRaw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_EXT_MIME)
             if (extRaw) {
-              try {
-                const parsed = JSON.parse(extRaw) as Partial<SsisExtensionComponentView>
-                if (parsed && typeof parsed.name === 'string' && typeof parsed.creationName === 'string' && parsed.creationName.trim()) {
-                  event.preventDefault()
-                  const eng = engineRef.current
-                  const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 140, y: 120 }
-                  handleDropExtensionComponent(parsed as SsisExtensionComponentView, { x: world.x - 123, y: world.y - 40 })
-                  return
-                }
-              } catch {
-                // Ignore malformed external drag payloads.
+              const parsed = parseExtensionComponentDragPayload(extRaw)
+              if (parsed) {
+                event.preventDefault()
+                const eng = engineRef.current
+                const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 140, y: 120 }
+                handleDropExtensionComponent(parsed, { x: world.x - 123, y: world.y - 40 })
+                return
               }
             }
             const raw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_MIME) || event.dataTransfer.getData('text/plain')

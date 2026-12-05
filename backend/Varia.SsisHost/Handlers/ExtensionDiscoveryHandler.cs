@@ -159,13 +159,13 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
                 installed: false,
                 message: $"SQL Server {SqlVersionForBand(resolvedBand)} Integration Services runtime (ManagedDTS {resolvedBand}) is not installed."));
         }
-        catch (BadImageFormatException ex)
+        catch (BadImageFormatException)
         {
             return Task.FromResult<object>(EmptyResult(
                 band: resolvedBand,
                 sqlVersion: SqlVersionForBand(resolvedBand),
                 installed: false,
-                message: $"ManagedDTS {resolvedBand} architecture mismatch: {ex.Message}"));
+                message: $"ManagedDTS {resolvedBand} architecture mismatch (expected 64-bit x64)."));
         }
 
         context.Token.ThrowIfCancellationRequested();

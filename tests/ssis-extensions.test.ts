@@ -7,11 +7,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { methodPolicies } from '../src/shared/ipc/methods'
 import { ssisHostMethods, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import {
+  parseExtensionComponentDragPayload,
+  parseExtensionTaskDragPayload,
   ssisListExtensionsSchema,
   type SsisExtensionComponentView,
   type SsisExtensionsCatalogResult,
   type SsisExtensionTaskView
 } from '../src/shared/ssis-studio/extensions'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { SsisHostExtensionsClient, SsisHostSupervisor, type SsisHostSpawnSpec } from '../src/main/ssis-host'
 import { registerSsisStudioExtensionsIpc, SsisExtensionsService } from '../src/main/ssis-studio/extensions'
 import { addExtensionTaskFromToolbox, type GraphScopeState } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -340,5 +343,137 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     })
     expect(onInsertExtension).toHaveBeenCalledTimes(1)
     expect(onInsertExtension).toHaveBeenCalledWith(sampleComponentExtensions[0])
+  })
+
+  it('prevents clearCache() race with in-flight scan from repopulating stale cache entries', async () => {
+    let resolveFirst!: (val: unknown) => void
+    let calls = 0
+    const request = vi.fn().mockImplementation(() => {
+      calls++
+      if (calls === 1) {
+        return new Promise(resolve => { resolveFirst = resolve })
+      }
+      return Promise.resolve({
+        band: '17.0',
+        sqlVersion: '2025',
+        installed: true,
+        tasks: [sampleTaskExtension],
+        components: [],
+        connections: [],
+        truncated: false
+      })
+    })
+    const client = new SsisHostExtensionsClient({ host: { supported: true, request } as never, now: () => 100 })
+
+    const inflightFirst = client.listExtensions({ targetBand: '17.0' })
+    client.clearCache()
+    resolveFirst({
+      band: '17.0',
+      sqlVersion: '2025',
+      installed: true,
+      tasks: [],
+      components: [],
+      connections: [],
+      truncated: false
+    })
+    await inflightFirst
+
+    // Because clearCache() bumped cacheEpoch before inflightFirst resolved, next call MUST fetch fresh!
+    const fresh = await client.listExtensions({ targetBand: '17.0' })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(fresh.cached).toBe(false)
+    expect(fresh.tasks).toHaveLength(1)
+  })
+
+  it('guards SsisStudioService.listExtensions against out-of-order responses and tracks SQL target version keys', async () => {
+    let resolveSlow!: (res: { ok: true; value: SsisExtensionsCatalogResult }) => void
+    let resolveFast!: (res: { ok: true; value: SsisExtensionsCatalogResult }) => void
+    let callCount = 0
+    const listExtensions = vi.fn().mockImplementation(() => {
+      callCount++
+      if (callCount === 1) return new Promise(resolve => { resolveSlow = resolve })
+      return new Promise(resolve => { resolveFast = resolve })
+    })
+
+    const fakeApi = {
+      platform: 'win32',
+      confirmClose: vi.fn(),
+      ssisStudio: {
+        getWorkspace: vi.fn().mockResolvedValue({
+          ok: true,
+          value: {
+            kind: 'solution',
+            name: 'Multi',
+            displayLocation: 'C:/Multi',
+            trusted: true,
+            projects: [
+              { id: '11111111-1111-4111-8111-111111111111', name: 'P19', targetServerVersion: 'SQLServer2019', state: 'loaded', trusted: true, packages: [], connections: [] },
+              { id: '22222222-2222-4222-8222-222222222222', name: 'P25', targetServerVersion: 'SQLServer2025', state: 'loaded', trusted: true, packages: [], connections: [] }
+            ],
+            vaultAvailable: false,
+            hostState: { supported: true, status: 'standby' }
+          }
+        }),
+        listRecent: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+        listVault: vi.fn().mockResolvedValue({ ok: true, value: { available: false, entries: [] } }),
+        onWorkspaceChanged: vi.fn(() => () => {}),
+        onRecentChanged: vi.fn(() => () => {}),
+        listExtensions
+      }
+    }
+
+    const service = new SsisStudioService(fakeApi as never)
+    // Wait for initial hydrate microtasks
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const pSlow = service.listExtensions({ projectId: '11111111-1111-4111-8111-111111111111' })
+    const pFast = service.listExtensions({ projectId: '22222222-2222-4222-8222-222222222222', forceRefresh: true })
+
+    // Newer call resolves first with SQL 2025 catalog
+    resolveFast({ ok: true, value: sampleCatalog })
+    await pFast
+    expect(service.getSnapshot().extensions?.band).toBe('17.0')
+    expect(service.getSnapshot().extensionsTargetKey).toBe('version:SQLServer2025')
+    expect(service.getSnapshot().extensionsLoading).toBe(false)
+
+    // Older call resolves later with SQL 2019 catalog -> MUST NOT overwrite newer state
+    resolveSlow({
+      ok: true,
+      value: { ...sampleCatalog, band: '15.0', sqlVersion: '2019', tasks: [] }
+    })
+    await pSlow
+    expect(service.getSnapshot().extensions?.band).toBe('17.0')
+    expect(service.getSnapshot().extensionsTargetKey).toBe('version:SQLServer2025')
+    service.dispose()
+  })
+
+  it('strictly validates extension drag-drop payloads and rejects malformed/oversized input', () => {
+    expect(parseExtensionTaskDragPayload('not-json')).toBeNull()
+    expect(parseExtensionTaskDragPayload(JSON.stringify({ name: 'x'.repeat(261), creationName: 'Valid.Task' }))).toBeNull()
+    expect(parseExtensionTaskDragPayload(JSON.stringify({ name: 'Valid', creationName: 'y'.repeat(513) }))).toBeNull()
+    const cleanTask = parseExtensionTaskDragPayload(JSON.stringify({
+      name: 'Flexible File Task',
+      creationName: sampleTaskExtension.creationName,
+      vendor: 'Azure Feature Pack',
+      unexpectedInjected: '<script>'
+    }))
+    expect(cleanTask).not.toBeNull()
+    expect(cleanTask?.name).toBe('Flexible File Task')
+    expect((cleanTask as unknown as Record<string, unknown>)?.unexpectedInjected).toBeUndefined()
+
+    expect(parseExtensionComponentDragPayload(JSON.stringify({
+      name: 'Bad Role',
+      creationName: 'Vendor.Comp, Vendor',
+      role: 'invalid-role'
+    }))).toBeNull()
+    const cleanComp = parseExtensionComponentDragPayload(JSON.stringify({
+      name: 'Flexible File Source',
+      creationName: sampleComponentExtensions[0]!.creationName,
+      role: 'source',
+      description: 'Reads Azure files'
+    }))
+    expect(cleanComp?.role).toBe('source')
+    expect(cleanComp?.description).toBe('Reads Azure files')
   })
 })

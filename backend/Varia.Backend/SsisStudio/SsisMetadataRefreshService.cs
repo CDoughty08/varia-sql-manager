@@ -18,6 +18,7 @@ internal static class SsisDataFlowLimits
     public const int MaxPaths = 1024;
     public const int MaxColumnsPerComponent = 1024;
     public const int MaxNameChars = 260;
+    public const int MaxComponentClassIdChars = 512;
     public const int MaxRefIdChars = 1024;
     public const int MaxDescriptionChars = 4096;
     public const int MaxSqlCommandChars = 262_144;
@@ -675,7 +676,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         {
             SsisStudioLimits.RequireBounded(comp.Id, "component.id", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(comp.Name, "component.name", SsisDataFlowLimits.MaxNameChars);
-            SsisStudioLimits.RequireBounded(comp.ComponentClassId, "component.componentClassId", SsisDataFlowLimits.MaxNameChars);
+            SsisStudioLimits.RequireBounded(comp.ComponentClassId, "component.componentClassId", SsisDataFlowLimits.MaxComponentClassIdChars);
             if (comp.Description is not null)
                 SsisStudioLimits.RequireBounded(comp.Description, "component.description", SsisDataFlowLimits.MaxDescriptionChars, allowEmpty: true);
 

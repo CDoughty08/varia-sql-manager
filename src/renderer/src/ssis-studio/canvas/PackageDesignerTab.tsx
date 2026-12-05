@@ -855,15 +855,35 @@ export default function PackageDesignerTab({
   const winFormsSupported = platform === 'win32' && studioState.workspace.hostState.supported
 
   // Lazy non-blocking scan of installed SSIS extensions when opening a Package Designer on a Trusted Windows workspace
-  // (honors 0 MB Standby idle guarantee when no package designer is open, and stays manual in Restricted Mode).
-  const autoScannedExtensionsRef = useRef(false)
+  // (honors 0 MB Standby idle guarantee when no package designer is open, stays manual in Restricted Mode,
+  // and switches bands automatically when opening a package in a project targeting a different SQL Server version).
+  const expectedExtensionsTargetKey = useMemo(
+    () => (ownerProject?.targetServerVersion
+      ? `version:${ownerProject.targetServerVersion}`
+      : projectId
+        ? `project:${projectId}`
+        : 'default'),
+    [ownerProject?.targetServerVersion, projectId]
+  )
+  const autoScannedTargetKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (autoScannedExtensionsRef.current) return
     if (!winFormsSupported || !projectTrusted) return
-    if (studioState.extensions !== null || studioState.extensionsLoading) return
-    autoScannedExtensionsRef.current = true
+    if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
+    if (studioState.extensions !== null && studioState.extensionsTargetKey === expectedExtensionsTargetKey) {
+      autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+      return
+    }
+    autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
     void ssisStudio.listExtensions(projectId ? { projectId } : undefined).catch(() => {})
-  }, [winFormsSupported, projectTrusted, studioState.extensions, studioState.extensionsLoading, ssisStudio, projectId])
+  }, [
+    winFormsSupported,
+    projectTrusted,
+    studioState.extensions,
+    studioState.extensionsTargetKey,
+    expectedExtensionsTargetKey,
+    ssisStudio,
+    projectId
+  ])
 
   const handleScanExtensions = useCallback((forceRefresh = false) => {
     void ssisStudio.listExtensions({

@@ -1,7 +1,7 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
-import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
+import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisNodeExecutionStatus } from '../../../../shared/ssis-studio/execution'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -365,18 +365,14 @@ export default function ControlFlowCanvasView({
       setDropActive(false)
       const extRaw = event.dataTransfer.getData(SSIS_TOOLBOX_EXT_MIME)
       if (extRaw && onDropExtensionTask) {
-        try {
-          const parsed = JSON.parse(extRaw) as Partial<SsisExtensionTaskView>
-          if (parsed && typeof parsed.name === 'string' && typeof parsed.creationName === 'string' && parsed.creationName.trim()) {
-            event.preventDefault()
-            const eng = engineRef.current
-            const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-            const container = findContainerAtPoint(scene, world.x, world.y)
-            onDropExtensionTask(parsed as SsisExtensionTaskView, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
-            return
-          }
-        } catch {
-          // Ignore malformed external drag payloads.
+        const parsed = parseExtensionTaskDragPayload(extRaw)
+        if (parsed) {
+          event.preventDefault()
+          const eng = engineRef.current
+          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
+          const container = findContainerAtPoint(scene, world.x, world.y)
+          onDropExtensionTask(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
+          return
         }
       }
       const raw = event.dataTransfer.getData(SSIS_TOOLBOX_MIME) || event.dataTransfer.getData('text/plain')
