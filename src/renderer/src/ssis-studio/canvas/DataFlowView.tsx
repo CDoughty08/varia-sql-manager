@@ -14,6 +14,7 @@ import {
   type SsisSchemaColumnSnapshotDto,
   type SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
+import { buildDataViewerId } from '../../../../shared/ssis-studio/execution'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
 import {
   buildExtensionIconIndex,
@@ -733,7 +734,7 @@ export default function DataFlowView({
     const path = model.paths.find(p => p.id === pathId || p.refId === pathId)
     if (!path) return
     const canonicalPathId = path.refId || path.id
-    const viewerId = `dv_${taskMeta.taskId}_${path.id}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64)
+    const viewerId = buildDataViewerId(taskMeta.taskId, canonicalPathId)
     ssisStudio.toggleAttachedDataViewer(packageGraph.packageId, {
       viewerId,
       taskId: taskMeta.taskId,

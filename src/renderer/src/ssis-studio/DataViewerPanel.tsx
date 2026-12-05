@@ -134,6 +134,10 @@ export default function DataViewerPanel({
   }, [activeEntry, selectedViewerId])
 
   useEffect(() => {
+    currentOrderRef.current = undefined
+  }, [activeEntry?.viewerId])
+
+  useEffect(() => {
     setFindMatchIndex(0)
   }, [findQuery, findCaseSensitive, activeEntry?.viewerId])
 
@@ -473,6 +477,7 @@ export default function DataViewerPanel({
     {/* Main GridView Surface */}
     <div className="ssis-dv-body">
       {activeEntry ? <DataViewerGrid
+        key={activeEntry.viewerId}
         viewerId={activeEntry.viewerId}
         label={`Data Viewer: ${activeEntry.pathName}`}
         columns={activeLive?.columns ?? []}

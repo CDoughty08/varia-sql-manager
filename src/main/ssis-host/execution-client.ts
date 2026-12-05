@@ -84,6 +84,14 @@ export interface SsisHostExecutionClientDeps {
   readonly stopGraceMs?: number
 }
 
+interface PendingWideRow {
+  readonly rowIndex: number
+  readonly totalCols: number
+  readonly cells: (string | null)[]
+  readonly received: Uint8Array
+  receivedCount: number
+}
+
 interface ActiveRunEntry {
   snapshot: SsisActiveExecutionSnapshot
   generation?: number
@@ -91,7 +99,7 @@ interface ActiveRunEntry {
   stopping: boolean
   settled: boolean
   done: Promise<void>
-  readonly pendingWideRows: Map<string, { readonly totalCols: number; readonly cells: (string | null)[] }>
+  readonly pendingWideRows: Map<string, PendingWideRow>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
@@ -723,21 +731,39 @@ export class SsisHostExecutionClient {
       case 'execution.viewerBatch': {
         let rows: (readonly (string | null)[])[] = ev.rows as (readonly (string | null)[])[]
         if (ev.wideRow) {
-          const wideKey = `${ev.viewerId}:${ev.wideRow.rowIndex}`
-          let acc = entry.pendingWideRows.get(wideKey)
-          if (!acc) {
-            acc = { totalCols: ev.wideRow.totalCols, cells: new Array<string | null>(ev.wideRow.totalCols).fill(null) }
-            entry.pendingWideRows.set(wideKey, acc)
+          let acc = entry.pendingWideRows.get(ev.viewerId)
+          if (!acc || acc.rowIndex !== ev.wideRow.rowIndex || acc.totalCols !== ev.wideRow.totalCols) {
+            acc = {
+              rowIndex: ev.wideRow.rowIndex,
+              totalCols: ev.wideRow.totalCols,
+              cells: new Array<string | null>(ev.wideRow.totalCols).fill(null),
+              received: new Uint8Array(ev.wideRow.totalCols),
+              receivedCount: 0
+            }
+            entry.pendingWideRows.set(ev.viewerId, acc)
           }
           for (let i = 0; i < ev.wideRow.cells.length; i++) {
             const targetCol = ev.wideRow.colOffset + i
-            if (targetCol < acc.totalCols) acc.cells[targetCol] = ev.wideRow.cells[i] ?? null
+            if (targetCol >= 0 && targetCol < acc.totalCols) {
+              acc.cells[targetCol] = ev.wideRow.cells[i] ?? null
+              if (acc.received[targetCol] === 0) {
+                acc.received[targetCol] = 1
+                acc.receivedCount++
+              }
+            }
           }
           if (!ev.wideRow.done) {
             return true
           }
-          entry.pendingWideRows.delete(wideKey)
-          rows = [...rows, acc.cells]
+          entry.pendingWideRows.delete(ev.viewerId)
+          // Only emit a wide row when every column [0..totalCols) was actually received;
+          // discard incomplete rows rather than emitting bogus NULLs.
+          if (acc.receivedCount === acc.totalCols) {
+            rows = [...rows, acc.cells]
+          }
+        } else {
+          // A non-wide batch supersedes any stale incomplete wide-row buffer for this viewer.
+          entry.pendingWideRows.delete(ev.viewerId)
         }
         this.emit({
           type: 'viewerBatch',

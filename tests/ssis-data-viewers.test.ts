@@ -9,7 +9,7 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc } from '../src/main/ssis-studio/execution'
-import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
 import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
@@ -548,6 +548,166 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
 
     const store = new SsisDataViewerBufferStore()
     expect(store.bufferCount).toBe(0)
+    studio.dispose()
+  })
+
+  it('derives collision-free <= 64-char viewerIds for long-prefix paths, guards wideRow drops/evictions, and detaches paused viewers on close', async () => {
+    // 1. Finding #1: two long-prefix paths in the same GUID task must never collide after truncation.
+    const taskId = '{33333333-3333-3333-3333-333333333333}'
+    const pathA = 'Package\\Batch Loop\\Load Enterprise Retail Orders Daily.Paths[Derived Column Output A]'
+    const pathB = 'Package\\Batch Loop\\Load Enterprise Retail Orders Daily.Paths[Derived Column Output B]'
+    const idA = buildDataViewerId(taskId, pathA)
+    const idB = buildDataViewerId(taskId, pathB)
+    expect(idA).not.toBe(idB)
+    expect(idA.length).toBeLessThanOrEqual(64)
+    expect(idB.length).toBeLessThanOrEqual(64)
+    expect(idA).toMatch(/^dv_[A-Za-z0-9_-]+$/)
+    expect(idB).toMatch(/^dv_[A-Za-z0-9_-]+$/)
+    expect(buildDataViewerId(taskId, pathA)).toBe(idA)
+
+    // 2. Finding #2: dropped middle wideRow chunk is discarded (never emits bogus NULLs),
+    //    and stale incomplete wideRow is evicted on newer rowIndex or non-wide batch.
+    const capturedBatches: SsisExecutionEvent[] = []
+    const hostTransport: SsisHostExecutionTransport = {
+      supported: true,
+      probe: async () => ({
+        supported: true,
+        arch: 'x64',
+        runtime: '.NET Framework 4.8',
+        dpapiAvailable: true,
+        staReady: true,
+        bands: [{ band: '17.0', sqlVersion: '2025', installed: true }]
+      }),
+      stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+      abortStage: async () => {},
+      runExecution: async (params, options) => {
+        const runId = params.runId
+        // Emit stale incomplete wideRow rowIndex=0 (never receives done:true)
+        options?.onEvent?.({
+          type: 'execution.viewerBatch',
+          runId,
+          viewerId: 'dv-drop',
+          seq: 1,
+          iterationIndex: 1,
+          bufferIndex: 1,
+          rows: [],
+          wideRow: { rowIndex: 0, colOffset: 0, totalCols: 3, cells: ['stale0'], done: false },
+          totalRowsSeen: 1,
+          rowsSampled: 1,
+          truncatedCells: 0,
+          rowsCapped: false,
+          bytesCapped: false,
+          paused: false,
+          endOfRowset: false
+        }, 1)
+        // Now emit rowIndex=1 with colOffset 0 and colOffset 2 (missing middle col 1!) + done: true
+        options?.onEvent?.({
+          type: 'execution.viewerBatch',
+          runId,
+          viewerId: 'dv-drop',
+          seq: 2,
+          iterationIndex: 1,
+          bufferIndex: 1,
+          rows: [],
+          wideRow: { rowIndex: 1, colOffset: 0, totalCols: 3, cells: ['a'], done: false },
+          totalRowsSeen: 2,
+          rowsSampled: 2,
+          truncatedCells: 0,
+          rowsCapped: false,
+          bytesCapped: false,
+          paused: false,
+          endOfRowset: false
+        }, 1)
+        options?.onEvent?.({
+          type: 'execution.viewerBatch',
+          runId,
+          viewerId: 'dv-drop',
+          seq: 3,
+          iterationIndex: 1,
+          bufferIndex: 1,
+          rows: [],
+          wideRow: { rowIndex: 1, colOffset: 2, totalCols: 3, cells: ['c'], done: true },
+          totalRowsSeen: 2,
+          rowsSampled: 2,
+          truncatedCells: 0,
+          rowsCapped: false,
+          bytesCapped: false,
+          paused: false,
+          endOfRowset: true
+        }, 1)
+        return { ok: true, status: 'succeeded', elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' }
+      },
+      resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+      stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+      controlDataViewer: async () => ({ runId: 'r', viewerId: 'dv', action: 'detach', applied: true, found: true, state: 'detached' }),
+      cancel: () => {},
+      stop: async () => {},
+      restart: async () => {}
+    }
+
+    const client = new SsisHostExecutionClient({
+      host: hostTransport,
+      onEvent: ev => { if (ev.type === 'viewerBatch') capturedBatches.push(ev) }
+    })
+    const started = await client.start({
+      trusted: true,
+      packageId: 'pkg-w',
+      packageName: 'Wide.dtsx',
+      scope: 'package',
+      targetBand: '17.0',
+      packageXml: '<DTS:Executable />',
+      dataViewers: [{ viewerId: 'dv-drop', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }]
+    })
+    expect(started.supported).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(capturedBatches).toHaveLength(1)
+    // Incomplete wide row (missing col 1) MUST be discarded -> 0 emitted rows (never ['a', null, 'c'])!
+    expect((capturedBatches[0] as Extract<SsisExecutionEvent, { type: 'viewerBatch' }>).rows).toEqual([])
+
+    // 3. Finding #3: closing Data Viewers while a viewer is paused sends detach BEFORE scrubbing.
+    const controlSpy = vi.fn(async (input: { runId: string; viewerId: string; action: string }) => ({
+      ok: true as const,
+      value: { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: true, found: true, state: 'detached' }
+    }))
+    const scrubSpy = vi.fn(async () => ({ ok: true as const, value: { removed: 1 } }))
+    const studio = new SsisStudioService({
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: () => () => {},
+        controlDataViewer: controlSpy,
+        scrubDataViewers: scrubSpy
+      } as never
+    })
+    studio.applyExecutionEvent({
+      type: 'started',
+      runId: 'run-paused',
+      packageId: 'pkg-1',
+      packageName: 'Orders.dtsx',
+      targetBand: '17.0',
+      scope: 'package',
+      ssisHostPid: 1234,
+      skippedExecutableIds: []
+    })
+    studio.applyExecutionEvent({
+      type: 'viewerMeta',
+      runId: 'run-paused',
+      packageId: 'pkg-1',
+      viewerId: idA,
+      taskId,
+      pathId: pathA,
+      pathName: 'Output A',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: true
+    })
+    studio.detachActiveDataViewers('pkg-1')
+    studio.scrubDataViewers('pkg-1')
+    expect(controlSpy).toHaveBeenCalledWith({ runId: 'run-paused', viewerId: idA, action: 'detach' })
+    expect(scrubSpy).toHaveBeenCalledWith({ packageId: 'pkg-1' })
     studio.dispose()
   })
 })

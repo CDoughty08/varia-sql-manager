@@ -174,6 +174,7 @@ internal sealed class DataViewerSession : IDisposable
     public long RowsSampled => Interlocked.Read(ref rowsSampled);
     public bool IsRowsCapped => Volatile.Read(ref rowsCapped);
     public bool IsBytesCapped => Volatile.Read(ref bytesCapped);
+    public bool IsSamplingCapped => Volatile.Read(ref rowsCapped) || Volatile.Read(ref bytesCapped);
 
     public bool IsPaused
     {
@@ -346,6 +347,28 @@ internal sealed class DataViewerSession : IDisposable
     }
 
     /// <summary>
+    /// Fast path used by <see cref="DataViewerTapRuntime.OnProcessInput"/> once sampling has already hit the
+    /// row or byte cap: counts rows without per-cell reflection or row allocations while preserving backpressure,
+    /// <see cref="TotalRowsSeen"/>, and <c>endOfRowset</c>.
+    /// </summary>
+    public void OnCappedBuffer(int rowCount, bool endOfRowset)
+    {
+        if (IsDetached || runCancelToken.IsCancellationRequested) return;
+        if (!WaitBeforeBuffer()) return;
+
+        var bufIdx = Interlocked.Increment(ref bufferIndex);
+        var iter = Math.Max(1, Volatile.Read(ref iterationIndex));
+        if (rowCount > 0)
+            Interlocked.Add(ref totalRowsSeen, rowCount);
+
+        var shouldEmitPaused = ComputePostBufferPausedState();
+        if (endOfRowset || shouldEmitPaused)
+            EmitBatchChunk(Array.Empty<List<object?>>(), iter, bufIdx, endOfRowset);
+        if (shouldEmitPaused)
+            EmitStatus("paused");
+    }
+
+    /// <summary>
     /// Samples a buffer's rows, clamping cells/rows/bytes and strictly chunking every emitted
     /// <c>execution.viewerBatch</c> event under <see cref="MaxBatchWireBytes"/> (192 KiB) with <c>sensitive: true</c>.
     /// </summary>
@@ -364,11 +387,14 @@ internal sealed class DataViewerSession : IDisposable
         {
             if (endOfRowset)
                 EmitBatchChunk(Array.Empty<List<object?>>(), iter, bufIdx, endOfRowset: true);
+            if (ComputePostBufferPausedState())
+                EmitStatus("paused");
             return;
         }
 
         var currentBatch = new List<List<object?>>();
         var currentBatchEstimatedBytes = EnvelopeHeadroomBytes;
+        var emittedEndOfRowset = false;
 
         for (var r = 0; r < incomingCount; r++)
         {
@@ -424,7 +450,10 @@ internal sealed class DataViewerSession : IDisposable
                     currentBatchEstimatedBytes = EnvelopeHeadroomBytes;
                 }
                 Interlocked.Increment(ref rowsSampled);
-                EmitWideRowChunks(sanitized, iter, bufIdx, endOfRowset: endOfRowset && r == incomingCount - 1);
+                var isWideEndOfRowset = endOfRowset && r == incomingCount - 1;
+                EmitWideRowChunks(sanitized, iter, bufIdx, endOfRowset: isWideEndOfRowset);
+                if (isWideEndOfRowset)
+                    emittedEndOfRowset = true;
                 continue;
             }
 
@@ -440,19 +469,27 @@ internal sealed class DataViewerSession : IDisposable
             Interlocked.Increment(ref rowsSampled);
         }
 
-        if (currentBatch.Count > 0 || endOfRowset)
+        if (currentBatch.Count > 0 || (endOfRowset && !emittedEndOfRowset))
         {
-            EmitBatchChunk(currentBatch, iter, bufIdx, endOfRowset);
+            EmitBatchChunk(currentBatch, iter, bufIdx, endOfRowset && !emittedEndOfRowset);
         }
 
         // If we stepped a single buffer while paused, announce paused state again after delivering the buffer.
+        if (ComputePostBufferPausedState())
+            EmitStatus("paused");
+    }
+
+    private bool ComputePostBufferPausedState()
+    {
         lock (stateGate)
         {
             if (paused && stepPending == 0 && !detached && !disposed)
+            {
                 pausedAnnounced = true;
+                return true;
+            }
+            return false;
         }
-        if (IsPaused && stepPending == 0)
-            EmitStatus("paused");
     }
 
     public void OnPostExecute()
@@ -504,34 +541,53 @@ internal sealed class DataViewerSession : IDisposable
         var rowIndex = Interlocked.Read(ref rowsSampled) - 1;
         while (colStart < totalCols)
         {
-            var slice = new List<object?>();
-            var sliceBytes = EnvelopeHeadroomBytes + 64;
-            while (colStart < totalCols)
+            // Estimate initial slice size, then verify exact serialized MsgPack size and bisect if needed
+            // so NO wide-row chunk is ever silently dropped for exceeding maxBatchWireBytes.
+            var estimatedEnd = colStart;
+            var sliceBytes = EnvelopeHeadroomBytes + 128;
+            while (estimatedEnd < totalCols)
             {
-                var cell = fullRow[colStart];
+                var cell = fullRow[estimatedEnd];
                 var cellBytes = cell is string s ? Encoding.UTF8.GetByteCount(s) + 5 : 2;
-                if (slice.Count > 0 && sliceBytes + cellBytes > maxBatchWireBytes)
+                if (estimatedEnd > colStart && sliceBytes + cellBytes > maxBatchWireBytes)
                     break;
-                slice.Add(cell);
                 sliceBytes += cellBytes;
-                colStart++;
+                estimatedEnd++;
             }
 
-            var isFinal = colStart >= totalCols;
-            var payload = BuildBatchEnvelope(
-                rowsObj: Array.Empty<object?>(),
-                iter: iter,
-                bufIdx: bufIdx,
-                endOfRowset: isFinal && endOfRowset);
-            payload["wideRow"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            var take = Math.Max(1, estimatedEnd - colStart);
+            while (true)
             {
-                ["rowIndex"] = rowIndex,
-                ["colOffset"] = (long)(colStart - slice.Count),
-                ["totalCols"] = (long)totalCols,
-                ["cells"] = slice,
-                ["done"] = isFinal
-            };
-            SendVerifiedSensitiveBatch(payload);
+                var slice = new List<object?>(take);
+                for (var i = 0; i < take; i++) slice.Add(fullRow[colStart + i]);
+
+                var isFinal = colStart + take >= totalCols;
+                var payload = BuildBatchEnvelope(
+                    rowsObj: Array.Empty<object?>(),
+                    iter: iter,
+                    bufIdx: bufIdx,
+                    endOfRowset: isFinal && endOfRowset);
+                payload["wideRow"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["rowIndex"] = rowIndex,
+                    ["colOffset"] = (long)colStart,
+                    ["totalCols"] = (long)totalCols,
+                    ["cells"] = slice,
+                    ["done"] = isFinal
+                };
+
+                var measured = MeasureMsgPackSize(payload);
+                if (measured <= maxBatchWireBytes || take == 1)
+                {
+                    // Send multi-chunk wide-row fragments non-droppable so Outbound.Control never drops a
+                    // middle chunk under burst pressure while still zeroing sensitive frames after writing.
+                    sendEvent(payload, false, true);
+                    colStart += take;
+                    break;
+                }
+
+                take = Math.Max(1, take / 2);
+            }
         }
     }
 

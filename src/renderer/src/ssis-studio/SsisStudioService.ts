@@ -1487,6 +1487,28 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     return unwrap(await ssis.controlDataViewer(input))
   }
 
+  /**
+   * Detaches every non-detached, non-completed live Data Viewer for `packageId` while execution is
+   * active so closing the panel while paused unblocks `DataViewerSession.WaitBeforeBuffer()` in `< 100 ms`.
+   */
+  detachActiveDataViewers(packageId: string): void {
+    const snap = this.getSnapshot()
+    const exec = snap.executionsByPackage[packageId]
+    const active = exec?.status === 'starting' || exec?.status === 'paused' || exec?.status === 'running'
+    if (!active) return
+    const pkgViewers = snap.liveViewersByPackage[packageId]
+    if (!pkgViewers) return
+    for (const viewer of Object.values(pkgViewers)) {
+      if (viewer.runId && viewer.state !== 'detached' && viewer.state !== 'completed') {
+        void this.controlDataViewer({
+          runId: viewer.runId,
+          viewerId: viewer.viewerId,
+          action: 'detach'
+        }).catch(() => {})
+      }
+    }
+  }
+
   scrubDataViewers(packageId: string, viewerId?: string): void {
     const cur = this.getSnapshot().liveViewersByPackage
     const pkgMap = cur[packageId]

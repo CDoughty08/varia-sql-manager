@@ -996,6 +996,7 @@ export default function PackageDesignerTab({
 
   const handleCloseDataViewers = useCallback(() => {
     setDataViewerOpen(false)
+    ssisStudio.detachActiveDataViewers(packageId)
     ssisStudio.scrubDataViewers(packageId)
   }, [ssisStudio, packageId])
   const linterDiagnostics = diagState?.linterDiagnostics ?? []

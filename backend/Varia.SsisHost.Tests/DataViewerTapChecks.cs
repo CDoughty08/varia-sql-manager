@@ -369,6 +369,46 @@ internal static class DataViewerTapChecks
             var row1 = rows[1] as List<object?>;
             check((string?)row0![0] == "1001" && (string?)row0[1] == "Contoso" && (string?)row0[2] == "[0xDEADBEEF (4 bytes)]", "Formatted int, string, and binary BLOB summary");
             check((string?)row1![0] == "1002" && row1[1] is null, "Preserved NULL cells cleanly");
+
+            // 4. Zero-reflection fast path once sampling is capped (no IsNull / indexer calls on subsequent buffers).
+            var capSpec = new DataViewerTapSpec("dv-cap-fast", "DFT_1", "Path_1", "Source -> Dest");
+            var capEvents = new List<Dictionary<string, object?>>();
+            DataViewerSessionRegistry.RegisterRun("run-cap-fast", new[] { capSpec }, cts.Token, (val, _, _) =>
+            {
+                if (val is Dictionary<string, object?> map) capEvents.Add(map);
+            }, maxTotalHostTapBytes: 64);
+            try
+            {
+                var capInstance = Activator.CreateInstance(resolved)!;
+                var capMeta = new MockComponentMetaData("dv-cap-fast", bufferId: 77, new[]
+                {
+                    new MockVirtualColumn("Payload", lineageId: 101, "DT_WSTR")
+                });
+                var capBm = new MockBufferManager(expectedBufferId: 77, new Dictionary<int, int> { [101] = 0 });
+                resolved.GetProperty("ComponentMetaData")!.SetValue(capInstance, capMeta);
+                resolved.GetProperty("BufferManager")!.SetValue(capInstance, capBm);
+                resolved.GetMethod("PreExecute")!.Invoke(capInstance, null);
+
+                // First buffer trips bytesCapped (1,024-byte budget floor).
+                var firstBuf = new MockPipelineBuffer(new object?[][] { new object?[] { new string('A', 2000) } }, endOfRowset: false);
+                resolved.GetMethod("ProcessInput")!.Invoke(capInstance, new object[] { 1, firstBuf });
+
+                // Second buffer runs while IsSamplingCapped==true -> zero IsNull / indexer reflection calls!
+                var secondBuf = new MockPipelineBuffer(new object?[][]
+                {
+                    new object?[] { "row2" },
+                    new object?[] { "row3" },
+                    new object?[] { "row4" }
+                }, endOfRowset: true);
+                resolved.GetMethod("ProcessInput")!.Invoke(capInstance, new object[] { 1, secondBuf });
+                check(secondBuf.IsNullCallCount == 0 && secondBuf.IndexerCallCount == 0, "Capped ProcessInput fast-path skips all per-cell reflection reads");
+                var finalBatch = capEvents.LastOrDefault(e => (string?)e["type"] == "execution.viewerBatch");
+                check(finalBatch is not null && (bool?)finalBatch["endOfRowset"] == true && (long?)finalBatch["totalRowsSeen"] == 4L, "Capped ProcessInput fast-path preserves totalRowsSeen and endOfRowset");
+            }
+            finally
+            {
+                DataViewerSessionRegistry.UnregisterRun("run-cap-fast");
+            }
         }
         finally
         {
@@ -561,21 +601,30 @@ internal static class DataViewerTapChecks
         // 1. Wide 512-column buffers & extreme single wide rows split strictly under 192 KiB serialized MsgPack bytes!
         var wireSizes = new List<int>();
         var sensitiveFlags = new List<bool>();
+        var wideRowDroppableFlags = new List<bool>();
         var wideRowChunkCount = 0;
+        var wideRowReceivedCols = 0;
+        var endOfRowsetCount = 0;
         using var cts = new CancellationTokenSource();
         var session = new DataViewerSession(
             "run-wire",
             new DataViewerTapSpec("dv-wire", "DFT", "P1", "P1"),
             new DataViewerBudgetTracker(),
             cts.Token,
-            (ev, _, sensitive) =>
+            (ev, droppable, sensitive) =>
             {
                 if (ev is Dictionary<string, object?> map && (string?)map["type"] == "execution.viewerBatch")
                 {
                     var encodedSize = DataViewerSession.MeasureMsgPackSize(map);
                     wireSizes.Add(encodedSize);
                     sensitiveFlags.Add(sensitive);
-                    if (map.ContainsKey("wideRow")) wideRowChunkCount++;
+                    if ((bool?)map["endOfRowset"] == true) endOfRowsetCount++;
+                    if (map.TryGetValue("wideRow", out var wrObj) && wrObj is Dictionary<string, object?> wr)
+                    {
+                        wideRowChunkCount++;
+                        wideRowDroppableFlags.Add(droppable);
+                        if (wr["cells"] is List<object?> cells) wideRowReceivedCols += cells.Count;
+                    }
                 }
             });
 
@@ -603,6 +652,9 @@ internal static class DataViewerTapChecks
             check(wireSizes.All(s => s <= DataViewerSession.MaxBatchWireBytes), $"Every execution.viewerBatch wire size <= 192 KiB (max observed: {wireSizes.Max()} bytes)");
             check(sensitiveFlags.All(s => s), "Every execution.viewerBatch frame carried sensitive: true");
             check(wideRowChunkCount >= 3, $"Extreme 512 KiB single row split into {wideRowChunkCount} <= 192 KiB wideRow chunks");
+            check(wideRowReceivedCols == 512, $"All 512 columns of wideRow delivered without silent drop (got {wideRowReceivedCols})");
+            check(wideRowDroppableFlags.All(d => !d), "Wide-row chunks sent non-droppable so Outbound never drops a middle chunk");
+            check(endOfRowsetCount == 1, $"Buffer ending on wide row emitted endOfRowset=true exactly once (got {endOfRowsetCount})");
         }
         finally
         {
@@ -755,9 +807,11 @@ internal static class DataViewerTapChecks
             EndOfRowset = endOfRowset;
         }
         public bool EndOfRowset { get; }
+        public int IsNullCallCount { get; private set; }
+        public int IndexerCallCount { get; private set; }
         public bool NextRow() => ++cursor < rows.Length;
-        public bool IsNull(int columnIndex) => rows[cursor][columnIndex] is null;
-        public object? this[int columnIndex] => rows[cursor][columnIndex];
+        public bool IsNull(int columnIndex) { IsNullCallCount++; return rows[cursor][columnIndex] is null; }
+        public object? this[int columnIndex] { get { IndexerCallCount++; return rows[cursor][columnIndex]; } }
     }
 
     private static class SyntheticPipelineHostBuilder

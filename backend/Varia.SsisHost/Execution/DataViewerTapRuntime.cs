@@ -367,9 +367,27 @@ public static class DataViewerTapRuntime
 
         var bufferType = buffer.GetType();
         var nextRowMethod = bufferType.GetMethod("NextRow", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+        var endOfRowset = ReadProp(buffer, "EndOfRowset") is bool eor && eor;
+
+        // Zero-reflection fast path once sampling has hit the 50k-row or 32-MiB cap:
+        // only count rows without reading cell values or allocating string?[] arrays.
+        if (session.IsSamplingCapped)
+        {
+            var counted = 0;
+            if (nextRowMethod is not null)
+            {
+                while (nextRowMethod.Invoke(buffer, null) is bool hasRow && hasRow)
+                {
+                    if (session.IsDetached) return;
+                    counted++;
+                }
+            }
+            session.OnCappedBuffer(counted, endOfRowset);
+            return;
+        }
+
         var isNullMethod = bufferType.GetMethod("IsNull", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
         var indexerProp = FindIntIndexer(bufferType);
-        var endOfRowset = ReadProp(buffer, "EndOfRowset") is bool eor && eor;
 
         var activeCols = state.ActiveColumns;
         var colCount = activeCols.Count;

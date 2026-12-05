@@ -46,6 +46,33 @@ export const ssisDataViewerLimits = {
   maxSuggestedNameChars: 128
 } as const
 
+/**
+ * Derives a deterministic, collision-resistant `viewerId` (`<= 64` chars, `[A-Za-z0-9_-]`)
+ * for a `(taskId, canonicalPathId)` pair so long GUID / `Package\<Task>.Paths[...]` prefixes
+ * never truncate away the distinguishing path tail.
+ */
+export function buildDataViewerId(taskId: string, pathId: string): string {
+  const key = `${taskId}\0${pathId}`
+  let h1 = 0x811c9dc5
+  let h2 = 0x050c5d1f
+  for (let i = 0; i < key.length; i++) {
+    const ch = key.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ ((ch + i) & 0xffff), 0x01000193) >>> 0
+  }
+  const hash16 = `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`
+  const tail = pathId.includes('[')
+    ? pathId.slice(pathId.lastIndexOf('[') + 1)
+    : pathId.includes('\\')
+      ? pathId.slice(pathId.lastIndexOf('\\') + 1)
+      : pathId
+  const slug = tail
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'path'
+  return `dv_${slug}_${hash16}`.slice(0, ssisDataViewerLimits.maxViewerIdChars)
+}
+
 export interface SsisDataViewerAttachSpec {
   readonly viewerId: string
   readonly taskId: string

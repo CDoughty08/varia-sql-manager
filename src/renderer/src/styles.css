@@ -7999,18 +7999,20 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dv-bar {
   display: flex;
   align-items: center;
-  gap: 5px;
-  row-gap: 4px;
+  gap: 4px;
   padding: 4px 8px;
   min-height: 34px;
   border-bottom: 1px solid var(--varia-editorGroup-border);
   background: var(--varia-editorGroupHeader-tabsBackground);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
+.ssis-dv-bar > * { flex-shrink: 0; }
+.ssis-dv-bar > .ssis-bar-spacer { flex: 1 1 0; min-width: 0; }
 .ssis-dv-title {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: var(--varia-size-sm);
   color: var(--varia-foreground);
   white-space: nowrap;
@@ -8019,16 +8021,18 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: none;
 }
+.ssis-dv-tabs::-webkit-scrollbar { display: none; }
 .ssis-dv-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 6px;
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-editorGroup-border);
   background: var(--varia-tile-background);
@@ -8036,6 +8040,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   font-size: var(--varia-size-xs);
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .ssis-dv-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
 .ssis-dv-tab.is-active {
@@ -8043,7 +8048,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   border-color: var(--varia-focusBorder);
   background: var(--varia-list-activeSelectionBackground);
 }
-.ssis-dv-tab-name { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.ssis-dv-tab-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 .ssis-dv-tab-count {
   padding: 0 5px;
   border-radius: var(--varia-radius-pill);
@@ -8057,8 +8062,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   color: var(--varia-descriptionForeground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.ssis-dv-btn { height: 24px; padding: 0 8px; font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-dv-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); white-space: nowrap; }
 .ssis-dv-export-group { display: inline-flex; align-items: center; gap: 4px; }
 .ssis-dv-format-select {
   height: 24px;
