@@ -54,6 +54,7 @@ public sealed class DtsxComponentInput
     public string? ErrorOrTruncationOperation { get; set; }
     public List<DtsxPipelineColumn> InputColumns { get; init; } = [];
     public List<DtsxPipelineColumn> ExternalMetadataColumns { get; init; } = [];
+    public bool? ExternalMetadataColumnsIsUsed { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
 }
@@ -68,6 +69,7 @@ public sealed class DtsxComponentOutput
     public int? ExclusionGroup { get; set; }
     public List<DtsxPipelineColumn> OutputColumns { get; init; } = [];
     public List<DtsxPipelineColumn> ExternalMetadataColumns { get; init; } = [];
+    public bool? ExternalMetadataColumnsIsUsed { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
 }
@@ -469,6 +471,11 @@ public sealed class DtsxDataFlowPipeline
             }
             else if (child.Name.LocalName == "externalMetadataColumns")
             {
+                var isUsedAttr = child.Attribute("isUsed")?.Value;
+                if (!string.IsNullOrWhiteSpace(isUsedAttr))
+                {
+                    input.ExternalMetadataColumnsIsUsed = string.Equals(isUsedAttr, "true", StringComparison.OrdinalIgnoreCase);
+                }
                 foreach (var col in child.Elements().Where(e => e.Name.LocalName == "externalMetadataColumn"))
                 {
                     input.ExternalMetadataColumns.Add(ParseColumn(col));
@@ -501,9 +508,10 @@ public sealed class DtsxDataFlowPipeline
             el.Add(cols);
         }
 
-        if (input.ExternalMetadataColumns.Count > 0)
+        if (input.ExternalMetadataColumns.Count > 0 || input.ExternalMetadataColumnsIsUsed is not null)
         {
-            var extCols = new XElement("externalMetadataColumns");
+            var isUsed = input.ExternalMetadataColumnsIsUsed ?? (input.ExternalMetadataColumns.Count > 0);
+            var extCols = new XElement("externalMetadataColumns", new XAttribute("isUsed", isUsed ? "True" : "False"));
             foreach (var col in input.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col, stripSensitive));
             el.Add(extCols);
         }
@@ -550,6 +558,11 @@ public sealed class DtsxDataFlowPipeline
             }
             else if (child.Name.LocalName == "externalMetadataColumns")
             {
+                var isUsedAttr = child.Attribute("isUsed")?.Value;
+                if (!string.IsNullOrWhiteSpace(isUsedAttr))
+                {
+                    output.ExternalMetadataColumnsIsUsed = string.Equals(isUsedAttr, "true", StringComparison.OrdinalIgnoreCase);
+                }
                 foreach (var col in child.Elements().Where(e => e.Name.LocalName == "externalMetadataColumn"))
                 {
                     output.ExternalMetadataColumns.Add(ParseColumn(col));
@@ -582,9 +595,10 @@ public sealed class DtsxDataFlowPipeline
             el.Add(cols);
         }
 
-        if (output.ExternalMetadataColumns.Count > 0)
+        if (output.ExternalMetadataColumns.Count > 0 || output.ExternalMetadataColumnsIsUsed is not null)
         {
-            var extCols = new XElement("externalMetadataColumns");
+            var isUsed = output.ExternalMetadataColumnsIsUsed ?? (output.ExternalMetadataColumns.Count > 0);
+            var extCols = new XElement("externalMetadataColumns", new XAttribute("isUsed", isUsed ? "True" : "False"));
             foreach (var col in output.ExternalMetadataColumns) extCols.Add(WriteColumn("externalMetadataColumn", col, stripSensitive));
             el.Add(extCols);
         }

@@ -1043,6 +1043,63 @@ internal static class SsisCoreChecks
         {
             SsisPasswordCrypto.ResetDefault();
         }
+
+        // Regression check (PR 6C live matrix): Data Flow <externalMetadataColumns isUsed="True"|"False"> must round-trip
+        // losslessly so ManagedDTS/DTExec/SSISDB do not fail with 0xC001001C on FlatFile/OLEDB adapters after IspacBuilder.
+        const string extMetaDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="ExtMetaPkg" DTS:ProtectionLevel="0">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\DFT" DTS:CreationName="Microsoft.Pipeline" DTS:ObjectName="DFT">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component refId="Package\DFT\Src" componentClassID="Microsoft.FlatFileSource" name="Src">
+                          <outputs>
+                            <output refId="Package\DFT\Src.Outputs[Out]" name="Out">
+                              <outputColumns>
+                                <outputColumn refId="Package\DFT\Src.Outputs[Out].Columns[ColA]" name="ColA" lineageId="Package\DFT\Src.Outputs[Out].Columns[ColA]" externalMetadataColumnId="Package\DFT\Src.Outputs[Out].ExternalColumns[ColA]" dataType="wstr" length="50" />
+                              </outputColumns>
+                              <externalMetadataColumns isUsed="True">
+                                <externalMetadataColumn refId="Package\DFT\Src.Outputs[Out].ExternalColumns[ColA]" name="ColA" dataType="wstr" length="50" />
+                              </externalMetadataColumns>
+                            </output>
+                            <output refId="Package\DFT\Src.Outputs[Err]" name="Err" isErrorOut="true">
+                              <externalMetadataColumns isUsed="False" />
+                            </output>
+                          </outputs>
+                        </component>
+                        <component refId="Package\DFT\Dst" componentClassID="Microsoft.FlatFileDestination" name="Dst">
+                          <inputs>
+                            <input refId="Package\DFT\Dst.Inputs[In]" name="In">
+                              <inputColumns>
+                                <inputColumn refId="Package\DFT\Dst.Inputs[In].Columns[ColA]" cachedName="ColA" lineageId="Package\DFT\Src.Outputs[Out].Columns[ColA]" externalMetadataColumnId="Package\DFT\Dst.Inputs[In].ExternalColumns[ColA]" />
+                              </inputColumns>
+                              <externalMetadataColumns isUsed="True">
+                                <externalMetadataColumn refId="Package\DFT\Dst.Inputs[In].ExternalColumns[ColA]" name="ColA" dataType="wstr" length="50" />
+                              </externalMetadataColumns>
+                            </input>
+                          </inputs>
+                        </component>
+                      </components>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        var parsedExtMeta = DtsxSerializer.Parse(extMetaDtsx);
+        var srcOutMeta = parsedExtMeta.Executables[0].DataFlow!.Components[0].Outputs[0];
+        var srcErrMeta = parsedExtMeta.Executables[0].DataFlow!.Components[0].Outputs[1];
+        var dstInMeta = parsedExtMeta.Executables[0].DataFlow!.Components[1].Inputs[0];
+        var rewrittenExtMeta = DtsxSerializer.Write(parsedExtMeta, DtsxSaveMode.CleanGit);
+        check(srcOutMeta.ExternalMetadataColumnsIsUsed == true
+            && srcErrMeta.ExternalMetadataColumnsIsUsed == false
+            && dstInMeta.ExternalMetadataColumnsIsUsed == true
+            && rewrittenExtMeta.Contains("<externalMetadataColumns isUsed=\"True\">", StringComparison.Ordinal)
+            && rewrittenExtMeta.Contains("<externalMetadataColumns isUsed=\"False\" />", StringComparison.Ordinal),
+            "DtsxDataFlow preserves externalMetadataColumns isUsed=True/False across DtsxSerializer round-trip");
     }
 
     private static bool TryCreateDirectoryLinkOrJunction(string linkPath, string targetPath)
