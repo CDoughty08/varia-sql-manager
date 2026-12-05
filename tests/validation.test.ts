@@ -654,7 +654,13 @@ describe('IPC validation', () => {
       'ssisStudio.search.references',
       'ssisStudio.envMatrix.load',
       'ssisStudio.envMatrix.generateSyncScript',
-      'ssisStudio.envMatrix.applySync'
+      'ssisStudio.envMatrix.applySync',
+      'ssisStudio.blueprints.list',
+      'ssisStudio.blueprints.get',
+      'ssisStudio.blueprints.save',
+      'ssisStudio.blueprints.instantiate',
+      'ssisStudio.blueprints.delete',
+      'ssisStudio.blueprints.insertSharedScript'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -697,6 +703,12 @@ describe('IPC validation', () => {
     expect(requestProvider('ssisStudio.envMatrix.applySync', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
     expect(methodAllows('ssisStudio.envMatrix.applySync', 'bigquery')).toBe(false)
     expect(methodAllows('ssisStudio.envMatrix.applySync', 'sqlserver')).toBe(true)
+    expect(methodPolicies['ssisStudio.blueprints.list'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.get'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.save'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.instantiate'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.delete'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.insertSharedScript'].sensitive).toBeUndefined()
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
     const sqlServiceSource = readFileSync('backend/Varia.Backend/SqlService.cs', 'utf8')

@@ -40,6 +40,18 @@ public sealed record VariaScriptBinding(
     SortedDictionary<string, string>? InputColumnBindings = null,
     SortedDictionary<string, string>? OutputColumnBindings = null);
 
+/// <summary>
+/// Optional additive record in <c>.varia/&lt;Package&gt;.dtsx.varia.json</c> (<c>schemaVersion = 1</c>)
+/// tracking an instantiated Control Flow or Data Flow Blueprint so expanded graphs remain pure standard
+/// <c>.dtsx</c> XML while allowing template inspection or detachment.
+/// </summary>
+public sealed record VariaBlueprintInstanceRef(
+    string BlueprintName,
+    string BlueprintVersion,
+    string Kind,
+    SortedDictionary<string, string>? SlotBindings = null,
+    List<string>? MemberIds = null);
+
 public sealed class VariaCanvasLayout
 {
     public SortedDictionary<string, VariaNodeGeometry> Nodes { get; init; } = new(StringComparer.Ordinal);
@@ -58,6 +70,7 @@ public sealed class VariaLayoutSidecar
     public SortedDictionary<string, VariaCanvasLayout> DataFlows { get; init; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, VariaCanvasLayout> EventHandlers { get; init; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, VariaScriptBinding> Scripts { get; init; } = new(StringComparer.Ordinal);
+    public SortedDictionary<string, VariaBlueprintInstanceRef>? BlueprintInstances { get; set; }
 }
 
 public static class VariaLayoutSerializer
@@ -112,6 +125,7 @@ public static class VariaLayoutSerializer
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Unsupported layout sidecar schemaVersion '{sidecar.SchemaVersion}'.");
             }
             ValidateScriptBindings(sidecar);
+            ValidateBlueprintInstances(sidecar);
             return sidecar;
         }
         catch (JsonException error)
@@ -124,6 +138,7 @@ public static class VariaLayoutSerializer
     {
         ArgumentNullException.ThrowIfNull(sidecar);
         ValidateScriptBindings(sidecar);
+        ValidateBlueprintInstances(sidecar);
         var normalized = JsonSerializer.Serialize(sidecar, JsonOptions).Replace("\r\n", "\n");
         return normalized.EndsWith('\n') ? normalized : normalized + "\n";
     }
@@ -132,6 +147,7 @@ public static class VariaLayoutSerializer
     {
         ArgumentNullException.ThrowIfNull(sidecar);
         ValidateScriptBindings(sidecar);
+        ValidateBlueprintInstances(sidecar);
 
         var sidecarPath = GetSidecarContainedPath(rootPath, packagePath);
         if (Directory.Exists(sidecarPath))
@@ -222,6 +238,55 @@ public static class VariaLayoutSerializer
             if (target is null || target.Length > MaxBindingNameChars || target.Contains('\0'))
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Script binding '{fieldName}' contains an invalid bound target value.");
+            }
+        }
+    }
+
+    public const int MaxBlueprintInstances = 256;
+    public const int MaxBlueprintMemberIds = 512;
+
+    private static void ValidateBlueprintInstances(VariaLayoutSidecar sidecar)
+    {
+        if (sidecar.BlueprintInstances is null)
+        {
+            return;
+        }
+        if (sidecar.BlueprintInstances.Count > MaxBlueprintInstances)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Layout sidecar 'blueprintInstances' exceeds maximum of {MaxBlueprintInstances} entries.");
+        }
+        foreach (var (instanceId, instance) in sidecar.BlueprintInstances)
+        {
+            if (string.IsNullOrWhiteSpace(instanceId) || instanceId.Length > MaxBindingNameChars || instanceId.Contains('\0') || instance is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance entry in layout sidecar is invalid.");
+            }
+            if (string.IsNullOrWhiteSpace(instance.BlueprintName) || instance.BlueprintName.Length > MaxBindingNameChars || instance.BlueprintName.Contains('\0'))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance 'blueprintName' is invalid.");
+            }
+            if (string.IsNullOrWhiteSpace(instance.BlueprintVersion) || instance.BlueprintVersion.Length > 64 || instance.BlueprintVersion.Contains('\0'))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance 'blueprintVersion' is invalid.");
+            }
+            if (instance.Kind is not ("controlFlow" or "dataFlow"))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Blueprint instance 'kind' must be 'controlFlow' or 'dataFlow'.");
+            }
+            ValidateBindingMap(instance.SlotBindings, "slotBindings");
+            if (instance.MemberIds is not null)
+            {
+                if (instance.MemberIds.Count > MaxBlueprintMemberIds)
+                {
+                    throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Blueprint instance 'memberIds' exceeds maximum of {MaxBlueprintMemberIds} entries.");
+                }
+                foreach (var memberId in instance.MemberIds)
+                {
+                    if (string.IsNullOrWhiteSpace(memberId) || memberId.Length > 1024 || memberId.Contains('\0'))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance contains an invalid memberId.");
+                    }
+                }
             }
         }
     }

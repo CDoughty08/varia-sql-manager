@@ -1475,3 +1475,125 @@ export class ControlFlowHistory {
     this.index = this.stack.length - 1
   }
 }
+
+/**
+ * Pure helper merging instantiated Blueprint executables, constraints, and translated layout nodes
+ * into either the root scope or a target container as a single atomic state transition (PR 6B).
+ */
+export function mergeBlueprintIntoControlFlowScope(
+  scope: GraphScopeState,
+  addedExecutables: readonly SsisExecutableDto[],
+  addedConstraints: readonly SsisPrecedenceConstraintDto[],
+  addedLayoutNodes: Readonly<Record<string, SsisNodeGeometryDto>>,
+  targetContainerId: string | null
+): GraphScopeState {
+  if (addedExecutables.length === 0) return scope
+
+  const nextNodes: Record<string, SsisNodeGeometryDto> = { ...scope.layout.nodes }
+  for (const [k, geom] of Object.entries(addedLayoutNodes)) {
+    nextNodes[k] = geom
+  }
+
+  if (!targetContainerId) {
+    return {
+      executables: [...scope.executables, ...addedExecutables],
+      precedenceConstraints: [...scope.precedenceConstraints, ...addedConstraints],
+      layout: { ...scope.layout, nodes: nextNodes }
+    }
+  }
+
+  let inserted = false
+  const visit = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+    list.map(exec => {
+      if (exec.id === targetContainerId) {
+        inserted = true
+        return {
+          ...exec,
+          executables: [...exec.executables, ...addedExecutables],
+          precedenceConstraints: [...exec.precedenceConstraints, ...addedConstraints]
+        }
+      }
+      if (exec.executables.length > 0) {
+        const nextChildren = visit(exec.executables)
+        if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+      }
+      return exec
+    })
+
+  const updatedExecs = visit(scope.executables)
+  if (!inserted) {
+    return {
+      executables: [...scope.executables, ...addedExecutables],
+      precedenceConstraints: [...scope.precedenceConstraints, ...addedConstraints],
+      layout: { ...scope.layout, nodes: nextNodes }
+    }
+  }
+  return {
+    executables: updatedExecs,
+    precedenceConstraints: scope.precedenceConstraints,
+    layout: { ...scope.layout, nodes: nextNodes }
+  }
+}
+
+/**
+ * Pure helper creating a Control Flow Script Task node backed by a Solution Library shared script
+ * (Insert Linked or Insert as Copy) as a single undoable canvas operation (PR 6B).
+ */
+export function addLibraryScriptTaskToScope(
+  scope: GraphScopeState,
+  spec: {
+    readonly dtsId: string
+    readonly displayName: string
+    readonly objectDataXml?: string | null
+  },
+  position: Point,
+  parentContainerId: string | null,
+  scopeKey = 'Package'
+): { readonly state: GraphScopeState; readonly createdId: string } {
+  const parentExec = parentContainerId ? findExecutableById(scope.executables, parentContainerId) : undefined
+  const siblingList = parentExec ? parentExec.executables : scope.executables
+  const existingNames = new Set(siblingList.map(e => e.objectName.toLowerCase()))
+  let objectName = spec.displayName.trim() || 'Script Task'
+  let suffix = 2
+  while (existingNames.has(objectName.toLowerCase())) {
+    objectName = `${spec.displayName.trim() || 'Script Task'} ${suffix++}`
+  }
+
+  const parentPrefix = parentExec?.refId || scopeKey || 'Package'
+  const refId = `${parentPrefix}\\${objectName}`
+  const created: SsisExecutableDto = {
+    id: spec.dtsId,
+    refId,
+    dtsId: spec.dtsId,
+    objectName,
+    creationName: 'Microsoft.ScriptTask',
+    executableType: 'Microsoft.ScriptTask',
+    kind: 'ScriptTask',
+    isContainer: false,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: false,
+    dataFlowComponentCount: 0,
+    propertyExpressions: [],
+    executables: [],
+    precedenceConstraints: [],
+    eventHandlers: [],
+    ...(spec.objectDataXml ? { objectDataXml: spec.objectDataXml } : {})
+  }
+
+  const nextState = mergeBlueprintIntoControlFlowScope(
+    scope,
+    [created],
+    [],
+    {
+      [refId]: {
+        x: Math.round(position.x),
+        y: Math.round(position.y),
+        width: TASK_WIDTH,
+        height: TASK_HEIGHT
+      }
+    },
+    parentExec ? parentExec.id : null
+  )
+  return { state: nextState, createdId: created.id }
+}

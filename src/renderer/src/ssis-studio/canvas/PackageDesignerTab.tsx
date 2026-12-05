@@ -24,6 +24,7 @@ import {
   ControlFlowHistory,
   addExecutableFromToolbox,
   addExtensionTaskFromToolbox,
+  addLibraryScriptTaskToScope,
   addPrecedenceConstraint,
   autoLayoutCanvasOnly,
   buildControlFlowScene,
@@ -31,6 +32,7 @@ import {
   deleteGraphSelection,
   findExecutableById,
   listEventHandlerTargets,
+  mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
@@ -44,6 +46,16 @@ import {
   type PackageDesignerModel,
   type Point
 } from './ControlFlowGraph'
+import type {
+  SsisBlueprintDragPayload,
+  SsisBlueprintSummaryView,
+  SsisLibraryInsertMode,
+  SsisSharedScriptDragPayload
+} from '../../../../shared/ssis-studio/blueprints'
+import type {
+  SsisScriptScanContractView,
+  SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
 import {
   buildExtensionIconIndex,
   resolveExtensionTaskIcon,
@@ -63,6 +75,9 @@ import {
 } from './canvas-registry'
 import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
 import { resolveExecutableEditorRoute } from '../editors/editor-router'
+import SaveBlueprintModal from '../SaveBlueprintModal'
+import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
+import ScriptBindingInspector from '../ScriptBindingInspector'
 
 export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
@@ -198,6 +213,24 @@ export default function PackageDesignerTab({
   const [exprDraft, setExprDraft] = useState('')
   // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
   const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
+  // PR 6B: Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
+  const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
+  const [saveBlueprintIds, setSaveBlueprintIds] = useState<readonly string[]>([])
+  const [instantiateRequest, setInstantiateRequest] = useState<{
+    readonly blueprint: SsisBlueprintSummaryView
+    readonly position: Point
+    readonly targetContainerId: string | null
+  } | null>(null)
+  const [bindingDrawer, setBindingDrawer] = useState<{
+    readonly targetId: string
+    readonly scriptName: string
+    readonly sourcePath: string
+    readonly isLinked: boolean
+    readonly scan: SsisScriptScanContractView | null
+    readonly loading: boolean
+    readonly saving: boolean
+    readonly detaching: boolean
+  } | null>(null)
 
   const canvasHandleRef = useRef<ControlFlowCanvasHandle | null>(null)
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1217,6 +1250,183 @@ export default function PackageDesignerTab({
     reloadPackageGraph
   ])
 
+  const handleRefreshLibrary = useCallback(() => {
+    void ssisStudio.refreshSharedScripts()
+    void ssisStudio.refreshBlueprints()
+  }, [ssisStudio])
+
+  const openBindingInspectorForScript = useCallback((targetId: string, scriptName: string, sourcePath: string, isLinked: boolean) => {
+    setBindingDrawer({
+      targetId,
+      scriptName,
+      sourcePath,
+      isLinked,
+      scan: null,
+      loading: true,
+      saving: false,
+      detaching: false
+    })
+    if (!projectId) {
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, loading: false } : prev))
+      return
+    }
+    void ssisStudio.scanScriptContract({ projectId, packageId, sourcePath, targetId }).then(scan => {
+      if (!mountedRef.current) return
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, scan, loading: false } : prev))
+    }).catch(() => {
+      if (!mountedRef.current) return
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, loading: false } : prev))
+    })
+  }, [projectId, packageId, ssisStudio])
+
+  const insertSharedScriptAt = useCallback(async (
+    entry: { readonly name: string; readonly sourcePath: string },
+    mode: SsisLibraryInsertMode,
+    position: Point,
+    parentContainerId: string | null
+  ) => {
+    if (!graphMeta) return
+    setSaveError('')
+    try {
+      const prepared = await ssisStudio.insertSharedScript({
+        packageId,
+        kind: 'scriptTask',
+        sharedSourcePath: entry.sourcePath,
+        mode,
+        displayName: entry.name
+      })
+      if (!mountedRef.current) return
+      let createdId = prepared.dtsId
+      commitScopeMutation('logical', (scope, scopeKey) => {
+        const res = addLibraryScriptTaskToScope(scope, {
+          dtsId: prepared.dtsId,
+          displayName: prepared.displayName,
+          objectDataXml: prepared.objectDataXml
+        }, position, parentContainerId, scopeKey)
+        createdId = res.createdId
+        return res.state
+      })
+      setSelectedNodes(new Set([createdId]))
+      setSelectedConstraints(new Set())
+      if (prepared.isLinked) {
+        openBindingInspectorForScript(prepared.targetId, prepared.displayName, prepared.sourcePath, true)
+      } else {
+        setWinFormsNotice(`Inserted local script copy "${prepared.displayName}" (${prepared.sourcePath}).`)
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaveError(error instanceof Error ? error.message : 'Could not insert shared script.')
+      }
+    }
+  }, [graphMeta, packageId, ssisStudio, commitScopeMutation, openBindingInspectorForScript])
+
+  const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
+    const center = canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 140, y: 120 }
+    const count = activeScope?.state.executables.length ?? 0
+    void insertSharedScriptAt(entry, mode, { x: center.x - 114 + (count % 4) * 20, y: center.y - 32 + (count % 4) * 16 }, null)
+  }, [activeScope?.state.executables.length, insertSharedScriptAt])
+
+  const handleDropSharedScript = useCallback((payload: SsisSharedScriptDragPayload, position: Point, parentContainerId: string | null) => {
+    void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position, parentContainerId)
+  }, [insertSharedScriptAt])
+
+  const openBlueprintInstantiateModal = useCallback((
+    blueprint: SsisBlueprintSummaryView,
+    position?: Point,
+    targetContainerId: string | null = null
+  ) => {
+    const pos = position ?? canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 140, y: 120 }
+    setInstantiateRequest({ blueprint, position: pos, targetContainerId })
+  }, [])
+
+  const handleDropBlueprint = useCallback((payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => {
+    const found = studioState.blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'controlFlow')
+    if (found) {
+      openBlueprintInstantiateModal(found, position, parentContainerId)
+    } else {
+      void ssisStudio.getBlueprint(payload.name).then(res => {
+        if (!mountedRef.current) return
+        if (res.blueprint.kind === 'controlFlow') {
+          openBlueprintInstantiateModal(res.blueprint, position, parentContainerId)
+        }
+      }).catch(err => {
+        if (mountedRef.current) setSaveError(err instanceof Error ? err.message : 'Could not load blueprint.')
+      })
+    }
+  }, [studioState.blueprints, ssisStudio, openBlueprintInstantiateModal])
+
+  const handleOpenSaveBlueprint = useCallback((targetNodeId?: string) => {
+    if (!activeScope) return
+    const ids = targetNodeId && !selectedNodes.has(targetNodeId)
+      ? [targetNodeId]
+      : (selectedNodes.size > 0 ? [...selectedNodes] : (targetNodeId ? [targetNodeId] : []))
+    if (ids.length === 0) return
+    setSaveBlueprintIds(ids)
+    setSaveBlueprintOpen(true)
+  }, [activeScope, selectedNodes])
+
+  const handleOpenInsertBlueprintByName = useCallback((blueprintName?: string) => {
+    const cfBlueprints = studioState.blueprints.filter(bp => bp.kind === 'controlFlow')
+    const chosen = blueprintName
+      ? cfBlueprints.find(bp => bp.name.toLowerCase() === blueprintName.toLowerCase())
+      : cfBlueprints[0]
+    if (chosen) {
+      openBlueprintInstantiateModal(chosen)
+      return
+    }
+    if (blueprintName) {
+      void ssisStudio.getBlueprint(blueprintName).then(res => {
+        if (!mountedRef.current) return
+        if (res.blueprint.kind === 'controlFlow') {
+          openBlueprintInstantiateModal(res.blueprint)
+        } else {
+          setWinFormsNotice(`"${res.blueprint.name}" is a Data Flow blueprint. Switch to the Data Flow tab to insert it.`)
+        }
+      }).catch(err => {
+        if (mountedRef.current) setSaveError(err instanceof Error ? err.message : 'Could not load blueprint.')
+      })
+    } else {
+      setWinFormsNotice('No Control Flow blueprints found yet. Right-click tasks or containers and choose "Save as Blueprint…".')
+    }
+  }, [studioState.blueprints, openBlueprintInstantiateModal, ssisStudio])
+
+  const handleCanDetachScript = useCallback((targetNodeId?: string): boolean => {
+    if (!activeScope || !projectId) return false
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return false
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec || exec.kind !== 'ScriptTask') return false
+    return studioState.sharedScripts.some(s =>
+      s.usages.some(u => u.isLinked && (u.targetId === exec.id || u.targetId === exec.dtsId || u.targetId === exec.refId))
+    )
+  }, [activeScope, projectId, selectedNodes, studioState.sharedScripts])
+
+  const handleDetachScriptNode = useCallback((targetNodeId?: string) => {
+    if (!activeScope || !projectId) return
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec) return
+    void ssisStudio.detachSharedScript({
+      projectId,
+      packageId,
+      targetId: exec.dtsId || exec.id,
+      writeUpdatedPackage: true
+    }).then(res => {
+      if (!mountedRef.current) return
+      setWinFormsNotice(`Detached "${exec.objectName}" to local copy (${res.newSourcePath}).`)
+      if (bindingDrawer && (bindingDrawer.targetId === exec.id || bindingDrawer.targetId === exec.dtsId)) {
+        setBindingDrawer(prev => (prev ? { ...prev, isLinked: false, sourcePath: res.newSourcePath, detaching: false } : null))
+      }
+      void reloadPackageGraph()
+    }).catch(err => {
+      if (mountedRef.current) {
+        setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
+        setSaveError(err instanceof Error ? err.message : 'Could not detach linked script to local copy.')
+      }
+    })
+  }, [activeScope, projectId, packageId, selectedNodes, ssisStudio, bindingDrawer, reloadPackageGraph])
+
   // Register active canvas controller for Varia's KeybindingService & MenuService commands
   useEffect(() => {
     return registerSsisCanvasController({
@@ -1259,7 +1469,11 @@ export default function PackageDesignerTab({
       },
       openWinFormsEditor: targetNodeId => {
         void handleOpenWinFormsEditor(targetNodeId)
-      }
+      },
+      saveAsBlueprint: targetNodeId => handleOpenSaveBlueprint(targetNodeId),
+      insertBlueprint: bpName => handleOpenInsertBlueprintByName(bpName),
+      canDetachScript: targetNodeId => handleCanDetachScript(targetNodeId),
+      detachScriptToLocalCopy: targetNodeId => handleDetachScriptNode(targetNodeId)
     })
   }, [
     packageId,
@@ -1276,6 +1490,10 @@ export default function PackageDesignerTab({
     openExecutableEditor,
     openConstraintEditor,
     handleOpenWinFormsEditor,
+    handleOpenSaveBlueprint,
+    handleOpenInsertBlueprintByName,
+    handleCanDetachScript,
+    handleDetachScriptNode,
     selectedNodes,
     selectedConstraints,
     activeScope
@@ -1707,6 +1925,11 @@ export default function PackageDesignerTab({
         disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}
         onInsert={handleInsertFromToolbox}
         onInsertExtension={handleInsertExtensionFromToolbox}
+        onInsertSharedScript={subTab === 'controlFlow' ? handleInsertSharedScriptFromToolbox : undefined}
+        onInsertBlueprint={subTab === 'controlFlow' ? bp => openBlueprintInstantiateModal(bp) : undefined}
+        sharedScripts={studioState.sharedScripts}
+        blueprints={studioState.blueprints}
+        onRefreshLibrary={handleRefreshLibrary}
         extensions={studioState.extensions}
         extensionsLoading={studioState.extensionsLoading}
         extensionsError={studioState.extensionsError}
@@ -1733,6 +1956,8 @@ export default function PackageDesignerTab({
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
           onDropExtensionTask={handleDropExtensionTask}
+          onDropSharedScript={subTab === 'controlFlow' ? handleDropSharedScript : undefined}
+          onDropBlueprint={subTab === 'controlFlow' ? handleDropBlueprint : undefined}
           resolveTaskIcon={resolveTaskIcon}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {
@@ -1867,6 +2092,139 @@ export default function PackageDesignerTab({
         ? () => { void handleOpenWinFormsEditor(editorTarget.executable.id) }
         : undefined}
       winFormsDisabledReason={winFormsDisabledReason}
+    />}
+
+    {bindingDrawer && <div className="ssis-bp-binding-drawer" role="complementary" aria-label="Linked Script Binding Inspector">
+      <div className="ssis-bp-binding-drawer-bar">
+        <span className="ssis-bp-binding-drawer-title">
+          <Icon name="link" />
+          <span>{bindingDrawer.scriptName}</span>
+        </span>
+        <button
+          type="button"
+          className="ui-button icon-button"
+          aria-label="Close Binding Inspector"
+          onClick={() => setBindingDrawer(null)}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+      <ScriptBindingInspector
+        scriptName={bindingDrawer.scriptName}
+        sourcePath={bindingDrawer.sourcePath}
+        kind="scriptTask"
+        isLinked={bindingDrawer.isLinked}
+        trusted={studioState.workspace.trusted}
+        usageSummary={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
+        usages={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
+        contractScan={bindingDrawer.scan}
+        loading={bindingDrawer.loading}
+        saving={bindingDrawer.saving}
+        detaching={bindingDrawer.detaching}
+        canEditBindings={!!projectId}
+        canDetach={!!projectId && bindingDrawer.isLinked}
+        onSaveBindings={async next => {
+          if (!projectId) return false
+          setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
+          try {
+            await ssisStudio.updateScriptBindings({
+              projectId,
+              packageId,
+              targetId: bindingDrawer.targetId,
+              sourcePath: bindingDrawer.sourcePath,
+              isLinked: bindingDrawer.isLinked,
+              variableBindings: next.variableBindings,
+              inputColumnBindings: next.inputColumnBindings,
+              outputColumnBindings: next.outputColumnBindings
+            })
+            const refreshed = await ssisStudio.scanScriptContract({
+              projectId,
+              packageId,
+              sourcePath: bindingDrawer.sourcePath,
+              targetId: bindingDrawer.targetId
+            })
+            if (mountedRef.current) {
+              setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
+            }
+            return true
+          } catch (err) {
+            if (mountedRef.current) {
+              setSaveError(err instanceof Error ? err.message : 'Could not update script bindings.')
+              setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
+            }
+            return false
+          }
+        }}
+        onDetach={() => {
+          setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
+          handleDetachScriptNode(bindingDrawer.targetId)
+        }}
+      />
+    </div>}
+
+    {saveBlueprintOpen && model && <SaveBlueprintModal
+      kind="controlFlow"
+      selectedLabels={saveBlueprintIds.map(id => findExecutableById(model.executables, id)?.objectName ?? id)}
+      defaultName={saveBlueprintIds.length === 1 ? (findExecutableById(model.executables, saveBlueprintIds[0]!)?.objectName ?? '') : ''}
+      onSave={async ({ name, version, description }) => {
+        await ssisStudio.saveBlueprint({
+          packageId,
+          kind: 'controlFlow',
+          name,
+          version,
+          description,
+          selectedIds: saveBlueprintIds,
+          executables: model.executables,
+          precedenceConstraints: model.precedenceConstraints,
+          eventHandlers: model.eventHandlers
+        })
+        if (mountedRef.current) {
+          setWinFormsNotice(`Saved Control Flow blueprint "${name}" (v${version}) to blueprints/${name}/.`)
+        }
+      }}
+      onClose={() => setSaveBlueprintOpen(false)}
+    />}
+
+    {instantiateRequest && model && <BlueprintInstantiateModal
+      blueprint={instantiateRequest.blueprint}
+      availableBlueprints={studioState.blueprints.filter(bp => bp.kind === 'controlFlow')}
+      onSelectBlueprint={name => {
+        const next = studioState.blueprints.find(bp => bp.name === name && bp.kind === 'controlFlow')
+        if (next) setInstantiateRequest(prev => (prev ? { ...prev, blueprint: next } : null))
+      }}
+      connections={availableConnections}
+      onInstantiate={async bindings => {
+        const result = await ssisStudio.instantiateBlueprint({
+          packageId,
+          blueprintName: bindings.blueprintName,
+          dropX: instantiateRequest.position.x,
+          dropY: instantiateRequest.position.y,
+          ...(instantiateRequest.targetContainerId ? { targetContainerId: instantiateRequest.targetContainerId } : {}),
+          ...(bindings.namePrefix ? { namePrefix: bindings.namePrefix } : {}),
+          connectionBindings: bindings.connectionBindings,
+          parameterBindings: bindings.parameterBindings,
+          variableBindings: bindings.variableBindings,
+          executables: model.executables,
+          precedenceConstraints: model.precedenceConstraints,
+          eventHandlers: model.eventHandlers
+        })
+        if (!mountedRef.current) return
+        const addedExecs = result.addedExecutables ?? []
+        const addedConstraints = result.addedConstraints ?? []
+        commitScopeMutation('logical', scope => mergeBlueprintIntoControlFlowScope(
+          scope,
+          addedExecs,
+          addedConstraints,
+          result.addedLayoutNodes,
+          instantiateRequest.targetContainerId
+        ))
+        if (addedExecs.length > 0) {
+          setSelectedNodes(new Set(addedExecs.map(e => e.id)))
+          setSelectedConstraints(new Set())
+        }
+        setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)
+      }}
+      onClose={() => setInstantiateRequest(null)}
     />}
   </div>
 }

@@ -2,6 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
+import {
+  parseBlueprintDragPayload,
+  parseSharedScriptDragPayload,
+  type SsisBlueprintDragPayload,
+  type SsisSharedScriptDragPayload
+} from '../../../../shared/ssis-studio/blueprints'
 import type { SsisNodeExecutionStatus } from '../../../../shared/ssis-studio/execution'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -17,7 +23,12 @@ import {
 } from './ControlFlowGraph'
 import Minimap from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
-import { SSIS_TOOLBOX_EXT_MIME, SSIS_TOOLBOX_MIME } from './Toolbox'
+import {
+  SSIS_TOOLBOX_BLUEPRINT_MIME,
+  SSIS_TOOLBOX_EXT_MIME,
+  SSIS_TOOLBOX_MIME,
+  SSIS_TOOLBOX_SHARED_SCRIPT_MIME
+} from './Toolbox'
 
 export interface ControlFlowCanvasHandle {
   zoomIn(): void
@@ -48,6 +59,8 @@ export interface ControlFlowCanvasViewProps {
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
   readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
+  readonly onDropSharedScript?: (payload: SsisSharedScriptDragPayload, position: Point, parentContainerId: string | null) => void
+  readonly onDropBlueprint?: (payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => void
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera) => void
@@ -109,13 +122,15 @@ export default function ControlFlowCanvasView({
   onConnect,
   onDropToolboxItem,
   onDropExtensionTask,
+  onDropSharedScript,
+  onDropBlueprint,
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
   canvasHandleRef,
   emptyMessage
 }: ControlFlowCanvasViewProps) {
-  const { platform } = useWorkbench()
+  const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
@@ -372,7 +387,9 @@ export default function ControlFlowCanvasView({
     }}
     onDragOver={event => {
       if (
-        event.dataTransfer.types.includes(SSIS_TOOLBOX_EXT_MIME)
+        event.dataTransfer.types.includes(SSIS_TOOLBOX_BLUEPRINT_MIME)
+        || event.dataTransfer.types.includes(SSIS_TOOLBOX_SHARED_SCRIPT_MIME)
+        || event.dataTransfer.types.includes(SSIS_TOOLBOX_EXT_MIME)
         || event.dataTransfer.types.includes(SSIS_TOOLBOX_MIME)
         || event.dataTransfer.types.includes('text/plain')
       ) {
@@ -384,6 +401,33 @@ export default function ControlFlowCanvasView({
     onDragLeave={() => { if (dropActive) setDropActive(false) }}
     onDrop={event => {
       setDropActive(false)
+      const bpRaw = event.dataTransfer.getData(SSIS_TOOLBOX_BLUEPRINT_MIME)
+      if (bpRaw && onDropBlueprint) {
+        const parsed = parseBlueprintDragPayload(bpRaw)
+        if (parsed) {
+          event.preventDefault()
+          const eng = engineRef.current
+          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
+          const container = findContainerAtPoint(scene, world.x, world.y)
+          onDropBlueprint(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
+          return
+        }
+      }
+      const scriptRaw = event.dataTransfer.getData(SSIS_TOOLBOX_SHARED_SCRIPT_MIME)
+      if (scriptRaw && onDropSharedScript) {
+        const parsed = parseSharedScriptDragPayload(scriptRaw)
+        if (parsed) {
+          event.preventDefault()
+          const eng = engineRef.current
+          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
+          const container = findContainerAtPoint(scene, world.x, world.y)
+          const effectivePayload: SsisSharedScriptDragPayload = gestures.matches('ssisLibrary.insertCopy', event)
+            ? { ...parsed, mode: 'copy' }
+            : parsed
+          onDropSharedScript(effectivePayload, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
+          return
+        }
+      }
       const extRaw = event.dataTransfer.getData(SSIS_TOOLBOX_EXT_MIME)
       if (extRaw && onDropExtensionTask) {
         const parsed = parseExtensionTaskDragPayload(extRaw)

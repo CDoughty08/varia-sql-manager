@@ -2722,6 +2722,160 @@ internal sealed record SsisStudioSearchResultDto(
     string? NormalizedSymbol = null,
     string? SymbolKind = null);
 
+// SSIS Studio Cross-Project Blueprints & Solution Library RPC contracts (PR 6B)
+internal sealed record SsisStudioBlueprintConnectionSlotDto(
+    string Name,
+    string? OriginalId = null,
+    string? OriginalRefId = null,
+    string? CreationName = null,
+    bool Required = true,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintParameterSlotDto(
+    string Name,
+    string? OriginalRef = null,
+    string? DataType = null,
+    bool Required = true,
+    string? DefaultValue = null,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintVariableSlotDto(
+    string Name,
+    string? OriginalRef = null,
+    string? DataType = null,
+    bool Required = false,
+    string? DefaultValue = null,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintInputColumnSlotDto(
+    string Name,
+    string? OriginalLineageId = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null,
+    bool Required = true,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintSlotsDto(
+    List<SsisStudioBlueprintConnectionSlotDto> Connections,
+    List<SsisStudioBlueprintParameterSlotDto> Parameters,
+    List<SsisStudioBlueprintVariableSlotDto> Variables,
+    List<SsisStudioBlueprintInputColumnSlotDto> InputColumns);
+internal sealed record SsisStudioBlueprintScriptRefDto(
+    string TargetKey,
+    string Kind,
+    string? SharedSourcePath = null,
+    string? EmbeddedFolder = null,
+    string? OriginalVstaProjectName = null,
+    string Tier = "tierA");
+internal sealed record SsisStudioBlueprintSummaryDto(
+    string Name,
+    string RelativePath,
+    string Description,
+    string Kind,
+    string Version,
+    int NodeCount,
+    int EdgeCount,
+    SsisStudioBlueprintSlotsDto Slots,
+    List<SsisStudioBlueprintScriptRefDto> Scripts);
+internal sealed record SsisStudioBlueprintInstanceRefDto(
+    string BlueprintName,
+    string BlueprintVersion,
+    string Kind,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds);
+internal sealed record SsisStudioBlueprintsListArgs(string RootPath);
+internal sealed record SsisStudioBlueprintsListResult(List<SsisStudioBlueprintSummaryDto> Blueprints);
+internal sealed record SsisStudioBlueprintsGetArgs(string RootPath, string Name);
+internal sealed record SsisStudioBlueprintsGetResult(
+    SsisStudioBlueprintSummaryDto Blueprint,
+    Dictionary<string, SsisStudioNodeGeometryDto> LayoutNodes);
+internal sealed record SsisStudioBlueprintsSaveArgs(
+    string RootPath,
+    string PackagePath,
+    string Kind,
+    string Name,
+    List<string> SelectedIds,
+    string? Description = null,
+    string? Version = null,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TaskId = null,
+    List<SsisStudioExecutableDto>? Executables = null,
+    List<SsisStudioPrecedenceConstraintDto>? PrecedenceConstraints = null,
+    List<SsisStudioEventHandlerDto>? EventHandlers = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null);
+internal sealed record SsisStudioBlueprintsSaveResult(
+    bool Saved,
+    SsisStudioBlueprintSummaryDto Blueprint);
+internal sealed record SsisStudioBlueprintConnectionBindingDto(
+    string ConnectionManagerId,
+    string ConnectionManagerRefId);
+internal sealed record SsisStudioBlueprintInputColumnBindingDto(
+    string UpstreamComponentId,
+    string UpstreamOutputId,
+    string LineageId,
+    string ColumnName,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioBlueprintsInstantiateArgs(
+    string RootPath,
+    string PackagePath,
+    string BlueprintName,
+    double DropX = 0,
+    double DropY = 0,
+    string? TargetContainerId = null,
+    string? TaskId = null,
+    string? NamePrefix = null,
+    string? TargetServerVersion = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindings = null,
+    Dictionary<string, string>? ParameterBindings = null,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindings = null,
+    List<SsisStudioExecutableDto>? Executables = null,
+    List<SsisStudioPrecedenceConstraintDto>? PrecedenceConstraints = null,
+    List<SsisStudioEventHandlerDto>? EventHandlers = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null);
+internal sealed record SsisStudioBlueprintsInstantiateResult(
+    string Kind,
+    string InstanceId,
+    SsisStudioBlueprintInstanceRefDto InstanceRef,
+    List<SsisStudioExecutableDto>? AddedExecutables,
+    List<SsisStudioPrecedenceConstraintDto>? AddedConstraints,
+    Dictionary<string, SsisStudioNodeGeometryDto> AddedLayoutNodes,
+    SsisStudioLoadDataFlowResult? DataFlow,
+    List<string> LinkedScriptTargetIds);
+internal sealed record SsisStudioBlueprintsDeleteArgs(string RootPath, string Name);
+internal sealed record SsisStudioBlueprintsDeleteResult(bool Deleted);
+internal sealed record SsisStudioInsertSharedScriptArgs(
+    string RootPath,
+    string PackagePath,
+    string Kind,
+    string SharedSourcePath,
+    string Mode,
+    string? DisplayName = null,
+    string? TargetPrefix = null,
+    string? TargetServerVersion = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioInsertSharedScriptResult(
+    string Kind,
+    string Mode,
+    bool IsLinked,
+    string TargetId,
+    string DtsId,
+    string DisplayName,
+    string VstaProjectName,
+    string SourcePath,
+    string Tier,
+    string? ObjectDataXml);
+
 // PR 7D: Live SSISDB Environment Matrix (Dev | QA | Prod vs. Project.params)
 internal sealed record SsisStudioEnvSelectionDto(
     string FolderName,

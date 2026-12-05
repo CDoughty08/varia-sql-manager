@@ -72,3 +72,13 @@ export {
   registerSsisStudioEnvMatrixIpc,
   type SsisStudioEnvMatrixIpcDeps
 } from './env-matrix'
+export {
+  deleteSsisBlueprint,
+  getSsisBlueprint,
+  insertSsisSharedScript,
+  instantiateSsisBlueprint,
+  listSsisBlueprints,
+  registerSsisStudioBlueprintsIpc,
+  saveSsisBlueprint,
+  type SsisStudioBlueprintsIpcDeps
+} from './blueprints'

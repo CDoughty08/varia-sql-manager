@@ -41,6 +41,7 @@ import {
   addDataFlowComponentFromToolbox,
   addDataFlowExtensionFromToolbox,
   addDataFlowPath,
+  addLibraryScriptComponentToDataFlow,
   applyPropagationSnapshotToModel,
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
@@ -54,12 +55,32 @@ import {
   type DataFlowModelState,
   type DataFlowScene
 } from './DataFlowGraph'
-import DataFlowToolbox, { SSIS_DF_TOOLBOX_EXT_MIME, SSIS_DF_TOOLBOX_MIME } from './DataFlowToolbox'
+import DataFlowToolbox, {
+  SSIS_DF_TOOLBOX_BLUEPRINT_MIME,
+  SSIS_DF_TOOLBOX_EXT_MIME,
+  SSIS_DF_TOOLBOX_MIME,
+  SSIS_DF_TOOLBOX_SHARED_SCRIPT_MIME
+} from './DataFlowToolbox'
+import {
+  parseBlueprintDragPayload,
+  parseSharedScriptDragPayload,
+  type SsisBlueprintDragPayload,
+  type SsisBlueprintSummaryView,
+  type SsisLibraryInsertMode,
+  type SsisSharedScriptDragPayload
+} from '../../../../shared/ssis-studio/blueprints'
+import type {
+  SsisScriptScanContractView,
+  SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
 import Minimap from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
 import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
+import SaveBlueprintModal from '../SaveBlueprintModal'
+import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
+import ScriptBindingInspector from '../ScriptBindingInspector'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -122,7 +143,7 @@ export default function DataFlowView({
   activeTaskId,
   onSelectTask
 }: SsisDataFlowSlotProps) {
-  const { platform, ssisStudio, connections } = useWorkbench()
+  const { platform, gestures, ssisStudio, connections } = useWorkbench()
   const studioState = useServiceSnapshot(ssisStudio)
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection)
   const sqlServerConnections = useMemo(
@@ -187,6 +208,24 @@ export default function DataFlowView({
   const [propagationBusy, setPropagationBusy] = useState(false)
   const [propagationError, setPropagationError] = useState('')
   const propagationPrevColsRef = useRef<readonly SsisSchemaColumnSnapshotDto[]>([])
+
+  // PR 6B: Data Flow Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
+  const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
+  const [saveBlueprintIds, setSaveBlueprintIds] = useState<readonly string[]>([])
+  const [instantiateRequest, setInstantiateRequest] = useState<{
+    readonly blueprint: SsisBlueprintSummaryView
+    readonly position: Point
+  } | null>(null)
+  const [bindingDrawer, setBindingDrawer] = useState<{
+    readonly targetId: string
+    readonly scriptName: string
+    readonly sourcePath: string
+    readonly isLinked: boolean
+    readonly scan: SsisScriptScanContractView | null
+    readonly loading: boolean
+    readonly saving: boolean
+    readonly detaching: boolean
+  } | null>(null)
 
   // PixiJS engine & canvas viewport state
   const hostRef = useRef<HTMLDivElement>(null)
@@ -917,6 +956,240 @@ export default function DataFlowView({
   ])
 
   // Register active Data Flow canvas controller for Varia's KeybindingService & MenuService
+  const handleRefreshLibrary = useCallback(() => {
+    void ssisStudio.refreshSharedScripts()
+    void ssisStudio.refreshBlueprints()
+  }, [ssisStudio])
+
+  const openBindingInspectorForScript = useCallback((targetId: string, scriptName: string, sourcePath: string, isLinked: boolean) => {
+    setBindingDrawer({
+      targetId,
+      scriptName,
+      sourcePath,
+      isLinked,
+      scan: null,
+      loading: true,
+      saving: false,
+      detaching: false
+    })
+    if (!packageGraph.projectId) {
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, loading: false } : prev))
+      return
+    }
+    void ssisStudio.scanScriptContract({
+      projectId: packageGraph.projectId,
+      packageId: packageGraph.packageId,
+      sourcePath,
+      targetId
+    }).then(scan => {
+      if (!mountedRef.current) return
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, scan, loading: false } : prev))
+    }).catch(() => {
+      if (!mountedRef.current) return
+      setBindingDrawer(prev => (prev && prev.targetId === targetId ? { ...prev, loading: false } : prev))
+    })
+  }, [packageGraph.projectId, packageGraph.packageId, ssisStudio])
+
+  const insertSharedScriptAt = useCallback(async (
+    entry: { readonly name: string; readonly sourcePath: string },
+    mode: SsisLibraryInsertMode,
+    position: Point
+  ) => {
+    if (!taskMeta) return
+    setSaveError('')
+    try {
+      const existingNames = new Set((model?.components ?? []).map(c => c.name.toLowerCase()))
+      const baseName = entry.name.trim() || 'Script Component'
+      let requestedName = baseName
+      let suffix = 2
+      while (existingNames.has(requestedName.toLowerCase())) {
+        requestedName = `${baseName} ${suffix++}`
+      }
+      const prepared = await ssisStudio.insertSharedScript({
+        packageId: packageGraph.packageId,
+        kind: 'scriptComponent',
+        sharedSourcePath: entry.sourcePath,
+        mode,
+        displayName: requestedName,
+        targetPrefix: taskMeta.taskRefId
+      })
+      if (!mountedRef.current) return
+      let createdId = prepared.targetId
+      commitMutation('logical', cur => {
+        const res = addLibraryScriptComponentToDataFlow(cur, {
+          displayName: prepared.displayName,
+          vstaProjectName: prepared.vstaProjectName
+        }, position, taskMeta.taskRefId)
+        createdId = res.created.id
+        return res.state
+      })
+      setSelectedComponents(new Set([createdId]))
+      setSelectedPaths(new Set())
+      if (prepared.isLinked) {
+        openBindingInspectorForScript(createdId, prepared.displayName, prepared.sourcePath, true)
+      } else {
+        setRefreshNotice({ kind: 'ok', text: `Inserted local Script Component copy "${prepared.displayName}" (${prepared.sourcePath}).` })
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaveError(error instanceof Error ? error.message : 'Could not insert shared Script Component.')
+      }
+    }
+  }, [taskMeta, model?.components, packageGraph.packageId, ssisStudio, commitMutation, openBindingInspectorForScript])
+
+  const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
+    const count = model?.components.length ?? 0
+    void insertSharedScriptAt(entry, mode, { x: 160 + (count % 4) * 36, y: 120 + (count % 4) * 28 })
+  }, [model?.components.length, insertSharedScriptAt])
+
+  const handleDropSharedScript = useCallback((payload: SsisSharedScriptDragPayload, position: Point) => {
+    void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position)
+  }, [insertSharedScriptAt])
+
+  const openBlueprintInstantiateModal = useCallback((blueprint: SsisBlueprintSummaryView, position?: Point) => {
+    const count = model?.components.length ?? 0
+    setInstantiateRequest({
+      blueprint,
+      position: position ?? { x: 180 + (count % 4) * 36, y: 120 + (count % 4) * 28 }
+    })
+  }, [model?.components.length])
+
+  const handleDropBlueprint = useCallback((payload: SsisBlueprintDragPayload, position: Point) => {
+    const found = studioState.blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'dataFlow')
+    if (found) {
+      openBlueprintInstantiateModal(found, position)
+    } else {
+      void ssisStudio.getBlueprint(payload.name).then(res => {
+        if (!mountedRef.current) return
+        if (res.blueprint.kind === 'dataFlow') openBlueprintInstantiateModal(res.blueprint, position)
+      }).catch(err => {
+        if (mountedRef.current) setSaveError(err instanceof Error ? err.message : 'Could not load Data Flow blueprint.')
+      })
+    }
+  }, [studioState.blueprints, ssisStudio, openBlueprintInstantiateModal])
+
+  const handleOpenSaveBlueprint = useCallback((targetNodeId?: string) => {
+    if (!model) return
+    const ids = targetNodeId && !selectedComponents.has(targetNodeId)
+      ? [targetNodeId]
+      : (selectedComponents.size > 0 ? [...selectedComponents] : (targetNodeId ? [targetNodeId] : []))
+    if (ids.length === 0) return
+    setSaveBlueprintIds(ids)
+    setSaveBlueprintOpen(true)
+  }, [model, selectedComponents])
+
+  const handleOpenInsertBlueprintByName = useCallback((blueprintName?: string) => {
+    const dfBlueprints = studioState.blueprints.filter(bp => bp.kind === 'dataFlow')
+    const chosen = blueprintName
+      ? dfBlueprints.find(bp => bp.name.toLowerCase() === blueprintName.toLowerCase())
+      : dfBlueprints[0]
+    if (chosen) {
+      openBlueprintInstantiateModal(chosen)
+      return
+    }
+    if (blueprintName) {
+      void ssisStudio.getBlueprint(blueprintName).then(res => {
+        if (!mountedRef.current) return
+        if (res.blueprint.kind === 'dataFlow') {
+          openBlueprintInstantiateModal(res.blueprint)
+        } else {
+          setRefreshNotice({ kind: 'err', text: `"${res.blueprint.name}" is a Control Flow blueprint. Switch to Control Flow to insert it.` })
+        }
+      }).catch(err => {
+        if (mountedRef.current) setSaveError(err instanceof Error ? err.message : 'Could not load blueprint.')
+      })
+    } else {
+      setRefreshNotice({ kind: 'err', text: 'No Data Flow blueprints found yet. Right-click Data Flow components and choose "Save as Blueprint…".' })
+    }
+  }, [studioState.blueprints, openBlueprintInstantiateModal, ssisStudio])
+
+  const handleCanDetachScript = useCallback((targetNodeId?: string): boolean => {
+    if (!model || !packageGraph.projectId) return false
+    const id = targetNodeId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id) return false
+    const comp = model.components.find(c => c.id === id)
+    if (!comp || comp.kind !== 'ScriptComponent') return false
+    return studioState.sharedScripts.some(s =>
+      s.usages.some(u => u.isLinked && (u.targetId === comp.refId || u.targetId === comp.id))
+    )
+  }, [model, packageGraph.projectId, selectedComponents, studioState.sharedScripts])
+
+  const handleDetachScriptComp = useCallback((targetNodeId?: string) => {
+    if (!model || !packageGraph.projectId) return
+    const id = targetNodeId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id) return
+    const comp = model.components.find(c => c.id === id)
+    if (!comp) return
+    void ssisStudio.detachSharedScript({
+      projectId: packageGraph.projectId,
+      packageId: packageGraph.packageId,
+      targetId: comp.refId || comp.id,
+      writeUpdatedPackage: true
+    }).then(res => {
+      if (!mountedRef.current) return
+      setRefreshNotice({ kind: 'ok', text: `Detached "${comp.name}" to local copy (${res.newSourcePath}).` })
+      if (bindingDrawer && (bindingDrawer.targetId === comp.refId || bindingDrawer.targetId === comp.id)) {
+        setBindingDrawer(prev => (prev ? { ...prev, isLinked: false, sourcePath: res.newSourcePath, detaching: false } : null))
+      }
+    }).catch(err => {
+      if (mountedRef.current) {
+        setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
+        setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
+      }
+    })
+  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, bindingDrawer])
+
+  const upstreamColumnOptions = useMemo<readonly UpstreamColumnOption[]>(() => {
+    if (!model) return []
+    const options: UpstreamColumnOption[] = []
+    for (const comp of model.components) {
+      const outDetails = comp.outputDetails?.filter(o => !o.isErrorOut) ?? []
+      if (outDetails.length > 0) {
+        for (const out of outDetails) {
+          const outputId = out.refId || out.id
+          for (const col of out.outputColumns) {
+            if (!col.lineageId) continue
+            options.push({
+              key: `${comp.id}::${outputId}::${col.lineageId}`,
+              componentId: comp.id,
+              componentName: comp.name,
+              outputId,
+              outputName: out.name,
+              lineageId: col.lineageId,
+              columnName: col.name,
+              ...(col.dataType ? { dataType: col.dataType } : {}),
+              ...(col.length !== undefined ? { length: col.length } : {}),
+              ...(col.precision !== undefined ? { precision: col.precision } : {}),
+              ...(col.scale !== undefined ? { scale: col.scale } : {}),
+              ...(col.codePage !== undefined ? { codePage: col.codePage } : {})
+            })
+          }
+        }
+      } else {
+        const defaultOut = comp.outputs.find(o => !o.isErrorOut)
+        const outputId = defaultOut?.refId || defaultOut?.id || ''
+        for (const col of comp.columns) {
+          if (col.isErrorColumn || !col.lineageId) continue
+          options.push({
+            key: `${comp.id}::${outputId}::${col.lineageId}`,
+            componentId: comp.id,
+            componentName: comp.name,
+            outputId,
+            outputName: defaultOut?.name || 'Output',
+            lineageId: col.lineageId,
+            columnName: col.name,
+            ...(col.dataType ? { dataType: col.dataType } : {}),
+            ...(col.length !== undefined ? { length: col.length } : {}),
+            ...(col.precision !== undefined ? { precision: col.precision } : {}),
+            ...(col.scale !== undefined ? { scale: col.scale } : {}),
+            ...(col.codePage !== undefined ? { codePage: col.codePage } : {})
+          })
+        }
+      }
+    }
+    return options
+  }, [model])
+
   useEffect(() => {
     return registerSsisCanvasController({
       packageId: controllerKey,
@@ -935,7 +1208,11 @@ export default function DataFlowView({
       setConstraintValue: () => {},
       toggleConstraintLogicalAnd: () => {},
       openEventHandlers: () => {},
-      editSelected: nodeId => openComponentEditor(nodeId)
+      editSelected: nodeId => openComponentEditor(nodeId),
+      saveAsBlueprint: nodeId => handleOpenSaveBlueprint(nodeId),
+      insertBlueprint: bpName => handleOpenInsertBlueprintByName(bpName),
+      canDetachScript: nodeId => handleCanDetachScript(nodeId),
+      detachScriptToLocalCopy: nodeId => handleDetachScriptComp(nodeId)
     })
   }, [
     controllerKey,
@@ -946,7 +1223,11 @@ export default function DataFlowView({
     handleSelectAll,
     handleAutoLayout,
     startRename,
-    openComponentEditor
+    openComponentEditor,
+    handleOpenSaveBlueprint,
+    handleOpenInsertBlueprintByName,
+    handleCanDetachScript,
+    handleDetachScriptComp
   ])
 
   const latestRef = useRef({
@@ -1507,6 +1788,11 @@ export default function DataFlowView({
         disabled={loading || !taskMeta}
         onInsert={handleInsertFromToolbox}
         onInsertExtension={handleInsertExtensionFromToolbox}
+        onInsertSharedScript={handleInsertSharedScriptFromToolbox}
+        onInsertBlueprint={bp => openBlueprintInstantiateModal(bp)}
+        sharedScripts={studioState.sharedScripts}
+        blueprints={studioState.blueprints}
+        onRefreshLibrary={handleRefreshLibrary}
         extensions={studioState.extensions}
         extensionsLoading={studioState.extensionsLoading}
         extensionsError={studioState.extensionsError}
@@ -1529,7 +1815,9 @@ export default function DataFlowView({
           }}
           onDragOver={event => {
             if (
-              event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_EXT_MIME)
+              event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_BLUEPRINT_MIME)
+              || event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_SHARED_SCRIPT_MIME)
+              || event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_EXT_MIME)
               || event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_MIME)
               || event.dataTransfer.types.includes('text/plain')
             ) {
@@ -1541,6 +1829,29 @@ export default function DataFlowView({
           onDragLeave={() => { if (dropActive) setDropActive(false) }}
           onDrop={event => {
             setDropActive(false)
+            const bpRaw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_BLUEPRINT_MIME)
+            if (bpRaw) {
+              const parsed = parseBlueprintDragPayload(bpRaw)
+              if (parsed) {
+                event.preventDefault()
+                const eng = engineRef.current
+                const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 140, y: 120 }
+                handleDropBlueprint(parsed, { x: world.x - 123, y: world.y - 40 })
+                return
+              }
+            }
+            const scriptRaw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_SHARED_SCRIPT_MIME)
+            if (scriptRaw) {
+              const parsed = parseSharedScriptDragPayload(scriptRaw)
+              if (parsed) {
+                event.preventDefault()
+                const eng = engineRef.current
+                const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 140, y: 120 }
+                const effective: SsisSharedScriptDragPayload = gestures.matches('ssisLibrary.insertCopy', event) ? { ...parsed, mode: 'copy' } : parsed
+                handleDropSharedScript(effective, { x: world.x - 123, y: world.y - 40 })
+                return
+              }
+            }
             const extRaw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_EXT_MIME)
             if (extRaw) {
               const parsed = parseExtensionComponentDragPayload(extRaw)
@@ -1692,6 +2003,139 @@ export default function DataFlowView({
       packageId={packageGraph.packageId}
       connections={availableConnections}
       onClose={() => setEditorTarget(null)}
+    />}
+
+    {bindingDrawer && <div className="ssis-bp-binding-drawer" role="complementary" aria-label="Linked Script Binding Inspector">
+      <div className="ssis-bp-binding-drawer-bar">
+        <span className="ssis-bp-binding-drawer-title">
+          <Icon name="link" />
+          <span>{bindingDrawer.scriptName}</span>
+        </span>
+        <button
+          type="button"
+          className="ui-button icon-button"
+          aria-label="Close Binding Inspector"
+          onClick={() => setBindingDrawer(null)}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+      <ScriptBindingInspector
+        scriptName={bindingDrawer.scriptName}
+        sourcePath={bindingDrawer.sourcePath}
+        kind="scriptComponent"
+        isLinked={bindingDrawer.isLinked}
+        trusted={workspaceTrusted}
+        usageSummary={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
+        usages={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
+        contractScan={bindingDrawer.scan}
+        loading={bindingDrawer.loading}
+        saving={bindingDrawer.saving}
+        detaching={bindingDrawer.detaching}
+        canEditBindings={!!packageGraph.projectId}
+        canDetach={!!packageGraph.projectId && bindingDrawer.isLinked}
+        onSaveBindings={async next => {
+          if (!packageGraph.projectId) return false
+          setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
+          try {
+            await ssisStudio.updateScriptBindings({
+              projectId: packageGraph.projectId,
+              packageId: packageGraph.packageId,
+              targetId: bindingDrawer.targetId,
+              sourcePath: bindingDrawer.sourcePath,
+              isLinked: bindingDrawer.isLinked,
+              variableBindings: next.variableBindings,
+              inputColumnBindings: next.inputColumnBindings,
+              outputColumnBindings: next.outputColumnBindings
+            })
+            const refreshed = await ssisStudio.scanScriptContract({
+              projectId: packageGraph.projectId,
+              packageId: packageGraph.packageId,
+              sourcePath: bindingDrawer.sourcePath,
+              targetId: bindingDrawer.targetId
+            })
+            if (mountedRef.current) {
+              setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
+            }
+            return true
+          } catch (err) {
+            if (mountedRef.current) {
+              setSaveError(err instanceof Error ? err.message : 'Could not update Script Component bindings.')
+              setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
+            }
+            return false
+          }
+        }}
+        onDetach={() => {
+          setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
+          handleDetachScriptComp(bindingDrawer.targetId)
+        }}
+      />
+    </div>}
+
+    {saveBlueprintOpen && model && resolvedTaskId && <SaveBlueprintModal
+      kind="dataFlow"
+      selectedLabels={saveBlueprintIds.map(id => model.components.find(c => c.id === id)?.name ?? id)}
+      defaultName={saveBlueprintIds.length === 1 ? (model.components.find(c => c.id === saveBlueprintIds[0]!)?.name ?? '') : ''}
+      onSave={async ({ name, version, description }) => {
+        await ssisStudio.saveBlueprint({
+          packageId: packageGraph.packageId,
+          kind: 'dataFlow',
+          name,
+          version,
+          description,
+          taskId: resolvedTaskId,
+          selectedIds: saveBlueprintIds,
+          components: toComponentEdits(model.components),
+          paths: toPathEdits(model.paths)
+        })
+        if (mountedRef.current) {
+          setRefreshNotice({ kind: 'ok', text: `Saved Data Flow blueprint "${name}" (v${version}) to blueprints/${name}/.` })
+        }
+      }}
+      onClose={() => setSaveBlueprintOpen(false)}
+    />}
+
+    {instantiateRequest && model && resolvedTaskId && <BlueprintInstantiateModal
+      blueprint={instantiateRequest.blueprint}
+      availableBlueprints={studioState.blueprints.filter(bp => bp.kind === 'dataFlow')}
+      onSelectBlueprint={name => {
+        const next = studioState.blueprints.find(bp => bp.name === name && bp.kind === 'dataFlow')
+        if (next) setInstantiateRequest(prev => (prev ? { ...prev, blueprint: next } : null))
+      }}
+      connections={availableConnections}
+      upstreamColumns={upstreamColumnOptions}
+      onInstantiate={async bindings => {
+        const result = await ssisStudio.instantiateBlueprint({
+          packageId: packageGraph.packageId,
+          blueprintName: bindings.blueprintName,
+          dropX: instantiateRequest.position.x,
+          dropY: instantiateRequest.position.y,
+          taskId: resolvedTaskId,
+          ...(bindings.namePrefix ? { namePrefix: bindings.namePrefix } : {}),
+          connectionBindings: bindings.connectionBindings,
+          parameterBindings: bindings.parameterBindings,
+          variableBindings: bindings.variableBindings,
+          inputColumnBindings: bindings.inputColumnBindings,
+          components: toComponentEdits(model.components),
+          paths: toPathEdits(model.paths)
+        })
+        if (!mountedRef.current || !result.dataFlow) return
+        const nextGraph = result.dataFlow
+        commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph))
+        setTracesByLineageId(nextGraph.tracesByLineageId)
+        setDiagnostics(nextGraph.diagnostics)
+        sidecarRef.current = nextGraph.layout
+        if (result.instanceRef.memberIds.length > 0) {
+          setSelectedComponents(new Set(result.instanceRef.memberIds))
+          setSelectedPaths(new Set())
+        }
+        setRefreshNotice({
+          kind: 'ok',
+          text: `Inserted Data Flow blueprint "${bindings.blueprintName}" as a single undoable operation.`
+        })
+      }}
+      onClose={() => setInstantiateRequest(null)}
     />}
   </div>
 }

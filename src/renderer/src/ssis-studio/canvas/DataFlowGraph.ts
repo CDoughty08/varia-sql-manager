@@ -1100,3 +1100,79 @@ export function buildLineageHighlightSets(trace: SsisColumnTraceDto | null): {
     lineageIds: new Set(trace.highlightedLineageIds)
   }
 }
+
+/**
+ * Pure helper creating a Data Flow Script Component backed by a Solution Library shared script
+ * (Insert Linked or Insert as Copy) as a single undoable canvas operation (PR 6B).
+ */
+export function addLibraryScriptComponentToDataFlow(
+  state: DataFlowModelState,
+  spec: {
+    readonly displayName: string
+    readonly vstaProjectName: string
+  },
+  position: Point,
+  taskRefId: string
+): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
+  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
+  const baseName = spec.displayName.trim() || 'Script Component'
+  let name = baseName
+  let n = 2
+  while (existingNames.has(name.toLowerCase())) {
+    name = `${baseName} ${n++}`
+  }
+
+  const refId = `${taskRefId}\\${name}`
+  const inputRef = `${refId}.Inputs[Input 0]`
+  const outputRef = `${refId}.Outputs[Output 0]`
+  const created: SsisDataFlowComponentDto = {
+    id: refId,
+    refId,
+    name,
+    componentClassId: 'Microsoft.ManagedComponentHost',
+    kind: 'ScriptComponent',
+    role: 'Transform',
+    displayLabel: 'Script Component',
+    inputs: [{
+      id: inputRef,
+      refId: inputRef,
+      name: 'Input 0',
+      isErrorOut: false,
+      columnCount: 0
+    }],
+    outputs: [{
+      id: outputRef,
+      refId: outputRef,
+      name: 'Output 0',
+      isErrorOut: false,
+      synchronousInputId: inputRef,
+      columnCount: 0
+    }],
+    columns: [],
+    properties: [
+      { name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost', dataType: 'System.String' },
+      { name: 'VSTAProjectName', value: spec.vstaProjectName, dataType: 'System.String' },
+      { name: 'ScriptLanguage', value: 'CSharp', dataType: 'System.String' }
+    ]
+  }
+
+  return {
+    created,
+    state: {
+      ...state,
+      components: [...state.components, created],
+      layout: {
+        ...state.layout,
+        nodes: {
+          ...state.layout.nodes,
+          [refId]: {
+            x: Math.round(position.x),
+            y: Math.round(position.y),
+            width: DF_CARD_WIDTH,
+            height: DF_CARD_HEADER_HEIGHT
+          }
+        }
+      }
+    }
+  }
+}

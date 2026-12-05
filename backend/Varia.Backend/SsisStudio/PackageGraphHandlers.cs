@@ -1067,6 +1067,12 @@ internal static class PackageGraphMapper
                         {
                             freshNode["scripts"] = existingScripts.DeepClone();
                         }
+                        if ((incoming.BlueprintInstances is null || incoming.BlueprintInstances.Count == 0)
+                            && existingNode["blueprintInstances"] is JsonObject existingBlueprints
+                            && existingBlueprints.Count > 0)
+                        {
+                            freshNode["blueprintInstances"] = existingBlueprints.DeepClone();
+                        }
                         var merged = freshNode.ToJsonString(new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" })
                             .Replace("\r\n", "\n");
                         if (!merged.EndsWith('\n')) merged += "\n";

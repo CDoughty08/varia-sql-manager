@@ -292,6 +292,12 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.envMatrix.load': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
   'ssisStudio.envMatrix.generateSyncScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.envMatrix.applySync': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
+  'ssisStudio.blueprints.list': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.get': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.save': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.instantiate': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.delete': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.insertSharedScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -317,7 +323,9 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.diagnostics.lintPackage', 'ssisStudio.diagnostics.buildValidationProjectStream',
   'ssisStudio.diagnostics.readValidationProjectStreamChunk',
   'ssisStudio.search.query', 'ssisStudio.search.references',
-  'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync',
+  'ssisStudio.blueprints.list', 'ssisStudio.blueprints.get', 'ssisStudio.blueprints.save',
+  'ssisStudio.blueprints.instantiate', 'ssisStudio.blueprints.delete', 'ssisStudio.blueprints.insertSharedScript'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

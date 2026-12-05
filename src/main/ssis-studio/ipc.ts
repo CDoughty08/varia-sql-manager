@@ -42,6 +42,7 @@ import { registerSsisStudioExtensionsIpc, type SsisExtensionsService } from './e
 import { registerSsisStudioDiagnosticsIpc, type SsisDiagnosticsService } from './diagnostics'
 import { registerSsisStudioSearchIpc } from './search'
 import { registerSsisStudioEnvMatrixIpc } from './env-matrix'
+import { registerSsisStudioBlueprintsIpc } from './blueprints'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -369,6 +370,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   registerSsisStudioDeployIpc(deps)
   registerSsisStudioSearchIpc(deps)
   registerSsisStudioEnvMatrixIpc(deps)
+  registerSsisStudioBlueprintsIpc(deps)
   if (deps.extensions) {
     registerSsisStudioExtensionsIpc({ ipcMain, trusted, extensions: deps.extensions })
   }

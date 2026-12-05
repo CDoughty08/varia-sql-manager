@@ -76,6 +76,19 @@ import type {
   SsisSolutionSearchResult
 } from './ssis-studio/search.ts'
 import type {
+  SsisBlueprintDeleteInput,
+  SsisBlueprintDeleteResult,
+  SsisBlueprintGetResult,
+  SsisBlueprintInstantiateInput,
+  SsisBlueprintInstantiateResult,
+  SsisBlueprintListResult,
+  SsisBlueprintSaveInput,
+  SsisBlueprintSaveResult,
+  SsisInsertSharedScriptInput,
+  SsisInsertSharedScriptResult,
+  SsisStudioBlueprintsMainMethods
+} from './ssis-studio/blueprints.ts'
+import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
@@ -1187,7 +1200,7 @@ export interface DebugMethods {
 /** Every method main sends to the backend. */
 /** Main compresses plan input before the existing 4 MiB request boundary. Renderers can supply only raw XML. */
 export interface PlanMethods { 'plans.parse': { params: { xml: string; encoding: 'gzip' }; result: PlanDocument } }
-export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, SsisStudioMainMethods, SsisStudioScriptMainMethods, DebugMethods {
+export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, IndexStoreMethods, BigQueryMainMethods, SsisStudioMainMethods, SsisStudioScriptMainMethods, SsisStudioBlueprintsMainMethods, DebugMethods {
   'connections.connect': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: ConnectionInfo }
   'connections.databases': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: DatabaseInfo[] }
 }
@@ -1663,6 +1676,12 @@ export interface SsisStudioApi {
   loadEnvMatrix?(input: SsisEnvMatrixLoadInput): Promise<ApiResult<SsisEnvMatrixLoadView>>
   generateEnvSyncScript?(input: SsisEnvGenerateSyncScriptInput): Promise<ApiResult<SsisEnvGenerateSyncScriptView>>
   applyEnvSync?(input: SsisEnvApplySyncInput): Promise<ApiResult<SsisEnvApplySyncView>>
+  listBlueprints?(): Promise<ApiResult<SsisBlueprintListResult>>
+  getBlueprint?(name: string): Promise<ApiResult<SsisBlueprintGetResult>>
+  saveBlueprint?(input: SsisBlueprintSaveInput): Promise<ApiResult<SsisBlueprintSaveResult>>
+  instantiateBlueprint?(input: SsisBlueprintInstantiateInput): Promise<ApiResult<SsisBlueprintInstantiateResult>>
+  deleteBlueprint?(input: SsisBlueprintDeleteInput): Promise<ApiResult<SsisBlueprintDeleteResult>>
+  insertSharedScript?(input: SsisInsertSharedScriptInput): Promise<ApiResult<SsisInsertSharedScriptResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
