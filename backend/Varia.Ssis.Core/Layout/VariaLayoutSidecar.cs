@@ -34,7 +34,11 @@ public sealed record VariaScriptBinding(
     string ProjectName,
     string SourcePath,
     string Tier = "tierA",
-    bool SyncBinaryToSourceDtsx = false);
+    bool SyncBinaryToSourceDtsx = false,
+    bool? IsLinked = null,
+    SortedDictionary<string, string>? VariableBindings = null,
+    SortedDictionary<string, string>? InputColumnBindings = null,
+    SortedDictionary<string, string>? OutputColumnBindings = null);
 
 public sealed class VariaCanvasLayout
 {
@@ -157,6 +161,33 @@ public static class VariaLayoutSerializer
         }
     }
 
+    public const int MaxBindingEntriesPerMap = 512;
+    public const int MaxBindingNameChars = 256;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a normalized solution-relative script path points into a shared script
+    /// library folder (<c>shared-scripts/&lt;Name&gt;/</c> or <c>scripts/_shared/&lt;Name&gt;/</c>).
+    /// </summary>
+    public static bool IsSharedScriptPath(string? sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return false;
+        }
+        try
+        {
+            var normalized = SsisPathGuard.NormalizeRelativeSsisPath(sourcePath);
+            return normalized.StartsWith("shared-scripts/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Equals("shared-scripts", StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith("scripts/_shared/", StringComparison.OrdinalIgnoreCase)
+                || normalized.Equals("scripts/_shared", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (SsisCoreException)
+        {
+            return false;
+        }
+    }
+
     private static void ValidateScriptBindings(VariaLayoutSidecar sidecar)
     {
         foreach (var (key, binding) in sidecar.Scripts)
@@ -166,6 +197,32 @@ public static class VariaLayoutSerializer
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Script binding entry in layout sidecar is invalid.");
             }
             _ = SsisPathGuard.NormalizeRelativeSsisPath(binding.SourcePath);
+            ValidateBindingMap(binding.VariableBindings, "variableBindings");
+            ValidateBindingMap(binding.InputColumnBindings, "inputColumnBindings");
+            ValidateBindingMap(binding.OutputColumnBindings, "outputColumnBindings");
+        }
+    }
+
+    private static void ValidateBindingMap(SortedDictionary<string, string>? map, string fieldName)
+    {
+        if (map is null)
+        {
+            return;
+        }
+        if (map.Count > MaxBindingEntriesPerMap)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Script binding '{fieldName}' exceeds maximum of {MaxBindingEntriesPerMap} entries.");
+        }
+        foreach (var (slot, target) in map)
+        {
+            if (string.IsNullOrWhiteSpace(slot) || slot.Length > MaxBindingNameChars || slot.Contains('\0'))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Script binding '{fieldName}' contains an invalid slot key.");
+            }
+            if (target is null || target.Length > MaxBindingNameChars || target.Contains('\0'))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Script binding '{fieldName}' contains an invalid bound target value.");
+            }
         }
     }
 

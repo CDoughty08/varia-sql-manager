@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type {
   SsisHostStatusView,
   SsisProjectSummary,
@@ -7,8 +7,10 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
+import type { SsisSharedScriptIndexEntry } from '../../../shared/ssis-studio/scripts'
 import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import type { SsisExplorerTarget } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -39,6 +41,8 @@ export interface SolutionExplorerProps {
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
   readonly onDeploy?: (projectId?: string) => void
+  readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
+  readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -99,6 +103,14 @@ function TreeIndent({ depth }: IndentProps) {
  * 22px tree rows with 16px vertical tree guides, Startup Project bolding, inline Load/Unload/Unlock pills,
  * Vault badges for OS-vault-unlocked projects, Restricted Mode banner, and `MenuService` context menus.
  */
+const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
+const noopSubscribe = (): (() => void) => () => {}
+
+function isLinkedScriptPath(relativePath: string): boolean {
+  const norm = relativePath.replace(/\\/g, '/').toLowerCase()
+  return norm.startsWith('shared-scripts/') || norm.startsWith('scripts/_shared/')
+}
+
 export default function SolutionExplorer({
   platform,
   workspace,
@@ -123,11 +135,44 @@ export default function SolutionExplorer({
   onDismissError,
   onOpenPackage,
   onOpenScript,
-  onDeploy
+  onDeploy,
+  sharedScripts: sharedScriptsProp,
+  onOpenSharedScript
 }: SolutionExplorerProps) {
-  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
+  const workbench = useOptionalWorkbench()
+  const storeSharedScripts = useSyncExternalStore(
+    workbench?.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts,
+    () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts
+  )
+  const sharedScripts = sharedScriptsProp ?? storeSharedScripts
+  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({ 'folder:shared-scripts': true })
   const query = filter.trim().toLowerCase()
   const hasWorkspace = workspace.kind !== 'none'
+
+  const filteredSharedScripts = useMemo(
+    () => sharedScripts.filter(entry => matchesQuery(query, entry.name, entry.sourcePath, entry.usageSummary)),
+    [sharedScripts, query]
+  )
+
+  const handleOpenSharedEntry = (entry: SsisSharedScriptIndexEntry) => {
+    if (onOpenSharedScript) {
+      onOpenSharedScript(entry)
+      return
+    }
+    const targetProjectId = entry.usages[0]?.projectId
+      ?? workspace.projects.find(p => p.state === 'loaded')?.id
+    if (targetProjectId && onOpenScript) {
+      onOpenScript(targetProjectId, {
+        id: `shared:${entry.sourcePath}`,
+        name: entry.name,
+        relativePath: entry.sourcePath,
+        packageName: entry.usages[0]?.packageName ?? '',
+        taskName: entry.name,
+        isLinked: true
+      })
+    }
+  }
 
   useEffect(() => {
     if (!hasWorkspace) { setExpanded({}); return }
@@ -335,6 +380,63 @@ export default function SolutionExplorer({
       </div>}
 
       <div ref={treeMenuRef} className="ssis-tree-scroll" role="tree" aria-label="Solution Explorer tree">
+        {filteredSharedScripts.length > 0 && (() => {
+          const sharedFolderKey = 'folder:shared-scripts'
+          const sharedExpanded = query ? true : (expanded[sharedFolderKey] ?? true)
+          return <div className="ssis-tree-group ssis-shared-scripts-group" role="group">
+            <div
+              className={`ssis-tree-row ssis-shared-scripts-header${selectedNodeKey === sharedFolderKey ? ' is-selected' : ''}`}
+              role="treeitem"
+              aria-expanded={sharedExpanded}
+              aria-selected={selectedNodeKey === sharedFolderKey}
+              data-ssis-node-kind="folder"
+              title="Linked Shared Scripts (shared-scripts/)"
+              onClick={() => { onSelectNode(sharedFolderKey); toggleNode(sharedFolderKey) }}
+            >
+              <span className="ssis-tree-tw" aria-hidden="true">
+                <Icon name={sharedExpanded ? 'chevron-down' : 'chevron-right'} />
+              </span>
+              <span className="ssis-tree-ico is-shared-folder" aria-hidden="true">
+                <Icon name="folder-library" />
+              </span>
+              <span className="ssis-tree-lbl">Shared Scripts</span>
+              <span className="ssis-tree-meta">{filteredSharedScripts.length}</span>
+            </div>
+            {sharedExpanded && filteredSharedScripts.map(entry => {
+              const key = `shared-script:${entry.sourcePath}`
+              return <div
+                key={key}
+                className={`ssis-tree-row ssis-shared-script-row${selectedNodeKey === key ? ' is-selected' : ''}`}
+                role="treeitem"
+                aria-selected={selectedNodeKey === key}
+                data-ssis-node-kind="script"
+                title={`${entry.sourcePath} · ${entry.tier === 'tierB' ? 'Tier B' : 'Tier A'} (${entry.usageSummary})`}
+                onClick={() => onSelectNode(key)}
+                onDoubleClick={() => handleOpenSharedEntry(entry)}
+              >
+                <TreeIndent depth={1} />
+                <span className="ssis-tree-tw" aria-hidden="true" />
+                <span className="ssis-tree-ico is-shared-script" aria-hidden="true"><Icon name="references" /></span>
+                <span className="ssis-tree-lbl">{entry.name}</span>
+                <span className="ssis-tree-badges">
+                  <span className="ssis-tree-pill is-shared-usage" title={entry.usageSummary}>
+                    {entry.packageCount > 0
+                      ? `${entry.packageCount} ${entry.packageCount === 1 ? 'pkg' : 'pkgs'} / ${entry.projectCount} ${entry.projectCount === 1 ? 'proj' : 'projs'}`
+                      : 'Unused'}
+                  </span>
+                  <button
+                    type="button"
+                    className="ssis-inline-pill is-hover-only"
+                    onClick={ev => { ev.stopPropagation(); handleOpenSharedEntry(entry) }}
+                  >
+                    <span>Edit</span>
+                  </button>
+                </span>
+              </div>
+            })}
+          </div>
+        })()}
+
         {workspace.kind === 'standalone' && workspace.standalonePackage && <div
           className={`ssis-tree-row${selectedNodeKey === `pkg:${workspace.standalonePackage.id}` ? ' is-selected' : ''}`}
           role="treeitem"
@@ -578,8 +680,9 @@ export default function SolutionExplorer({
                   >
                     <TreeIndent depth={2} />
                     <span className="ssis-tree-tw" aria-hidden="true" />
-                    <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-script" /></span>
+                    <span className="ssis-tree-ico" aria-hidden="true"><Icon name={script.isLinked || isLinkedScriptPath(script.relativePath) ? 'link' : 'ssis-script'} /></span>
                     <span className="ssis-tree-lbl">{script.name}</span>
+                    {(script.isLinked || isLinkedScriptPath(script.relativePath)) && <span className="ssis-tree-tag is-linked-tag" title="Linked shared script">Linked</span>}
                     {onOpenScript && <button
                       type="button"
                       className="ssis-inline-pill is-hover-only"

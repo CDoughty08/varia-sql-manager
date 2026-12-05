@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
-import { sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readdir as fsReaddir, readFile as fsReadFile, realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { dirname, extname, join, relative, sep } from 'node:path'
+import { resolveContainedPath } from '../ssis-workspace-registry'
 import {
   ssisScriptBuildLimits,
   ssisScriptBuildRequestSchema,
@@ -16,6 +18,145 @@ export interface ScriptBuildCommandSpec {
   readonly args: readonly string[]
   readonly cwd: string
   readonly env: NodeJS.ProcessEnv
+}
+
+export interface ScriptBuildMemoKeyParts {
+  readonly sourcePath: string
+  readonly sourceContentHash: string
+  readonly sharedLibsContentHash: string
+  readonly vstaProjectName: string
+  readonly bindingHash: string
+  readonly targetServerVersion: string
+  readonly tier: 'tierA' | 'tierB'
+  readonly runtimeDeployment: 'frameworkDependent' | 'selfContained'
+}
+
+/**
+ * Computes the deterministic composite SHA-256 memoization key for multi-package `.ispac` script builds.
+ * Strictly incorporates `(sourcePath, sourceContentHash, sharedLibsContentHash, vstaProjectName, bindingHash,
+ * targetServerVersion, tier, runtimeDeployment)` so two tasks in the same package, different binding maps,
+ * or different target server bands (`SQLServer2019` vs `SQLServer2022`/`2025`) never collide.
+ */
+export function computeScriptBuildMemoKey(parts: ScriptBuildMemoKeyParts): string {
+  const payload = JSON.stringify([
+    parts.sourcePath.replace(/\\/g, '/').toLowerCase(),
+    parts.sourceContentHash,
+    parts.sharedLibsContentHash,
+    parts.vstaProjectName,
+    parts.bindingHash,
+    parts.targetServerVersion,
+    parts.tier,
+    parts.runtimeDeployment
+  ])
+  return createHash('sha256').update(payload, 'utf8').digest('hex')
+}
+
+const hashSkippedDirs = new Set(['.git', 'bin', 'obj', 'node_modules'])
+
+async function collectSortedFilesForHash(
+  canonicalRoot: string,
+  baseDir: string,
+  currentDir: string,
+  depth: number,
+  predicate: (relFromBase: string, fileName: string) => boolean,
+  out: Array<{ rel: string; abs: string }>
+): Promise<void> {
+  if (depth > 16 || out.length >= 512) return
+  const entries = await fsReaddir(currentDir, { withFileTypes: true })
+  entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+  for (const entry of entries) {
+    if (hashSkippedDirs.has(entry.name.toLowerCase())) continue
+    const relFromRoot = relative(canonicalRoot, join(currentDir, entry.name))
+    const resolved = await resolveContainedPath(canonicalRoot, relFromRoot)
+    const info = await fsStat(resolved)
+    if (info.isDirectory()) {
+      await collectSortedFilesForHash(canonicalRoot, baseDir, resolved, depth + 1, predicate, out)
+    } else if (info.isFile()) {
+      const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
+      if (predicate(relFromBase, entry.name)) {
+        out.push({ rel: relFromBase, abs: resolved })
+      }
+    }
+  }
+}
+
+/**
+ * Computes deterministic SHA-256 content hashes for an externalized/linked script folder
+ * (`sourceContentHash`, excluding generated `*.g.cs` files) and all solution-local shared libraries
+ * declared in `varia.script.json` (`sharedLibsContentHash`), strictly enforced within `canonicalRoot`.
+ */
+export async function hashScriptSourceTree(
+  canonicalRoot: string,
+  sourcePath: string
+): Promise<{ readonly sourceContentHash: string; readonly sharedLibsContentHash: string }> {
+  const scriptDir = await resolveContainedPath(canonicalRoot, sourcePath)
+  const sourceFiles: Array<{ rel: string; abs: string }> = []
+  await collectSortedFilesForHash(
+    canonicalRoot,
+    scriptDir,
+    scriptDir,
+    0,
+    (rel, name) => {
+      const lower = name.toLowerCase()
+      if (lower === 'varia.script.json') return true
+      if (extname(lower) !== '.cs') return false
+      return !rel.toLowerCase().endsWith('.g.cs')
+    },
+    sourceFiles
+  )
+  sourceFiles.sort((a, b) => a.rel.localeCompare(b.rel, 'en'))
+
+  const srcHash = createHash('sha256')
+  let sharedLibraries: Array<{ path?: string }> = []
+  for (const file of sourceFiles) {
+    const text = (await fsReadFile(file.abs, 'utf8')).replace(/\r\n/g, '\n')
+    srcHash.update(file.rel, 'utf8').update('\0').update(text, 'utf8').update('\0')
+    if (file.rel.toLowerCase() === 'varia.script.json') {
+      try {
+        const parsed = JSON.parse(text) as { sharedLibraries?: Array<{ path?: string }> }
+        if (Array.isArray(parsed.sharedLibraries)) sharedLibraries = parsed.sharedLibraries
+      } catch {
+        // Ignore malformed manifest here; staging validates strictly.
+      }
+    }
+  }
+
+  const libsHash = createHash('sha256')
+  const normalizedLibs = sharedLibraries
+    .map(l => typeof l?.path === 'string' ? l.path.trim() : '')
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b, 'en'))
+
+  for (const libPath of normalizedLibs) {
+    const resolvedLib = await resolveContainedPath(canonicalRoot, libPath).catch(() => null)
+    if (!resolvedLib) continue
+    const libStat = await fsStat(resolvedLib).catch(() => null)
+    if (!libStat) continue
+    const libDir = libStat.isDirectory() ? resolvedLib : dirname(resolvedLib)
+    const libFiles: Array<{ rel: string; abs: string }> = []
+    await collectSortedFilesForHash(
+      canonicalRoot,
+      libDir,
+      libDir,
+      0,
+      (_rel, name) => {
+        const ext = extname(name).toLowerCase()
+        return ext === '.cs' || ext === '.csproj'
+      },
+      libFiles
+    )
+    libFiles.sort((a, b) => a.rel.localeCompare(b.rel, 'en'))
+    libsHash.update(libPath.replace(/\\/g, '/'), 'utf8').update('\0')
+    for (const f of libFiles) {
+      const content = (await fsReadFile(f.abs, 'utf8')).replace(/\r\n/g, '\n')
+      libsHash.update(f.rel, 'utf8').update('\0').update(content, 'utf8').update('\0')
+    }
+  }
+
+  return {
+    sourceContentHash: srcHash.digest('hex'),
+    sharedLibsContentHash: libsHash.digest('hex')
+  }
 }
 
 export interface ScriptBuildRunnerOptions {

@@ -14,13 +14,21 @@ public sealed record SsisPackageScriptEntry(
     string? DataFlowRefId,
     IReadOnlyList<string> ReadOnlyVariables,
     IReadOnlyList<string> ReadWriteVariables,
-    SsisScriptManifest? Manifest);
+    SsisScriptManifest? Manifest,
+    bool IsLinked = false,
+    VariaScriptBinding? Binding = null);
 
 public sealed record SsisScriptExtractResult(
     string SourcePath,
     string VstaProjectName,
     IReadOnlyList<string> WrittenFiles,
     bool StrippedSourceBinary);
+
+public sealed record SsisScriptDetachResult(
+    string NewSourcePath,
+    string PreviousSourcePath,
+    string NewVstaProjectName,
+    IReadOnlyList<string> CopiedFiles);
 
 /// <summary>
 /// Manages Git-friendly externalized script folders referenced via a Phase-6-ready solution-relative
@@ -105,14 +113,18 @@ public static class ExternalizedScriptStore
         {
             var scProject = ScriptComponentCodec.Read(comp);
             var bindingKey = ResolveBindingKey(sidecar, targetId, comp.RefId, scProject.VstaProjectName);
+            var existingBinding = sidecar.Scripts.TryGetValue(bindingKey, out var foundBinding) ? foundBinding : null;
             var sourcePath = ResolveTargetSourcePath(
                 explicitSourcePath,
-                sidecar.Scripts.TryGetValue(bindingKey, out var existingBinding) ? existingBinding.SourcePath : null,
+                existingBinding?.SourcePath,
                 package.ObjectName,
                 comp.Name);
 
             var scriptDir = ResolveScriptFolder(canonicalRoot, sourcePath);
             Directory.CreateDirectory(scriptDir);
+
+            var (_, existingManifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
+            var isShared = VariaLayoutSerializer.IsSharedScriptPath(sourcePath) || existingManifest?.IsShared == true;
 
             var written = new List<string>();
             foreach (var item in scProject.SourceItems)
@@ -124,23 +136,31 @@ public static class ExternalizedScriptStore
                 {
                     continue;
                 }
+                // Never write package-specific *.g.cs files into a linked shared script folder.
+                if (isShared && rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 var full = SsisPathGuard.ResolveContainedPath(scriptDir, rel);
                 WriteUtf8Atomic(full, item.Content.Replace("\r\n", "\n"));
                 written.Add(rel);
             }
 
-            // Auto-generate DtsVariables.g.cs + BufferWrapper.g.cs + ComponentWrapper.g.cs.
-            var dtsVarsFile = WrapperGenerator.GenerateDtsVariables(
-                availableVars,
-                scProject.ReadOnlyVariables,
-                scProject.ReadWriteVariables,
-                scProject.VstaProjectName,
-                isScriptComponent: true);
-            WriteGeneratedFile(scriptDir, dtsVarsFile, written);
-
-            foreach (var wrapper in WrapperGenerator.GenerateScriptComponentWrappers(comp, availableVars, scProject))
+            // Auto-generate DtsVariables.g.cs + BufferWrapper.g.cs + ComponentWrapper.g.cs ONLY for local scripts.
+            if (!isShared)
             {
-                WriteGeneratedFile(scriptDir, wrapper, written);
+                var dtsVarsFile = WrapperGenerator.GenerateDtsVariables(
+                    availableVars,
+                    scProject.ReadOnlyVariables,
+                    scProject.ReadWriteVariables,
+                    scProject.VstaProjectName,
+                    isScriptComponent: true);
+                WriteGeneratedFile(scriptDir, dtsVarsFile, written);
+
+                foreach (var wrapper in WrapperGenerator.GenerateScriptComponentWrappers(comp, availableVars, scProject))
+                {
+                    WriteGeneratedFile(scriptDir, wrapper, written);
+                }
             }
 
             var manifest = LoadExistingOrCreateManifest(
@@ -151,11 +171,16 @@ public static class ExternalizedScriptStore
                 targetServerVersion: targetServerVersion,
                 entryPoint: "Main",
                 readOnlyVariables: scProject.ReadOnlyVariables,
-                readWriteVariables: scProject.ReadWriteVariables);
+                readWriteVariables: scProject.ReadWriteVariables,
+                isShared: isShared,
+                out var shouldWriteManifest);
 
-            var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
-            WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(manifest));
-            written.Add(SsisScriptManifest.FileName);
+            if (shouldWriteManifest)
+            {
+                var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
+                WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(manifest));
+                written.Add(SsisScriptManifest.FileName);
+            }
 
             var stripped = stripSourceBinaries && ScriptComponentCodec.StripBinaries(comp);
 
@@ -165,7 +190,11 @@ public static class ExternalizedScriptStore
                 ProjectName: scProject.VstaProjectName,
                 SourcePath: sourcePath,
                 Tier: manifest.Tier,
-                SyncBinaryToSourceDtsx: !stripSourceBinaries);
+                SyncBinaryToSourceDtsx: !stripSourceBinaries,
+                IsLinked: isShared ? true : existingBinding?.IsLinked,
+                VariableBindings: existingBinding?.VariableBindings,
+                InputColumnBindings: existingBinding?.InputColumnBindings,
+                OutputColumnBindings: existingBinding?.OutputColumnBindings);
             VariaLayoutSerializer.SaveFile(canonicalRoot, packagePath, sidecar);
 
             return new SsisScriptExtractResult(
@@ -179,31 +208,43 @@ public static class ExternalizedScriptStore
             var task = exec!;
             var stProject = ScriptTaskProjectCodec.Read(task);
             var bindingKey = ResolveBindingKey(sidecar, targetId, task.DtsId, task.RefId, stProject.ProjectName);
+            var existingBinding = sidecar.Scripts.TryGetValue(bindingKey, out var foundBinding) ? foundBinding : null;
             var sourcePath = ResolveTargetSourcePath(
                 explicitSourcePath,
-                sidecar.Scripts.TryGetValue(bindingKey, out var existingBinding) ? existingBinding.SourcePath : null,
+                existingBinding?.SourcePath,
                 package.ObjectName,
                 task.ObjectName);
 
             var scriptDir = ResolveScriptFolder(canonicalRoot, sourcePath);
             Directory.CreateDirectory(scriptDir);
 
+            var (_, existingManifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
+            var isShared = VariaLayoutSerializer.IsSharedScriptPath(sourcePath) || existingManifest?.IsShared == true;
+
             var written = new List<string>();
             foreach (var item in stProject.ProjectItems)
             {
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(item.RelativePath);
+                // Never write package-specific *.g.cs files into a linked shared script folder.
+                if (isShared && rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 var full = SsisPathGuard.ResolveContainedPath(scriptDir, rel);
                 WriteUtf8Atomic(full, item.Content.Replace("\r\n", "\n"));
                 written.Add(rel);
             }
 
-            var dtsVarsFile = WrapperGenerator.GenerateDtsVariables(
-                availableVars,
-                stProject.ReadOnlyVariables,
-                stProject.ReadWriteVariables,
-                stProject.ProjectName,
-                isScriptComponent: false);
-            WriteGeneratedFile(scriptDir, dtsVarsFile, written);
+            if (!isShared)
+            {
+                var dtsVarsFile = WrapperGenerator.GenerateDtsVariables(
+                    availableVars,
+                    stProject.ReadOnlyVariables,
+                    stProject.ReadWriteVariables,
+                    stProject.ProjectName,
+                    isScriptComponent: false);
+                WriteGeneratedFile(scriptDir, dtsVarsFile, written);
+            }
 
             var manifest = LoadExistingOrCreateManifest(
                 scriptDir,
@@ -213,11 +254,16 @@ public static class ExternalizedScriptStore
                 targetServerVersion: targetServerVersion,
                 entryPoint: stProject.EntryPoint,
                 readOnlyVariables: stProject.ReadOnlyVariables,
-                readWriteVariables: stProject.ReadWriteVariables);
+                readWriteVariables: stProject.ReadWriteVariables,
+                isShared: isShared,
+                out var shouldWriteManifest);
 
-            var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
-            WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(manifest));
-            written.Add(SsisScriptManifest.FileName);
+            if (shouldWriteManifest)
+            {
+                var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
+                WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(manifest));
+                written.Add(SsisScriptManifest.FileName);
+            }
 
             var stripped = stripSourceBinaries && ScriptTaskProjectCodec.StripBinaries(task);
 
@@ -227,7 +273,11 @@ public static class ExternalizedScriptStore
                 ProjectName: stProject.ProjectName,
                 SourcePath: sourcePath,
                 Tier: manifest.Tier,
-                SyncBinaryToSourceDtsx: !stripSourceBinaries);
+                SyncBinaryToSourceDtsx: !stripSourceBinaries,
+                IsLinked: isShared ? true : existingBinding?.IsLinked,
+                VariableBindings: existingBinding?.VariableBindings,
+                InputColumnBindings: existingBinding?.InputColumnBindings,
+                OutputColumnBindings: existingBinding?.OutputColumnBindings);
             VariaLayoutSerializer.SaveFile(canonicalRoot, packagePath, sidecar);
 
             return new SsisScriptExtractResult(
@@ -236,6 +286,290 @@ public static class ExternalizedScriptStore
                 written.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.Ordinal).ToList(),
                 stripped);
         }
+    }
+
+    /// <summary>
+    /// Detaches a linked shared script into a collision-safe package-local copy under
+    /// <c>scripts/&lt;Package&gt;/&lt;Task&gt;/</c>, allocating a fresh <c>VSTAProjectName</c>
+    /// (<c>ST_</c>/<c>SC_</c>), writing a local <c>varia.script.json</c> (<c>isShared: false</c>),
+    /// regenerating local wrappers, and updating ONLY this package's <c>.varia.json</c> binding
+    /// (clearing <c>IsLinked</c>) while leaving the shared folder and all other referencing packages untouched.
+    /// </summary>
+    public static SsisScriptDetachResult DetachToLocalCopy(
+        string solutionRoot,
+        string packagePath,
+        DtsxPackage package,
+        string targetId,
+        SsisTargetServerVersion targetServerVersion = SsisTargetServerVersion.SqlServer2022)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, packagePath, package, persistIfSeeded: false);
+
+        var (exec, comp, availableVars) = LocateScriptTarget(package, targetId);
+        if (exec is null && comp is null)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"No Script Task or Script Component found matching target '{targetId}'.");
+        }
+
+        var isComponent = comp is not null;
+        string bindingKey;
+        string taskName;
+        string currentVstaName;
+        IReadOnlyList<string> roVars;
+        IReadOnlyList<string> rwVars;
+
+        if (isComponent)
+        {
+            var scProject = ScriptComponentCodec.Read(comp!);
+            bindingKey = ResolveBindingKey(sidecar, targetId, comp!.RefId, scProject.VstaProjectName);
+            taskName = comp.Name;
+            currentVstaName = scProject.VstaProjectName;
+            roVars = scProject.ReadOnlyVariables;
+            rwVars = scProject.ReadWriteVariables;
+        }
+        else
+        {
+            var stProject = ScriptTaskProjectCodec.Read(exec!);
+            bindingKey = ResolveBindingKey(sidecar, targetId, exec!.DtsId, exec.RefId, stProject.ProjectName);
+            taskName = exec.ObjectName;
+            currentVstaName = stProject.ProjectName;
+            roVars = stProject.ReadOnlyVariables;
+            rwVars = stProject.ReadWriteVariables;
+        }
+
+        if (!sidecar.Scripts.TryGetValue(bindingKey, out var existingBinding) || string.IsNullOrWhiteSpace(existingBinding.SourcePath))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"No linked script binding found for target '{targetId}'.");
+        }
+
+        var previousSourcePath = SsisPathGuard.NormalizeRelativeSsisPath(existingBinding.SourcePath);
+        var (sharedManifest, sharedSources) = ReadExternalFolder(canonicalRoot, previousSourcePath);
+
+        var newSourcePath = AllocateUniqueLocalSourcePath(canonicalRoot, package.ObjectName, taskName);
+        var newScriptDir = ResolveScriptFolder(canonicalRoot, newSourcePath);
+        Directory.CreateDirectory(newScriptDir);
+
+        var newVstaName = ScriptComponentCodec.GenerateVstaProjectName(
+            isComponent ? SsisScriptKind.ScriptComponent : SsisScriptKind.ScriptTask);
+
+        var copiedFiles = new List<string>();
+        foreach (var item in sharedSources)
+        {
+            var rel = SsisPathGuard.NormalizeRelativeSsisPath(item.RelativePath);
+            // Skip stray *.g.cs or legacy SSDT wrappers from shared source folders.
+            if (rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) || IsLegacySsdtWrapperFile(rel))
+            {
+                continue;
+            }
+            var dest = SsisPathGuard.ResolveContainedPath(newScriptDir, rel);
+            WriteUtf8Atomic(dest, item.Content.Replace("\r\n", "\n"));
+            copiedFiles.Add(rel);
+        }
+
+        // Write local varia.script.json (isShared: false, fresh VSTAProjectName, project TargetServerVersion).
+        var localManifest = new SsisScriptManifest
+        {
+            SchemaVersion = SsisScriptManifest.CurrentSchemaVersion,
+            Kind = isComponent ? "scriptComponent" : "scriptTask",
+            IsShared = false,
+            VstaProjectName = newVstaName,
+            Language = sharedManifest.Language,
+            TargetServerVersion = targetServerVersion.ToDtprojString(),
+            Tier = sharedManifest.Tier,
+            TargetFramework = sharedManifest.TargetFramework,
+            ProxyDeliveryMode = sharedManifest.ProxyDeliveryMode,
+            ProxyPathParameter = sharedManifest.ProxyPathParameter,
+            RuntimeDeployment = sharedManifest.RuntimeDeployment,
+            BatchSize = sharedManifest.BatchSize,
+            EntryPoint = sharedManifest.EntryPoint,
+            Contract = sharedManifest.Contract,
+            UseILRepackIfCached = sharedManifest.UseILRepackIfCached,
+        };
+        localManifest.ReadOnlyVariables.AddRange(roVars);
+        localManifest.ReadWriteVariables.AddRange(rwVars);
+        localManifest.Packages.AddRange(sharedManifest.Packages);
+        localManifest.SharedLibraries.AddRange(sharedManifest.SharedLibraries);
+
+        var manifestPath = SsisPathGuard.ResolveContainedPath(newScriptDir, SsisScriptManifest.FileName);
+        WriteUtf8Atomic(manifestPath, SsisScriptManifestSerializer.Write(localManifest));
+        copiedFiles.Add(SsisScriptManifest.FileName);
+
+        // Update in-memory package VSTAProjectName & generate local wrappers.
+        if (isComponent)
+        {
+            var scProject = ScriptComponentCodec.Read(comp!);
+            scProject.VstaProjectName = newVstaName;
+            ScriptComponentCodec.Write(comp!, scProject, includeBinaries: scProject.BinaryItems.Count > 0);
+
+            WriteGeneratedFile(newScriptDir, WrapperGenerator.GenerateDtsVariables(availableVars, scProject.ReadOnlyVariables, scProject.ReadWriteVariables, newVstaName, isScriptComponent: true), copiedFiles);
+            foreach (var w in WrapperGenerator.GenerateScriptComponentWrappers(comp!, availableVars, scProject))
+            {
+                WriteGeneratedFile(newScriptDir, w, copiedFiles);
+            }
+        }
+        else
+        {
+            var stProject = ScriptTaskProjectCodec.Read(exec!);
+            stProject.ProjectName = newVstaName;
+            ScriptTaskProjectCodec.Write(exec!, stProject, includeBinaries: stProject.BinaryItems.Count > 0);
+
+            WriteGeneratedFile(newScriptDir, WrapperGenerator.GenerateDtsVariables(availableVars, stProject.ReadOnlyVariables, stProject.ReadWriteVariables, newVstaName, isScriptComponent: false), copiedFiles);
+        }
+
+        // Update ONLY this package's .varia.json binding (clear IsLinked, update SourcePath & ProjectName).
+        sidecar.Scripts[bindingKey] = existingBinding with
+        {
+            ProjectName = newVstaName,
+            SourcePath = newSourcePath,
+            IsLinked = false,
+        };
+        VariaLayoutSerializer.SaveFile(canonicalRoot, packagePath, sidecar);
+
+        _ = currentVstaName;
+        return new SsisScriptDetachResult(
+            newSourcePath,
+            previousSourcePath,
+            newVstaName,
+            copiedFiles.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>
+    /// Updates per-package variable and column contract bindings in <c>.varia/&lt;Package&gt;.dtsx.varia.json</c>
+    /// (never mutating shared <c>varia.script.json</c> or writing <c>*.g.cs</c> into <c>shared-scripts/</c>).
+    /// </summary>
+    public static VariaScriptBinding UpdateScriptBindings(
+        string solutionRoot,
+        string packagePath,
+        DtsxPackage package,
+        string targetId,
+        IReadOnlyDictionary<string, string>? variableBindings = null,
+        IReadOnlyDictionary<string, string>? inputColumnBindings = null,
+        IReadOnlyDictionary<string, string>? outputColumnBindings = null,
+        bool? isLinked = null,
+        string? explicitSourcePath = null)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, packagePath, package, persistIfSeeded: false);
+
+        var (exec, comp, _) = LocateScriptTarget(package, targetId);
+        if (exec is null && comp is null)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"No Script Task or Script Component found matching target '{targetId}'.");
+        }
+
+        string kind;
+        string bindingKey;
+        string projectName;
+        string displayName;
+        if (comp is not null)
+        {
+            var scProject = ScriptComponentCodec.Read(comp);
+            kind = "scriptComponent";
+            bindingKey = ResolveBindingKey(sidecar, targetId, comp.RefId, scProject.VstaProjectName);
+            projectName = scProject.VstaProjectName;
+            displayName = comp.Name;
+        }
+        else
+        {
+            var stProject = ScriptTaskProjectCodec.Read(exec!);
+            kind = "scriptTask";
+            bindingKey = ResolveBindingKey(sidecar, targetId, exec!.DtsId, exec.RefId, stProject.ProjectName);
+            projectName = stProject.ProjectName;
+            displayName = exec.ObjectName;
+        }
+
+        sidecar.Scripts.TryGetValue(bindingKey, out var existing);
+        var resolvedSourcePath = ResolveTargetSourcePath(explicitSourcePath, existing?.SourcePath, package.ObjectName, displayName);
+        // Verify sourcePath stays strictly contained inside canonicalRoot.
+        _ = ResolveScriptFolder(canonicalRoot, resolvedSourcePath);
+
+        var effectiveLinked = isLinked ?? existing?.IsLinked ?? VariaLayoutSerializer.IsSharedScriptPath(resolvedSourcePath);
+        var nextVars = variableBindings is not null
+            ? ToSortedBindingMap(variableBindings)
+            : existing?.VariableBindings;
+        var nextInCols = inputColumnBindings is not null
+            ? ToSortedBindingMap(inputColumnBindings)
+            : existing?.InputColumnBindings;
+        var nextOutCols = outputColumnBindings is not null
+            ? ToSortedBindingMap(outputColumnBindings)
+            : existing?.OutputColumnBindings;
+
+        var (_, manifest) = ProbeExternalManifest(canonicalRoot, resolvedSourcePath);
+        var updated = new VariaScriptBinding(
+            Kind: kind,
+            TargetId: bindingKey,
+            ProjectName: projectName,
+            SourcePath: resolvedSourcePath,
+            Tier: manifest?.Tier ?? existing?.Tier ?? "tierA",
+            SyncBinaryToSourceDtsx: existing?.SyncBinaryToSourceDtsx ?? false,
+            IsLinked: effectiveLinked,
+            VariableBindings: nextVars,
+            InputColumnBindings: nextInCols,
+            OutputColumnBindings: nextOutCols);
+
+        sidecar.Scripts[bindingKey] = updated;
+        VariaLayoutSerializer.SaveFile(canonicalRoot, packagePath, sidecar);
+        return updated;
+    }
+
+    public static VariaScriptBinding? TryLoadScriptBinding(
+        string solutionRoot,
+        string packagePath,
+        DtsxPackage package,
+        string targetId)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        if (string.IsNullOrWhiteSpace(targetId)) return null;
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, packagePath, package, persistIfSeeded: false);
+        var (exec, comp, _) = LocateScriptTarget(package, targetId);
+        if (comp is not null)
+        {
+            var scProject = ScriptComponentCodec.Read(comp);
+            return FindBinding(sidecar, targetId, comp.RefId, comp.Id, scProject.VstaProjectName);
+        }
+        if (exec is not null)
+        {
+            var stProject = ScriptTaskProjectCodec.Read(exec);
+            return FindBinding(sidecar, targetId, exec.DtsId, exec.RefId, stProject.ProjectName);
+        }
+        return FindBinding(sidecar, targetId);
+    }
+
+    private static SortedDictionary<string, string>? ToSortedBindingMap(IReadOnlyDictionary<string, string> input)
+    {
+        var map = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (k, v) in input)
+        {
+            if (string.IsNullOrWhiteSpace(k)) continue;
+            var trimmedVal = v?.Trim() ?? string.Empty;
+            if (trimmedVal.Length == 0) continue;
+            map[k.Trim()] = trimmedVal;
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    private static string AllocateUniqueLocalSourcePath(string canonicalRoot, string packageName, string taskName)
+    {
+        var basePath = GetDefaultSourcePath(packageName, taskName);
+        var candidate = basePath;
+        for (var suffix = 2; suffix <= 1000; suffix++)
+        {
+            var resolved = ResolveScriptFolder(canonicalRoot, candidate);
+            if (!Directory.Exists(resolved) && !File.Exists(resolved))
+            {
+                return candidate;
+            }
+            candidate = SsisPathGuard.NormalizeRelativeSsisPath($"{basePath}_{suffix}");
+        }
+        return SsisPathGuard.NormalizeRelativeSsisPath($"{basePath}_{Guid.NewGuid():N}");
     }
 
     /// <summary>
@@ -347,7 +681,7 @@ public static class ExternalizedScriptStore
         }
     }
 
-    internal static (DtsxExecutable? ScriptTask, DtsxPipelineComponent? ScriptComponent, List<DtsxVariable> AvailableVariables) LocateScriptTarget(
+    public static (DtsxExecutable? ScriptTask, DtsxPipelineComponent? ScriptComponent, List<DtsxVariable> AvailableVariables) LocateScriptTarget(
         DtsxPackage package,
         string targetId)
     {
@@ -438,6 +772,7 @@ public static class ExternalizedScriptStore
                 var binding = FindBinding(sidecar, targetId, exec.RefId, project.ProjectName);
                 var sourcePath = binding?.SourcePath ?? GetDefaultSourcePath(packageName, exec.ObjectName);
                 var (externalized, manifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
+                var isLinked = binding?.IsLinked == true || VariaLayoutSerializer.IsSharedScriptPath(sourcePath) || manifest?.IsShared == true;
 
                 entries.Add(new SsisPackageScriptEntry(
                     SsisScriptKind.ScriptTask,
@@ -451,7 +786,9 @@ public static class ExternalizedScriptStore
                     DataFlowRefId: null,
                     project.ReadOnlyVariables,
                     project.ReadWriteVariables,
-                    manifest));
+                    manifest,
+                    isLinked,
+                    binding));
             }
 
             if (exec.DataFlow is not null)
@@ -467,6 +804,7 @@ public static class ExternalizedScriptStore
                     var binding = FindBinding(sidecar, targetId, comp.Id, project.VstaProjectName);
                     var sourcePath = binding?.SourcePath ?? GetDefaultSourcePath(packageName, comp.Name);
                     var (externalized, manifest) = ProbeExternalManifest(canonicalRoot, sourcePath);
+                    var isLinked = binding?.IsLinked == true || VariaLayoutSerializer.IsSharedScriptPath(sourcePath) || manifest?.IsShared == true;
 
                     entries.Add(new SsisPackageScriptEntry(
                         SsisScriptKind.ScriptComponent,
@@ -480,7 +818,9 @@ public static class ExternalizedScriptStore
                         DataFlowRefId: exec.RefId,
                         project.ReadOnlyVariables,
                         project.ReadWriteVariables,
-                        manifest));
+                        manifest,
+                        isLinked,
+                        binding));
                 }
             }
 
@@ -523,7 +863,9 @@ public static class ExternalizedScriptStore
         SsisTargetServerVersion targetServerVersion,
         string entryPoint,
         IReadOnlyList<string> readOnlyVariables,
-        IReadOnlyList<string> readWriteVariables)
+        IReadOnlyList<string> readWriteVariables,
+        bool isShared,
+        out bool shouldWriteManifest)
     {
         var manifestPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
         if (File.Exists(manifestPath))
@@ -534,6 +876,12 @@ public static class ExternalizedScriptStore
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Existing script manifest exceeds maximum size.");
             }
             var existing = SsisScriptManifestSerializer.Parse(File.ReadAllText(manifestPath, Encoding.UTF8));
+            if (isShared || existing.IsShared)
+            {
+                // Guard against overwriting shared varia.script.json with package-specific VstaProjectName/variables/version.
+                shouldWriteManifest = false;
+                return existing;
+            }
             existing.ReadOnlyVariables.Clear();
             existing.ReadOnlyVariables.AddRange(readOnlyVariables);
             existing.ReadWriteVariables.Clear();
@@ -541,20 +889,26 @@ public static class ExternalizedScriptStore
             existing.VstaProjectName = vstaProjectName;
             existing.Language = language;
             existing.EntryPoint = entryPoint;
+            shouldWriteManifest = true;
             return existing;
         }
 
         var created = new SsisScriptManifest
         {
             Kind = kind,
-            VstaProjectName = vstaProjectName,
+            IsShared = isShared,
+            VstaProjectName = isShared ? null : vstaProjectName,
             Language = language,
-            TargetServerVersion = targetServerVersion.ToDtprojString(),
+            TargetServerVersion = isShared ? null : targetServerVersion.ToDtprojString(),
             Tier = "tierA",
             EntryPoint = entryPoint,
         };
-        created.ReadOnlyVariables.AddRange(readOnlyVariables);
-        created.ReadWriteVariables.AddRange(readWriteVariables);
+        if (!isShared)
+        {
+            created.ReadOnlyVariables.AddRange(readOnlyVariables);
+            created.ReadWriteVariables.AddRange(readWriteVariables);
+        }
+        shouldWriteManifest = true;
         return created;
     }
 

@@ -385,6 +385,17 @@ export interface BackendSsisImportProjectResult {
   readonly warnings: readonly string[]
 }
 
+export interface SsisStudioCompiledScriptRef {
+  readonly packageName: string
+  readonly targetId: string
+  readonly assemblyPath: string
+  readonly assemblyName?: string
+  readonly tier?: 'TierA' | 'TierB'
+  readonly tierBWorkerPath?: string
+  readonly tierBWorkerFileName?: string
+  readonly tierBDeliveryMode?: string
+}
+
 export interface SsisStudioDeployMainMethods {
   'ssisStudio.buildIspac': {
     params: {
@@ -398,6 +409,7 @@ export interface SsisStudioDeployMainMethods {
       readonly outputDirectory?: string
       readonly msdbFolderPath?: string
       readonly cleanGitStripDesignTime?: boolean
+      readonly compiledScripts?: readonly SsisStudioCompiledScriptRef[]
       readonly solutionSessionId?: string
       readonly projectKey?: string
     }

@@ -1,0 +1,800 @@
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Packaging;
+using Varia.Ssis.Core.Scripts;
+using Varia.Ssis.ScriptLangHost;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// Comprehensive offline checks for PR 6A: Linked Shared Scripts, Declared Binding Contracts,
+/// Reference Tracking (<c>SharedScriptIndex</c>), <c>DetachToLocalCopy</c>, Tier A Task &amp;
+/// Data Flow <c>ContractRow</c> marshaling, Tier B <c>[VariaGeneratedEntryPoint]</c> precedence,
+/// Roslyn semantic contract diagnostics, and aligned self-contained Tier B binary limits.
+/// </summary>
+static class SsisLinkedScriptChecks
+{
+    public const string Argument = "--ssis-linked-scripts";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-ssis-pr6a-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            RunSidecarAndManifestChecks(check);
+            RunContractScannerAndWrapperChecks(check);
+            RunMultiPackageStagingAndTierBPrecedenceChecks(check, tempRoot);
+            RunSharedIndexAndDetachChecks(check, tempRoot);
+            RunBinaryLimitSymmetryChecks(check);
+            await RunRoslynContractDiagnosticChecksAsync(check);
+            await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void RunSidecarAndManifestChecks(Action<bool, string> check)
+    {
+        // 1. .varia.json SchemaVersion = 1 backward compat + additive optional fields.
+        var legacyV1Json = """
+            {
+              "schemaVersion": 1,
+              "packageName": "LegacyPkg",
+              "seededFromDesignTime": false,
+              "controlFlow": { "nodes": {}, "annotations": [] },
+              "dataFlows": {},
+              "eventHandlers": {},
+              "scripts": {
+                "Task1": {
+                  "kind": "scriptTask",
+                  "targetId": "Task1",
+                  "projectName": "ST_11111111111111111111111111111111",
+                  "sourcePath": "scripts/LegacyPkg/Task1"
+                }
+              }
+            }
+            """;
+        var parsedLegacy = VariaLayoutSerializer.ParseJson(legacyV1Json);
+        check(parsedLegacy.SchemaVersion == 1
+            && parsedLegacy.Scripts["Task1"].IsLinked is null
+            && parsedLegacy.Scripts["Task1"].VariableBindings is null
+            && parsedLegacy.Scripts["Task1"].InputColumnBindings is null
+            && parsedLegacy.Scripts["Task1"].OutputColumnBindings is null,
+            "v1 .varia.json sidecar without Phase 6 fields parses cleanly");
+
+        var linkedSidecar = new VariaLayoutSidecar { PackageName = "SalesLoad" };
+        linkedSidecar.Scripts["{AAAA-1111}"] = new VariaScriptBinding(
+            Kind: "scriptComponent",
+            TargetId: "{AAAA-1111}",
+            ProjectName: "SC_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            SourcePath: "shared-scripts/NormalizeEmail",
+            Tier: "tierA",
+            SyncBinaryToSourceDtsx: false,
+            IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["Domain"] = "$Project::DefaultDomain" },
+            InputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["RawEmail"] = "CustomerEmail" },
+            OutputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["CleanEmail"] = "NormalizedEmail" });
+
+        var roundTrip = VariaLayoutSerializer.ParseJson(VariaLayoutSerializer.WriteJson(linkedSidecar));
+        var rtBinding = roundTrip.Scripts["{AAAA-1111}"];
+        check(roundTrip.SchemaVersion == 1
+            && rtBinding.IsLinked == true
+            && rtBinding.VariableBindings?["Domain"] == "$Project::DefaultDomain"
+            && rtBinding.InputColumnBindings?["RawEmail"] == "CustomerEmail"
+            && rtBinding.OutputColumnBindings?["CleanEmail"] == "NormalizedEmail",
+            "additive linked binding fields round-trip under SchemaVersion = 1");
+
+        // SsisPathGuard refuses traversal, .git, UNC, ADS, and reserved names in sourcePath.
+        var badPaths = new[] { "../outside/Script", "shared-scripts/../../evil", ".git/hooks/script", @"\\evil\share\script", "shared-scripts/foo:ads", "shared-scripts/CON" };
+        var allRejected = true;
+        foreach (var bad in badPaths)
+        {
+            var badSidecar = new VariaLayoutSidecar { PackageName = "BadPkg" };
+            badSidecar.Scripts["T1"] = new VariaScriptBinding("scriptTask", "T1", "ST_1234", bad, IsLinked: true);
+            allRejected &= ExpectCoreError(() => VariaLayoutSerializer.WriteJson(badSidecar), SsisErrorCodes.PathViolation);
+        }
+        check(allRejected, "VariaLayoutSerializer enforces SsisPathGuard on linked sourcePath (traversal/.git/UNC/ADS/reserved)");
+
+        // 2. Nullable VstaProjectName allowed ONLY when IsShared == true.
+        var sharedManifestJson = """
+            {
+              "schemaVersion": 1,
+              "kind": "scriptTask",
+              "isShared": true,
+              "language": "CSharp",
+              "tier": "tierA"
+            }
+            """;
+        var sharedManifest = SsisScriptManifestSerializer.Parse(sharedManifestJson);
+        check(sharedManifest.IsShared && sharedManifest.VstaProjectName is null,
+            "SsisScriptManifest allows null VstaProjectName when IsShared == true");
+
+        var localMissingVstaJson = """
+            {
+              "schemaVersion": 1,
+              "kind": "scriptTask",
+              "isShared": false,
+              "language": "CSharp",
+              "tier": "tierA"
+            }
+            """;
+        check(ExpectCoreError(() => SsisScriptManifestSerializer.Parse(localMissingVstaJson), SsisErrorCodes.ScriptFormatError),
+            "SsisScriptManifest rejects null VstaProjectName when IsShared == false");
+
+        var serializedShared = SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+        });
+        check(!serializedShared.Contains("vstaProjectName", StringComparison.OrdinalIgnoreCase)
+            && !serializedShared.Contains("targetServerVersion", StringComparison.OrdinalIgnoreCase),
+            "shared varia.script.json omits package-specific vstaProjectName and targetServerVersion");
+    }
+
+    private static void RunContractScannerAndWrapperChecks(Action<bool, string> check)
+    {
+        var taskSource = """
+            using Varia.Ssis.Contracts;
+
+            namespace Varia.SharedScripts.AuditLogger
+            {
+                public sealed class AuditLoggerTask
+                {
+                    [SsisInput("BatchId", Required = true)]
+                    public int BatchId { get; set; }
+
+                    [SsisInput(Required = false)]
+                    public string Prefix { get; set; } = "ETL";
+
+                    [SsisOutput("AuditSummary")]
+                    public string AuditSummary { get; set; } = string.Empty;
+
+                    public bool Execute()
+                    {
+                        AuditSummary = Prefix + ":" + BatchId;
+                        return true;
+                    }
+                }
+            }
+            """;
+        var taskManifest = new SsisScriptManifest { Kind = "scriptTask", IsShared = true, VstaProjectName = null, TargetServerVersion = null };
+        var scannedTask = ScriptContractScanner.Scan(taskManifest, [new SsisScriptSourceItem("AuditLoggerTask.cs", taskSource)]);
+        check(scannedTask.Diagnostics.Count == 0
+            && scannedTask.DeclaringNamespace == "Varia.SharedScripts.AuditLogger"
+            && scannedTask.DeclaringClassName == "AuditLoggerTask"
+            && scannedTask.EntryKind == ScriptContractEntryKind.AttributeScriptTask
+            && scannedTask.EntryMethodReturnType == "bool"
+            && scannedTask.Contract.Inputs.Count == 2
+            && scannedTask.Contract.Outputs.Count == 1,
+            "ScriptContractScanner extracts namespace, class, Execute() return type, and [SsisInput]/[SsisOutput] slots");
+
+        // Binding validation catches missing required slots and accepts valid bindings.
+        var emptyBindingDiags = ScriptContractScanner.ValidateBindings(scannedTask.Contract, binding: null);
+        check(emptyBindingDiags.Any(d => d.Code == "VARIA_BINDING_001" && d.SlotName == "BatchId")
+            && emptyBindingDiags.Any(d => d.Code == "VARIA_BINDING_003" && d.SlotName == "AuditSummary")
+            && !emptyBindingDiags.Any(d => d.SlotName == "Prefix"),
+            "ScriptContractScanner.ValidateBindings flags missing required slots and permits optional slots");
+
+        var taskBinding = new VariaScriptBinding(
+            Kind: "scriptTask",
+            TargetId: "{T1}",
+            ProjectName: "ST_11111111111111111111111111111111",
+            SourcePath: "shared-scripts/AuditLogger",
+            IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BatchId"] = "User::RunBatchId",
+                ["AuditSummary"] = "User::LastAuditSummary",
+            });
+        var validBindingDiags = ScriptContractScanner.ValidateBindings(
+            scannedTask.Contract,
+            taskBinding,
+            availableVariables: ["User::RunBatchId", "User::LastAuditSummary"]);
+        check(validBindingDiags.Count == 0, "ScriptContractScanner.ValidateBindings passes with all required variables bound");
+
+        // Deterministic binding hash changes when any binding changes.
+        var hash1 = ScriptContractScanner.ComputeBindingHash(taskBinding);
+        var hash2 = ScriptContractScanner.ComputeBindingHash(taskBinding with
+        {
+            VariableBindings = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["BatchId"] = "User::OtherBatchId",
+                ["AuditSummary"] = "User::LastAuditSummary",
+            }
+        });
+        check(hash1.Length == 64 && hash1 != hash2, "ScriptContractScanner.ComputeBindingHash is deterministic and sensitive to binding edits");
+
+        // Tier A Script Task ContractAdapter.g.cs
+        var taskAdapter = WrapperGenerator.GenerateTierAScriptTaskContractAdapter(scannedTask, "ST_11111111111111111111111111111111", taskBinding);
+        check(taskAdapter.RelativePath == "ContractAdapter.g.cs"
+            && taskAdapter.Content.Contains("namespace ST_11111111111111111111111111111111", StringComparison.Ordinal)
+            && taskAdapter.Content.Contains("new global::Varia.SharedScripts.AuditLogger.AuditLoggerTask()", StringComparison.Ordinal)
+            && taskAdapter.Content.Contains("Dts.Variables[\"User::RunBatchId\"].Value", StringComparison.Ordinal)
+            && taskAdapter.Content.Contains("Dts.Variables[\"User::LastAuditSummary\"].Value = impl.AuditSummary", StringComparison.Ordinal)
+            && taskAdapter.Content.Contains("impl.Execute()", StringComparison.Ordinal),
+            "WrapperGenerator emits Tier A Script Task ContractAdapter.g.cs marshaling Dts.Variables <-> [SsisInput]/[SsisOutput]");
+
+        // Tier A Data Flow Script Component ContractRow + ContractAdapter.g.cs
+        var compSource = """
+            using Varia.Ssis.Contracts;
+
+            namespace Varia.SharedScripts.NormalizeEmail
+            {
+                public sealed class EmailNormalizer
+                {
+                    [SsisInput("DefaultDomain")]
+                    public string DefaultDomain { get; set; } = "example.com";
+
+                    [InputColumn("RawEmail")]
+                    public string RawEmail { get; set; } = string.Empty;
+
+                    [OutputColumn("CleanEmail")]
+                    public string CleanEmail { get; set; } = string.Empty;
+
+                    public void ProcessRow(ContractRow row)
+                    {
+                        if (row.RawEmail_IsNull)
+                        {
+                            row.CleanEmail_IsNull = true;
+                            return;
+                        }
+                        row.CleanEmail = row.RawEmail.Trim().ToLowerInvariant();
+                        row.CleanEmail_IsNull = false;
+                    }
+                }
+            }
+            """;
+        var compManifest = new SsisScriptManifest { Kind = "scriptComponent", IsShared = true, VstaProjectName = null, TargetServerVersion = null };
+        var scannedComp = ScriptContractScanner.Scan(compManifest, [new SsisScriptSourceItem("EmailNormalizer.cs", compSource)]);
+        var dtsxComp = BuildSampleScriptComponent("SC_22222222222222222222222222222222", "CustomerEmail", "101", "NormalizedEmail", "202");
+        var compBinding = new VariaScriptBinding(
+            Kind: "scriptComponent",
+            TargetId: dtsxComp.RefId,
+            ProjectName: "SC_22222222222222222222222222222222",
+            SourcePath: "shared-scripts/NormalizeEmail",
+            IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["DefaultDomain"] = "$Project::Domain" },
+            InputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["RawEmail"] = "101" },
+            OutputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["CleanEmail"] = "NormalizedEmail" });
+
+        var compAdapter = WrapperGenerator.GenerateTierAScriptComponentContractAdapter(scannedComp, dtsxComp, "SC_22222222222222222222222222222222", compBinding);
+        check(compAdapter.Content.Contains("namespace Varia.SharedScripts.NormalizeEmail", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public sealed class ContractRow", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public string RawEmail { get; set; }", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public bool RawEmail_IsNull { get; set; }", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public string CleanEmail { get; set; }", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public bool CleanEmail_IsNull { get; set; }", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("namespace SC_22222222222222222222222222222222", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("public class ScriptMain : UserComponent", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("Row.CustomerEmail", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("Row.NormalizedEmail", StringComparison.Ordinal)
+            && compAdapter.Content.Contains("_impl.ProcessRow(contractRow)", StringComparison.Ordinal),
+            "WrapperGenerator emits Tier A Data Flow portable ContractRow + UserComponent ContractAdapter.g.cs (marshaling lineageId & column name)");
+
+        // Invalid attribute declarations produce structured static diagnostics.
+        var invalidSource = """
+            namespace Varia.SharedScripts.Bad
+            {
+                public sealed class BadScript
+                {
+                    [SsisInput]
+                    public static string StaticProp { get; set; } = "";
+                    [SsisInput]
+                    public string NoSetter { get; } = "";
+                    [SsisOutput]
+                    public string NoGetter { set { } }
+                    [SsisInput("Dup")]
+                    public string A { get; set; } = "";
+                    [SsisInput("Dup")]
+                    public string B { get; set; } = "";
+                }
+            }
+            """;
+        var badScan = ScriptContractScanner.Scan(taskManifest, [new SsisScriptSourceItem("BadScript.cs", invalidSource)]);
+        check(badScan.Diagnostics.Any(d => d.Code == "VARIA_CONTRACT_001")
+            && badScan.Diagnostics.Any(d => d.Code == "VARIA_CONTRACT_002")
+            && badScan.Diagnostics.Any(d => d.Code == "VARIA_CONTRACT_003")
+            && badScan.Diagnostics.Any(d => d.Code == "VARIA_CONTRACT_004"),
+            "ScriptContractScanner reports VARIA_CONTRACT_001..004 for static, missing-setter, missing-getter, and duplicate slots");
+    }
+
+    private static void RunMultiPackageStagingAndTierBPrecedenceChecks(Action<bool, string> check, string tempRoot)
+    {
+        var solRoot = Path.Combine(tempRoot, "multi-stage-sol");
+        var stagingRoot = Path.Combine(solRoot, ".varia", "build-staging");
+        var sharedDir = Path.Combine(solRoot, "shared-scripts", "SharedAudit");
+        Directory.CreateDirectory(sharedDir);
+        Directory.CreateDirectory(stagingRoot);
+
+        // Drop a stray package-specific *.g.cs inside shared-scripts/ to verify stagers skip it!
+        File.WriteAllText(Path.Combine(sharedDir, "StaleWrapper.g.cs"), "// STRAY_GENERATED_MARKER\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedDir, "SharedAuditTask.cs"), """
+            using Varia.Ssis.Contracts;
+
+            namespace Varia.SharedScripts.SharedAudit
+            {
+                public sealed class SharedAuditTask
+                {
+                    [SsisInput("RunId")]
+                    public int RunId { get; set; }
+
+                    [SsisOutput("StatusText")]
+                    public string StatusText { get; set; } = string.Empty;
+
+                    public void Execute() { StatusText = "OK:" + RunId; }
+                }
+            }
+            """, Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+            Tier = "tierA",
+        }), Utf8NoBom);
+
+        // Stage 2 tasks in the SAME package with distinct ST_* VstaProjectNames & distinct bindings.
+        var bindingA = new VariaScriptBinding("scriptTask", "{TASK-A}", "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shared-scripts/SharedAudit", IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["RunId"] = "User::BatchA", ["StatusText"] = "User::OutA" });
+        var bindingB = new VariaScriptBinding("scriptTask", "{TASK-B}", "ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "shared-scripts/SharedAudit", IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["RunId"] = "User::BatchB", ["StatusText"] = "User::OutB" });
+
+        var refOpts = new SsisReferenceDiscoveryOptions(AllowSyntheticStubs: false, SearchLocalWindowsSql: false);
+        var stagedA = TierAProjectStager.Stage(new TierAStagingRequest(
+            solRoot, stagingRoot, "shared-scripts/SharedAudit", SsisTargetServerVersion.SqlServer2019,
+            ReferenceOptions: refOpts, VstaProjectNameOverride: "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            TargetServerVersionOverride: SsisTargetServerVersion.SqlServer2019, ScriptBinding: bindingA));
+        var stagedB = TierAProjectStager.Stage(new TierAStagingRequest(
+            solRoot, stagingRoot, "shared-scripts/SharedAudit", SsisTargetServerVersion.SqlServer2025,
+            ReferenceOptions: refOpts, VstaProjectNameOverride: "ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            TargetServerVersionOverride: SsisTargetServerVersion.SqlServer2025, ScriptBinding: bindingB));
+
+        var adapterA = File.ReadAllText(Path.Combine(stagedA.StagingDir, "src", "ContractAdapter.g.cs"), Utf8NoBom);
+        var adapterB = File.ReadAllText(Path.Combine(stagedB.StagingDir, "src", "ContractAdapter.g.cs"), Utf8NoBom);
+
+        check(stagedA.VstaProjectName == "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            && stagedB.VstaProjectName == "ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            && stagedA.TargetBand == "15.0"
+            && stagedB.TargetBand == "17.0"
+            && !File.Exists(Path.Combine(stagedA.StagingDir, "src", "StaleWrapper.g.cs"))
+            && !File.Exists(Path.Combine(stagedB.StagingDir, "src", "StaleWrapper.g.cs"))
+            && adapterA.Contains("User::BatchA", StringComparison.Ordinal)
+            && adapterB.Contains("User::BatchB", StringComparison.Ordinal)
+            && !adapterA.Contains("User::BatchB", StringComparison.Ordinal),
+            "TierAProjectStager stages 2 tasks across 15.0/17.0 bands with isolated VstaProjectNames, bindings, and skips stray *.g.cs");
+
+        // Tier B staging: emits ContractAdapter.g.cs with [VariaGeneratedEntryPoint] and ProxyEntryPoint.g.cs precedence!
+        var fakeSdkDir = Path.Combine(tempRoot, "fake-sdk");
+        Directory.CreateDirectory(fakeSdkDir);
+        File.WriteAllBytes(Path.Combine(fakeSdkDir, TierBProjectStager.SdkPackageFileName), [0x50, 0x4B, 0x05, 0x06]);
+        File.WriteAllBytes(Path.Combine(fakeSdkDir, TierBProjectStager.ProxyShimFileName), [0x4D, 0x5A]);
+
+        var sharedTierBDir = Path.Combine(solRoot, "shared-scripts", "SharedTierBTask");
+        Directory.CreateDirectory(sharedTierBDir);
+        File.WriteAllText(Path.Combine(sharedTierBDir, "Stray.g.cs"), "// STRAY\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedTierBDir, "MySharedTask.cs"), """
+            using Varia.Ssis.ScriptSdk;
+
+            namespace Varia.SharedScripts.SharedTierBTask
+            {
+                public sealed class MySharedTask : VariaScriptTask
+                {
+                    public override ScriptTaskResult Execute(SsisTaskContext context) => ScriptTaskResult.Success;
+                }
+            }
+            """, Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedTierBDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+            Tier = "tierB",
+            Contract = new SsisScriptContract
+            {
+                Inputs = { new ScriptContractSlot("InputBatch", "int", true) },
+                Outputs = { new ScriptContractSlot("ResultMsg", "string", true) },
+            },
+        }), Utf8NoBom);
+
+        var bindingTierB = new VariaScriptBinding("scriptTask", "{TB-1}", "ST_cccccccccccccccccccccccccccccccc", "shared-scripts/SharedTierBTask", Tier: "tierB", IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal) { ["InputBatch"] = "User::PkgBatch", ["ResultMsg"] = "User::PkgMsg" });
+
+        var stagedTierB = TierBProjectStager.Stage(new TierBStagingRequest(
+            solRoot, stagingRoot, "shared-scripts/SharedTierBTask", SsisTargetServerVersion.SqlServer2022,
+            BundledSdkDir: fakeSdkDir, ReferenceOptions: refOpts,
+            VstaProjectNameOverride: "ST_cccccccccccccccccccccccccccccccc", ScriptBinding: bindingTierB));
+
+        var proxyEntryCode = File.ReadAllText(Path.Combine(stagedTierB.StagingDir, "worker", "src", "ProxyEntryPoint.g.cs"), Utf8NoBom);
+        var tierBAdapterCode = File.ReadAllText(Path.Combine(stagedTierB.StagingDir, "worker", "src", "ContractAdapter.g.cs"), Utf8NoBom);
+        var tierBShimCode = File.ReadAllText(Path.Combine(stagedTierB.StagingDir, "shim", "src", "ScriptMain.g.cs"), Utf8NoBom);
+
+        check(!File.Exists(Path.Combine(stagedTierB.StagingDir, "worker", "src", "Stray.g.cs"))
+            && tierBAdapterCode.Contains("[VariaGeneratedEntryPoint]", StringComparison.Ordinal)
+            && tierBAdapterCode.Contains("VariaContractTaskAdapter : VariaScriptTask", StringComparison.Ordinal)
+            && tierBAdapterCode.Contains("[\"InputBatch\"] = \"User::PkgBatch\"", StringComparison.Ordinal)
+            && proxyEntryCode.Contains("HasGeneratedEntryPointAttribute", StringComparison.Ordinal)
+            && proxyEntryCode.Contains("VariaGeneratedEntryPointAttribute", StringComparison.Ordinal)
+            && proxyEntryCode.Contains("OrderBy(t => t.FullName, StringComparer.Ordinal)", StringComparison.Ordinal)
+            && tierBShimCode.Contains("User::PkgBatch", StringComparison.Ordinal),
+            "TierBProjectStager emits [VariaGeneratedEntryPoint] ContractAdapter.g.cs, deterministic precedence in ProxyEntryPoint.g.cs, and skips stray *.g.cs");
+    }
+
+    private static void RunSharedIndexAndDetachChecks(Action<bool, string> check, string tempRoot)
+    {
+        var solRoot = Path.Combine(tempRoot, "index-detach-sol");
+        var projADir = Path.Combine(solRoot, "ProjectA");
+        var projBDir = Path.Combine(solRoot, "ProjectB");
+        var sharedDir = Path.Combine(solRoot, "shared-scripts", "CommonHash");
+        Directory.CreateDirectory(projADir);
+        Directory.CreateDirectory(projBDir);
+        Directory.CreateDirectory(sharedDir);
+
+        File.WriteAllText(Path.Combine(sharedDir, "CommonHashTask.cs"), """
+            using Varia.Ssis.Contracts;
+            namespace Varia.SharedScripts.CommonHash
+            {
+                public sealed class CommonHashTask
+                {
+                    [SsisInput("Seed")] public string Seed { get; set; } = "";
+                    [SsisOutput("Hash")] public string Hash { get; set; } = "";
+                    public void Execute() { Hash = Seed; }
+                }
+            }
+            """, Utf8NoBom);
+        var sharedManifestPath = Path.Combine(sharedDir, SsisScriptManifest.FileName);
+        var originalManifestText = SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+            Tier = "tierA",
+        });
+        File.WriteAllText(sharedManifestPath, originalManifestText, Utf8NoBom);
+
+        // Extract from Package1 in ProjectA into shared-scripts/CommonHash -> MUST NOT write *.g.cs or mutate shared varia.script.json!
+        var pkg1 = BuildSampleScriptTaskPackage("Pkg1", "{PKG1-TASK1}", "ST_11111111111111111111111111111111");
+        var pkg1Path = Path.Combine(projADir, "Pkg1.dtsx");
+        File.WriteAllText(pkg1Path, DtsxSerializer.Write(pkg1, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        var extractRes = ExternalizedScriptStore.ExtractToExternalFolder(
+            solRoot, pkg1Path, pkg1, "{PKG1-TASK1}", SsisTargetServerVersion.SqlServer2022,
+            explicitSourcePath: "shared-scripts/CommonHash", stripSourceBinaries: true);
+        var sharedFilesAfterExtract = Directory.GetFiles(sharedDir, "*.g.cs", SearchOption.AllDirectories);
+        var manifestAfterExtract = File.ReadAllText(sharedManifestPath, Utf8NoBom);
+
+        check(extractRes.SourcePath == "shared-scripts/CommonHash"
+            && sharedFilesAfterExtract.Length == 0
+            && manifestAfterExtract == originalManifestText,
+            "ExtractToExternalFolder keeps shared-scripts/<Name>/ free of *.g.cs and preserves shared varia.script.json");
+
+        // Link Pkg2 (ProjectA) and Pkg3 (ProjectB) to the same shared script -> 3 packages across 2 projects!
+        var pkg2 = BuildSampleScriptTaskPackage("Pkg2", "{PKG2-TASK1}", "ST_22222222222222222222222222222222");
+        var pkg2Path = Path.Combine(projADir, "Pkg2.dtsx");
+        File.WriteAllText(pkg2Path, DtsxSerializer.Write(pkg2, DtsxSaveMode.CleanGit), Utf8NoBom);
+        ExternalizedScriptStore.UpdateScriptBindings(solRoot, pkg2Path, pkg2, "{PKG2-TASK1}",
+            variableBindings: new Dictionary<string, string> { ["Seed"] = "User::S2" },
+            isLinked: true, explicitSourcePath: "shared-scripts/CommonHash");
+
+        var pkg3 = BuildSampleScriptTaskPackage("Pkg3", "{PKG3-TASK1}", "ST_33333333333333333333333333333333");
+        var pkg3Path = Path.Combine(projBDir, "Pkg3.dtsx");
+        File.WriteAllText(pkg3Path, DtsxSerializer.Write(pkg3, DtsxSaveMode.CleanGit), Utf8NoBom);
+        ExternalizedScriptStore.UpdateScriptBindings(solRoot, pkg3Path, pkg3, "{PKG3-TASK1}",
+            variableBindings: new Dictionary<string, string> { ["Seed"] = "User::S3" },
+            isLinked: true, explicitSourcePath: "shared-scripts/CommonHash");
+
+        var index = SharedScriptIndex.Build(solRoot, [
+            new SharedScriptProjectDescriptor("proj-a", "ProjectA", projADir),
+            new SharedScriptProjectDescriptor("proj-b", "ProjectB", projBDir),
+        ]);
+        var entry = index.SharedScripts.FirstOrDefault(s => s.SourcePath == "shared-scripts/CommonHash");
+        check(entry is not null
+            && entry.PackageCount == 3
+            && entry.ProjectCount == 2
+            && entry.UsageSummary == "Used by 3 packages across 2 projects"
+            && entry.Usages.Count == 3
+            && entry.Contract.Inputs.Any(i => i.Name == "Seed")
+            && entry.Contract.Outputs.Any(o => o.Name == "Hash"),
+            "SharedScriptIndex computes 'Used by 3 packages across 2 projects' with scanned contract & usages");
+
+        // Detach Pkg1 to local copy -> collision-safe copy, fresh VSTAProjectName, local varia.script.json, Pkg2 & Pkg3 untouched!
+        var detached1 = ExternalizedScriptStore.DetachToLocalCopy(solRoot, pkg1Path, pkg1, "{PKG1-TASK1}", SsisTargetServerVersion.SqlServer2022);
+        var localDir1 = Path.Combine(solRoot, detached1.NewSourcePath.Replace('/', Path.DirectorySeparatorChar));
+        var localManifest1 = SsisScriptManifestSerializer.Parse(File.ReadAllText(Path.Combine(localDir1, SsisScriptManifest.FileName), Utf8NoBom));
+        var pkg1SidecarAfter = VariaLayoutSerializer.LoadOrSeedFile(solRoot, pkg1Path, pkg1);
+        var pkg1BindingAfter = pkg1SidecarAfter.Scripts["{PKG1-TASK1}"];
+
+        // Verify collision safety if target folder already exists by re-linking Pkg1 and detaching again!
+        var indexAfterDetach = SharedScriptIndex.Build(solRoot, [
+            new SharedScriptProjectDescriptor("proj-a", "ProjectA", projADir),
+            new SharedScriptProjectDescriptor("proj-b", "ProjectB", projBDir),
+        ]);
+        var entryAfterDetach = indexAfterDetach.SharedScripts.First(s => s.SourcePath == "shared-scripts/CommonHash");
+
+        check(detached1.PreviousSourcePath == "shared-scripts/CommonHash"
+            && detached1.NewSourcePath.StartsWith("scripts/Pkg1/", StringComparison.Ordinal)
+            && detached1.NewVstaProjectName.StartsWith("ST_", StringComparison.Ordinal)
+            && detached1.NewVstaProjectName != "ST_11111111111111111111111111111111"
+            && !localManifest1.IsShared
+            && localManifest1.VstaProjectName == detached1.NewVstaProjectName
+            && localManifest1.TargetServerVersion == "SQLServer2022"
+            && File.Exists(Path.Combine(localDir1, "DtsVariables.g.cs"))
+            && File.Exists(Path.Combine(localDir1, "CommonHashTask.cs"))
+            && pkg1BindingAfter.IsLinked == false
+            && pkg1BindingAfter.SourcePath == detached1.NewSourcePath
+            && File.ReadAllText(sharedManifestPath, Utf8NoBom) == originalManifestText
+            && entryAfterDetach.PackageCount == 2
+            && entryAfterDetach.ProjectCount == 2
+            && entryAfterDetach.UsageSummary == "Used by 2 packages across 2 projects",
+            "DetachToLocalCopy creates local copy with fresh VSTAProjectName, clears IsLinked, and leaves shared folder & other packages untouched");
+
+        // Collision-safe second detach into same package/task name produces _2 suffix!
+        ExternalizedScriptStore.UpdateScriptBindings(solRoot, pkg1Path, pkg1, "{PKG1-TASK1}", isLinked: true, explicitSourcePath: "shared-scripts/CommonHash");
+        var detached2 = ExternalizedScriptStore.DetachToLocalCopy(solRoot, pkg1Path, pkg1, "{PKG1-TASK1}", SsisTargetServerVersion.SqlServer2022);
+        check(detached2.NewSourcePath != detached1.NewSourcePath && detached2.NewSourcePath.EndsWith("_2", StringComparison.Ordinal),
+            "DetachToLocalCopy allocates collision-safe unique folder suffix (_2) when default folder exists");
+    }
+
+    private static void RunBinaryLimitSymmetryChecks(Action<bool, string> check)
+    {
+        check(SsisScriptLimits.MaxSelfContainedBinaryBytes == 128 * 1024 * 1024
+            && SsisScriptLimits.MaxTotalBinaryBytes == 192L * 1024 * 1024
+            && IspacLimits.MaxSingleEntryBytes == 256L * 1024 * 1024
+            && IspacLimits.MaxUncompressedBytes == 256L * 1024 * 1024
+            && SsisPasswordCryptoProvider.MaxCiphertextBytes == 256 * 1024 * 1024
+            && SsisPasswordCryptoProvider.MaxIspacSingleEntryBytes == 256L * 1024 * 1024
+            && SsisPasswordCryptoProvider.MaxIspacTotalUncompressedBytes == 256L * 1024 * 1024
+            && IspacLimits.LargePackageXmlLimits.MaxCharacters == 256L * 1024 * 1024,
+            "self-contained Tier B binary limits aligned end-to-end (128 MiB worker / 192 MiB total / 256 MiB ispac & crypto)");
+
+        // Verify ScriptTaskProjectCodec & ScriptComponentCodec accept > 32 MiB binary (up to 128 MiB) on write & read.
+        var payload34Mib = new byte[34 * 1024 * 1024];
+        payload34Mib[0] = 0x4D;
+        payload34Mib[1] = 0x5A;
+        var stProj = new ScriptTaskProject { ProjectName = "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+        stProj.BinaryItems.Add(new SsisScriptBinaryItem("ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.Worker.exe", payload34Mib));
+        var stEl = ScriptTaskProjectCodec.ToElement(stProj, includeBinaries: true);
+        var stRoundTrip = ScriptTaskProjectCodec.ReadElement(stEl);
+        check(stRoundTrip.BinaryItems.Count == 1 && stRoundTrip.BinaryItems[0].Bytes.Length == payload34Mib.Length,
+            "ScriptTaskProjectCodec round-trips >32 MiB self-contained Tier B binary under 128 MiB / 192 MiB caps");
+    }
+
+    private static async Task RunRoslynContractDiagnosticChecksAsync(Action<bool, string> check)
+    {
+        using var engine = new ScriptLangWorkspaceEngine();
+        var attrsFile = WrapperGenerator.GenerateContractAttributes();
+        var badSource = """
+            using Varia.Ssis.Contracts;
+
+            namespace Varia.SharedScripts.BadRoslyn
+            {
+                public sealed class BadRoslynTask
+                {
+                    [SsisInput]
+                    public static string BadStatic { get; set; } = "";
+
+                    [SsisInput]
+                    public string ReadOnlyInput { get; } = "";
+
+                    [SsisOutput]
+                    public string WriteOnlyOutput { set { } }
+
+                    [SsisInput("SameSlot")]
+                    public string First { get; set; } = "";
+
+                    [SsisInput("SameSlot")]
+                    public string Second { get; set; } = "";
+                }
+            }
+            """;
+
+        var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "BadRoslyn",
+            TargetFramework: "net472",
+            Tier: "tierA",
+            TargetServerVersion: "SQLServer2022",
+            Files:
+            [
+                new ScriptLangFileInput(attrsFile.RelativePath, attrsFile.Content, ReadOnly: true),
+                new ScriptLangFileInput("BadRoslynTask.cs", badSource, ReadOnly: false),
+            ]));
+
+        var diags = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(opened.SessionId));
+        var ids = diags.Items.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        check(ids.Contains("VARIA_CONTRACT_001")
+            && ids.Contains("VARIA_CONTRACT_002")
+            && ids.Contains("VARIA_CONTRACT_003")
+            && ids.Contains("VARIA_CONTRACT_004")
+            && ids.Contains("VARIA_CONTRACT_005"),
+            "ScriptLangWorkspaceEngine emits Roslyn semantic contract diagnostics VARIA_CONTRACT_001..005");
+
+        // Clean valid shared script produces 0 VARIA_CONTRACT_* diagnostics.
+        var goodSource = """
+            using Varia.Ssis.Contracts;
+
+            namespace Varia.SharedScripts.GoodRoslyn
+            {
+                public sealed class GoodRoslynTask
+                {
+                    [SsisInput("BatchId")]
+                    public int BatchId { get; set; }
+
+                    [SsisOutput("Summary")]
+                    public string Summary { get; set; } = "";
+
+                    public void Execute() { Summary = BatchId.ToString(); }
+                }
+            }
+            """;
+        var update = await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(opened.SessionId, "primary", "BadRoslynTask.cs", goodSource));
+        var cleanDiags = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(opened.SessionId));
+        check(update.Version >= 2 && !cleanDiags.Items.Any(d => d.Id.StartsWith("VARIA_CONTRACT_", StringComparison.Ordinal)),
+            "ScriptLangWorkspaceEngine clears VARIA_CONTRACT_* diagnostics on valid shared contract");
+    }
+
+    private static async Task RunBackendDispatcherRpcChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
+    {
+        var solRoot = Path.Combine(tempRoot, "rpc-sol");
+        var projDir = Path.Combine(solRoot, "EtlProj");
+        var sharedDir = Path.Combine(solRoot, "shared-scripts", "SharedRpcTask");
+        Directory.CreateDirectory(projDir);
+        Directory.CreateDirectory(sharedDir);
+
+        File.WriteAllText(Path.Combine(sharedDir, "SharedRpcTask.cs"), """
+            using Varia.Ssis.Contracts;
+            namespace Varia.SharedScripts.SharedRpcTask
+            {
+                public sealed class SharedRpcTask
+                {
+                    [SsisInput("Env")] public string Env { get; set; } = "";
+                    [SsisOutput("Ack")] public string Ack { get; set; } = "";
+                    public void Execute() { Ack = Env; }
+                }
+            }
+            """, Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+        }), Utf8NoBom);
+
+        var pkg = BuildSampleScriptTaskPackage("RpcPkg", "{RPC-TASK}", "ST_dddddddddddddddddddddddddddddddd");
+        pkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "TargetEnv", DataType = 8, Value = "Prod" });
+        pkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "ResultAck", DataType = 8, Value = "" });
+        var pkgPath = Path.Combine(projDir, "RpcPkg.dtsx");
+        File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        using var dispatcher = new SsisStudioDispatcher();
+
+        // 1. updateBindings
+        var updateParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            packagePath = pkgPath,
+            targetId = "{RPC-TASK}",
+            variableBindings = new Dictionary<string, string> { ["Env"] = "User::TargetEnv", ["Ack"] = "User::ResultAck" },
+            isLinked = true,
+            sourcePath = "shared-scripts/SharedRpcTask",
+        }, json);
+        var updateRes = (SsisStudioScriptsUpdateBindingsResult)await dispatcher.DispatchAsync("ssisStudio.scripts.updateBindings", updateParams, json, CancellationToken.None);
+        check(updateRes.IsLinked && updateRes.VariableBindings["Env"] == "User::TargetEnv" && updateRes.Diagnostics.Count == 0,
+            "ssisStudio.scripts.updateBindings persists bindings and validates cleanly");
+
+        // 2. scanContract
+        var scanParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            sourcePath = "shared-scripts/SharedRpcTask",
+            packagePath = pkgPath,
+            targetId = "{RPC-TASK}",
+        }, json);
+        var scanRes = (SsisStudioScriptsScanContractResult)await dispatcher.DispatchAsync("ssisStudio.scripts.scanContract", scanParams, json, CancellationToken.None);
+        check(scanRes.IsShared
+            && scanRes.Contract.Inputs.Count == 1
+            && scanRes.Contract.Outputs.Count == 1
+            && scanRes.AvailableVariables.Contains("User::TargetEnv")
+            && scanRes.Diagnostics.Count == 0,
+            "ssisStudio.scripts.scanContract returns contract slots, bindings, available variables, and 0 diagnostics");
+
+        // 3. indexShared
+        var indexParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            projects = new[] { new { projectId = "p1", projectName = "EtlProj", projectDirectoryPath = projDir } },
+        }, json);
+        var indexRes = (SsisStudioScriptsIndexSharedResult)await dispatcher.DispatchAsync("ssisStudio.scripts.indexShared", indexParams, json, CancellationToken.None);
+        check(indexRes.SharedScripts.Count == 1
+            && indexRes.SharedScripts[0].UsageSummary == "Used by 1 package across 1 project",
+            "ssisStudio.scripts.indexShared returns indexed shared script usage summary");
+
+        // 4. inspect reflects isLinked & bindingHash
+        var inspectParams = JsonSerializer.SerializeToElement(new { rootPath = solRoot, packagePath = pkgPath }, json);
+        var inspectRes = (SsisStudioScriptsInspectResult)await dispatcher.DispatchAsync("ssisStudio.scripts.inspect", inspectParams, json, CancellationToken.None);
+        check(inspectRes.Scripts.Count == 1 && inspectRes.Scripts[0].IsLinked && !string.IsNullOrWhiteSpace(inspectRes.Scripts[0].BindingHash),
+            "ssisStudio.scripts.inspect surfaces isLinked and bindingHash");
+
+        // 5. detach
+        var detachParams = JsonSerializer.SerializeToElement(new
+        {
+            rootPath = solRoot,
+            packagePath = pkgPath,
+            targetId = "{RPC-TASK}",
+            targetServerVersion = "SQLServer2022",
+        }, json);
+        var detachRes = (SsisStudioScriptsDetachResult)await dispatcher.DispatchAsync("ssisStudio.scripts.detach", detachParams, json, CancellationToken.None);
+        check(detachRes.PreviousSourcePath == "shared-scripts/SharedRpcTask"
+            && detachRes.NewSourcePath.StartsWith("scripts/RpcPkg/", StringComparison.Ordinal)
+            && detachRes.NewVstaProjectName.StartsWith("ST_", StringComparison.Ordinal),
+            "ssisStudio.scripts.detach detaches linked script to local copy via backend RPC");
+    }
+
+    private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)
+    {
+        var pkg = new DtsxPackage { ObjectName = packageName, DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}" };
+        var task = new DtsxExecutable
+        {
+            ObjectName = "AuditTask",
+            DtsId = taskDtsId,
+            RefId = @"Package\AuditTask",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+        };
+        var st = new ScriptTaskProject { ProjectName = vstaProjectName };
+        st.ProjectItems.Add(new SsisScriptSourceItem("ScriptMain.cs", "public class ScriptMain {}"));
+        ScriptTaskProjectCodec.Write(task, st, includeBinaries: false);
+        pkg.Executables.Add(task);
+        return pkg;
+    }
+
+    private static DtsxPipelineComponent BuildSampleScriptComponent(string vstaName, string inColName, string inLineageId, string outColName, string outLineageId)
+    {
+        var comp = new DtsxPipelineComponent
+        {
+            Id = "10",
+            RefId = @"Package\DFT\EmailScript",
+            Name = "EmailScript",
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+        };
+        var input = new DtsxComponentInput { Id = "11", RefId = @"Package\DFT\EmailScript.Inputs[Input 0]", Name = "Input 0" };
+        input.InputColumns.Add(new DtsxPipelineColumn { Name = inColName, LineageId = inLineageId, DataType = "wstr", UsageType = "readOnly" });
+        comp.Inputs.Add(input);
+
+        var output = new DtsxComponentOutput { Id = "12", RefId = @"Package\DFT\EmailScript.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = "11" };
+        output.OutputColumns.Add(new DtsxPipelineColumn { Name = outColName, LineageId = outLineageId, DataType = "wstr" });
+        comp.Outputs.Add(output);
+
+        var sc = new ScriptComponentProject { VstaProjectName = vstaName };
+        sc.SourceItems.Add(new SsisScriptSourceItem("main.cs", "public class ScriptMain {}"));
+        ScriptComponentCodec.Write(comp, sc, includeBinaries: false);
+        return comp;
+    }
+
+    private static bool ExpectCoreError(Action action, string expectedCode)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (SsisCoreException ex)
+        {
+            return ex.Code == expectedCode;
+        }
+    }
+}

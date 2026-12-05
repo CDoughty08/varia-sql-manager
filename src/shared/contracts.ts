@@ -60,7 +60,16 @@ import type {
   SsisVaultListResult,
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
-import type { SsisStudioScriptMainMethods } from './ssis-studio/scripts.ts'
+import type {
+  SsisScriptDetachInput,
+  SsisScriptDetachView,
+  SsisScriptScanContractInput,
+  SsisScriptScanContractView,
+  SsisScriptUpdateBindingsInput,
+  SsisScriptUpdateBindingsView,
+  SsisSharedScriptIndexResult,
+  SsisStudioScriptMainMethods
+} from './ssis-studio/scripts.ts'
 import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
@@ -1639,6 +1648,10 @@ export interface SsisStudioApi {
   buildScriptTierA?(input: SsisScriptBuildTierAInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
   buildScriptTierB?(input: SsisScriptBuildTierBInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
   setScriptTier?(input: SsisScriptSetTierInput): Promise<ApiResult<SsisScriptEditorSession>>
+  listSharedScripts?(): Promise<ApiResult<SsisSharedScriptIndexResult>>
+  scanScriptContract?(input: SsisScriptScanContractInput): Promise<ApiResult<SsisScriptScanContractView>>
+  updateScriptBindings?(input: SsisScriptUpdateBindingsInput): Promise<ApiResult<SsisScriptUpdateBindingsView>>
+  detachSharedScript?(input: SsisScriptDetachInput): Promise<ApiResult<SsisScriptDetachView>>
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

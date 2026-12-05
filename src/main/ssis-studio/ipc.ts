@@ -1,3 +1,4 @@
+import { dirname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -19,8 +20,14 @@ import {
   ssisSavePackageVariablesSchema,
   ssisSaveProjectParamsSchema
 } from '../../shared/ssis-studio/expressions.ts'
+import {
+  ssisScriptDetachSchema,
+  ssisScriptScanContractSchema,
+  ssisScriptUpdateBindingsSchema
+} from '../../shared/ssis-studio/scripts.ts'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
-import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
+import { resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
+import type { ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
 import type { ProviderId } from '../../shared/providers'
 import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
@@ -43,6 +50,8 @@ export interface SsisStudioIpcDeps {
   readonly execution?: SsisExecutionService
   readonly extensions?: SsisExtensionsService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly bundledSdkDir?: string
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
@@ -243,6 +252,99 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     const { requestIds } = ssisCancelSchema.parse(arg)
     return session.cancel(requestIds)
   }, 'Could not cancel SSIS Studio request.')
+
+  const resolvePackageContainedPath = async (projectId: string, packageId: string): Promise<{ rootPath: string; packagePath: string; targetServerVersion?: import('../../shared/ssis-studio/contracts.ts').SsisTargetServerVersion }> => {
+    const ctx = session.resolveConnectionProject(projectId)
+    if (ctx.isStandalone) {
+      return { rootPath: ctx.canonicalRoot, packagePath: ctx.canonicalPath, targetServerVersion: ctx.targetServerVersion }
+    }
+    const pkgNode = ctx.packages.find(p => p.id === packageId)
+    if (!pkgNode) {
+      throw new Error('Selected SSIS package handle was not found in this project.')
+    }
+    const projectDir = dirname(ctx.canonicalPath)
+    const relFromRoot = relative(ctx.canonicalRoot, join(projectDir, pkgNode.relativePath)).replace(/\\/g, '/')
+    const resolvedPkg = await resolveContainedPath(ctx.canonicalRoot, relFromRoot)
+    return { rootPath: ctx.canonicalRoot, packagePath: resolvedPkg, targetServerVersion: ctx.targetServerVersion }
+  }
+
+  register('varia:ssis-studio-scripts-index-shared', async () => {
+    const ws = await session.getWorkspace()
+    if (ws.kind === 'none') {
+      return { sharedScripts: [], totalUsages: 0, truncated: false }
+    }
+    const loadedProjects = ws.projects.filter(p => p.state === 'loaded')
+    if (loadedProjects.length === 0) {
+      return { sharedScripts: [], totalUsages: 0, truncated: false }
+    }
+    let rootPath: string | null = null
+    const descriptors: Array<{ projectId: string; projectName: string; projectDirectoryPath: string }> = []
+    for (const proj of loadedProjects) {
+      try {
+        const ctx = session.resolveConnectionProject(proj.id)
+        if (!rootPath) rootPath = ctx.canonicalRoot
+        descriptors.push({
+          projectId: ctx.projectId,
+          projectName: ctx.projectName,
+          projectDirectoryPath: ctx.isStandalone ? dirname(ctx.canonicalPath) : dirname(ctx.canonicalPath)
+        })
+      } catch {
+        // Skip unloaded or unavailable projects.
+      }
+    }
+    if (!rootPath) {
+      return { sharedScripts: [], totalUsages: 0, truncated: false }
+    }
+    return session.invokeBackend('ssisStudio.scripts.indexShared', {
+      rootPath,
+      projects: descriptors
+    })
+  }, 'Could not index linked shared scripts.')
+
+  register('varia:ssis-studio-scripts-scan-contract', async arg => {
+    const input = ssisScriptScanContractSchema.parse(arg)
+    const ctx = session.resolveConnectionProject(input.projectId)
+    let packagePath: string | undefined
+    if (input.packageId) {
+      packagePath = (await resolvePackageContainedPath(input.projectId, input.packageId)).packagePath
+    }
+    return session.invokeBackend('ssisStudio.scripts.scanContract', {
+      rootPath: ctx.canonicalRoot,
+      sourcePath: input.sourcePath,
+      ...(packagePath ? { packagePath } : {}),
+      ...(input.targetId ? { targetId: input.targetId } : {})
+    })
+  }, 'Could not scan script binding contract.')
+
+  register('varia:ssis-studio-scripts-update-bindings', async arg => {
+    const input = ssisScriptUpdateBindingsSchema.parse(arg)
+    const { rootPath, packagePath } = await resolvePackageContainedPath(input.projectId, input.packageId)
+    return session.invokeBackend('ssisStudio.scripts.updateBindings', {
+      rootPath,
+      packagePath,
+      targetId: input.targetId,
+      ...(input.variableBindings ? { variableBindings: input.variableBindings } : {}),
+      ...(input.inputColumnBindings ? { inputColumnBindings: input.inputColumnBindings } : {}),
+      ...(input.outputColumnBindings ? { outputColumnBindings: input.outputColumnBindings } : {}),
+      ...(input.isLinked !== undefined ? { isLinked: input.isLinked } : {}),
+      ...(input.sourcePath ? { sourcePath: input.sourcePath } : {})
+    })
+  }, 'Could not update script contract bindings.')
+
+  register('varia:ssis-studio-scripts-detach', async arg => {
+    const input = ssisScriptDetachSchema.parse(arg)
+    const { rootPath, packagePath, targetServerVersion } = await resolvePackageContainedPath(input.projectId, input.packageId)
+    const detached = await session.invokeBackend('ssisStudio.scripts.detach', {
+      rootPath,
+      packagePath,
+      targetId: input.targetId,
+      ...(targetServerVersion ? { targetServerVersion } : {}),
+      ...(input.writeUpdatedPackage !== undefined ? { writeUpdatedPackage: input.writeUpdatedPackage } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+    })
+    await session.refreshProjectSummary(input.projectId).catch(() => {})
+    return detached
+  }, 'Could not detach linked shared script to a local copy.')
 
   if (deps.connections) {
     registerSsisConnectionsIpc({ register, connections: deps.connections })

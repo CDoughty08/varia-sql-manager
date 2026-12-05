@@ -6,12 +6,14 @@ public static class IspacLimits
 {
     /// <summary>Hard 256 MiB streaming uncompressed cap across an entire <c>.ispac</c> archive.</summary>
     public const long MaxUncompressedBytes = 256L * 1024 * 1024;
-    /// <summary>Hard 128 MiB cap for any single archive entry.</summary>
-    public const long MaxSingleEntryBytes = 128L * 1024 * 1024;
+    /// <summary>Hard 256 MiB cap for any single archive entry (fits self-contained Tier B EncryptAllWithPassword packages).</summary>
+    public const long MaxSingleEntryBytes = 256L * 1024 * 1024;
     /// <summary>Hard cap on total ZIP entries in a single <c>.ispac</c> archive.</summary>
     public const int MaxEntries = 1024;
     /// <summary>Hard 256 MiB cap on raw downloaded <c>.ispac</c> archive bytes.</summary>
     public const long MaxArchiveFileBytes = 256L * 1024 * 1024;
+    /// <summary>Bounded 256 MiB-char XML limits shared across build, encrypt, decrypt, diff, and .ispac re-import.</summary>
+    public static SsisXmlLimits LargePackageXmlLimits { get; } = new(MaxCharacters: MaxSingleEntryBytes);
 
     public const string ArchiveTooLargeErrorCode = "SSIS_ARCHIVE_TOO_LARGE";
     public const string DuplicateEntryErrorCode = "SSIS_ARCHIVE_DUPLICATE_ENTRY";

@@ -31,10 +31,11 @@ public static class SsisScriptLimits
     public const long MaxTotalSourceChars = 16_000_000;
     public const int MaxBinaryBytes = 32 * 1024 * 1024;
     public const int MaxSelfContainedBinaryBytes = 128 * 1024 * 1024;
-    public const long MaxTotalBinaryBytes = 64L * 1024 * 1024;
+    public const long MaxTotalBinaryBytes = 192L * 1024 * 1024;
     public const int MaxSharedLibraries = 32;
     public const int MaxPackageReferences = 128;
     public const int MaxVariables = 512;
+    public const int MaxContractSlots = 256;
     public const int MaxManifestBytes = 1024 * 1024;
 }
 
@@ -83,6 +84,31 @@ public sealed record ScriptSharedLibraryRef(
     string Path,
     string? TargetFramework = null);
 
+public sealed record ScriptContractSlot(
+    string Name,
+    string ClrType = "string",
+    bool Required = true,
+    string? Description = null,
+    string? DefaultValue = null);
+
+public sealed record ScriptContractColumnSlot(
+    string Name,
+    string ClrType = "string",
+    bool Required = true,
+    bool ReadWrite = false,
+    string? Description = null);
+
+public sealed class SsisScriptContract
+{
+    public List<ScriptContractSlot> Inputs { get; init; } = [];
+    public List<ScriptContractSlot> Outputs { get; init; } = [];
+    public List<ScriptContractColumnSlot> InputColumns { get; init; } = [];
+    public List<ScriptContractColumnSlot> OutputColumns { get; init; } = [];
+
+    [JsonIgnore]
+    public bool IsEmpty => Inputs.Count == 0 && Outputs.Count == 0 && InputColumns.Count == 0 && OutputColumns.Count == 0;
+}
+
 /// <summary>
 /// Persisted as <c>varia.script.json</c> inside the externalized script folder referenced by
 /// <see cref="VariaScriptBinding.SourcePath"/>.
@@ -94,9 +120,10 @@ public sealed class SsisScriptManifest
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public required string Kind { get; set; }
-    public required string VstaProjectName { get; set; }
+    public bool IsShared { get; set; }
+    public string? VstaProjectName { get; set; }
     public string Language { get; set; } = "CSharp";
-    public string TargetServerVersion { get; set; } = "SQLServer2022";
+    public string? TargetServerVersion { get; set; } = "SQLServer2022";
     public string Tier { get; set; } = "tierA";
     public string? TargetFramework { get; set; }
     public string? ProxyDeliveryMode { get; set; }
@@ -108,6 +135,7 @@ public sealed class SsisScriptManifest
     public List<string> ReadWriteVariables { get; init; } = [];
     public List<ScriptNuGetPackageRef> Packages { get; init; } = [];
     public List<ScriptSharedLibraryRef> SharedLibraries { get; init; } = [];
+    public SsisScriptContract? Contract { get; set; }
     public bool UseILRepackIfCached { get; set; }
 }
 
@@ -178,7 +206,19 @@ public static partial class SsisScriptManifestSerializer
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script manifest kind '{manifest.Kind}'.");
         }
-        ValidateVstaProjectName(manifest.VstaProjectName);
+        if (!manifest.IsShared)
+        {
+            ValidateVstaProjectName(manifest.VstaProjectName);
+        }
+        else if (manifest.VstaProjectName is not null)
+        {
+            ValidateVstaProjectName(manifest.VstaProjectName);
+        }
+        if (manifest.TargetServerVersion is not null
+            && !SsisEnumParsing.TryParseTargetServerVersion(manifest.TargetServerVersion, out _))
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script targetServerVersion '{manifest.TargetServerVersion}'.");
+        }
         if (manifest.Language is not ("CSharp" or "VisualBasic"))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported script language '{manifest.Language}'.");
@@ -267,6 +307,75 @@ public static partial class SsisScriptManifestSerializer
                     throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library target framework '{lib.TargetFramework}' is not supported for {manifest.Tier} (allowed: {expected}).");
                 }
             }
+        }
+        if (manifest.Contract is not null)
+        {
+            ValidateContract(manifest.Contract);
+        }
+    }
+
+    private static void ValidateContract(SsisScriptContract contract)
+    {
+        var total = contract.Inputs.Count + contract.Outputs.Count + contract.InputColumns.Count + contract.OutputColumns.Count;
+        if (total > SsisScriptLimits.MaxContractSlots)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script contract exceeds maximum of {SsisScriptLimits.MaxContractSlots} declared slots.");
+        }
+        ValidateSlotList(contract.Inputs, "inputs");
+        ValidateSlotList(contract.Outputs, "outputs");
+        ValidateColumnSlotList(contract.InputColumns, "inputColumns");
+        ValidateColumnSlotList(contract.OutputColumns, "outputColumns");
+    }
+
+    private static void ValidateSlotList(IReadOnlyList<ScriptContractSlot> slots, string section)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var slot in slots)
+        {
+            ValidateContractSlotName(slot.Name, section);
+            if (!seen.Add(slot.Name))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Duplicate contract slot '{slot.Name}' in '{section}'.");
+            }
+            ValidateContractClrType(slot.ClrType, section);
+            if (slot.Description is { Length: > 512 } || slot.DefaultValue is { Length: > 1024 })
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Contract slot '{slot.Name}' description or defaultValue exceeds maximum length.");
+            }
+        }
+    }
+
+    private static void ValidateColumnSlotList(IReadOnlyList<ScriptContractColumnSlot> slots, string section)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var slot in slots)
+        {
+            ValidateContractSlotName(slot.Name, section);
+            if (!seen.Add(slot.Name))
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Duplicate contract column slot '{slot.Name}' in '{section}'.");
+            }
+            ValidateContractClrType(slot.ClrType, section);
+            if (slot.Description is { Length: > 512 })
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Contract column slot '{slot.Name}' description exceeds maximum length.");
+            }
+        }
+    }
+
+    private static void ValidateContractSlotName(string name, string section)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || name.IndexOfAny(['\0', '\r', '\n', '"', '\'']) >= 0)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Invalid contract slot name in '{section}'.");
+        }
+    }
+
+    private static void ValidateContractClrType(string clrType, string section)
+    {
+        if (string.IsNullOrWhiteSpace(clrType) || clrType.Length > 128 || clrType.IndexOfAny(['\0', '\r', '\n', ';', '{', '}', '"', '\'']) >= 0)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Invalid contract CLR type '{clrType}' in '{section}'.");
         }
     }
 

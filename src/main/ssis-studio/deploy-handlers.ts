@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
-import { basename, extname, relative } from 'node:path'
+import { copyFile, mkdir, realpath, rm, stat } from 'node:fs/promises'
+import { basename, dirname, extname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
@@ -23,10 +23,13 @@ import {
   type SsisImportProjectInput,
   type SsisImportProjectView,
   type SsisListCatalogInput,
-  type SsisPickedIspacFile
+  type SsisPickedIspacFile,
+  type SsisStudioCompiledScriptRef
 } from '../../shared/ssis-studio/deploy.ts'
-import { displayLocationOf, SsisPathViolationError } from '../ssis-workspace-registry'
+import type { SsisRuntimeDeploymentMode } from '../../shared/ssis-studio/scripts.ts'
+import { displayLocationOf, resolveContainedPath, SsisPathViolationError } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import { computeScriptBuildMemoKey, hashScriptSourceTree, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
 
 const MAX_ISPAC_PICK_BYTES = 256 * 1024 * 1024
@@ -62,6 +65,8 @@ export interface SsisStudioDeployIpcDeps {
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly bundledSdkDir?: string
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
 }
 
@@ -93,17 +98,31 @@ function relativeDisplay(root: string, target: string): string {
  * - Wires every long-running RPC through `session.invokeBackend(..., requestId)` so `varia:ssis-studio-cancel`
  *   cancels active builds, diffs, deployments, and imports cleanly.
  */
+interface MemoizedScriptBuildArtifact {
+  readonly memoKey: string
+  readonly tier: 'TierA' | 'TierB'
+  readonly assemblyPath: string
+  readonly assemblyName: string
+  readonly tierBWorkerPath?: string
+  readonly tierBWorkerFileName?: string
+  readonly tierBDeliveryMode?: string
+}
+
+const MAX_MEMOIZED_SCRIPT_BUILDS = 64
+
 export class SsisDeployCoordinator {
   private readonly artifacts = new Map<string, RegisteredBuiltArtifact>()
   private readonly pickedFiles = new Map<string, RegisteredIspacFile>()
+  private readonly scriptBuildCache = new Map<string, MemoizedScriptBuildArtifact>()
 
   constructor(
-    private readonly deps: Pick<SsisStudioDeployIpcDeps, 'session' | 'trust' | 'providerOfConnection'>
+    private readonly deps: Pick<SsisStudioDeployIpcDeps, 'session' | 'trust' | 'buildRunner' | 'bundledSdkDir' | 'providerOfConnection'>
   ) {}
 
   clear(): void {
     this.artifacts.clear()
     this.pickedFiles.clear()
+    this.scriptBuildCache.clear()
   }
 
   async registerPickedIspacFile(rawPath: string): Promise<SsisPickedIspacFile> {
@@ -154,58 +173,313 @@ export class SsisDeployCoordinator {
       )
     }
 
-    const res = await this.deps.session.invokeBackend('ssisStudio.buildIspac', {
-      rootPath: project.canonicalRoot,
-      projectPath: project.canonicalPath,
-      trusted: true,
-      ...(input.mode ? { mode: input.mode } : {}),
-      ...(input.configuration ? { configuration: input.configuration } : {}),
-      ...(input.protectionLevel ? { protectionLevel: input.protectionLevel } : {}),
-      ...(input.password !== undefined ? { password: input.password } : {}),
-      ...(input.msdbFolderPath ? { msdbFolderPath: input.msdbFolderPath } : {}),
-      ...(input.cleanGitStripDesignTime !== undefined ? { cleanGitStripDesignTime: input.cleanGitStripDesignTime } : {}),
-      solutionSessionId: project.solutionSessionId,
-      projectKey: project.projectKey
-    }, input.requestId)
+    const buildId = randomUUID()
+    const stagingBaseRel = `.varia/build-staging/${buildId}`
+    let stagingDirToClean: string | null = null
+    let compiledScripts: SsisStudioCompiledScriptRef[] | undefined
 
-    const effectiveConfiguration = input.configuration?.trim() || 'Development'
-    let artifactId: string | undefined
-    if (res.ispacPath) {
-      artifactId = randomUUID()
-      this.rememberEntry(this.artifacts, artifactId, {
-        artifactId,
+    try {
+      if (this.deps.buildRunner && project.packages.length > 0) {
+        const built = await this.buildExternalizedProjectScripts(
+          project,
+          stagingBaseRel,
+          dir => { stagingDirToClean = dir },
+          input.requestId
+        )
+        if (built.stagingRoot) {
+          stagingDirToClean = built.stagingRoot
+        }
+        if (built.compiledScripts.length > 0) {
+          compiledScripts = built.compiledScripts
+        }
+      }
+
+      const res = await this.deps.session.invokeBackend('ssisStudio.buildIspac', {
+        rootPath: project.canonicalRoot,
+        projectPath: project.canonicalPath,
+        trusted: true,
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.configuration ? { configuration: input.configuration } : {}),
+        ...(input.protectionLevel ? { protectionLevel: input.protectionLevel } : {}),
+        ...(input.password !== undefined ? { password: input.password } : {}),
+        ...(input.msdbFolderPath ? { msdbFolderPath: input.msdbFolderPath } : {}),
+        ...(input.cleanGitStripDesignTime !== undefined ? { cleanGitStripDesignTime: input.cleanGitStripDesignTime } : {}),
+        ...(compiledScripts && compiledScripts.length > 0 ? { compiledScripts } : {}),
+        solutionSessionId: project.solutionSessionId,
+        projectKey: project.projectKey
+      }, input.requestId)
+
+      const effectiveConfiguration = input.configuration?.trim() || 'Development'
+      let artifactId: string | undefined
+      if (res.ispacPath) {
+        artifactId = randomUUID()
+        this.rememberEntry(this.artifacts, artifactId, {
+          artifactId,
+          projectId: input.projectId,
+          canonicalRoot: project.canonicalRoot,
+          ispacPath: res.ispacPath,
+          configuration: effectiveConfiguration,
+          protectionLevel: res.protectionLevel,
+          passwordDigest: digestBuildPassword(input.password),
+          tierBScripts: res.tierBScripts,
+          warnings: res.warnings
+        })
+      }
+
+      return {
+        mode: res.mode,
         projectId: input.projectId,
-        canonicalRoot: project.canonicalRoot,
-        ispacPath: res.ispacPath,
-        configuration: effectiveConfiguration,
+        projectName: res.projectName,
+        ...(artifactId ? { artifactId } : {}),
+        displayOutput: res.ispacPath
+          ? relativeDisplay(project.canonicalRoot, res.ispacPath)
+          : relativeDisplay(project.canonicalRoot, res.exportDirectory ?? res.stagedBinDirectory),
+        ...(res.dtsConfigPath ? { displayDtsConfig: relativeDisplay(project.canonicalRoot, res.dtsConfigPath) } : {}),
+        ...(res.msdbManifestPath ? { displayMsdbManifest: relativeDisplay(project.canonicalRoot, res.msdbManifestPath) } : {}),
+        sizeBytes: res.sizeBytes,
+        ...(res.sha256Hex ? { sha256Hex: res.sha256Hex } : {}),
         protectionLevel: res.protectionLevel,
-        passwordDigest: digestBuildPassword(input.password),
+        targetServerVersion: res.targetServerVersion,
+        packageNames: res.packageNames,
+        connectionManagerNames: res.connectionManagerNames,
+        projectParameterCount: res.projectParameterCount,
+        injectedScriptCount: res.injectedScriptCount,
         tierBScripts: res.tierBScripts,
+        hasProxyPathParameter: res.hasProxyPathParameter,
         warnings: res.warnings
-      })
+      }
+    } finally {
+      if (stagingDirToClean) {
+        await rm(stagingDirToClean, { recursive: true, force: true }).catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * Builds all externalized and linked shared scripts referenced by packages in `project` inside a
+   * workspace-contained `.varia/build-staging/<buildId>/` directory (cleaned in `finally`) and memoizes
+   * compiled outputs into `.varia/script-cache/<memoHash>/` strictly keyed on
+   * `(sourcePath, sourceContentHash, sharedLibsContentHash, vstaProjectName, bindingHash, targetServerVersion, tier, runtimeDeployment)`.
+   */
+  private async buildExternalizedProjectScripts(
+    project: ReturnType<SsisStudioSessionService['resolveConnectionProject']>,
+    stagingBaseRel: string,
+    onStagingRootCreated?: (dir: string) => void,
+    requestId?: string
+  ): Promise<{ readonly stagingRoot: string | null; readonly compiledScripts: SsisStudioCompiledScriptRef[] }> {
+    const buildRunner = this.deps.buildRunner
+    if (!buildRunner) return { stagingRoot: null, compiledScripts: [] }
+
+    const projectDir = dirname(project.canonicalPath)
+    const targetServerVersion = project.targetServerVersion ?? 'SQLServer2022'
+    const compiledScripts: SsisStudioCompiledScriptRef[] = []
+    let stagingRoot: string | null = null
+
+    const ensureStagingRoot = async (): Promise<string> => {
+      if (stagingRoot) return stagingRoot
+      const resolved = await resolveContainedPath(project.canonicalRoot, stagingBaseRel)
+      onStagingRootCreated?.(resolved)
+      await mkdir(resolved, { recursive: true })
+      stagingRoot = resolved
+      return resolved
     }
 
-    return {
-      mode: res.mode,
-      projectId: input.projectId,
-      projectName: res.projectName,
-      ...(artifactId ? { artifactId } : {}),
-      displayOutput: res.ispacPath
-        ? relativeDisplay(project.canonicalRoot, res.ispacPath)
-        : relativeDisplay(project.canonicalRoot, res.exportDirectory ?? res.stagedBinDirectory),
-      ...(res.dtsConfigPath ? { displayDtsConfig: relativeDisplay(project.canonicalRoot, res.dtsConfigPath) } : {}),
-      ...(res.msdbManifestPath ? { displayMsdbManifest: relativeDisplay(project.canonicalRoot, res.msdbManifestPath) } : {}),
-      sizeBytes: res.sizeBytes,
-      ...(res.sha256Hex ? { sha256Hex: res.sha256Hex } : {}),
-      protectionLevel: res.protectionLevel,
-      targetServerVersion: res.targetServerVersion,
-      packageNames: res.packageNames,
-      connectionManagerNames: res.connectionManagerNames,
-      projectParameterCount: res.projectParameterCount,
-      injectedScriptCount: res.injectedScriptCount,
-      tierBScripts: res.tierBScripts,
-      hasProxyPathParameter: res.hasProxyPathParameter,
-      warnings: res.warnings
+    for (const pkg of project.packages) {
+      const pkgRelFromRoot = relative(project.canonicalRoot, join(projectDir, pkg.relativePath)).replace(/\\/g, '/')
+      const resolvedPkgPath = await resolveContainedPath(project.canonicalRoot, pkgRelFromRoot).catch(() => null)
+      if (!resolvedPkgPath) continue
+
+      const inspected = await this.deps.session.invokeBackend('ssisStudio.scripts.inspect', {
+        rootPath: project.canonicalRoot,
+        packagePath: resolvedPkgPath
+      }, requestId)
+
+      const pkgFileName = basename(pkg.relativePath)
+
+      for (const script of inspected.scripts) {
+        if (!script.externalized && !script.isLinked) continue
+
+        const tier = script.tier === 'tierB' ? 'tierB' : 'tierA'
+        const runtimeDeployment: SsisRuntimeDeploymentMode = script.runtimeDeployment === 'selfContained'
+          ? 'selfContained'
+          : 'frameworkDependent'
+        const { sourceContentHash, sharedLibsContentHash } = await hashScriptSourceTree(
+          project.canonicalRoot,
+          script.sourcePath
+        )
+        const memoKey = computeScriptBuildMemoKey({
+          sourcePath: script.sourcePath,
+          sourceContentHash,
+          sharedLibsContentHash,
+          vstaProjectName: script.vstaProjectName,
+          bindingHash: script.bindingHash ?? 'none',
+          targetServerVersion,
+          tier,
+          runtimeDeployment
+        })
+
+        // Fast path: reuse memoized workspace-contained artifact if all 8 composite inputs match & files exist.
+        const cached = this.scriptBuildCache.get(memoKey)
+        if (cached && existsSync(cached.assemblyPath) && (!cached.tierBWorkerPath || existsSync(cached.tierBWorkerPath))) {
+          compiledScripts.push({
+            packageName: pkgFileName,
+            targetId: script.targetId,
+            tier: cached.tier,
+            assemblyPath: cached.assemblyPath,
+            assemblyName: cached.assemblyName,
+            ...(cached.tierBWorkerPath ? { tierBWorkerPath: cached.tierBWorkerPath } : {}),
+            ...(cached.tierBWorkerFileName ? { tierBWorkerFileName: cached.tierBWorkerFileName } : {}),
+            ...(cached.tierBDeliveryMode ? { tierBDeliveryMode: cached.tierBDeliveryMode } : {})
+          })
+          continue
+        }
+
+        const activeStagingRoot = await ensureStagingRoot()
+        const cacheDir = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}`)
+        await mkdir(cacheDir, { recursive: true })
+
+        if (tier === 'tierB' && buildRunner.runTierBBuild && this.deps.bundledSdkDir) {
+          const staged = await this.deps.session.invokeBackend('ssisStudio.scripts.stageTierB', {
+            rootPath: project.canonicalRoot,
+            stagingRoot: activeStagingRoot,
+            sourcePath: script.sourcePath,
+            bundledSdkDir: this.deps.bundledSdkDir,
+            targetServerVersion,
+            packagePath: resolvedPkgPath,
+            targetId: script.targetId,
+            vstaProjectNameOverride: script.vstaProjectName,
+            targetServerVersionOverride: targetServerVersion,
+            ...(script.proxyDeliveryMode ? { proxyDeliveryMode: script.proxyDeliveryMode } : {}),
+            runtimeDeployment
+          }, requestId)
+
+          const effectiveRuntime: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
+          const buildShim = staged.missingReferences.length === 0
+          const buildResult = await buildRunner.runTierBBuild({
+            buildId: randomUUID(),
+            workspaceRoot: project.canonicalRoot,
+            stagingDir: staged.stagingDir,
+            workerProjectFilePath: staged.workerProjectFilePath,
+            shimProjectFilePath: staged.shimProjectFilePath,
+            nuGetConfigPath: staged.nuGetConfigPath,
+            buildShim,
+            runtimeDeployment: effectiveRuntime,
+            targetServerVersion
+          })
+          if (!buildResult.ok) {
+            throw makeCodedError(
+              buildResult.code ?? 'BUILD_FAILED',
+              `Failed to build linked Tier B script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
+            )
+          }
+
+          const finalized = await this.deps.session.invokeBackend('ssisStudio.scripts.finalizeTierB', {
+            stagingRoot: activeStagingRoot,
+            workerOutputDir: staged.workerOutputDir,
+            vstaProjectName: staged.vstaProjectName,
+            runtimeDeployment: effectiveRuntime,
+            ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
+          }, requestId)
+
+          const safeAsm = staged.vstaProjectName
+          const workerFileName = `${finalized.workerAssemblyName}${effectiveRuntime === 'selfContained' ? '.exe' : '.dll'}`
+          const stagedWorkerPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.workerOutputDir, workerFileName)))
+          const cachedWorkerPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${workerFileName}`)
+          await copyFile(stagedWorkerPath, cachedWorkerPath)
+
+          let cachedShimPath = cachedWorkerPath
+          if (finalized.shimCompiled) {
+            const stagedShimPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.shimOutputDir, `${safeAsm}.dll`)))
+            cachedShimPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${safeAsm}.dll`)
+            await copyFile(stagedShimPath, cachedShimPath)
+          }
+
+          const memoRecord: MemoizedScriptBuildArtifact = {
+            memoKey,
+            tier: 'TierB',
+            assemblyPath: cachedShimPath,
+            assemblyName: safeAsm,
+            tierBWorkerPath: cachedWorkerPath,
+            tierBWorkerFileName: workerFileName,
+            tierBDeliveryMode: staged.deliveryMode
+          }
+          this.rememberScriptBuild(memoRecord)
+          compiledScripts.push({
+            packageName: pkgFileName,
+            targetId: script.targetId,
+            tier: 'TierB',
+            assemblyPath: memoRecord.assemblyPath,
+            assemblyName: memoRecord.assemblyName,
+            tierBWorkerPath: memoRecord.tierBWorkerPath,
+            tierBWorkerFileName: memoRecord.tierBWorkerFileName,
+            tierBDeliveryMode: memoRecord.tierBDeliveryMode
+          })
+        } else {
+          const staged = await this.deps.session.invokeBackend('ssisStudio.scripts.stageTierA', {
+            rootPath: project.canonicalRoot,
+            stagingRoot: activeStagingRoot,
+            sourcePath: script.sourcePath,
+            targetServerVersion,
+            packagePath: resolvedPkgPath,
+            targetId: script.targetId,
+            vstaProjectNameOverride: script.vstaProjectName,
+            targetServerVersionOverride: targetServerVersion
+          }, requestId)
+
+          const buildResult = await buildRunner.runTierABuild({
+            buildId: randomUUID(),
+            workspaceRoot: project.canonicalRoot,
+            stagingDir: staged.stagingDir,
+            projectFilePath: staged.projectFilePath,
+            nuGetConfigPath: staged.nuGetConfigPath,
+            targetServerVersion
+          })
+          if (!buildResult.ok) {
+            throw makeCodedError(
+              buildResult.code ?? 'BUILD_FAILED',
+              `Failed to build script '${script.displayName}' for package '${pkgFileName}': ${buildResult.error ?? 'build failed'}`
+            )
+          }
+
+          const finalized = await this.deps.session.invokeBackend('ssisStudio.scripts.finalizeTierA', {
+            rootPath: project.canonicalRoot,
+            stagingRoot: activeStagingRoot,
+            outputDir: staged.outputDir,
+            sourcePath: script.sourcePath,
+            vstaProjectName: staged.vstaProjectName
+          }, requestId)
+
+          const dllFileName = finalized.assemblyName.endsWith('.dll') ? finalized.assemblyName : `${finalized.assemblyName}.dll`
+          const stagedDllPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.outputDir, dllFileName)))
+          const cachedDllPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${dllFileName}`)
+          await copyFile(stagedDllPath, cachedDllPath)
+
+          const memoRecord: MemoizedScriptBuildArtifact = {
+            memoKey,
+            tier: 'TierA',
+            assemblyPath: cachedDllPath,
+            assemblyName: finalized.assemblyName
+          }
+          this.rememberScriptBuild(memoRecord)
+          compiledScripts.push({
+            packageName: pkgFileName,
+            targetId: script.targetId,
+            tier: 'TierA',
+            assemblyPath: memoRecord.assemblyPath,
+            assemblyName: memoRecord.assemblyName
+          })
+        }
+      }
+    }
+
+    return { stagingRoot, compiledScripts }
+  }
+
+  private rememberScriptBuild(record: MemoizedScriptBuildArtifact): void {
+    this.scriptBuildCache.set(record.memoKey, record)
+    if (this.scriptBuildCache.size > MAX_MEMOIZED_SCRIPT_BUILDS) {
+      const oldest = this.scriptBuildCache.keys().next().value
+      if (oldest !== undefined) this.scriptBuildCache.delete(oldest)
     }
   }
 

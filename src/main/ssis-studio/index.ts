@@ -13,9 +13,12 @@ export {
   buildHardenedMsBuildFlags,
   buildRestoreArgs,
   buildScrubbedBuildEnv,
+  computeScriptBuildMemoKey,
+  hashScriptSourceTree,
   killProcessTree,
   parseMsBuildDiagnostics,
   type ScriptBuildCommandSpec,
+  type ScriptBuildMemoKeyParts,
   type ScriptBuildRunnerOptions
 } from './script-build-runner'
 export {

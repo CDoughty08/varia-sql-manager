@@ -912,8 +912,8 @@ internal sealed class SsisDeployService
                 if (!File.Exists(resolvedWorker))
                     throw new RequestException("NOT_FOUND", $"Compiled Tier B worker '{item.TierBWorkerPath}' was not found.");
                 var workerInfo = new FileInfo(resolvedWorker);
-                if (workerInfo.Length > 32L * 1024 * 1024)
-                    throw new RequestException("INVALID_PARAMS", "Compiled Tier B worker assembly exceeds 32 MiB limit.");
+                if (workerInfo.Length > SsisScriptLimits.MaxSelfContainedBinaryBytes)
+                    throw new RequestException("INVALID_PARAMS", "Compiled Tier B worker assembly exceeds 128 MiB limit.");
                 workerBytes = File.ReadAllBytes(resolvedWorker);
             }
 

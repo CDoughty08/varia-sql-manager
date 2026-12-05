@@ -49,7 +49,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.setSecret",
         "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
         "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.stageTierB", "ssisStudio.scripts.finalizeTierB",
-        "ssisStudio.scripts.discoverRefs",
+        "ssisStudio.scripts.discoverRefs", "ssisStudio.scripts.indexShared", "ssisStudio.scripts.scanContract",
+        "ssisStudio.scripts.updateBindings", "ssisStudio.scripts.detach",
         "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
         "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
         "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
@@ -573,7 +574,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
             or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
             or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.stageTierB" or "ssisStudio.scripts.finalizeTierB"
-            or "ssisStudio.scripts.discoverRefs"
+            or "ssisStudio.scripts.discoverRefs" or "ssisStudio.scripts.indexShared" or "ssisStudio.scripts.scanContract"
+            or "ssisStudio.scripts.updateBindings" or "ssisStudio.scripts.detach"
             or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
             or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
             or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"

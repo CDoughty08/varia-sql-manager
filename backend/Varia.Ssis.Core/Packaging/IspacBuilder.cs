@@ -57,7 +57,7 @@ public static class IspacBuilder
             request.CipherAlgorithm,
             request.CompiledScripts,
             request.CleanGitStripDesignTime,
-            crypto ?? SsisPasswordCrypto.Default);
+            crypto ?? SsisPasswordCryptoProvider.LargePackageInstance);
 
         WriteDeterministicOpcArchive(
             outputStream,
@@ -72,7 +72,7 @@ public static class IspacBuilder
     public static IspacBuildResult Build(IspacBuildRequest request, ISsisPasswordCrypto? crypto = null)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var passwordCrypto = crypto ?? SsisPasswordCrypto.Default;
+        var passwordCrypto = crypto ?? SsisPasswordCryptoProvider.LargePackageInstance;
         var staged = StageProject(
             request.SolutionRoot,
             request.ProjectPath,
@@ -155,7 +155,7 @@ public static class IspacBuilder
         ISsisPasswordCrypto? crypto = null)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var passwordCrypto = crypto ?? SsisPasswordCrypto.Default;
+        var passwordCrypto = crypto ?? SsisPasswordCryptoProvider.LargePackageInstance;
         var staged = StageProject(
             request.SolutionRoot,
             request.ProjectPath,
@@ -320,7 +320,7 @@ public static class IspacBuilder
 
             var rawPkgXml = ReadBoundedTextFile(pkgFull, ref cumulativeSourceBytes);
             var plainPkgXml = DecryptPackageIfNeeded(rawPkgXml, effectiveSourcePassword, passwordCrypto);
-            var pkg = DtsxSerializer.Parse(plainPkgXml);
+            var pkg = DtsxSerializer.Parse(plainPkgXml, IspacLimits.LargePackageXmlLimits);
             var pkgFileName = Path.GetFileName(pkgFull);
 
             // Inspect package scripts for Tier B prerequisites & externalized scripts.
@@ -820,7 +820,10 @@ public static class IspacBuilder
         var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: stripSensitive);
         if (targetLevel is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword)
         {
-            return crypto.EncryptPackageXml(xml, password.AsSpan(), targetLevel, algorithm);
+            var effectiveCrypto = ReferenceEquals(crypto, SsisPasswordCryptoProvider.Instance)
+                ? SsisPasswordCryptoProvider.LargePackageInstance
+                : crypto;
+            return effectiveCrypto.EncryptPackageXml(xml, password.AsSpan(), targetLevel, algorithm);
         }
 
         return xml;
@@ -889,16 +892,19 @@ public static class IspacBuilder
 
     private static string DecryptPackageIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto)
     {
-        if (!LooksPasswordEncrypted(rawXml))
+        if (!LooksPasswordEncrypted(rawXml, IspacLimits.LargePackageXmlLimits))
         {
-            EnsureNoDpapiPayload(rawXml, ".dtsx");
+            EnsureNoDpapiPayload(rawXml, ".dtsx", IspacLimits.LargePackageXmlLimits);
             return rawXml;
         }
         if (string.IsNullOrEmpty(password))
         {
             throw new SsisCoreException(IspacLimits.LockedProjectErrorCode, "Password-protected package must be unlocked before building.");
         }
-        return crypto.DecryptPackageXml(rawXml, password.AsSpan());
+        var effectiveCrypto = ReferenceEquals(crypto, SsisPasswordCryptoProvider.Instance)
+            ? SsisPasswordCryptoProvider.LargePackageInstance
+            : crypto;
+        return effectiveCrypto.DecryptPackageXml(rawXml, password.AsSpan());
     }
 
     private static string ReadBoundedTextFile(string path, ref long cumulativeBytes)
@@ -921,15 +927,15 @@ public static class IspacBuilder
         return File.ReadAllText(path, Encoding.UTF8);
     }
 
-    public static bool LooksPasswordEncrypted(string xml)
+    public static bool LooksPasswordEncrypted(string xml, SsisXmlLimits? limits = null)
     {
-        var doc = SsisXml.Parse(xml);
+        var doc = SsisXml.Parse(xml, limits ?? IspacLimits.LargePackageXmlLimits);
         return HasPasswordEncryptedElement(doc);
     }
 
-    public static void EnsureNoDpapiPayload(string xml, string label)
+    public static void EnsureNoDpapiPayload(string xml, string label, SsisXmlLimits? limits = null)
     {
-        var doc = SsisXml.Parse(xml);
+        var doc = SsisXml.Parse(xml, limits ?? IspacLimits.LargePackageXmlLimits);
         if (HasDpapiEncryptedPayload(doc))
         {
             throw new SsisCoreException(

@@ -22,7 +22,10 @@ public sealed record TierAStagingRequest(
     string? TargetId = null,
     SsisReferenceDiscoveryOptions? ReferenceOptions = null,
     IReadOnlyList<string>? NuGetPackageSources = null,
-    string? PreCachedILRepackExePath = null);
+    string? PreCachedILRepackExePath = null,
+    string? VstaProjectNameOverride = null,
+    SsisTargetServerVersion? TargetServerVersionOverride = null,
+    VariaScriptBinding? ScriptBinding = null);
 
 public sealed record TierAStagingResult(
     string StagingDir,
@@ -90,10 +93,46 @@ public static class TierAProjectStager
         var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(request.StagingRoot);
 
         var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalSolutionRoot, request.SourcePath);
-        SsisScriptManifestSerializer.ValidateVstaProjectName(manifest.VstaProjectName);
+
+        var effectiveBinding = request.ScriptBinding;
+        if (effectiveBinding is null && request.Package is not null && !string.IsNullOrWhiteSpace(request.PackagePath) && !string.IsNullOrWhiteSpace(request.TargetId))
+        {
+            effectiveBinding = ExternalizedScriptStore.TryLoadScriptBinding(canonicalSolutionRoot, request.PackagePath, request.Package, request.TargetId);
+        }
+
+        DtsxExecutable? locatedTask = null;
+        DtsxPipelineComponent? locatedComp = null;
+        List<DtsxVariable>? locatedVars = null;
+        string? packageVstaName = null;
+        if (request.Package is not null && !string.IsNullOrWhiteSpace(request.TargetId))
+        {
+            (locatedTask, locatedComp, locatedVars) = ExternalizedScriptStore.LocateScriptTarget(request.Package, request.TargetId);
+            if (locatedComp is not null)
+            {
+                packageVstaName = ScriptComponentCodec.Read(locatedComp).VstaProjectName;
+            }
+            else if (locatedTask is not null)
+            {
+                packageVstaName = ScriptTaskProjectCodec.Read(locatedTask).ProjectName;
+            }
+        }
+
+        var effectiveVstaProjectName = !string.IsNullOrWhiteSpace(request.VstaProjectNameOverride)
+            ? request.VstaProjectNameOverride!.Trim()
+            : !string.IsNullOrWhiteSpace(packageVstaName)
+                ? packageVstaName!
+                : !string.IsNullOrWhiteSpace(effectiveBinding?.ProjectName)
+                    ? effectiveBinding!.ProjectName
+                    : manifest.VstaProjectName;
+        SsisScriptManifestSerializer.ValidateVstaProjectName(effectiveVstaProjectName);
+
+        var effectiveTargetVersion = request.TargetServerVersionOverride ?? request.TargetServerVersion;
+        var isLinked = manifest.IsShared
+            || effectiveBinding?.IsLinked == true
+            || VariaLayoutSerializer.IsSharedScriptPath(request.SourcePath);
 
         // Discover SSIS reference assemblies (or configured ref-stub directory / synthetic stubs).
-        var refs = SsisReferenceAssemblyLocator.Discover(request.TargetServerVersion, request.ReferenceOptions);
+        var refs = SsisReferenceAssemblyLocator.Discover(effectiveTargetVersion, request.ReferenceOptions);
         var warnings = new List<string>();
         if (!refs.Complete)
         {
@@ -101,7 +140,7 @@ public static class TierAProjectStager
         }
 
         // Create clean ephemeral staging folder inside StagingRoot.
-        var stageId = $"{WrapperGenerator.SanitizeIdentifier(manifest.VstaProjectName, "Script")}-{Guid.NewGuid():N}";
+        var stageId = $"{WrapperGenerator.SanitizeIdentifier(effectiveVstaProjectName!, "Script")}-{Guid.NewGuid():N}";
         var stagingDir = SsisPathGuard.ResolveContainedPath(canonicalStagingRoot, stageId);
         Directory.CreateDirectory(stagingDir);
 
@@ -116,10 +155,16 @@ public static class TierAProjectStager
             || sources.Any(s => s.RelativePath.Equals("BufferWrapper.g.cs", StringComparison.OrdinalIgnoreCase)
                 || s.RelativePath.Equals("ComponentWrapper.g.cs", StringComparison.OrdinalIgnoreCase));
 
+        var portableSources = new List<SsisScriptSourceItem>();
         var compileRelativePaths = new List<string>();
         foreach (var source in sources)
         {
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(source.RelativePath);
+            // Skip stray *.g.cs files from linked shared script folders; always regenerate per-package wrappers in staging.
+            if (isLinked && rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             // Skip legacy SSDT BufferWrapper.cs / ComponentWrapper.cs when Varia generates *.g.cs wrappers (avoids CS0101).
             if (willGenerateComponentWrappers && ExternalizedScriptStore.IsLegacySsdtWrapperFile(rel))
             {
@@ -133,30 +178,42 @@ public static class TierAProjectStager
             }
             WriteUtf8(dest, source.Content);
             compileRelativePaths.Add("src/" + rel);
+            portableSources.Add(source);
         }
 
         // Refresh generated wrappers if package context was provided.
-        if (request.Package is not null && !string.IsNullOrWhiteSpace(request.TargetId))
+        if (locatedComp is not null && locatedVars is not null)
         {
-            var (exec, comp, availableVars) = ExternalizedScriptStore.LocateScriptTarget(request.Package, request.TargetId);
-            if (comp is not null)
+            var scProject = ScriptComponentCodec.Read(locatedComp);
+            WriteAndTrackGenerated(scriptSrcDir, WrapperGenerator.GenerateDtsVariables(locatedVars, scProject.ReadOnlyVariables, scProject.ReadWriteVariables, effectiveVstaProjectName!, isScriptComponent: true), compileRelativePaths);
+            foreach (var w in WrapperGenerator.GenerateScriptComponentWrappers(locatedComp, locatedVars, scProject, effectiveVstaProjectName!))
             {
-                var scProject = ScriptComponentCodec.Read(comp);
-                WriteAndTrackGenerated(scriptSrcDir, WrapperGenerator.GenerateDtsVariables(availableVars, scProject.ReadOnlyVariables, scProject.ReadWriteVariables, scProject.VstaProjectName, isScriptComponent: true), compileRelativePaths);
-                foreach (var w in WrapperGenerator.GenerateScriptComponentWrappers(comp, availableVars, scProject))
-                {
-                    WriteAndTrackGenerated(scriptSrcDir, w, compileRelativePaths);
-                }
+                WriteAndTrackGenerated(scriptSrcDir, w, compileRelativePaths);
             }
-            else if (exec is not null)
+        }
+        else if (locatedTask is not null && locatedVars is not null)
+        {
+            var stProject = ScriptTaskProjectCodec.Read(locatedTask);
+            WriteAndTrackGenerated(scriptSrcDir, WrapperGenerator.GenerateDtsVariables(locatedVars, stProject.ReadOnlyVariables, stProject.ReadWriteVariables, effectiveVstaProjectName!, isScriptComponent: false), compileRelativePaths);
+        }
+
+        // For linked shared scripts (or scripts declaring binding contracts), generate ephemeral ContractAdapter.g.cs.
+        var scannedContract = ScriptContractScanner.Scan(manifest, portableSources);
+        var shouldEmitContractAdapter = isLinked || (scannedContract.HasDeclaredContract && scannedContract.HasDeclaringType);
+        if (shouldEmitContractAdapter && scannedContract.HasDeclaringType)
+        {
+            if (!scannedContract.DefinesContractAttributes)
             {
-                var stProject = ScriptTaskProjectCodec.Read(exec);
-                WriteAndTrackGenerated(scriptSrcDir, WrapperGenerator.GenerateDtsVariables(availableVars, stProject.ReadOnlyVariables, stProject.ReadWriteVariables, stProject.ProjectName, isScriptComponent: false), compileRelativePaths);
+                WriteAndTrackGenerated(scriptSrcDir, WrapperGenerator.GenerateContractAttributes(), compileRelativePaths);
             }
+            var adapter = manifest.Kind == "scriptComponent"
+                ? WrapperGenerator.GenerateTierAScriptComponentContractAdapter(scannedContract, locatedComp, effectiveVstaProjectName!, effectiveBinding)
+                : WrapperGenerator.GenerateTierAScriptTaskContractAdapter(scannedContract, effectiveVstaProjectName!, effectiveBinding);
+            WriteAndTrackGenerated(scriptSrcDir, adapter, compileRelativePaths);
         }
 
         // Always emit zero-dependency embedded-resource AssemblyResolve bootstrapper.
-        var bootstrapper = GenerateAssemblyResolveBootstrapper(manifest.VstaProjectName);
+        var bootstrapper = GenerateAssemblyResolveBootstrapper(effectiveVstaProjectName!);
         WriteAndTrackGenerated(scriptSrcDir, bootstrapper, compileRelativePaths);
 
         // Validate and stage solution-local shared C# class libraries strictly inside canonicalSolutionRoot!
@@ -188,11 +245,12 @@ public static class TierAProjectStager
         }
 
         var outputDir = SsisPathGuard.ResolveContainedPath(stagingDir, "out");
-        var projectFileName = WrapperGenerator.SanitizeIdentifier(manifest.VstaProjectName, "Script") + ".csproj";
+        var projectFileName = WrapperGenerator.SanitizeIdentifier(effectiveVstaProjectName!, "Script") + ".csproj";
         var projectFilePath = SsisPathGuard.ResolveContainedPath(stagingDir, projectFileName);
 
         var csprojXml = GenerateMainTierACsproj(
             manifest,
+            effectiveVstaProjectName!,
             compileRelativePaths.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.Ordinal).ToList(),
             refs.Resolved,
             stagedSharedLibs,
@@ -206,7 +264,7 @@ public static class TierAProjectStager
             projectFilePath,
             nugetConfigPath,
             outputDir,
-            manifest.VstaProjectName,
+            effectiveVstaProjectName!,
             refs.TargetBand,
             refs.SourceKind,
             refs.Missing,
@@ -808,6 +866,7 @@ public static class TierAProjectStager
 
     private static string GenerateMainTierACsproj(
         SsisScriptManifest manifest,
+        string assemblyName,
         IReadOnlyList<string> compileRelativePaths,
         IReadOnlyList<SsisReferenceAssemblyInfo> ssisReferences,
         IReadOnlyList<TierASharedLibraryInfo> sharedLibraries,
@@ -818,7 +877,7 @@ public static class TierAProjectStager
         var propGroup = new XElement(
             "PropertyGroup",
             new XElement("TargetFramework", "net472"),
-            new XElement("AssemblyName", manifest.VstaProjectName),
+            new XElement("AssemblyName", assemblyName),
             new XElement("LangVersion", "latest"),
             new XElement("GenerateAssemblyInfo", "false"),
             new XElement("Deterministic", "true"),
