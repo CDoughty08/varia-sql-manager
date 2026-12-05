@@ -1,0 +1,827 @@
+// Pure geometry, layout, column-pill placement, Bézier edge routing, hit-testing, and Undo/Redo
+// for the SSIS Studio PixiJS Data Flow canvas (PR 3B). Zero Pixi/DOM dependencies so Vitest can test directly.
+
+import {
+  dataFlowToolboxItemForKind,
+  type SsisColumnTraceDto,
+  type SsisDataFlowColumnDto,
+  type SsisDataFlowComponentDto,
+  type SsisDataFlowComponentEditDto,
+  type SsisDataFlowComponentKind,
+  type SsisDataFlowDiagnosticDto,
+  type SsisDataFlowPathDto,
+  type SsisDataFlowPathEditDto
+} from '../../../../shared/ssis-studio/dataflow'
+import type { SsisCanvasLayoutDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
+import type { Rect } from '../../plans/geometry'
+import type { Point } from './ControlFlowGraph'
+
+export const DF_CARD_WIDTH = 246
+export const DF_CARD_HEADER_HEIGHT = 56
+export const DF_PILL_HEIGHT = 18
+export const DF_PILL_GAP_X = 4
+export const DF_PILL_GAP_Y = 4
+export const DF_PILL_PAD_X = 10
+export const DF_PILL_PAD_Y = 6
+export const DF_MAX_VISIBLE_PILLS = 6
+export const DF_PORT_RADIUS = 5.5
+export const DF_HIT_EDGE_DISTANCE = 9
+export const DF_LAYER_GAP_X = 310
+export const DF_ROW_GAP_Y = 166
+
+export interface PlacedColumnPill {
+  readonly componentId: string
+  readonly lineageId: string
+  readonly label: string
+  readonly rect: Rect
+  readonly isErrorColumn: boolean
+  readonly isRenamed: boolean
+  readonly hasBrokenLineage: boolean
+  readonly isOverflowBadge?: boolean
+}
+
+export interface PlacedDataFlowComponent {
+  readonly id: string
+  readonly refId: string
+  readonly component: SsisDataFlowComponentDto
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly inputPort: Point | null
+  readonly dataOutputPort: Point | null
+  readonly errorOutputPort: Point | null
+  readonly pills: readonly PlacedColumnPill[]
+  readonly errorCount: number
+  readonly warningCount: number
+}
+
+export interface PlacedDataFlowPath {
+  readonly id: string
+  readonly path: SsisDataFlowPathDto
+  readonly p0: Point
+  readonly cp1: Point
+  readonly cp2: Point
+  readonly p3: Point
+  readonly samples: readonly Point[]
+  readonly mid: Point
+  readonly endAngle: number
+  readonly badgeText: string
+}
+
+export interface DataFlowScene {
+  readonly components: readonly PlacedDataFlowComponent[]
+  readonly componentById: ReadonlyMap<string, PlacedDataFlowComponent>
+  readonly paths: readonly PlacedDataFlowPath[]
+  readonly pathById: ReadonlyMap<string, PlacedDataFlowPath>
+  readonly bounds: Rect
+}
+
+export type DataFlowHitTarget =
+  | { readonly kind: 'columnPill'; readonly componentId: string; readonly lineageId: string }
+  | { readonly kind: 'port'; readonly componentId: string; readonly port: 'in' | 'dataOut' | 'errorOut' }
+  | { readonly kind: 'component'; readonly componentId: string }
+  | { readonly kind: 'path'; readonly pathId: string }
+  | { readonly kind: 'canvas' }
+
+export interface DataFlowModelState {
+  readonly components: readonly SsisDataFlowComponentDto[]
+  readonly paths: readonly SsisDataFlowPathDto[]
+  readonly layout: SsisCanvasLayoutDto
+}
+
+function estimatePillWidth(text: string): number {
+  return Math.max(36, Math.min(112, Math.ceil(text.length * 6.3 + 12)))
+}
+
+function layoutColumnPills(
+  componentId: string,
+  columns: readonly SsisDataFlowColumnDto[],
+  cardX: number,
+  cardY: number,
+  cardWidth: number
+): { readonly pills: readonly PlacedColumnPill[]; readonly sectionHeight: number } {
+  if (columns.length === 0) return { pills: [], sectionHeight: 0 }
+
+  const visible = columns.slice(0, DF_MAX_VISIBLE_PILLS)
+  const overflow = columns.length - visible.length
+  const maxInnerW = cardWidth - DF_PILL_PAD_X * 2
+  const startX = cardX + DF_PILL_PAD_X
+  const startY = cardY + DF_CARD_HEADER_HEIGHT + DF_PILL_PAD_Y
+
+  const pills: PlacedColumnPill[] = []
+  let cx = startX
+  let cy = startY
+  let rowCount = 1
+
+  const placeItem = (label: string, lineageId: string, isErrorColumn: boolean, isRenamed: boolean, hasBrokenLineage: boolean, isOverflowBadge = false) => {
+    const pw = estimatePillWidth(label)
+    if (cx > startX && cx + pw > startX + maxInnerW) {
+      cx = startX
+      cy += DF_PILL_HEIGHT + DF_PILL_GAP_Y
+      rowCount++
+    }
+    const clampedW = Math.min(pw, maxInnerW)
+    pills.push({
+      componentId,
+      lineageId,
+      label,
+      rect: { x: cx, y: cy, width: clampedW, height: DF_PILL_HEIGHT },
+      isErrorColumn,
+      isRenamed,
+      hasBrokenLineage,
+      ...(isOverflowBadge ? { isOverflowBadge: true } : {})
+    })
+    cx += clampedW + DF_PILL_GAP_X
+  }
+
+  for (const col of visible) {
+    const shortLabel = col.name.length > 16 ? `${col.name.slice(0, 15)}…` : col.name
+    placeItem(shortLabel, col.lineageId, col.isErrorColumn, col.isRenamed, col.hasBrokenLineage)
+  }
+
+  if (overflow > 0) {
+    placeItem(`+${overflow} more`, '', false, false, false, true)
+  }
+
+  const sectionHeight = DF_PILL_PAD_Y * 2 + rowCount * DF_PILL_HEIGHT + (rowCount - 1) * DF_PILL_GAP_Y
+  return { pills, sectionHeight }
+}
+
+function cubicPoint(p0: Point, cp1: Point, cp2: Point, p3: Point, t: number): Point {
+  const u = 1 - t
+  const tt = t * t
+  const uu = u * u
+  const uuu = uu * u
+  const ttt = tt * t
+  return {
+    x: uuu * p0.x + 3 * uu * t * cp1.x + 3 * u * tt * cp2.x + ttt * p3.x,
+    y: uuu * p0.y + 3 * uu * t * cp1.y + 3 * u * tt * cp2.y + ttt * p3.y
+  }
+}
+
+function cubicTangent(p0: Point, cp1: Point, cp2: Point, p3: Point, t: number): Point {
+  const u = 1 - t
+  return {
+    x: 3 * u * u * (cp1.x - p0.x) + 6 * u * t * (cp2.x - cp1.x) + 3 * t * t * (p3.x - cp2.x),
+    y: 3 * u * u * (cp1.y - p0.y) + 6 * u * t * (cp2.y - cp1.y) + 3 * t * t * (p3.y - cp2.y)
+  }
+}
+
+function distToSegmentSq(px: number, py: number, a: Point, b: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= 1e-6) return (px - a.x) ** 2 + (py - a.y) ** 2
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq))
+  const projX = a.x + t * dx
+  const projY = a.y + t * dy
+  return (px - projX) ** 2 + (py - projY) ** 2
+}
+
+function computeDefaultPositions(
+  components: readonly SsisDataFlowComponentDto[],
+  paths: readonly SsisDataFlowPathDto[]
+): Map<string, Point> {
+  const positions = new Map<string, Point>()
+  if (components.length === 0) return positions
+
+  // Compute topological column rank (left-to-right layers), separating error-only destinations below their emitters.
+  const inEdges = new Map<string, SsisDataFlowPathDto[]>()
+  const outEdges = new Map<string, SsisDataFlowPathDto[]>()
+  for (const comp of components) {
+    inEdges.set(comp.id, [])
+    outEdges.set(comp.id, [])
+  }
+  for (const p of paths) {
+    inEdges.get(p.targetComponentId)?.push(p)
+    outEdges.get(p.sourceComponentId)?.push(p)
+  }
+
+  const errorOnlyTargets = new Set<string>()
+  for (const comp of components) {
+    const incoming = inEdges.get(comp.id) ?? []
+    if (incoming.length > 0 && incoming.every(p => p.isErrorOutput)) {
+      errorOnlyTargets.add(comp.id)
+    }
+  }
+
+  const rank = new Map<string, number>()
+  for (const comp of components) {
+    rank.set(comp.id, comp.role === 'Source' ? 0 : 1)
+  }
+
+  // Relax ranks across data paths (bounded to components.length iterations so cycles terminate safely!)
+  const maxIters = Math.min(components.length + 1, 64)
+  for (let iter = 0; iter < maxIters; iter++) {
+    let changed = false
+    for (const p of paths) {
+      if (p.isErrorOutput) continue
+      const sr = rank.get(p.sourceComponentId) ?? 0
+      const tr = rank.get(p.targetComponentId) ?? 0
+      if (tr <= sr && sr < 32) {
+        rank.set(p.targetComponentId, sr + 1)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+
+  // Place main-flow nodes column by column
+  const byLayer = new Map<number, SsisDataFlowComponentDto[]>()
+  for (const comp of components) {
+    if (errorOnlyTargets.has(comp.id)) continue
+    const r = rank.get(comp.id) ?? 0
+    const bucket = byLayer.get(r) ?? []
+    bucket.push(comp)
+    byLayer.set(r, bucket)
+  }
+
+  const sortedLayers = [...byLayer.keys()].sort((a, b) => a - b)
+  let maxMainY = 56
+  for (const layer of sortedLayers) {
+    const list = byLayer.get(layer)!
+    list.forEach((comp, rowIdx) => {
+      const x = 48 + layer * DF_LAYER_GAP_X
+      const y = 56 + rowIdx * DF_ROW_GAP_Y
+      positions.set(comp.id, { x, y })
+      maxMainY = Math.max(maxMainY, y)
+    })
+  }
+
+  // Tuck error-only destinations cleanly below their error-emitting component!
+  let errorOffsetIdx = 0
+  for (const comp of components) {
+    if (!errorOnlyTargets.has(comp.id)) continue
+    const firstErrIn = (inEdges.get(comp.id) ?? []).find(p => p.isErrorOutput)
+    const emitterPos = firstErrIn ? positions.get(firstErrIn.sourceComponentId) : undefined
+    const x = emitterPos ? emitterPos.x : 48 + errorOffsetIdx * DF_LAYER_GAP_X
+    const y = maxMainY + DF_ROW_GAP_Y + 24
+    positions.set(comp.id, { x, y })
+    errorOffsetIdx++
+  }
+
+  return positions
+}
+
+export function buildDataFlowScene(
+  components: readonly SsisDataFlowComponentDto[],
+  paths: readonly SsisDataFlowPathDto[],
+  layout: SsisCanvasLayoutDto,
+  diagnostics: readonly SsisDataFlowDiagnosticDto[] = []
+): DataFlowScene {
+  const defaults = computeDefaultPositions(components, paths)
+  const diagCounts = new Map<string, { errors: number; warnings: number }>()
+  for (const diag of diagnostics) {
+    if (!diag.componentId) continue
+    const entry = diagCounts.get(diag.componentId) ?? { errors: 0, warnings: 0 }
+    if (diag.severity === 'error') entry.errors++
+    else if (diag.severity === 'warning') entry.warnings++
+    diagCounts.set(diag.componentId, entry)
+  }
+
+  const placedComponents: PlacedDataFlowComponent[] = []
+  const componentById = new Map<string, PlacedDataFlowComponent>()
+
+  for (const comp of components) {
+    const geom = layout.nodes[comp.refId] ?? layout.nodes[comp.id]
+    const fallback = defaults.get(comp.id) ?? { x: 64, y: 64 }
+    const x = geom ? Math.round(geom.x) : Math.round(fallback.x)
+    const y = geom ? Math.round(geom.y) : Math.round(fallback.y)
+    const width = geom && geom.width >= 180 ? Math.round(geom.width) : DF_CARD_WIDTH
+
+    const { pills, sectionHeight } = layoutColumnPills(comp.id, comp.columns, x, y, width)
+    const minHeight = DF_CARD_HEADER_HEIGHT + sectionHeight
+    const height = Math.max(minHeight, geom && geom.height >= minHeight ? Math.round(geom.height) : minHeight)
+
+    const hasInputs = comp.inputs.length > 0 || comp.role !== 'Source'
+    const hasDataOutput = comp.outputs.some(o => !o.isErrorOut) || comp.role !== 'Destination'
+    const hasErrorOutput = comp.outputs.some(o => o.isErrorOut)
+
+    const counts = diagCounts.get(comp.id) ?? diagCounts.get(comp.refId) ?? { errors: 0, warnings: 0 }
+    const placed: PlacedDataFlowComponent = {
+      id: comp.id,
+      refId: comp.refId,
+      component: comp,
+      x,
+      y,
+      width,
+      height,
+      inputPort: hasInputs ? { x, y: Math.round(y + DF_CARD_HEADER_HEIGHT / 2) } : null,
+      dataOutputPort: hasDataOutput ? { x: x + width, y: Math.round(y + DF_CARD_HEADER_HEIGHT / 2) } : null,
+      errorOutputPort: hasErrorOutput ? { x: Math.round(x + width / 2), y: y + height } : null,
+      pills,
+      errorCount: counts.errors,
+      warningCount: counts.warnings
+    }
+    placedComponents.push(placed)
+    componentById.set(comp.id, placed)
+    if (comp.refId && comp.refId !== comp.id) componentById.set(comp.refId, placed)
+  }
+
+  const placedPaths: PlacedDataFlowPath[] = []
+  const pathById = new Map<string, PlacedDataFlowPath>()
+
+  for (const path of paths) {
+    const src = componentById.get(path.sourceComponentId)
+    const dst = componentById.get(path.targetComponentId)
+    if (!src || !dst) continue
+
+    const isError = path.isErrorOutput
+    const p0: Point = isError
+      ? (src.errorOutputPort ?? { x: src.x + src.width / 2, y: src.y + src.height })
+      : (src.dataOutputPort ?? { x: src.x + src.width, y: src.y + DF_CARD_HEADER_HEIGHT / 2 })
+    const p3: Point = isError && dst.y > src.y + src.height - 8
+      ? { x: Math.round(dst.x + dst.width / 2), y: dst.y }
+      : (dst.inputPort ?? { x: dst.x, y: dst.y + DF_CARD_HEADER_HEIGHT / 2 })
+
+    let cp1: Point
+    let cp2: Point
+    if (isError) {
+      const dy = Math.max(40, Math.abs(p3.y - p0.y) * 0.5)
+      cp1 = { x: p0.x, y: p0.y + dy }
+      cp2 = { x: p3.x, y: p3.y - dy }
+    } else if (p3.x >= p0.x + 24) {
+      const dx = Math.max(44, (p3.x - p0.x) * 0.45)
+      cp1 = { x: p0.x + dx, y: p0.y }
+      cp2 = { x: p3.x - dx, y: p3.y }
+    } else {
+      // Wrap-around curve for back-edges or stacked left-aligned components
+      const loopY = Math.max(src.y + src.height, dst.y + dst.height) + 46
+      cp1 = { x: p0.x + 68, y: loopY }
+      cp2 = { x: p3.x - 68, y: loopY }
+    }
+
+    const samples: Point[] = []
+    const steps = 20
+    for (let i = 0; i <= steps; i++) {
+      samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+    }
+    const mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+    const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+    const endAngle = Math.atan2(tangent.y, tangent.x)
+
+    const badgeText = isError
+      ? (path.sourceOutputName || 'Error Output')
+      : path.conditionExpression
+        ? 'fx'
+        : path.carriedLineageIds.length > 0
+          ? `${path.carriedLineageIds.length} cols`
+          : ''
+
+    const placedEdge: PlacedDataFlowPath = {
+      id: path.id,
+      path,
+      p0,
+      cp1,
+      cp2,
+      p3,
+      samples,
+      mid,
+      endAngle,
+      badgeText
+    }
+    placedPaths.push(placedEdge)
+    pathById.set(path.id, placedEdge)
+  }
+
+  // Compute scene bounding box
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const comp of placedComponents) {
+    minX = Math.min(minX, comp.x)
+    minY = Math.min(minY, comp.y)
+    maxX = Math.max(maxX, comp.x + comp.width)
+    maxY = Math.max(maxY, comp.y + comp.height)
+  }
+  for (const edge of placedPaths) {
+    for (const pt of edge.samples) {
+      minX = Math.min(minX, pt.x)
+      minY = Math.min(minY, pt.y)
+      maxX = Math.max(maxX, pt.x)
+      maxY = Math.max(maxY, pt.y)
+    }
+  }
+
+  const bounds: Rect = placedComponents.length > 0
+    ? { x: minX - 48, y: minY - 48, width: Math.max(320, maxX - minX + 96), height: Math.max(220, maxY - minY + 96) }
+    : { x: 0, y: 0, width: 640, height: 360 }
+
+  return { components: placedComponents, componentById, paths: placedPaths, pathById, bounds }
+}
+
+export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number): DataFlowHitTarget {
+  // 1. Column pills (top priority so clicking a pill directly triggers Column Lineage trace!)
+  for (let i = scene.components.length - 1; i >= 0; i--) {
+    const comp = scene.components[i]!
+    for (const pill of comp.pills) {
+      if (pill.isOverflowBadge || !pill.lineageId) continue
+      const r = pill.rect
+      if (worldX >= r.x && worldX <= r.x + r.width && worldY >= r.y && worldY <= r.y + r.height) {
+        return { kind: 'columnPill', componentId: comp.id, lineageId: pill.lineageId }
+      }
+    }
+  }
+
+  // 2. Output & Input ports (with generous hit radius)
+  const portHitR = DF_PORT_RADIUS + 5
+  const portHitRSq = portHitR * portHitR
+  for (let i = scene.components.length - 1; i >= 0; i--) {
+    const comp = scene.components[i]!
+    if (comp.dataOutputPort) {
+      const dx = worldX - comp.dataOutputPort.x
+      const dy = worldY - comp.dataOutputPort.y
+      if (dx * dx + dy * dy <= portHitRSq) return { kind: 'port', componentId: comp.id, port: 'dataOut' }
+    }
+    if (comp.errorOutputPort) {
+      const dx = worldX - comp.errorOutputPort.x
+      const dy = worldY - comp.errorOutputPort.y
+      if (dx * dx + dy * dy <= portHitRSq) return { kind: 'port', componentId: comp.id, port: 'errorOut' }
+    }
+    if (comp.inputPort) {
+      const dx = worldX - comp.inputPort.x
+      const dy = worldY - comp.inputPort.y
+      if (dx * dx + dy * dy <= portHitRSq) return { kind: 'port', componentId: comp.id, port: 'in' }
+    }
+  }
+
+  // 3. Component cards (front-to-back)
+  for (let i = scene.components.length - 1; i >= 0; i--) {
+    const comp = scene.components[i]!
+    if (worldX >= comp.x && worldX <= comp.x + comp.width && worldY >= comp.y && worldY <= comp.y + comp.height) {
+      return { kind: 'component', componentId: comp.id }
+    }
+  }
+
+  // 4. Paths (cubic Bézier polyline hit-test)
+  const maxDistSq = DF_HIT_EDGE_DISTANCE * DF_HIT_EDGE_DISTANCE
+  let bestPathId: string | null = null
+  let bestDistSq = maxDistSq
+  for (const edge of scene.paths) {
+    for (let i = 1; i < edge.samples.length; i++) {
+      const dSq = distToSegmentSq(worldX, worldY, edge.samples[i - 1]!, edge.samples[i]!)
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq
+        bestPathId = edge.id
+      }
+    }
+  }
+  if (bestPathId) return { kind: 'path', pathId: bestPathId }
+
+  return { kind: 'canvas' }
+}
+
+export function componentsInMarquee(scene: DataFlowScene, marquee: Rect): string[] {
+  const left = Math.min(marquee.x, marquee.x + marquee.width)
+  const right = Math.max(marquee.x, marquee.x + marquee.width)
+  const top = Math.min(marquee.y, marquee.y + marquee.height)
+  const bottom = Math.max(marquee.y, marquee.y + marquee.height)
+
+  const hits: string[] = []
+  for (const comp of scene.components) {
+    if (comp.x + comp.width >= left && comp.x <= right && comp.y + comp.height >= top && comp.y <= bottom) {
+      hits.push(comp.id)
+    }
+  }
+  return hits
+}
+
+export function moveComponentsLayoutOnly(
+  components: readonly SsisDataFlowComponentDto[],
+  paths: readonly SsisDataFlowPathDto[],
+  layout: SsisCanvasLayoutDto,
+  selectedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number
+): SsisCanvasLayoutDto {
+  if (selectedIds.size === 0 || (dx === 0 && dy === 0)) return layout
+  const scene = buildDataFlowScene(components, paths, layout)
+  const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  for (const id of selectedIds) {
+    const placed = scene.componentById.get(id)
+    if (!placed) continue
+    const key = placed.refId || placed.id
+    nextNodes[key] = {
+      x: Math.round(placed.x + dx),
+      y: Math.round(placed.y + dy),
+      width: placed.width,
+      height: placed.height
+    }
+  }
+  return { ...layout, nodes: nextNodes }
+}
+
+export function autoLayoutDataFlowOnly(
+  components: readonly SsisDataFlowComponentDto[],
+  paths: readonly SsisDataFlowPathDto[],
+  layout: SsisCanvasLayoutDto
+): SsisCanvasLayoutDto {
+  const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: layout.annotations, ...(layout.viewport ? { viewport: layout.viewport } : {}) }
+  const autoScene = buildDataFlowScene(components, paths, emptyLayout)
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const comp of autoScene.components) {
+    const key = comp.refId || comp.id
+    nextNodes[key] = { x: comp.x, y: comp.y, width: comp.width, height: comp.height }
+  }
+  return { ...layout, nodes: nextNodes }
+}
+
+export function addDataFlowComponentFromToolbox(
+  state: DataFlowModelState,
+  kind: SsisDataFlowComponentKind,
+  position: Point,
+  taskRefId: string
+): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
+  const spec = dataFlowToolboxItemForKind(kind)
+  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
+  let name = spec.defaultName
+  let n = 1
+  while (existingNames.has(name.toLowerCase())) {
+    name = `${spec.defaultName} ${n++}`
+  }
+
+  const refId = `${taskRefId}\\${name}`
+  const isAsync = kind === 'Aggregate' || kind === 'MergeJoin' || kind === 'Sort' || kind === 'UnionAll'
+  const inputs: SsisDataFlowComponentDto['inputs'] = spec.role === 'Source' ? [] : [{
+    id: `${refId}.Inputs[${spec.label} Input]`,
+    refId: `${refId}.Inputs[${spec.label} Input]`,
+    name: `${spec.label} Input`,
+    isErrorOut: false,
+    columnCount: 0
+  }]
+  const syncInputId = !isAsync && inputs.length > 0 ? inputs[0]!.refId : undefined
+
+  const outputs: SsisDataFlowComponentDto['outputs'][number][] = []
+  if (spec.role !== 'Destination') {
+    const outName = kind === 'Lookup' ? 'Lookup Match Output' : `${spec.label} Output`
+    outputs.push({
+      id: `${refId}.Outputs[${outName}]`,
+      refId: `${refId}.Outputs[${outName}]`,
+      name: outName,
+      isErrorOut: false,
+      ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+      columnCount: 0
+    })
+  }
+  if (!['Multicast', 'UnionAll', 'RowCount', 'Sort', 'Aggregate', 'MergeJoin'].includes(kind)) {
+    const errName = `${spec.label} Error Output`
+    outputs.push({
+      id: `${refId}.Outputs[${errName}]`,
+      refId: `${refId}.Outputs[${errName}]`,
+      name: errName,
+      isErrorOut: true,
+      ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+      columnCount: 2
+    })
+  }
+
+  const created: SsisDataFlowComponentDto = {
+    id: refId,
+    refId,
+    name,
+    componentClassId: spec.componentClassId,
+    kind: spec.kind,
+    role: spec.role,
+    displayLabel: spec.label,
+    inputs,
+    outputs,
+    columns: []
+  }
+
+  const nextLayout: SsisCanvasLayoutDto = {
+    ...state.layout,
+    nodes: {
+      ...state.layout.nodes,
+      [refId]: {
+        x: Math.round(position.x),
+        y: Math.round(position.y),
+        width: DF_CARD_WIDTH,
+        height: DF_CARD_HEADER_HEIGHT
+      }
+    }
+  }
+
+  return {
+    created,
+    state: {
+      components: [...state.components, created],
+      paths: state.paths,
+      layout: nextLayout
+    }
+  }
+}
+
+export function addDataFlowPath(
+  state: DataFlowModelState,
+  fromCompId: string,
+  isErrorOutput: boolean,
+  toCompId: string,
+  taskRefId: string
+): { readonly state: DataFlowModelState; readonly created?: SsisDataFlowPathDto } {
+  if (fromCompId === toCompId) return { state }
+  const src = state.components.find(c => c.id === fromCompId || c.refId === fromCompId)
+  const dst = state.components.find(c => c.id === toCompId || c.refId === toCompId)
+  if (!src || !dst) return { state }
+
+  const outEp = src.outputs.find(o => o.isErrorOut === isErrorOutput) ?? src.outputs[0]
+  const inEp = dst.inputs[0]
+  if (!outEp || !inEp) return { state }
+
+  // Prevent exact duplicate output -> input path
+  if (state.paths.some(p => p.startId === outEp.id && p.endId === inEp.id)) return { state }
+
+  const name = `${outEp.name} -> ${dst.name}`
+  const refId = `${taskRefId}.Paths[${name}]`
+  const created: SsisDataFlowPathDto = {
+    id: refId,
+    refId,
+    name,
+    startId: outEp.id,
+    endId: inEp.id,
+    sourceComponentId: src.id,
+    sourceOutputId: outEp.id,
+    sourceOutputName: outEp.name,
+    targetComponentId: dst.id,
+    targetInputId: inEp.id,
+    targetInputName: inEp.name,
+    isErrorOutput: outEp.isErrorOut,
+    carriedLineageIds: src.columns.map(c => c.lineageId)
+  }
+
+  return {
+    created,
+    state: {
+      ...state,
+      paths: [...state.paths, created]
+    }
+  }
+}
+
+export function deleteDataFlowSelection(
+  state: DataFlowModelState,
+  componentIds: ReadonlySet<string>,
+  pathIds: ReadonlySet<string>
+): DataFlowModelState {
+  if (componentIds.size === 0 && pathIds.size === 0) return state
+  const nextComponents = state.components.filter(c => !componentIds.has(c.id))
+  const nextPaths = state.paths.filter(p =>
+    !pathIds.has(p.id)
+    && !componentIds.has(p.sourceComponentId)
+    && !componentIds.has(p.targetComponentId)
+  )
+  const nextNodes: Record<string, SsisNodeGeometryDto> = { ...state.layout.nodes }
+  for (const comp of state.components) {
+    if (componentIds.has(comp.id)) {
+      delete nextNodes[comp.refId]
+      delete nextNodes[comp.id]
+    }
+  }
+  return {
+    components: nextComponents,
+    paths: nextPaths,
+    layout: { ...state.layout, nodes: nextNodes }
+  }
+}
+
+export function renameDataFlowComponent(
+  state: DataFlowModelState,
+  componentId: string,
+  newName: string
+): DataFlowModelState {
+  const trimmed = newName.trim()
+  if (!trimmed) return state
+  const target = state.components.find(c => c.id === componentId)
+  if (!target || target.name === trimmed) return state
+  if (state.components.some(c => c.id !== componentId && c.name.toLowerCase() === trimmed.toLowerCase())) {
+    return state
+  }
+  return {
+    ...state,
+    components: state.components.map(c => c.id === componentId ? { ...c, name: trimmed } : c)
+  }
+}
+
+export function toComponentEdits(components: readonly SsisDataFlowComponentDto[]): readonly SsisDataFlowComponentEditDto[] {
+  return components.map(c => ({
+    id: c.id,
+    name: c.name,
+    componentClassId: c.componentClassId,
+    ...(c.refId ? { refId: c.refId } : {}),
+    ...(c.description !== undefined ? { description: c.description } : {})
+  }))
+}
+
+export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly SsisDataFlowPathEditDto[] {
+  return paths.map(p => ({
+    id: p.id,
+    startId: p.startId,
+    endId: p.endId,
+    ...(p.refId ? { refId: p.refId } : {}),
+    ...(p.name ? { name: p.name } : {})
+  }))
+}
+
+/**
+ * Undo/Redo stack separating logical `.dtsx` revisions from `.varia.json` layout-only revisions
+ * (Clean Git: dragging cards never dirties `.dtsx`!).
+ */
+interface HistoryEntry {
+  readonly model: DataFlowModelState
+  readonly logicalVersion: number
+  readonly layoutVersion: number
+}
+
+export class DataFlowHistory {
+  private entries: HistoryEntry[]
+  private index = 0
+  private savedLogicalVersion = 0
+  private savedLayoutVersion = 0
+  private nextLogical = 0
+  private nextLayout = 0
+
+  constructor(initial: DataFlowModelState, private readonly maxEntries = 100) {
+    this.entries = [{ model: initial, logicalVersion: 0, layoutVersion: 0 }]
+  }
+
+  get current(): DataFlowModelState { return this.entries[this.index]!.model }
+  get canUndo(): boolean { return this.index > 0 }
+  get canRedo(): boolean { return this.index < this.entries.length - 1 }
+  get logicalRevision(): number { return this.entries[this.index]!.logicalVersion }
+  get layoutRevision(): number { return this.entries[this.index]!.layoutVersion }
+  get isLogicalDirty(): boolean { return this.logicalRevision !== this.savedLogicalVersion }
+  get isLayoutDirty(): boolean { return this.layoutRevision !== this.savedLayoutVersion }
+
+  pushLogical(model: DataFlowModelState): void {
+    const cur = this.entries[this.index]!
+    this.entries = this.entries.slice(0, this.index + 1)
+    this.entries.push({
+      model,
+      logicalVersion: ++this.nextLogical,
+      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion
+    })
+    if (this.entries.length > this.maxEntries) this.entries.shift()
+    this.index = this.entries.length - 1
+  }
+
+  pushLayout(model: DataFlowModelState): void {
+    const cur = this.entries[this.index]!
+    this.entries = this.entries.slice(0, this.index + 1)
+    this.entries.push({
+      model,
+      logicalVersion: cur.logicalVersion,
+      layoutVersion: ++this.nextLayout
+    })
+    if (this.entries.length > this.maxEntries) this.entries.shift()
+    this.index = this.entries.length - 1
+  }
+
+  replaceLayoutInPlace(layout: SsisCanvasLayoutDto): void {
+    const cur = this.entries[this.index]!
+    this.entries[this.index] = {
+      ...cur,
+      model: { ...cur.model, layout }
+    }
+  }
+
+  reset(model: DataFlowModelState): void {
+    this.nextLogical = 0
+    this.nextLayout = 0
+    this.savedLogicalVersion = 0
+    this.savedLayoutVersion = 0
+    this.entries = [{ model, logicalVersion: 0, layoutVersion: 0 }]
+    this.index = 0
+  }
+
+  undo(): DataFlowModelState | null {
+    if (!this.canUndo) return null
+    this.index--
+    return this.current
+  }
+
+  redo(): DataFlowModelState | null {
+    if (!this.canRedo) return null
+    this.index++
+    return this.current
+  }
+
+  markLogicalSaved(): void { this.savedLogicalVersion = this.logicalRevision }
+  markLayoutSaved(): void { this.savedLayoutVersion = this.layoutRevision }
+}
+
+/** Utility: checks whether a lineage trace highlights a given component, path, or column. */
+export function buildLineageHighlightSets(trace: SsisColumnTraceDto | null): {
+  readonly components: ReadonlySet<string>
+  readonly paths: ReadonlySet<string>
+  readonly errorPaths: ReadonlySet<string>
+  readonly lineageIds: ReadonlySet<string>
+} | null {
+  if (!trace) return null
+  return {
+    components: new Set(trace.highlightedComponentIds),
+    paths: new Set(trace.highlightedPathIds),
+    errorPaths: new Set(trace.errorBranchPathIds),
+    lineageIds: new Set(trace.highlightedLineageIds)
+  }
+}

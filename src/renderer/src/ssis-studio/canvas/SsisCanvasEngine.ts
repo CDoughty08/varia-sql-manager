@@ -5,6 +5,7 @@ import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Text
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind } from '../../../../shared/ssis-studio/graph'
+import { dataFlowToolboxItemForKind, type SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
 import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../../core/pixi-lifecycle'
@@ -25,6 +26,17 @@ import {
   type PlacedControlFlowNode,
   type Point
 } from './ControlFlowGraph'
+import {
+  DF_CARD_HEADER_HEIGHT,
+  DF_PORT_RADIUS,
+  buildLineageHighlightSets,
+  componentsInMarquee,
+  hitTestDataFlowScene,
+  type DataFlowHitTarget,
+  type DataFlowScene,
+  type PlacedDataFlowComponent,
+  type PlacedDataFlowPath
+} from './DataFlowGraph'
 
 export interface SsisCanvasColors {
   readonly isDark: boolean
@@ -51,9 +63,23 @@ export interface SsisCanvasColors {
   readonly teal: string
 }
 
+export interface SsisDataFlowEngineOptions {
+  scene: DataFlowScene
+  selectedComponents: ReadonlySet<string>
+  selectedPaths: ReadonlySet<string>
+  activeLineage: SsisColumnTraceDto | null
+  selectedLineageId: string | null
+  onSelectComponents(ids: ReadonlySet<string>): void
+  onSelectPath(id: string | null): void
+  onClickColumnPill(componentId: string, lineageId: string): void
+  onConnectPath(fromComponentId: string, isErrorOutput: boolean, toComponentId: string): void
+  onDoubleClickComponent(componentId: string): void
+}
+
 export interface SsisCanvasOptions {
   readonly root: HTMLElement
   scene: ControlFlowScene
+  dataFlow?: SsisDataFlowEngineOptions
   colors: SsisCanvasColors
   selectedNodes: ReadonlySet<string>
   selectedConstraints: ReadonlySet<string>
@@ -92,6 +118,8 @@ export class SsisCanvasEngine {
     title: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' }),
     sub: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size }),
     badge: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size, fontWeight: '700' }),
+    pill: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size, fontWeight: '500' }),
+    pillLit: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size, fontWeight: '600' }),
     containerTitle: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' })
   }
   private readonly toned = new Map<string, TextStyle>()
@@ -116,12 +144,13 @@ export class SsisCanvasEngine {
 
   private hoveredNodeId: string | null = null
   private hoveredConstraintId: string | null = null
-  private hoveredPort: { readonly nodeId: string; readonly port: 'in' | 'out' } | null = null
+  private hoveredPort: { readonly nodeId: string; readonly port: 'in' | 'out' | 'dataOut' | 'errorOut' } | null = null
+  private hoveredPill: { readonly componentId: string; readonly lineageId: string } | null = null
 
   private panDrag?: { readonly id: number; x: number; y: number; moved: boolean }
   private nodeDrag?: { readonly id: number; startWorld: Point; lastDx: number; lastDy: number; moved: boolean }
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
-  private connectDrag?: { readonly id: number; readonly fromNodeId: string; x: number; y: number; overNodeId: string | null }
+  private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
   private owner: Window
   private ownerDocument: Document
@@ -327,6 +356,24 @@ export class SsisCanvasEngine {
     this.invalidate()
   }
 
+  updateDataFlow(
+    scene: DataFlowScene,
+    selectedComponents: ReadonlySet<string>,
+    selectedPaths: ReadonlySet<string>,
+    activeLineage: SsisColumnTraceDto | null,
+    selectedLineageId: string | null,
+    interactionMode: 'select' | 'pan'
+  ): void {
+    if (!this.options.dataFlow) return
+    this.options.dataFlow.scene = scene
+    this.options.dataFlow.selectedComponents = selectedComponents
+    this.options.dataFlow.selectedPaths = selectedPaths
+    this.options.dataFlow.activeLineage = activeLineage
+    this.options.dataFlow.selectedLineageId = selectedLineageId
+    this.options.interactionMode = interactionMode
+    this.invalidate()
+  }
+
   colors(colors: SsisCanvasColors): void {
     this.options.colors = colors
     this.invalidate()
@@ -354,9 +401,9 @@ export class SsisCanvasEngine {
   }
 
   zoomToFit(userInitiated = true): void {
-    const fitted = fit(this.options.scene.bounds, Math.max(120, this.width), Math.max(120, this.height))
+    const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
+    const fitted = fit(b, Math.max(120, this.width), Math.max(120, this.height))
     const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
-    const b = this.options.scene.bounds
     this.moveCamera({
       scale: clampedScale,
       x: Math.round((this.width - b.width * clampedScale) / 2 - b.x * clampedScale),
@@ -375,6 +422,12 @@ export class SsisCanvasEngine {
   hitTestClient(clientX: number, clientY: number): CanvasHitTarget {
     const world = this.clientToWorld(clientX, clientY)
     return hitTestScene(this.options.scene, world.x, world.y)
+  }
+
+  hitTestDataFlowClient(clientX: number, clientY: number): DataFlowHitTarget {
+    if (!this.options.dataFlow) return { kind: 'canvas' }
+    const world = this.clientToWorld(clientX, clientY)
+    return hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
   }
 
   private zoomAbout(screenX: number, screenY: number, factor: number): void {
@@ -413,8 +466,14 @@ export class SsisCanvasEngine {
   private onPointerDown = (event: PointerEvent) => {
     if (this.panDrag || this.nodeDrag || this.marqueeDrag || this.connectDrag) return
     const world = this.clientToWorld(event.clientX, event.clientY)
-    const hit = hitTestScene(this.options.scene, world.x, world.y)
     const press = pressButton(event, this.options.platform ?? 'win32')
+
+    if (this.options.dataFlow) {
+      this.onDataFlowPointerDown(event, world, press)
+      return
+    }
+
+    const hit = hitTestScene(this.options.scene, world.x, world.y)
 
     // Secondary click (right-click / macOS Ctrl+click): select clicked target so MenuService acts on it!
     if (press === 'secondary') {
@@ -492,6 +551,78 @@ export class SsisCanvasEngine {
     }
   }
 
+  private onDataFlowPointerDown(event: PointerEvent, world: Point, press: ReturnType<typeof pressButton>): void {
+    const df = this.options.dataFlow!
+    const hit = hitTestDataFlowScene(df.scene, world.x, world.y)
+
+    if (press === 'secondary') {
+      if (hit.kind === 'component' || hit.kind === 'columnPill') {
+        if (!df.selectedComponents.has(hit.componentId)) {
+          df.onSelectComponents(new Set([hit.componentId]))
+        }
+      } else if (hit.kind === 'path') {
+        df.onSelectPath(hit.pathId)
+      }
+      return
+    }
+
+    if (press !== 'primary' && event.button !== 1) return
+    event.preventDefault()
+    this.options.root.focus({ preventScroll: true })
+    this.options.root.setPointerCapture(event.pointerId)
+
+    if (event.button === 1 || this.options.interactionMode === 'pan') {
+      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.options.root.style.cursor = 'grabbing'
+      return
+    }
+
+    if (hit.kind === 'columnPill') {
+      df.onClickColumnPill(hit.componentId, hit.lineageId)
+      if (this.options.root.hasPointerCapture(event.pointerId)) this.options.root.releasePointerCapture(event.pointerId)
+      return
+    }
+
+    if (hit.kind === 'port' && (hit.port === 'dataOut' || hit.port === 'errorOut')) {
+      this.connectDrag = {
+        id: event.pointerId,
+        fromNodeId: hit.componentId,
+        isErrorOutput: hit.port === 'errorOut',
+        x: world.x,
+        y: world.y,
+        overNodeId: null
+      }
+      this.invalidate()
+      return
+    }
+
+    if (hit.kind === 'component') {
+      const gestures = gesturesFor(this.options.platform ?? 'win32')
+      const multiKey = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
+      if (multiKey) {
+        const next = new Set(df.selectedComponents)
+        if (next.has(hit.componentId)) next.delete(hit.componentId)
+        else next.add(hit.componentId)
+        df.onSelectComponents(next)
+      } else if (!df.selectedComponents.has(hit.componentId)) {
+        df.onSelectComponents(new Set([hit.componentId]))
+      }
+      this.nodeDrag = { id: event.pointerId, startWorld: world, lastDx: 0, lastDy: 0, moved: false }
+      return
+    }
+
+    if (hit.kind === 'path') {
+      df.onSelectPath(hit.pathId)
+      if (this.options.root.hasPointerCapture(event.pointerId)) this.options.root.releasePointerCapture(event.pointerId)
+      return
+    }
+
+    const gestures = gesturesFor(this.options.platform ?? 'win32')
+    const additive = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
+    this.marqueeDrag = { id: event.pointerId, startWorld: world, curWorld: world, additive }
+    this.invalidate()
+  }
+
   private onPointerMove = (event: PointerEvent) => {
     if (this.panDrag?.id === event.pointerId) {
       const dx = event.clientX - this.panDrag.x
@@ -507,13 +638,21 @@ export class SsisCanvasEngine {
 
     if (this.connectDrag?.id === event.pointerId) {
       const world = this.clientToWorld(event.clientX, event.clientY)
-      const hit = hitTestScene(this.options.scene, world.x, world.y)
       let over: string | null = null
-      if ((hit.kind === 'node' || hit.kind === 'port') && hit.nodeId !== this.connectDrag.fromNodeId) {
-        const fromNode = this.options.scene.nodeById.get(this.connectDrag.fromNodeId)
-        const targetNode = this.options.scene.nodeById.get(hit.nodeId)
-        if (fromNode && targetNode && fromNode.scopeKey === targetNode.scopeKey) {
-          over = targetNode.id
+      if (this.options.dataFlow) {
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        if ((hit.kind === 'component' || hit.kind === 'port' || hit.kind === 'columnPill') && hit.componentId !== this.connectDrag.fromNodeId) {
+          const targetComp = this.options.dataFlow.scene.componentById.get(hit.componentId)
+          if (targetComp && targetComp.inputPort) over = targetComp.id
+        }
+      } else {
+        const hit = hitTestScene(this.options.scene, world.x, world.y)
+        if ((hit.kind === 'node' || hit.kind === 'port') && hit.nodeId !== this.connectDrag.fromNodeId) {
+          const fromNode = this.options.scene.nodeById.get(this.connectDrag.fromNodeId)
+          const targetNode = this.options.scene.nodeById.get(hit.nodeId)
+          if (fromNode && targetNode && fromNode.scopeKey === targetNode.scopeKey) {
+            over = targetNode.id
+          }
         }
       }
       this.connectDrag = { ...this.connectDrag, x: world.x, y: world.y, overNodeId: over }
@@ -547,6 +686,39 @@ export class SsisCanvasEngine {
     // Hover feedback
     if (!event.buttons && event.pointerType !== 'touch') {
       const world = this.clientToWorld(event.clientX, event.clientY)
+      if (this.options.dataFlow) {
+        const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+        const nextNode = hit.kind === 'component' ? hit.componentId : (hit.kind === 'columnPill' ? hit.componentId : null)
+        const nextConstraint = hit.kind === 'path' ? hit.pathId : null
+        const nextPort = hit.kind === 'port' ? { nodeId: hit.componentId, port: hit.port } : null
+        const nextPill = hit.kind === 'columnPill' ? { componentId: hit.componentId, lineageId: hit.lineageId } : null
+
+        if (this.options.interactionMode === 'pan') {
+          this.options.root.style.cursor = 'grab'
+        } else if (hit.kind === 'port') {
+          this.options.root.style.cursor = 'crosshair'
+        } else if (hit.kind === 'columnPill' || hit.kind === 'component' || hit.kind === 'path') {
+          this.options.root.style.cursor = 'pointer'
+        } else {
+          this.options.root.style.cursor = ''
+        }
+
+        if (
+          nextNode !== this.hoveredNodeId
+          || nextConstraint !== this.hoveredConstraintId
+          || nextPort?.nodeId !== this.hoveredPort?.nodeId
+          || nextPort?.port !== this.hoveredPort?.port
+          || nextPill?.componentId !== this.hoveredPill?.componentId
+          || nextPill?.lineageId !== this.hoveredPill?.lineageId
+        ) {
+          this.hoveredNodeId = nextNode
+          this.hoveredConstraintId = nextConstraint
+          this.hoveredPort = nextPort
+          this.hoveredPill = nextPill
+          this.invalidate()
+        }
+        return
+      }
       const hit = hitTestScene(this.options.scene, world.x, world.y)
       const nextNode = hit.kind === 'node' ? hit.nodeId : null
       const nextConstraint = hit.kind === 'constraint' ? hit.constraintId : null
@@ -586,17 +758,28 @@ export class SsisCanvasEngine {
       this.panDrag = undefined
       this.options.root.style.cursor = this.options.interactionMode === 'pan' ? 'grab' : ''
       if (!moved) {
-        this.options.onSelectNodes(new Set())
-        this.options.onSelectConstraint(null)
+        if (this.options.dataFlow) {
+          this.options.dataFlow.onSelectComponents(new Set())
+          this.options.dataFlow.onSelectPath(null)
+        } else {
+          this.options.onSelectNodes(new Set())
+          this.options.onSelectConstraint(null)
+        }
       }
       return
     }
 
     if (this.connectDrag?.id === event.pointerId) {
-      const { fromNodeId, overNodeId } = this.connectDrag
+      const { fromNodeId, isErrorOutput, overNodeId } = this.connectDrag
       this.connectDrag = undefined
       this.invalidate()
-      if (overNodeId) this.options.onConnect(fromNodeId, overNodeId)
+      if (overNodeId) {
+        if (this.options.dataFlow) {
+          this.options.dataFlow.onConnectPath(fromNodeId, !!isErrorOutput, overNodeId)
+        } else {
+          this.options.onConnect(fromNodeId, overNodeId)
+        }
+      }
       return
     }
 
@@ -615,7 +798,17 @@ export class SsisCanvasEngine {
       this.marqueeDrag = undefined
       const dx = curWorld.x - startWorld.x
       const dy = curWorld.y - startWorld.y
-      if (Math.hypot(dx, dy) * this.camera.scale >= 4) {
+      if (this.options.dataFlow) {
+        const df = this.options.dataFlow
+        if (Math.hypot(dx, dy) * this.camera.scale >= 4) {
+          const hitIds = componentsInMarquee(df.scene, { x: startWorld.x, y: startWorld.y, width: dx, height: dy })
+          const next = additive ? new Set([...df.selectedComponents, ...hitIds]) : new Set(hitIds)
+          df.onSelectComponents(next)
+        } else if (!additive) {
+          df.onSelectComponents(new Set())
+          df.onSelectPath(null)
+        }
+      } else if (Math.hypot(dx, dy) * this.camera.scale >= 4) {
         const hitIds = nodesInMarquee(this.options.scene, { x: startWorld.x, y: startWorld.y, width: dx, height: dy })
         const next = additive ? new Set([...this.options.selectedNodes, ...hitIds]) : new Set(hitIds)
         this.options.onSelectNodes(next)
@@ -639,16 +832,22 @@ export class SsisCanvasEngine {
   }
 
   private onPointerLeave = () => {
-    if (this.hoveredNodeId || this.hoveredConstraintId || this.hoveredPort) {
+    if (this.hoveredNodeId || this.hoveredConstraintId || this.hoveredPort || this.hoveredPill) {
       this.hoveredNodeId = null
       this.hoveredConstraintId = null
       this.hoveredPort = null
+      this.hoveredPill = null
       this.invalidate()
     }
   }
 
   private onDoubleClick = (event: MouseEvent) => {
     const world = this.clientToWorld(event.clientX, event.clientY)
+    if (this.options.dataFlow) {
+      const hit = hitTestDataFlowScene(this.options.dataFlow.scene, world.x, world.y)
+      if (hit.kind === 'component') this.options.dataFlow.onDoubleClickComponent(hit.componentId)
+      return
+    }
     const hit = hitTestScene(this.options.scene, world.x, world.y)
     if (hit.kind === 'node') this.options.onDoubleClickNode(hit.nodeId)
     else if (hit.kind === 'constraint') this.options.onDoubleClickConstraint(hit.constraintId)
@@ -792,41 +991,45 @@ export class SsisCanvasEngine {
       sprite.visible = true
     }
 
-    // 1. Containers (back-to-front by depth)
-    for (const node of scene.nodes) {
-      if (!node.isContainer) continue
-      this.drawContainerCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
-    }
+    if (this.options.dataFlow) {
+      this.drawDataFlow(putLabel)
+    } else {
+      // 1. Containers (back-to-front by depth)
+      for (const node of scene.nodes) {
+        if (!node.isContainer) continue
+        this.drawContainerCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
+      }
 
-    // 2. Precedence Constraints
-    for (const edge of scene.constraints) {
-      this.drawConstraint(edge, selectedConstraints.has(edge.id), this.hoveredConstraintId === edge.id, putLabel)
-    }
+      // 2. Precedence Constraints
+      for (const edge of scene.constraints) {
+        this.drawConstraint(edge, selectedConstraints.has(edge.id), this.hoveredConstraintId === edge.id, putLabel)
+      }
 
-    // 3. Task Cards
-    for (const node of scene.nodes) {
-      if (node.isContainer) continue
-      this.drawTaskCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
-    }
+      // 3. Task Cards
+      for (const node of scene.nodes) {
+        if (node.isContainer) continue
+        this.drawTaskCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
+      }
 
-    // 4. Live Port Connecting Wire
-    if (this.connectDrag) {
-      const from = scene.nodeById.get(this.connectDrag.fromNodeId)
-      if (from) {
-        const p0 = from.outputPort
-        const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
-        const bend = Math.max(32, Math.abs(p3.y - p0.y) * 0.45)
-        this.overlayLayer
-          .moveTo(p0.x, p0.y)
-          .bezierCurveTo(p0.x, p0.y + bend, p3.x, p3.y - bend, p3.x, p3.y)
-          .stroke({ color: this.connectDrag.overNodeId ? c.success : c.accent, width: 2.2, alpha: 0.9 })
-        this.overlayLayer.circle(p3.x, p3.y, 4.5).fill(this.connectDrag.overNodeId ? c.success : c.accent)
-        if (this.connectDrag.overNodeId) {
-          const target = scene.nodeById.get(this.connectDrag.overNodeId)
-          if (target) {
-            this.overlayLayer
-              .roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, radii.lg.px + 3)
-              .stroke({ color: c.success, width: 2, alpha: 0.85 })
+      // 4. Live Port Connecting Wire
+      if (this.connectDrag) {
+        const from = scene.nodeById.get(this.connectDrag.fromNodeId)
+        if (from) {
+          const p0 = from.outputPort
+          const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
+          const bend = Math.max(32, Math.abs(p3.y - p0.y) * 0.45)
+          this.overlayLayer
+            .moveTo(p0.x, p0.y)
+            .bezierCurveTo(p0.x, p0.y + bend, p3.x, p3.y - bend, p3.x, p3.y)
+            .stroke({ color: this.connectDrag.overNodeId ? c.success : c.accent, width: 2.2, alpha: 0.9 })
+          this.overlayLayer.circle(p3.x, p3.y, 4.5).fill(this.connectDrag.overNodeId ? c.success : c.accent)
+          if (this.connectDrag.overNodeId) {
+            const target = scene.nodeById.get(this.connectDrag.overNodeId)
+            if (target) {
+              this.overlayLayer
+                .roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, radii.lg.px + 3)
+                .stroke({ color: c.success, width: 2, alpha: 0.85 })
+            }
           }
         }
       }
@@ -849,6 +1052,290 @@ export class SsisCanvasEngine {
     if (this.pool.end()) TexturePool.clear(true)
     this.app.render()
     this.pruneTextCache()
+  }
+
+  private drawDataFlow(
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): void {
+    const df = this.options.dataFlow!
+    const c = this.options.colors
+    const lineageSets = buildLineageHighlightSets(df.activeLineage)
+
+    // 1. Data Flow paths (Data Output solid blue/teal vs Error Output red dashed)
+    for (const edge of df.scene.paths) {
+      const selected = df.selectedPaths.has(edge.id)
+      const hovered = this.hoveredConstraintId === edge.id
+      const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
+      const dimmed = lineageSets !== null && !lit
+      this.drawDataFlowPath(edge, selected, hovered, lit, dimmed, putLabel)
+    }
+
+    // 2. Data Flow component cards with clickable column pills
+    for (const comp of df.scene.components) {
+      const selected = df.selectedComponents.has(comp.id)
+      const hovered = this.hoveredNodeId === comp.id
+      const lit = lineageSets ? lineageSets.components.has(comp.id) : false
+      const dimmed = lineageSets !== null && !lit
+      this.drawDataFlowCard(comp, selected, hovered, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel)
+    }
+
+    // 3. Live connecting wire (Data Output blue/teal vs Error Output red dashed)
+    if (this.connectDrag) {
+      const from = df.scene.componentById.get(this.connectDrag.fromNodeId)
+      if (from) {
+        const isErr = !!this.connectDrag.isErrorOutput
+        const p0 = isErr
+          ? (from.errorOutputPort ?? { x: from.x + from.width / 2, y: from.y + from.height })
+          : (from.dataOutputPort ?? { x: from.x + from.width, y: from.y + DF_CARD_HEADER_HEIGHT / 2 })
+        const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
+        const wireColor = this.connectDrag.overNodeId ? c.success : (isErr ? c.error : c.teal)
+        if (isErr) {
+          this.drawDashedPolyline(this.overlayLayer, [p0, p3], wireColor, 2.2, 0.92)
+        } else {
+          const dx = Math.max(36, Math.abs(p3.x - p0.x) * 0.45)
+          this.overlayLayer
+            .moveTo(p0.x, p0.y)
+            .bezierCurveTo(p0.x + dx, p0.y, p3.x - dx, p3.y, p3.x, p3.y)
+            .stroke({ color: wireColor, width: 2.2, alpha: 0.92 })
+        }
+        this.overlayLayer.circle(p3.x, p3.y, 4.5).fill(wireColor)
+        if (this.connectDrag.overNodeId) {
+          const target = df.scene.componentById.get(this.connectDrag.overNodeId)
+          if (target) {
+            this.overlayLayer
+              .roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, radii.lg.px + 3)
+              .stroke({ color: c.success, width: 2, alpha: 0.85 })
+          }
+        }
+      }
+    }
+  }
+
+  private drawDataFlowPath(
+    edge: PlacedDataFlowPath,
+    selected: boolean,
+    hovered: boolean,
+    lit: boolean,
+    dimmed: boolean,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): void {
+    const c = this.options.colors
+    const g = this.edgesLayer
+    const isErr = edge.path.isErrorOutput
+    const baseColor = isErr ? c.error : c.teal
+    const color = selected ? c.accent : lit ? (isErr ? c.error : c.accent) : baseColor
+    const alpha = dimmed ? 0.16 : 1
+    const width = lit ? 3.1 : selected ? 2.8 : hovered ? 2.4 : 1.9
+
+    // Glow under highlighted lineage path
+    if (lit && !dimmed) {
+      g.moveTo(edge.p0.x, edge.p0.y)
+        .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
+        .stroke({ color, width: width + 4.5, alpha: 0.22, cap: 'round' })
+    }
+
+    if (isErr) {
+      this.drawDashedPolyline(g, edge.samples, color, width, alpha)
+    } else {
+      g.moveTo(edge.p0.x, edge.p0.y)
+        .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
+        .stroke({ color, width, alpha, cap: 'round' })
+    }
+
+    // Arrowhead
+    const tip = edge.p3
+    const len = 8.5
+    const spread = 0.44
+    const ax1 = tip.x - len * Math.cos(edge.endAngle - spread)
+    const ay1 = tip.y - len * Math.sin(edge.endAngle - spread)
+    const ax2 = tip.x - len * Math.cos(edge.endAngle + spread)
+    const ay2 = tip.y - len * Math.sin(edge.endAngle + spread)
+    g.poly([tip.x, tip.y, ax1, ay1, ax2, ay2]).fill({ color, alpha })
+
+    // Midpoint path pill (Error output name or column count)
+    if (edge.badgeText && this.camera.scale >= 0.35) {
+      const style = this.styled(this.styles.badge, lit || selected ? c.textAccent : (isErr ? c.error : c.muted))
+      const bw = Math.ceil(this.measure(edge.badgeText, style)) + 14
+      const bh = 18
+      const bx = edge.mid.x - bw / 2
+      const by = edge.mid.y - bh / 2
+      g.roundRect(bx, by, bw, bh, 9)
+        .fill({ color: lit || selected ? c.accentSurface : c.overlay, alpha: dimmed ? 0.24 : 0.96 })
+        .stroke({ color: lit || selected ? color : (isErr ? c.error : c.borderStrong), width: lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.9 })
+      putLabel(`dfb:${edge.id}`, edge.badgeText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+    }
+  }
+
+  private drawDataFlowCard(
+    node: PlacedDataFlowComponent,
+    selected: boolean,
+    hovered: boolean,
+    lit: boolean,
+    dimmed: boolean,
+    highlightedLineageIds: ReadonlySet<string> | null,
+    selectedLineageId: string | null,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): void {
+    const c = this.options.colors
+    const g = this.cardsLayer
+    const comp = node.component
+    const spec = dataFlowToolboxItemForKind(comp.kind, comp.role)
+    const accent = comp.role === 'Source'
+      ? c.blue
+      : comp.role === 'Destination'
+        ? c.success
+        : this.accentColorFor(spec.accent)
+    const alpha = dimmed ? 0.24 : 1
+    const r = radii.lg.px
+
+    // Selection or active lineage halo
+    if (selected || lit) {
+      g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
+        .stroke({ color: selected ? c.accent : accent, width: 3, alpha: 0.28 })
+    } else if (!dimmed) {
+      g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
+        .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
+    }
+
+    // Card surface
+    g.roundRect(node.x, node.y, node.width, node.height, r)
+      .fill({ color: selected ? c.selection : c.card, alpha })
+
+    // Top 3px role accent stripe (Source blue / Transform accent / Destination green)
+    g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
+      .fill({ color: accent, alpha })
+
+    // Card border
+    const borderColor = node.errorCount > 0 && !dimmed
+      ? c.error
+      : selected || lit
+        ? c.accent
+        : hovered
+          ? c.accent
+          : c.borderStrong
+    g.roundRect(node.x, node.y, node.width, node.height, r)
+      .stroke({ color: borderColor, width: selected || lit ? 2 : 1.5, alpha })
+
+    // 26x26 Icon box
+    const iconBoxX = node.x + 10
+    const iconBoxY = node.y + 14
+    g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
+      .fill({ color: accent, alpha: (c.isDark ? 0.16 : 0.12) * alpha })
+      .stroke({ color: accent, width: 1, alpha: 0.35 * alpha })
+    const iconPath = iconPaths.get(spec.icon)
+    if (iconPath) {
+      g.context.save()
+        .setTransform(1, 0, 0, 1, iconBoxX + 5, iconBoxY + 5)
+        .path(iconPath)
+        .stroke({ color: accent, width: iconStroke, alpha })
+        .restore()
+    }
+
+    // Right badges: diagnostic error count or role tag
+    let rightLimit = node.x + node.width - 10
+    if (node.errorCount > 0) {
+      const errText = `! ${node.errorCount}`
+      const errStyle = this.styled(this.styles.badge, c.error)
+      const bw = Math.ceil(this.measure(errText, errStyle)) + 10
+      rightLimit -= bw
+      g.roundRect(rightLimit, node.y + 14, bw, 17, 4)
+        .fill({ color: c.error, alpha: 0.16 * alpha })
+        .stroke({ color: c.error, width: 1, alpha: 0.65 * alpha })
+      putLabel(`dfe:${node.id}`, errText, rightLimit + bw / 2, node.y + 16, errStyle, 0.5, alpha)
+      rightLimit -= 5
+    } else if (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit') {
+      const fxW = 22
+      rightLimit -= fxW
+      g.roundRect(rightLimit, node.y + 14, fxW, 17, 4)
+        .fill({ color: c.accentSurface, alpha })
+        .stroke({ color: c.accent, width: 1, alpha: 0.45 * alpha })
+      putLabel(`dffx:${node.id}`, 'fx', rightLimit + fxW / 2, node.y + 16, this.styled(this.styles.badge, c.textAccent), 0.5, alpha)
+      rightLimit -= 5
+    }
+
+    // Title & subtitle
+    if (this.camera.scale >= 0.25) {
+      const textX = iconBoxX + 34
+      const textMaxW = Math.max(40, rightLimit - textX)
+      const titleStyle = this.styled(this.styles.title, c.textStrong)
+      const subStyle = this.styled(this.styles.sub, c.muted)
+      putLabel(`dft:${node.id}`, this.fitText(comp.name, textMaxW, titleStyle), textX, node.y + 13, titleStyle, 0, alpha)
+      const subText = comp.displayLabel + (comp.columns.length > 0 ? ` · ${comp.columns.length} cols` : '')
+      putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(40, node.x + node.width - 10 - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
+    }
+
+    // Clickable column pills section
+    if (node.pills.length > 0) {
+      g.moveTo(node.x + 8, node.y + DF_CARD_HEADER_HEIGHT)
+        .lineTo(node.x + node.width - 8, node.y + DF_CARD_HEADER_HEIGHT)
+        .stroke({ color: c.border, width: 1, alpha: 0.85 * alpha })
+
+      for (const pill of node.pills) {
+        const isSelectedPill = !pill.isOverflowBadge && selectedLineageId === pill.lineageId
+        const isLitPill = !pill.isOverflowBadge && highlightedLineageIds !== null && highlightedLineageIds.has(pill.lineageId)
+        const isHoveredPill = !pill.isOverflowBadge && this.hoveredPill?.componentId === node.id && this.hoveredPill.lineageId === pill.lineageId
+        const pr = pill.rect
+
+        const pillFill = pill.hasBrokenLineage
+          ? c.error
+          : isSelectedPill || isLitPill
+            ? c.accentSurface
+            : c.cardHeader
+        const pillFillAlpha = pill.hasBrokenLineage ? 0.18 * alpha : alpha
+        const pillStroke = pill.hasBrokenLineage
+          ? c.error
+          : isSelectedPill || isLitPill || isHoveredPill
+            ? c.accent
+            : pill.isErrorColumn
+              ? c.error
+              : c.border
+
+        g.roundRect(pr.x, pr.y, pr.width, pr.height, 4)
+          .fill({ color: pillFill, alpha: pillFillAlpha })
+          .stroke({ color: pillStroke, width: isSelectedPill || isLitPill ? 1.3 : 1, alpha: pill.isErrorColumn ? 0.75 * alpha : alpha })
+
+        if (this.camera.scale >= 0.35) {
+          const textColor = pill.hasBrokenLineage
+            ? c.error
+            : isSelectedPill || isLitPill
+              ? c.textAccent
+              : pill.isOverflowBadge
+                ? c.muted
+                : c.text
+          const pillStyle = this.styled(isSelectedPill || isLitPill ? this.styles.pillLit : this.styles.pill, textColor)
+          putLabel(
+            `dfp:${node.id}:${pill.lineageId || pill.label}`,
+            this.fitText(pill.label, pr.width - 8, pillStyle),
+            pr.x + 5,
+            pr.y + 2.5,
+            pillStyle,
+            0,
+            alpha
+          )
+        }
+      }
+    }
+
+    // Ports: Input (left), Data Output (right, blue/teal), Error Output (bottom, red)
+    const emphasize = selected || hovered || !!this.connectDrag
+    if (node.inputPort && emphasize) {
+      const inHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'in'
+      g.circle(node.inputPort.x, node.inputPort.y, inHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
+        .fill(c.card)
+        .stroke({ color: inHover ? c.accent : c.borderStrong, width: inHover ? 2 : 1.3, alpha })
+    }
+    if (node.dataOutputPort) {
+      const outHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'dataOut'
+      g.circle(node.dataOutputPort.x, node.dataOutputPort.y, outHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
+        .fill(outHover ? c.teal : c.card)
+        .stroke({ color: outHover || emphasize ? c.teal : c.borderStrong, width: outHover ? 2 : 1.4, alpha })
+    }
+    if (node.errorOutputPort) {
+      const errHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'errorOut'
+      g.circle(node.errorOutputPort.x, node.errorOutputPort.y, errHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.8)
+        .fill(errHover ? c.error : c.card)
+        .stroke({ color: errHover || emphasize ? c.error : c.borderStrong, width: errHover ? 2 : 1.3, alpha: 0.9 * alpha })
+    }
   }
 
   private drawContainerCard(

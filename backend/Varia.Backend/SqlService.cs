@@ -52,7 +52,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
         "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
         "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
-        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout"
+        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
+        "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -364,7 +365,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             ssisStudioState,
             connectionTestService: new SsisConnectionTestService(
                 ssisStudioState,
-                existingConnectionProbe: ProbeSqlServerConnectionAsync));
+                existingConnectionProbe: ProbeSqlServerConnectionAsync),
+            metadataRefreshService: new SsisMetadataRefreshService(
+                ssisStudioState,
+                liveConnectionDescriber: DescribeSqlServerMetadataAsync));
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
@@ -566,7 +570,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
             or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
             or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection"
-            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout" => RequestLane.SsisStudio,
+            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
+            or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
@@ -1337,6 +1342,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         await using var conn = PoolConnection(connectionId, null, ExplorerPool);
         await OpenConnectionAsync(conn, token).ConfigureAwait(false);
         return new SqlConnectionProbeResult(conn.ServerVersion, conn.DataSource, conn.Database);
+    }
+
+    private async Task<List<DescribedSqlColumn>> DescribeSqlServerMetadataAsync(
+        string connectionId,
+        string? database,
+        string tsqlOrTable,
+        int timeoutSeconds,
+        CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        if (tsqlOrTable.StartsWith("__TABLE__|", StringComparison.Ordinal))
+        {
+            var parts = tsqlOrTable.Split('|', 3);
+            var schema = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : null;
+            var table = parts.Length > 2 ? parts[2] : string.Empty;
+            return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, null, schema, table, timeoutSeconds, token).ConfigureAwait(false);
+        }
+        return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, tsqlOrTable, null, null, timeoutSeconds, token).ConfigureAwait(false);
     }
 
     /// <summary>Object Explorer's own pool: the connection's settings under a distinct program name (as SSMS does), so its

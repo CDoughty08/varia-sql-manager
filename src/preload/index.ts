@@ -325,6 +325,9 @@ const api: VariaApi = {
     loadPackageGraph: packageId => ipcRenderer.invoke('varia:ssis-studio-load-package-graph', { packageId }),
     savePackageGraph: input => ipcRenderer.invoke('varia:ssis-studio-save-package-graph', input),
     savePackageLayout: input => ipcRenderer.invoke('varia:ssis-studio-save-package-layout', input),
+    loadDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-load-data-flow', input),
+    saveDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-save-data-flow', input),
+    refreshMetadata: input => ipcRenderer.invoke('varia:ssis-studio-refresh-metadata', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

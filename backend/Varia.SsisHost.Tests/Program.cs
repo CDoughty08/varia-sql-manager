@@ -18,7 +18,7 @@ using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.Tests;
 
-internal static class Program
+public static class Program
 {
     private static int passed;
     private static int failed;
@@ -33,6 +33,7 @@ internal static class Program
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);
         RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
+        RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
 
@@ -834,6 +835,295 @@ internal static class Program
 
         il.MarkLabel(failLabel);
         il.Emit(OpCodes.Ldc_I4_M1);
+        il.Emit(OpCodes.Ret);
+
+        appType.CreateType();
+        return asmBuilder;
+    }
+
+    private static void CheckMetadataRefreshHandler()
+    {
+        var mockDtsAsm = BuildMockMetadataDtsAssembly();
+        using var dispatcher = new SsisHostDispatcher(new MockDtsLocator(mockDtsAsm));
+
+        Check(dispatcher.Methods.Contains("ssisHost.metadata.refresh"), "SsisHostDispatcher registers ssisHost.metadata.refresh");
+        Check(dispatcher.IsSensitiveRequest("ssisHost.metadata.refresh"), "ssisHost.metadata.refresh is SensitiveRequest");
+        Check(!dispatcher.IsSensitiveResponse("ssisHost.metadata.refresh"), "ssisHost.metadata.refresh is not SensitiveResponse");
+
+        var plainPkgXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\" DTS:ObjectName=\"Sample\" />";
+        var plainPkgB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(plainPkgXml));
+
+        // 1. Untrusted workspace MUST fail closed with SSIS_UNTRUSTED_WORKSPACE
+        using (var ctx = new RequestContext(1, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = false,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = plainPkgB64
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "Untrusted metadata refresh must throw");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "SSIS_UNTRUSTED_WORKSPACE", $"Untrusted metadata refresh refused with {ex.Code}");
+            }
+        }
+
+        // 2. Fail-closed on UserKey (ProtectionLevel=1) encrypted package
+        var userKeyXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"1\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+        using (var ctx = new RequestContext(2, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = true,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyXml))
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "UserKey encrypted package must fail closed");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "SSIS_UNSUPPORTED_PROTECTION_LEVEL", $"UserKey package failed closed with {ex.Code}");
+            }
+        }
+
+        // 3. Fail-closed on locked password-encrypted package (ProtectionLevel=3, no password)
+        var pwdXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"3\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+        using (var ctx = new RequestContext(3, MetadataRefreshHandler.MethodName, 5000))
+        {
+            try
+            {
+                dispatcher.DispatchAsync(
+                    MetadataRefreshHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["trusted"] = true,
+                        ["taskId"] = "Package\\DFT Load",
+                        ["componentId"] = "OLE DB Source",
+                        ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(pwdXml))
+                    },
+                    ctx).GetAwaiter().GetResult();
+                Check(false, "Locked password package must fail closed");
+            }
+            catch (RequestException ex)
+            {
+                Check(ex.Code == "INVALID_PASSWORD", $"Locked password package failed closed with {ex.Code}");
+            }
+        }
+
+        // 4. Inline base64 in-memory LoadFromXml + Instantiate/AcquireConnections/ReinitializeMetaData/ReleaseConnections
+        MockMetadataRuntime.Reset();
+        using (var ctx = new RequestContext(4, MetadataRefreshHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                MetadataRefreshHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "Package\\DFT Load",
+                    ["componentId"] = "OLE DB Source",
+                    ["packageXmlBase64"] = plainPkgB64,
+                    ["targetBand"] = "16.0"
+                },
+                ctx).GetAwaiter().GetResult();
+
+            Check(res["ok"] is true && (string?)res["status"] == "succeeded", $"Inline metadata refresh succeeded via mock ManagedDTS (got status={res["status"]}, msg={res["message"]})");
+            Check(MockMetadataRuntime.AcquireCalled && MockMetadataRuntime.ReinitCalled && MockMetadataRuntime.ReleaseCalled,
+                "Mock ManagedDTS component ran AcquireConnections -> ReinitializeMetaData -> ReleaseConnections");
+            Check(MockMetadataRuntime.DisposedCalled, "Mock Package.Dispose() called in finally");
+            var cols = res["columns"] as List<object?>;
+            Check(cols is not null && cols.Count == 2, $"Expected 2 refreshed columns, got {cols?.Count}");
+            var firstCol = cols![0] as Dictionary<string, object?>;
+            var secondCol = cols[1] as Dictionary<string, object?>;
+            Check((string?)firstCol!["name"] == "OrderId" && (string?)firstCol["dataType"] == "i4", "First column normalized DT_I4 -> i4");
+            Check((string?)secondCol!["name"] == "CustomerName" && (string?)secondCol["dataType"] == "wstr" && (long?)secondCol["length"] == 120L,
+                "Second column normalized DT_WSTR(120) -> wstr(120)");
+        }
+
+        // 5. Committed StageStore snapshot transfer + automatic Abort & buffer zeroing in finally!
+        MockMetadataRuntime.Reset();
+        var xmlBytes = Encoding.UTF8.GetBytes(plainPkgXml);
+        var stageId = dispatcher.StageStore.Begin("package", xmlBytes.Length, 1, "16.0");
+        dispatcher.StageStore.AddChunk(stageId, 0, (byte[])xmlBytes.Clone());
+        dispatcher.StageStore.Commit(stageId, null);
+        var stagedBuf = dispatcher.StageStore.PeekAssembledForTest(stageId)!;
+        Check(stagedBuf.Any(b => b != 0), "Staged XML buffer non-zero before metadata refresh");
+
+        using (var ctx = new RequestContext(5, MetadataRefreshHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)dispatcher.DispatchAsync(
+                MetadataRefreshHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "Package\\DFT Load",
+                    ["componentId"] = "OLE DB Source",
+                    ["stageId"] = stageId,
+                    ["targetBand"] = "16.0"
+                },
+                ctx).GetAwaiter().GetResult();
+
+            Check(res["ok"] is true, "StageStore metadata refresh succeeded");
+            Check(dispatcher.StageStore.Count == 0 && dispatcher.StageStore.ReservedBytes == 0, "StageStore aborted & freed stage after refresh");
+            Check(stagedBuf.All(b => b == 0), "Staged XML buffer zeroed in finally after refresh");
+        }
+
+        // 6. Missing local SSIS runtime returns SSIS_RUNTIME_MISSING cleanly (so Main falls back to SQL/FlatFile!)
+        using (var noRuntimeDispatcher = new SsisHostDispatcher(new MockDtsLocator(band16: null)))
+        using (var ctx = new RequestContext(6, MetadataRefreshHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)noRuntimeDispatcher.DispatchAsync(
+                MetadataRefreshHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "Package\\DFT Load",
+                    ["componentId"] = "OLE DB Source",
+                    ["packageXmlBase64"] = plainPkgB64,
+                    ["targetBand"] = "16.0"
+                },
+                ctx).GetAwaiter().GetResult();
+
+            Check(res["ok"] is false && (string?)res["status"] == "unsupported" && (string?)res["code"] == "SSIS_RUNTIME_MISSING",
+                "Missing ManagedDTS runtime reports unsupported + SSIS_RUNTIME_MISSING cleanly");
+        }
+    }
+
+    public static class MockMetadataRuntime
+    {
+        public static bool AcquireCalled;
+        public static bool ReinitCalled;
+        public static bool ReleaseCalled;
+        public static bool DisposedCalled;
+
+        public static void Reset()
+        {
+            AcquireCalled = false;
+            ReinitCalled = false;
+            ReleaseCalled = false;
+            DisposedCalled = false;
+        }
+
+        public static object LoadFromXml(string xml) => new MockDtsPackage();
+    }
+
+    public sealed class MockDtsPackage : IDisposable
+    {
+        public object[] Executables { get; } = new object[] { new MockDtsTaskHost() };
+        public void Dispose() => MockMetadataRuntime.DisposedCalled = true;
+    }
+
+    public sealed class MockDtsTaskHost
+    {
+        public string ID => "{TASK-1}";
+        public string Name => "DFT Load";
+        public string RefId => "Package\\DFT Load";
+        public object InnerObject { get; } = new MockMainPipe();
+    }
+
+    public sealed class MockMainPipe
+    {
+        public object[] ComponentMetaDataCollection { get; } = new object[] { new MockComponentMetaData() };
+    }
+
+    public sealed class MockComponentMetaData
+    {
+        public int ID => 1;
+        public string Name => "OLE DB Source";
+        public string IdentificationString => "Package\\DFT Load\\OLE DB Source";
+        public object[] InputCollection { get; } = Array.Empty<object>();
+        public object[] OutputCollection { get; private set; } = Array.Empty<object>();
+
+        public object Instantiate() => new MockManagedComponentInstance(this);
+
+        internal void PopulateRefreshedColumns()
+        {
+            OutputCollection = new object[]
+            {
+                new MockOutput("OLE DB Source Output", isErrorOut: false, new object[]
+                {
+                    new MockOutputColumn("OrderId", "10", "DT_I4", 0, 0, 0, 0),
+                    new MockOutputColumn("CustomerName", "11", "DT_WSTR", 120, 0, 0, 0)
+                }),
+                new MockOutput("OLE DB Source Error Output", isErrorOut: true, new object[]
+                {
+                    new MockOutputColumn("ErrorCode", "99", "DT_I4", 0, 0, 0, 0)
+                })
+            };
+        }
+    }
+
+    public sealed class MockManagedComponentInstance
+    {
+        private readonly MockComponentMetaData owner;
+        public MockManagedComponentInstance(MockComponentMetaData owner) => this.owner = owner;
+        public void AcquireConnections(object? tx) => MockMetadataRuntime.AcquireCalled = true;
+        public void ReinitializeMetaData()
+        {
+            MockMetadataRuntime.ReinitCalled = true;
+            owner.PopulateRefreshedColumns();
+        }
+        public void ReleaseConnections() => MockMetadataRuntime.ReleaseCalled = true;
+    }
+
+    public sealed class MockOutput
+    {
+        public MockOutput(string name, bool isErrorOut, object[] cols)
+        {
+            Name = name;
+            IsErrorOut = isErrorOut;
+            OutputColumnCollection = cols;
+        }
+        public string Name { get; }
+        public bool IsErrorOut { get; }
+        public object[] OutputColumnCollection { get; }
+    }
+
+    public sealed class MockOutputColumn
+    {
+        public MockOutputColumn(string name, string lineageId, string dataType, int length, int precision, int scale, int codePage)
+        {
+            Name = name;
+            LineageID = lineageId;
+            DataType = dataType;
+            Length = length;
+            Precision = precision;
+            Scale = scale;
+            CodePage = codePage;
+        }
+        public string Name { get; }
+        public string LineageID { get; }
+        public string DataType { get; }
+        public int Length { get; }
+        public int Precision { get; }
+        public int Scale { get; }
+        public int CodePage { get; }
+    }
+
+    private static Assembly BuildMockMetadataDtsAssembly()
+    {
+        var asmName = new AssemblyName("MockMetadataManagedDts");
+        var asmBuilder = AssemblyBuilder.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
+        var modBuilder = asmBuilder.DefineDynamicModule("MockMetadataManagedDts.dll");
+
+        var appType = modBuilder.DefineType("Microsoft.SqlServer.Dts.Runtime.Application", TypeAttributes.Public | TypeAttributes.Class);
+        var loadMethod = appType.DefineMethod("LoadFromXml", MethodAttributes.Public, typeof(object), new[] { typeof(string), typeof(object) });
+        var il = loadMethod.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, typeof(MockMetadataRuntime).GetMethod(nameof(MockMetadataRuntime.LoadFromXml))!);
         il.Emit(OpCodes.Ret);
 
         appType.CreateType();

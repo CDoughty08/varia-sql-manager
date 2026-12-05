@@ -1924,3 +1924,188 @@ internal sealed record SsisStudioSavePackageGraphArgs(
 internal sealed record SsisStudioSavePackageGraphResult(bool Saved, bool LayoutSaved, int ExecutableCount);
 internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
 internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);
+
+// SSIS Studio Data Flow, Column Lineage & Metadata Refresh contracts (PR 3B)
+internal sealed record SsisStudioDataFlowEndpointDto(
+    string Id,
+    string RefId,
+    string Name,
+    bool IsErrorOut,
+    string? SynchronousInputId,
+    int ColumnCount);
+internal sealed record SsisStudioDataFlowColumnDto(
+    string LineageId,
+    string Name,
+    string? CachedName,
+    string? DataType,
+    int? Length,
+    int? Precision,
+    int? Scale,
+    int? CodePage,
+    string FormattedType,
+    string ComponentId,
+    string ComponentName,
+    string OriginComponentId,
+    string OriginComponentName,
+    string? Expression,
+    string? UsageType,
+    bool IsErrorColumn,
+    bool IsRenamed,
+    string? OriginalName,
+    bool HasBrokenLineage);
+internal sealed record SsisStudioDataFlowComponentDto(
+    string Id,
+    string RefId,
+    string Name,
+    string ComponentClassId,
+    string Kind,
+    string Role,
+    string DisplayLabel,
+    string? Description,
+    string? ConnectionManagerRef,
+    string? SqlCommand,
+    string? OpenRowset,
+    List<SsisStudioDataFlowEndpointDto> Inputs,
+    List<SsisStudioDataFlowEndpointDto> Outputs,
+    List<SsisStudioDataFlowColumnDto> Columns);
+internal sealed record SsisStudioDataFlowPathDto(
+    string Id,
+    string RefId,
+    string Name,
+    string StartId,
+    string EndId,
+    string SourceComponentId,
+    string SourceOutputId,
+    string SourceOutputName,
+    string TargetComponentId,
+    string TargetInputId,
+    string TargetInputName,
+    bool IsErrorOutput,
+    string? ConditionExpression,
+    List<string> CarriedLineageIds);
+internal sealed record SsisStudioDataFlowDiagnosticDto(
+    string Code,
+    string Severity,
+    string Message,
+    string? ComponentId,
+    string? PathId,
+    string? LineageId,
+    string? ColumnName);
+internal sealed record SsisStudioLineageHopDto(
+    string ComponentId,
+    string ComponentName,
+    string ComponentRole,
+    string ComponentKind,
+    string HopKind,
+    string Direction,
+    string LineageId,
+    string ColumnName,
+    string? PreviousColumnName,
+    string DataType,
+    string? PreviousDataType,
+    string? Expression,
+    bool IsErrorBranch,
+    string? ExternalColumnName,
+    string? Note);
+internal sealed record SsisStudioColumnTraceDto(
+    string LineageId,
+    string ColumnName,
+    string FormattedType,
+    string OriginComponentId,
+    string OriginComponentName,
+    List<string> UpstreamComponentIds,
+    List<string> DownstreamComponentIds,
+    List<string> HighlightedComponentIds,
+    List<string> HighlightedPathIds,
+    List<string> ErrorBranchPathIds,
+    List<string> HighlightedLineageIds,
+    List<SsisStudioLineageHopDto> Hops,
+    List<SsisStudioDataFlowDiagnosticDto> Diagnostics);
+internal sealed record SsisStudioLoadDataFlowArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioLoadDataFlowResult(
+    string PackageName,
+    string TaskId,
+    string TaskRefId,
+    string TaskName,
+    string ProtectionLevel,
+    List<SsisStudioDataFlowComponentDto> Components,
+    List<SsisStudioDataFlowPathDto> Paths,
+    Dictionary<string, SsisStudioColumnTraceDto> TracesByLineageId,
+    List<SsisStudioDataFlowDiagnosticDto> Diagnostics,
+    bool HasCycles,
+    List<string> CycleComponentIds,
+    SsisStudioCanvasLayoutDto TaskLayout,
+    SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioDataFlowColumnEditDto(
+    string Name,
+    string? LineageId = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioDataFlowComponentEditDto(
+    string Id,
+    string Name,
+    string ComponentClassId,
+    string? RefId = null,
+    string? Description = null,
+    List<SsisStudioDataFlowColumnEditDto>? OutputColumns = null);
+internal sealed record SsisStudioDataFlowPathEditDto(
+    string Id,
+    string StartId,
+    string EndId,
+    string? RefId = null,
+    string? Name = null);
+internal sealed record SsisStudioSaveDataFlowArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    List<SsisStudioDataFlowComponentEditDto> Components,
+    List<SsisStudioDataFlowPathEditDto> Paths,
+    SsisStudioCanvasLayoutDto? TaskLayout = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioSaveDataFlowResult(
+    bool Saved,
+    bool LayoutSaved,
+    int ComponentCount,
+    SsisStudioLoadDataFlowResult DataFlow);
+internal sealed record SsisStudioRefreshMetadataArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    bool Trusted,
+    string? ComponentId = null,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? ConnectionId = null,
+    string? Database = null,
+    string? SqlCommand = null,
+    string? TableName = null,
+    string? FlatFilePath = null,
+    string? FlatFileDelimiter = null,
+    bool? FlatFileHasHeader = null,
+    int? TimeoutSeconds = null,
+    bool? PersistToDisk = null,
+    List<SsisStudioDataFlowColumnEditDto>? HostRefreshedColumns = null);
+internal sealed record SsisStudioRefreshMetadataResult(
+    bool Ok,
+    string Status,
+    string Engine,
+    long ElapsedMs,
+    string ComponentId,
+    string ComponentName,
+    int UpdatedColumnCount,
+    bool SavedToDisk,
+    string Message,
+    List<string> Warnings,
+    SsisStudioLoadDataFlowResult? DataFlow = null,
+    string? Code = null);

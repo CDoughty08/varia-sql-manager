@@ -86,6 +86,14 @@ import type {
   SsisSavePackageLayoutInput,
   SsisSavePackageLayoutResult
 } from './ssis-studio/graph.ts'
+import type {
+  SsisDataFlowGraphDto,
+  SsisLoadDataFlowInput,
+  SsisRefreshMetadataInput,
+  SsisRefreshMetadataResult,
+  SsisSaveDataFlowInput,
+  SsisSaveDataFlowResult
+} from './ssis-studio/dataflow.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1543,6 +1551,9 @@ export interface SsisStudioApi {
   loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
   savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
+  loadDataFlow?(input: SsisLoadDataFlowInput): Promise<ApiResult<SsisDataFlowGraphDto>>
+  saveDataFlow?(input: SsisSaveDataFlowInput): Promise<ApiResult<SsisSaveDataFlowResult>>
+  refreshMetadata?(input: SsisRefreshMetadataInput): Promise<ApiResult<SsisRefreshMetadataResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

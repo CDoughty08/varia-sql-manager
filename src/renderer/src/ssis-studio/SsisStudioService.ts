@@ -36,6 +36,14 @@ import type {
   SsisSavePackageLayoutInput,
   SsisSavePackageLayoutResult
 } from '../../../shared/ssis-studio/graph'
+import type {
+  SsisDataFlowGraphDto,
+  SsisLoadDataFlowInput,
+  SsisRefreshMetadataInput,
+  SsisRefreshMetadataResult,
+  SsisSaveDataFlowInput,
+  SsisSaveDataFlowResult
+} from '../../../shared/ssis-studio/dataflow'
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
@@ -600,6 +608,24 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     return unwrap(await ssis.savePackageLayout(input))
+  }
+
+  async loadDataFlow(input: SsisLoadDataFlowInput): Promise<SsisDataFlowGraphDto> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.loadDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
+    return unwrap(await ssis.loadDataFlow(input))
+  }
+
+  async saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
+    return unwrap(await ssis.saveDataFlow(input))
+  }
+
+  async refreshMetadata(input: SsisRefreshMetadataInput): Promise<SsisRefreshMetadataResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.refreshMetadata) throw new Error('SSIS Studio Metadata Refresh IPC is unavailable.')
+    return unwrap(await ssis.refreshMetadata(input))
   }
 
   openUnlockModal(projectId: string): void {

@@ -22,8 +22,12 @@ import {
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
+import type { ProviderId } from '../../shared/providers'
+import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
+import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
 import { registerSsisStudioGraphIpc } from './graph'
+import { registerSsisStudioDataFlowIpc } from './dataflow'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -31,6 +35,9 @@ export interface SsisStudioIpcDeps {
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
   readonly connections?: SsisConnectionsService
+  readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
+  readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
 }
@@ -234,4 +241,5 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     registerSsisConnectionsIpc({ register, connections: deps.connections })
   }
   registerSsisStudioGraphIpc(deps)
+  registerSsisStudioDataFlowIpc(deps)
 }

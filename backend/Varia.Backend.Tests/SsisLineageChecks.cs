@@ -1,0 +1,771 @@
+using System.Text.Json;
+using Varia.Backend.Protocol;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.DataFlow;
+
+namespace Varia.Backend.Tests;
+
+internal static class SsisLineageChecks
+{
+    public const string Argument = "--ssis-lineage-checks";
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        CheckDispatchAndProvidersParity(check);
+        CheckSqlTemplatesAndLint(check);
+        CheckUpstreamDownstreamRenamesAndErrorBranches(check);
+        CheckUnionAllAggregateSortAndScriptLineage(check);
+        CheckCycleDetectionAndBrokenDiagnostics(check);
+        CheckPipelineEditorPreservesUnknownXml(check);
+        await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
+        await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
+    }
+
+    private static void CheckDispatchAndProvidersParity(Action<bool, string> check)
+    {
+        string[] methods =
+        [
+            "ssisStudio.loadDataFlow",
+            "ssisStudio.saveDataFlow",
+            "ssisStudio.refreshMetadata"
+        ];
+        using var service = new SqlService();
+        foreach (var method in methods)
+        {
+            check(SqlService.MethodNames.Contains(method), $"MethodNames contains {method}");
+            check(service.LaneOf(method) == RequestLane.SsisStudio, $"{method} routes to SsisStudio lane");
+            check(Providers.Of(method).SequenceEqual([Providers.SqlServer]), $"{method} is SQL-Server-only in Providers.cs");
+            check(!SqlService.SensitiveMethods.Contains(method), $"{method} is not in SensitiveMethods");
+        }
+    }
+
+    private static void CheckSqlTemplatesAndLint(Action<bool, string> check)
+    {
+        var templates = new[]
+        {
+            ("Command", SsisMetadataRefreshSql.DescribeFirstResultSet),
+            ("DatabaseCommand", SsisMetadataRefreshSql.DescribeDatabaseFirstResultSet),
+            ("TwoPartTable", SsisMetadataRefreshSql.DescribeTableFirstResultSet),
+            ("ThreePartTable", SsisMetadataRefreshSql.DescribeDatabaseTableFirstResultSet)
+        };
+        foreach (var (name, sql) in templates)
+        {
+            var issues = SsisMetadataRefreshSql.Lint(sql);
+            check(issues.Count == 0, $"Constant SQL template {name} passes lint (issues: {string.Join("; ", issues)})");
+            check(sql.Contains("sp_describe_first_result_set", StringComparison.OrdinalIgnoreCase),
+                $"Template {name} uses sp_describe_first_result_set");
+        }
+
+        // Negative lint assertions: must catch unsanitized/dynamic/mutating SQL!
+        check(SsisMetadataRefreshSql.Lint("SELECT * FROM dbo.Orders").Count > 0, "Lint rejects non-sp_describe_first_result_set query");
+        check(SsisMetadataRefreshSql.Lint("EXEC sys.sp_describe_first_result_set @tsql = N'SELECT * FROM ' + @table;").Count > 0,
+            "Lint rejects raw @table without QUOTENAME");
+        check(SsisMetadataRefreshSql.Lint("DECLARE @q nvarchar(max) = N'SELECT * FROM ' + QUOTENAME(@db) + N'.dbo.T'; EXEC(@q);").Count > 0,
+            "Lint rejects dynamic EXEC(@q)");
+        check(SsisMetadataRefreshSql.Lint("EXEC sys.sp_describe_first_result_set @tsql = @unknownParam;").Count > 0,
+            "Lint rejects undeclared @unknownParam");
+        check(SsisMetadataRefreshSql.Lint("DROP TABLE dbo.Users; EXEC sys.sp_describe_first_result_set @tsql = @tsql;").Count > 0,
+            "Lint rejects DDL/DML mutations");
+    }
+
+    private static void CheckUpstreamDownstreamRenamesAndErrorBranches(Action<bool, string> check)
+    {
+        var packageXml = BuildRichPipelinePackageXml();
+        var pkg = DtsxSerializer.Parse(packageXml);
+        var task = DataFlowPipelineEditor.FindDataFlowTask(pkg, "Package\\DFT Load Customers");
+        check(task is not null && task.DataFlow is not null, "Parsed rich Data Flow task from DTSX");
+
+        var df = task!.DataFlow!;
+        var graph = DataFlowLineageEngine.Analyze(df);
+        check(df.Components.Count == 6, $"Expected 6 components in rich pipeline, got {df.Components.Count}");
+        check(graph.Paths.Count == 5, $"Expected 5 paths (4 data + 1 error), got {graph.Paths.Count}");
+        check(graph.Paths.Count(p => p.IsErrorOutput) == 1, "Exactly 1 Error Output path detected");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "OLE DB Source")).Role == DataFlowComponentRole.Source, "OLE DB Source role is Source");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "Lookup Region")).Role == DataFlowComponentRole.Transform, "Lookup role is Transform");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "Derived Column")).Role == DataFlowComponentRole.Transform, "Derived Column role is Transform");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "Data Conversion")).Role == DataFlowComponentRole.Transform, "Data Conversion role is Transform");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "OLE DB Destination")).Role == DataFlowComponentRole.Destination, "OLE DB Destination role is Destination");
+        check(DataFlowComponentCatalog.Classify(df.Components.Single(c => c.Name == "Error File Destination")).Role == DataFlowComponentRole.Destination, "Error File Destination role is Destination");
+
+        var srcKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "OLE DB Source"));
+        var lkpKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "Lookup Region"));
+        var drvKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "Derived Column"));
+        var dstKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "OLE DB Destination"));
+        var errKey = DataFlowComponentCatalog.ResolveComponentKey(df.Components.Single(c => c.Name == "Error File Destination"));
+
+        // Trace CustomerId (lineageId 10) from Source -> Lookup -> Derived -> Data Conversion -> Destination AND Error branch!
+        check(graph.TracesByLineageId.TryGetValue("10", out var custTrace), "Trace exists for CustomerId (lineageId=10)");
+        check(custTrace!.OriginComponentName == "OLE DB Source", "CustomerId origin is OLE DB Source");
+        check(custTrace.HighlightedComponentIds.Contains(srcKey), "CustomerId trace highlights OLE DB Source");
+        check(custTrace.HighlightedComponentIds.Contains(lkpKey), "CustomerId trace highlights Lookup Region");
+        check(custTrace.HighlightedComponentIds.Contains(drvKey), "CustomerId trace highlights Derived Column");
+        check(custTrace.HighlightedComponentIds.Contains(dstKey), "CustomerId trace highlights OLE DB Destination");
+        check(custTrace.HighlightedComponentIds.Contains(errKey), "CustomerId trace highlights Error File Destination");
+        check(custTrace.ErrorBranchPathIds.Count == 1, "CustomerId trace flags error branch path");
+
+        // Trace FullName (lineageId 11) -> Derived Column expression -> DisplayName (lineageId 30) -> Data Conversion NarrowName (lineageId 40) with TYPE_NARROWING -> Destination!
+        check(graph.TracesByLineageId.TryGetValue("11", out var fullNameTrace), "Trace exists for FullName (lineageId=11)");
+        check(fullNameTrace!.HighlightedLineageIds.Contains("30"), "FullName downstream trace links derived DisplayName (lineageId=30)");
+        check(fullNameTrace.HighlightedLineageIds.Contains("40"), "FullName downstream trace links converted NarrowName (lineageId=40)");
+        check(fullNameTrace.Hops.Any(h => h.HopKind == "rename" && h.ColumnName == "CustomerFullName"), "Rename/alias hop detected on FullName -> CustomerFullName");
+        check(fullNameTrace.Hops.Any(h => h.HopKind == "transform" && !string.IsNullOrEmpty(h.Expression)), "Derived Column expression hop recorded");
+        check(fullNameTrace.Hops.Any(h => h.HopKind == "typeChange" && h.PreviousDataType is not null && h.DataType != h.PreviousDataType),
+            "Data Conversion type/length change hop recorded");
+
+        // Trace backwards from downstream NarrowName (lineageId 40) -> must resolve upstream back to FullName (11) & OLE DB Source!
+        check(graph.TracesByLineageId.TryGetValue("40", out var narrowTrace), "Trace exists for NarrowName (lineageId=40)");
+        check(narrowTrace!.HighlightedLineageIds.Contains("11") && narrowTrace.HighlightedLineageIds.Contains("30"),
+            "Upstream trace from NarrowName walks back through DisplayName (30) to FullName (11)");
+        check(narrowTrace.HighlightedComponentIds.Contains(srcKey) && narrowTrace.HighlightedComponentIds.Contains(dstKey),
+            "Upstream+downstream trace from NarrowName spans Source to Destination");
+        check(narrowTrace.Hops.First().ComponentName == "OLE DB Source" && narrowTrace.Hops.Last().ComponentName == "OLE DB Destination",
+            "Hops are ordered topologically from Source to Destination");
+        check(narrowTrace.Hops.Any(h => h.ComponentName == "Lookup Region" && h.ColumnName == "FullName"),
+            "Upstream pass-through hop on Lookup Region displays carried FullName instead of downstream NarrowName");
+
+        // Type/length narrowing warning (wstr(100) -> wstr(40))
+        check(graph.Diagnostics.Any(d => d.Code == "TYPE_NARROWING" && d.LineageId == "40"),
+            "TYPE_NARROWING warning emitted when Data Conversion shortens wstr(100) to wstr(40)");
+
+        // Lookup reference column (RegionName, lineageId 20) linked to JoinToReferenceColumn (RegionId, lineageId 12)
+        check(graph.TracesByLineageId.TryGetValue("12", out var regionIdTrace), "Trace exists for RegionId (lineageId=12)");
+        check(regionIdTrace!.HighlightedLineageIds.Contains("20"), "Lookup links join key RegionId (12) to CopyFromReferenceColumn RegionName (20)");
+        check(graph.TracesByLineageId.TryGetValue("20", out var regionNameTrace) && regionNameTrace!.HighlightedLineageIds.Contains("12"),
+            "Lookup upstream trace from RegionName (20) reaches join key RegionId (12)");
+    }
+
+    private static void CheckUnionAllAggregateSortAndScriptLineage(Action<bool, string> check)
+    {
+        var xml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="MultiTransformPkg" DTS:refId="Package">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT Multi" DTS:DTSID="{AAA11111-1111-1111-1111-111111111111}" DTS:refId="Package\DFT Multi">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="101" refId="Package\DFT Multi\Source A" name="Source A" componentClassID="Microsoft.OLEDBSource">
+                          <outputs>
+                            <output id="1011" refId="Package\DFT Multi\Source A.Outputs[Out]" name="Out">
+                              <outputColumns>
+                                <outputColumn id="10111" name="Amt" lineageId="1001" dataType="numeric" precision="18" scale="2" />
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="102" refId="Package\DFT Multi\Union All" name="Union All" componentClassID="Microsoft.UnionAll">
+                          <inputs>
+                            <input id="1020" refId="Package\DFT Multi\Union All.Inputs[In1]" name="In1">
+                              <inputColumns>
+                                <inputColumn id="10201" cachedName="Amt" lineageId="1001">
+                                  <properties>
+                                    <property name="OutputColumnLineageID">#{2001}</property>
+                                  </properties>
+                                </inputColumn>
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="1021" refId="Package\DFT Multi\Union All.Outputs[Out]" name="Out">
+                              <outputColumns>
+                                <outputColumn id="10211" name="TotalAmt" lineageId="2001" dataType="numeric" precision="18" scale="2" />
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="103" refId="Package\DFT Multi\Aggregate" name="Aggregate" componentClassID="Microsoft.Aggregate">
+                          <inputs>
+                            <input id="1030" refId="Package\DFT Multi\Aggregate.Inputs[In]" name="In">
+                              <inputColumns>
+                                <inputColumn id="10301" cachedName="TotalAmt" lineageId="2001" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="1031" refId="Package\DFT Multi\Aggregate.Outputs[Out]" name="Out">
+                              <outputColumns>
+                                <outputColumn id="10311" name="SumAmt" lineageId="3001" dataType="numeric" precision="18" scale="2">
+                                  <properties>
+                                    <property name="AggregationColumnId">#{2001}</property>
+                                  </properties>
+                                </outputColumn>
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="104" refId="Package\DFT Multi\Script Transform" name="Script Transform" componentClassID="Microsoft.ManagedComponentHost">
+                          <properties>
+                            <property name="UserComponentTypeName">Microsoft.SqlServer.Dts.Pipeline.ScriptComponentHost</property>
+                          </properties>
+                          <inputs>
+                            <input id="1040" refId="Package\DFT Multi\Script Transform.Inputs[In]" name="In">
+                              <inputColumns>
+                                <inputColumn id="10401" cachedName="SumAmt" lineageId="3001" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="1041" refId="Package\DFT Multi\Script Transform.Outputs[Out]" name="Out" synchronousInputId="1040">
+                              <outputColumns>
+                                <outputColumn id="10411" name="FormattedSum" lineageId="4001" dataType="wstr" length="64" />
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                      </components>
+                      <paths>
+                        <path id="p1" name="A to Union" startId="1011" endId="1020" />
+                        <path id="p2" name="Union to Agg" startId="1021" endId="1030" />
+                        <path id="p3" name="Agg to Script" startId="1031" endId="1040" />
+                      </paths>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+
+        var pkg = DtsxSerializer.Parse(xml);
+        var df = DataFlowPipelineEditor.FindDataFlowTask(pkg, "Package\\DFT Multi")!.DataFlow!;
+        var graph = DataFlowLineageEngine.Analyze(df);
+
+        var scriptComp = df.Components.Single(c => c.Name == "Script Transform");
+        check(DataFlowComponentCatalog.Classify(scriptComp).Kind == "ScriptComponent",
+            "ManagedComponentHost with ScriptComponentHost classified as ScriptComponent");
+        check(graph.TracesByLineageId.TryGetValue("1001", out var amtTrace), "Trace exists for Amt (1001)");
+        check(amtTrace!.HighlightedLineageIds.Contains("2001"), "Union All links input 1001 -> OutputColumnLineageID 2001");
+        check(amtTrace.HighlightedLineageIds.Contains("3001"), "Aggregate links input 2001 -> AggregationColumnId 3001");
+        check(amtTrace.HighlightedLineageIds.Contains("4001"), "Script Component links input 3001 -> output 4001");
+    }
+
+    private static void CheckCycleDetectionAndBrokenDiagnostics(Action<bool, string> check)
+    {
+        var xml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="BrokenPkg" DTS:refId="Package">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT Broken" DTS:DTSID="{BBB22222-2222-2222-2222-222222222222}" DTS:refId="Package\DFT Broken">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="1" refId="Package\DFT Broken\CompA" name="CompA" componentClassID="Microsoft.DerivedColumn">
+                          <inputs>
+                            <input id="10" name="InA">
+                              <inputColumns>
+                                <inputColumn id="100" cachedName="GhostCol" lineageId="99999" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="11" name="OutA" synchronousInputId="10">
+                              <outputColumns>
+                                <outputColumn id="110" name="ColA" lineageId="501" dataType="i4">
+                                  <properties>
+                                    <property name="SourceInputColumnLineageID">#{88888}</property>
+                                  </properties>
+                                </outputColumn>
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="2" refId="Package\DFT Broken\CompB" name="CompB" componentClassID="Microsoft.OLEDBDestination">
+                          <inputs>
+                            <input id="20" name="InB">
+                              <inputColumns>
+                                <inputColumn id="200" cachedName="ColA" lineageId="501" externalMetadataColumnId="77777" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="21" name="OutB" />
+                          </outputs>
+                        </component>
+                      </components>
+                      <paths>
+                        <path id="p1" name="A to B" startId="11" endId="20" />
+                        <path id="p2" name="B back to A" startId="21" endId="10" />
+                        <path id="p3" name="Dangling Path" startId="11" endId="999999" />
+                      </paths>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+
+        var pkg = DtsxSerializer.Parse(xml);
+        var df = DataFlowPipelineEditor.FindDataFlowTask(pkg, "Package\\DFT Broken")!.DataFlow!;
+        var graph = DataFlowLineageEngine.Analyze(df);
+
+        check(graph.HasCycles, "Cycle between CompA and CompB detected");
+        check(graph.Diagnostics.Any(d => d.Code == "CYCLE_DETECTED"), "CYCLE_DETECTED diagnostic emitted");
+        check(graph.Diagnostics.Any(d => d.Code == "BROKEN_LINEAGE_ID" && d.LineageId == "99999"), "BROKEN_LINEAGE_ID diagnostic emitted for GhostCol");
+        check(graph.Diagnostics.Any(d => d.Code == "DANGLING_PROPERTY_LINEAGE_ID" && d.LineageId == "501" && d.Message.Contains("88888", StringComparison.Ordinal)), "DANGLING_PROPERTY_LINEAGE_ID diagnostic emitted for #{88888}");
+        check(graph.Diagnostics.Any(d => d.Code == "BROKEN_PATH_ENDPOINT" && d.PathId == "p3"), "BROKEN_PATH_ENDPOINT diagnostic emitted for dangling path");
+        check(graph.Diagnostics.Any(d => d.Code == "MISSING_EXTERNAL_COLUMN" && d.LineageId == "501"), "MISSING_EXTERNAL_COLUMN diagnostic emitted for missing externalMetadataColumnId");
+    }
+
+    private static void CheckPipelineEditorPreservesUnknownXml(Action<bool, string> check)
+    {
+        var xml = BuildRichPipelinePackageXml();
+        var pkg = DtsxSerializer.Parse(xml);
+        var task = DataFlowPipelineEditor.FindDataFlowTask(pkg, "Package\\DFT Load Customers")!;
+        var df = task.DataFlow!;
+
+        var edits = df.Components.Select(c => new DataFlowComponentEdit(
+            Id: c.Id,
+            RefId: c.RefId,
+            Name: c.Id == "1" ? "OLE DB Source Customers" : c.Name,
+            ComponentClassId: c.ComponentClassId,
+            Description: c.Description
+        )).Append(new DataFlowComponentEdit(
+            Id: "Package\\DFT Load Customers\\Row Count",
+            RefId: "Package\\DFT Load Customers\\Row Count",
+            Name: "Row Count",
+            ComponentClassId: "Microsoft.RowCount",
+            Description: "Count processed rows"
+        )).ToArray();
+
+        var pathEdits = df.Paths.Select(p => new DataFlowPathEdit(p.Id, p.RefId, p.Name, p.StartId, p.EndId)).ToArray();
+        DataFlowPipelineEditor.MergePipelineEdits(task, edits, pathEdits);
+
+        var serialized = DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit);
+        check(serialized.Contains("CustomOpaqueProp", StringComparison.Ordinal) && serialized.Contains("PreserveMe123", StringComparison.Ordinal),
+            "Unknown <property name=\"CustomOpaqueProp\"> preserved verbatim across round-trip");
+        check(serialized.Contains("customVendorAttr=\"keep-me\"", StringComparison.Ordinal),
+            "Unknown component XML attribute preserved verbatim across round-trip");
+        check(serialized.Contains("OLE DB Source Customers", StringComparison.Ordinal), "Renamed component persisted in XML");
+        check(serialized.Contains("Microsoft.RowCount", StringComparison.Ordinal), "Added component persisted in XML");
+    }
+
+    private static async Task CheckLoadSaveAndCleanGitIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-df-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dtsxPath = Path.Combine(tempDir, "Customers.dtsx");
+            await File.WriteAllTextAsync(dtsxPath, BuildRichPipelinePackageXml());
+
+            // Seed a sidecar with pre-existing controlFlow, eventHandlers, and scripts sections!
+            var seeded = new VariaLayoutSidecar
+            {
+                PackageName = "Customers",
+                SeededFromDesignTime = false
+            };
+            seeded.ControlFlow.Nodes["Package\\DFT Load Customers"] = new VariaNodeGeometry(120, 80, 228, 64);
+            var ehLayout = new VariaCanvasLayout();
+            ehLayout.Nodes["EHNode"] = new VariaNodeGeometry(40, 40, 200, 60);
+            seeded.EventHandlers["Package.EventHandlers[OnError]"] = ehLayout;
+            seeded.Scripts["Script1"] = new VariaScriptBinding(
+                Kind: "scriptTask",
+                TargetId: "Script1",
+                ProjectName: "VstaProj1",
+                SourcePath: "scripts/Customers/Script1/");
+            VariaLayoutSerializer.SaveFile(tempDir, dtsxPath, seeded);
+
+            var originalBytes = await File.ReadAllBytesAsync(dtsxPath);
+
+            using var dispatcher = new SsisStudioDispatcher();
+            var loaded = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync(
+                "ssisStudio.loadDataFlow",
+                JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(
+                    RootPath: tempDir,
+                    PackagePath: dtsxPath,
+                    TaskId: "Package\\DFT Load Customers"), json),
+                json,
+                CancellationToken.None);
+
+            check(loaded.Components.Count == 6, "ssisStudio.loadDataFlow returns 6 components");
+            check(loaded.TracesByLineageId.ContainsKey("10") && loaded.TracesByLineageId.ContainsKey("40"),
+                "ssisStudio.loadDataFlow includes full column lineage traces");
+
+            // Layout-only save via savePackageLayout: MUST leave .dtsx byte-identical AND preserve controlFlow / eventHandlers / scripts in .varia.json!
+            var updatedSidecar = loaded.Layout with
+            {
+                DataFlows = new Dictionary<string, SsisStudioCanvasLayoutDto>(loaded.Layout.DataFlows)
+                {
+                    ["Package\\DFT Load Customers"] = new SsisStudioCanvasLayoutDto(
+                        Nodes: new Dictionary<string, SsisStudioNodeGeometryDto>
+                        {
+                            ["Package\\DFT Load Customers\\OLE DB Source"] = new(40, 100, 246, 120)
+                        },
+                        Annotations: [],
+                        Viewport: new SsisStudioViewportDto(12, 24, 1.1))
+                }
+            };
+            await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageLayout",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackageLayoutArgs(
+                    RootPath: tempDir,
+                    PackagePath: dtsxPath,
+                    Layout: updatedSidecar), json),
+                json,
+                CancellationToken.None);
+
+            var afterLayoutBytes = await File.ReadAllBytesAsync(dtsxPath);
+            check(originalBytes.SequenceEqual(afterLayoutBytes), "Clean Git: savePackageLayout for dataFlows leaves .dtsx byte-identical");
+
+            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(tempDir, dtsxPath);
+            var savedSidecar = VariaLayoutSerializer.ParseJson(await File.ReadAllTextAsync(sidecarPath));
+            check(savedSidecar.ControlFlow.Nodes.ContainsKey("Package\\DFT Load Customers"), "Sidecar preserves controlFlow section");
+            check(savedSidecar.EventHandlers.ContainsKey("Package.EventHandlers[OnError]"), "Sidecar preserves eventHandlers section");
+            check(savedSidecar.Scripts.ContainsKey("Script1"), "Sidecar preserves scripts section");
+            check(savedSidecar.DataFlows.TryGetValue("Package\\DFT Load Customers", out var dfLayout)
+                && dfLayout.Nodes.TryGetValue("Package\\DFT Load Customers\\OLE DB Source", out var geom)
+                && geom.X == 40 && geom.Y == 100 && dfLayout.Viewport?.Zoom == 1.1,
+                "Sidecar persists Data Flow component coordinates & viewport under dataFlows section");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-refresh-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dtsxPath = Path.Combine(tempDir, "RefreshPkg.dtsx");
+            await File.WriteAllTextAsync(dtsxPath, BuildRichPipelinePackageXml());
+
+            var csvPath = Path.Combine(tempDir, "customers.csv");
+            await File.WriteAllTextAsync(csvPath,
+                "CustomerId,FullName,SignupDate,Balance,IsActive\n" +
+                "101,Ada Lovelace,2026-01-15,1234.50,true\n" +
+                "102,Grace Hopper,2026-02-20,9876.25,false\n");
+
+            using var dispatcher = new SsisStudioDispatcher();
+
+            // 1. Workspace Trust refusal: MUST fail closed with SSIS_UNTRUSTED_WORKSPACE when trusted == false!
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.refreshMetadata",
+                    JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                        RootPath: tempDir,
+                        PackagePath: dtsxPath,
+                        TaskId: "Package\\DFT Load Customers",
+                        Trusted: false,
+                        ComponentId: "1",
+                        FlatFilePath: csvPath), json),
+                    json,
+                    CancellationToken.None);
+                check(false, "Untrusted refreshMetadata must throw SSIS_UNTRUSTED_WORKSPACE");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "SSIS_UNTRUSTED_WORKSPACE", $"Untrusted refreshMetadata refused with {ex.Code}");
+            }
+
+            // 2. Flat File inference fallback (trusted=true, workspace-contained CSV)
+            var ffResult = (SsisStudioRefreshMetadataResult)await dispatcher.DispatchAsync(
+                "ssisStudio.refreshMetadata",
+                JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                    RootPath: tempDir,
+                    PackagePath: dtsxPath,
+                    TaskId: "Package\\DFT Load Customers",
+                    Trusted: true,
+                    ComponentId: "1",
+                    FlatFilePath: csvPath,
+                    PersistToDisk: true), json),
+                json,
+                CancellationToken.None);
+            check(ffResult.Ok && ffResult.Engine == "flatfile", $"Flat File refresh used engine {ffResult.Engine}");
+            check(ffResult.UpdatedColumnCount == 5, $"Inferred 5 columns from CSV (got {ffResult.UpdatedColumnCount})");
+            var refreshedSource = ffResult.DataFlow!.Components.Single(c => c.Name == "OLE DB Source");
+            check(refreshedSource.Columns.Any(c => c.Name == "CustomerId" && c.LineageId == "10" && c.DataType == "i4"),
+                "Flat File refresh preserved existing lineageId=10 for CustomerId and inferred i4");
+            check(refreshedSource.Columns.Any(c => c.Name == "Balance" && c.DataType == "numeric"),
+                "Flat File refresh inferred numeric for Balance");
+            check(refreshedSource.Columns.Any(c => c.Name == "IsActive" && c.DataType == "bool"),
+                "Flat File refresh inferred bool for IsActive");
+
+            // 3. SsisPathGuard defense-in-depth on Flat File path traversal & UNC path
+            foreach (var badPath in new[] { Path.Combine(tempDir, "..", "outside.csv"), @"\\evil-host\share\leak.csv" })
+            {
+                try
+                {
+                    var badRes = (SsisStudioRefreshMetadataResult)await dispatcher.DispatchAsync(
+                        "ssisStudio.refreshMetadata",
+                        JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                            RootPath: tempDir,
+                            PackagePath: dtsxPath,
+                            TaskId: "Package\\DFT Load Customers",
+                            Trusted: true,
+                            ComponentId: "1",
+                            FlatFilePath: badPath), json),
+                        json,
+                        CancellationToken.None);
+                    check(!badRes.Ok && badRes.Code == SsisErrorCodes.PathViolation,
+                        $"Unsafe Flat File path returned refusal {badRes.Code}: {badPath}");
+                }
+                catch (RequestException ex)
+                {
+                    check(ex.Code == SsisErrorCodes.PathViolation,
+                        $"Refused unsafe Flat File path ({badPath}) with {ex.Code}");
+                }
+            }
+
+            // 4. Host-refreshed columns injection path (Windows SsisHost result applied cleanly in memory)
+            var hostResult = (SsisStudioRefreshMetadataResult)await dispatcher.DispatchAsync(
+                "ssisStudio.refreshMetadata",
+                JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                    RootPath: tempDir,
+                    PackagePath: dtsxPath,
+                    TaskId: "Package\\DFT Load Customers",
+                    Trusted: true,
+                    ComponentId: "1",
+                    PersistToDisk: false,
+                    HostRefreshedColumns:
+                    [
+                        new SsisStudioDataFlowColumnEditDto("CustomerId", DataType: "i8"),
+                        new SsisStudioDataFlowColumnEditDto("EmailAddress", DataType: "wstr", Length: 255)
+                    ]), json),
+                json,
+                CancellationToken.None);
+            check(hostResult.Ok && hostResult.Engine == "ssishost", "Host-refreshed columns report ssishost engine");
+            check(hostResult.UpdatedColumnCount == 2, "Host-refreshed columns applied 2 columns");
+            check(hostResult.DataFlow!.Components.Single(c => c.Name == "OLE DB Source").Columns.Any(c => c.Name == "CustomerId" && c.LineageId == "10" && c.DataType == "i8"),
+                "Host refresh preserved CustomerId lineageId=10 while updating type to i8");
+
+            // 5. Fail-closed encryption checks: UserKey (ProtectionLevel=4 with EncryptedData) and locked EncryptAllWithPassword (3) MUST fail closed!
+            var userKeyPath = Path.Combine(tempDir, "UserKeyPkg.dtsx");
+            await File.WriteAllTextAsync(userKeyPath,
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"4\" DTS:ObjectName=\"UserKeyPkg\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>");
+            try
+            {
+                var ukRes = (SsisStudioRefreshMetadataResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.refreshMetadata",
+                    JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                        RootPath: tempDir,
+                        PackagePath: userKeyPath,
+                        TaskId: "Package\\DFT Load Customers",
+                        Trusted: true,
+                        ComponentId: "1",
+                        FlatFilePath: csvPath), json),
+                    json,
+                    CancellationToken.None);
+                check(!ukRes.Ok && ukRes.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    $"UserKey package failed closed with {ukRes.Code}");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"UserKey package failed closed with {ex.Code}");
+            }
+
+            var pwdPath = Path.Combine(tempDir, "LockedPwdPkg.dtsx");
+            await File.WriteAllTextAsync(pwdPath,
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"3\" DTS:ObjectName=\"LockedPwd\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>");
+            try
+            {
+                var pwdRes = (SsisStudioRefreshMetadataResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.refreshMetadata",
+                    JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                        RootPath: tempDir,
+                        PackagePath: pwdPath,
+                        TaskId: "Package\\DFT Load Customers",
+                        Trusted: true,
+                        ComponentId: "1",
+                        FlatFilePath: csvPath), json),
+                    json,
+                    CancellationToken.None);
+                check(!pwdRes.Ok && pwdRes.Code == SsisErrorCodes.InvalidPassword,
+                    $"Locked password package failed closed with {pwdRes.Code}");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == SsisErrorCodes.InvalidPassword, $"Locked password package failed closed with {ex.Code}");
+            }
+
+            // 6. Providers.cs SQL-Server-only parity via SqlService with a stub BigQuery connectionId!
+            using var sqlService = new SqlService();
+            var bqConnId = Guid.NewGuid().ToString();
+            sqlService.ConnectionProvider = id => id == bqConnId ? Providers.BigQuery : Providers.SqlServer;
+            try
+            {
+                await sqlService.DispatchAsync(
+                    "ssisStudio.refreshMetadata",
+                    JsonSerializer.SerializeToElement(new SsisStudioRefreshMetadataArgs(
+                        RootPath: tempDir,
+                        PackagePath: dtsxPath,
+                        TaskId: "Package\\DFT Load Customers",
+                        Trusted: true,
+                        ComponentId: "1",
+                        ConnectionId: bqConnId), json),
+                    json);
+                check(false, "BigQuery connectionId should be rejected by Providers.cs for ssisStudio.refreshMetadata");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "UNSUPPORTED_PROVIDER", $"BigQuery connectionId refused with {ex.Code} (expected UNSUPPORTED_PROVIDER)");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static string BuildRichPipelinePackageXml(int protectionLevel = 0) => $$"""
+        <?xml version="1.0"?>
+        <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+            DTS:ExecutableType="Microsoft.Package"
+            DTS:ObjectName="Customers"
+            DTS:ProtectionLevel="{{protectionLevel}}"
+            DTS:refId="Package">
+          <DTS:Executables>
+            <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline"
+                DTS:ObjectName="DFT Load Customers"
+                DTS:DTSID="{11111111-2222-3333-4444-555555555555}"
+                DTS:refId="Package\DFT Load Customers">
+              <DTS:ObjectData>
+                <pipeline version="1">
+                  <components>
+                    <component id="1" refId="Package\DFT Load Customers\OLE DB Source" name="OLE DB Source" componentClassID="Microsoft.OLEDBSource" customVendorAttr="keep-me">
+                      <properties>
+                        <property name="SqlCommand">SELECT CustomerId, FullName, RegionId FROM dbo.Customers</property>
+                        <property name="CustomOpaqueProp">PreserveMe123</property>
+                      </properties>
+                      <connections>
+                        <connection name="OleDbConnection" connectionManagerRefId="Package.ConnectionManagers[SalesDB]" />
+                      </connections>
+                      <outputs>
+                        <output id="101" refId="Package\DFT Load Customers\OLE DB Source.Outputs[OLE DB Source Output]" name="OLE DB Source Output">
+                          <outputColumns>
+                            <outputColumn id="1001" name="CustomerId" lineageId="10" dataType="i4" />
+                            <outputColumn id="1002" name="FullName" lineageId="11" dataType="wstr" length="100" />
+                            <outputColumn id="1003" name="RegionId" lineageId="12" dataType="i4" />
+                          </outputColumns>
+                        </output>
+                        <output id="102" refId="Package\DFT Load Customers\OLE DB Source.Outputs[OLE DB Source Error Output]" name="OLE DB Source Error Output" isErrorOut="true">
+                          <outputColumns>
+                            <outputColumn id="1010" name="CustomerId" lineageId="10" dataType="i4" />
+                            <outputColumn id="1011" name="ErrorCode" lineageId="901" dataType="i4" />
+                            <outputColumn id="1012" name="ErrorColumn" lineageId="902" dataType="i4" />
+                          </outputColumns>
+                        </output>
+                      </outputs>
+                    </component>
+
+                    <component id="2" refId="Package\DFT Load Customers\Lookup Region" name="Lookup Region" componentClassID="Microsoft.Lookup">
+                      <inputs>
+                        <input id="200" refId="Package\DFT Load Customers\Lookup Region.Inputs[Lookup Input]" name="Lookup Input">
+                          <inputColumns>
+                            <inputColumn id="2001" cachedName="RegionId" lineageId="12">
+                              <properties>
+                                <property name="JoinToReferenceColumn">RegionId</property>
+                              </properties>
+                            </inputColumn>
+                          </inputColumns>
+                        </input>
+                      </inputs>
+                      <outputs>
+                        <output id="201" refId="Package\DFT Load Customers\Lookup Region.Outputs[Lookup Match Output]" name="Lookup Match Output" synchronousInputId="200">
+                          <outputColumns>
+                            <outputColumn id="2011" name="RegionName" lineageId="20" dataType="wstr" length="60">
+                              <properties>
+                                <property name="CopyFromReferenceColumn">RegionName</property>
+                              </properties>
+                            </outputColumn>
+                          </outputColumns>
+                        </output>
+                        <output id="202" refId="Package\DFT Load Customers\Lookup Region.Outputs[Lookup Error Output]" name="Lookup Error Output" isErrorOut="true" synchronousInputId="200">
+                          <outputColumns>
+                            <outputColumn id="2021" name="ErrorCode" lineageId="911" dataType="i4" />
+                            <outputColumn id="2022" name="ErrorColumn" lineageId="912" dataType="i4" />
+                          </outputColumns>
+                        </output>
+                      </outputs>
+                    </component>
+
+                    <component id="3" refId="Package\DFT Load Customers\Derived Column" name="Derived Column" componentClassID="Microsoft.DerivedColumn">
+                      <inputs>
+                        <input id="300" refId="Package\DFT Load Customers\Derived Column.Inputs[Derived Column Input]" name="Derived Column Input">
+                          <inputColumns>
+                            <inputColumn id="3001" cachedName="FullName" name="CustomerFullName" lineageId="11" />
+                          </inputColumns>
+                        </input>
+                      </inputs>
+                      <outputs>
+                        <output id="301" refId="Package\DFT Load Customers\Derived Column.Outputs[Derived Column Output]" name="Derived Column Output" synchronousInputId="300">
+                          <outputColumns>
+                            <outputColumn id="3011" name="DisplayName" lineageId="30" dataType="wstr" length="100">
+                              <properties>
+                                <property name="FriendlyExpression">UPPER([FullName])</property>
+                                <property name="Expression">UPPER(#11)</property>
+                              </properties>
+                            </outputColumn>
+                          </outputColumns>
+                        </output>
+                      </outputs>
+                    </component>
+
+                    <component id="4" refId="Package\DFT Load Customers\Data Conversion" name="Data Conversion" componentClassID="Microsoft.DataConvert">
+                      <inputs>
+                        <input id="400" refId="Package\DFT Load Customers\Data Conversion.Inputs[Data Conversion Input]" name="Data Conversion Input">
+                          <inputColumns>
+                            <inputColumn id="4001" cachedName="DisplayName" lineageId="30" />
+                          </inputColumns>
+                        </input>
+                      </inputs>
+                      <outputs>
+                        <output id="401" refId="Package\DFT Load Customers\Data Conversion.Outputs[Data Conversion Output]" name="Data Conversion Output" synchronousInputId="400">
+                          <outputColumns>
+                            <outputColumn id="4011" name="NarrowName" lineageId="40" dataType="wstr" length="40">
+                              <properties>
+                                <property name="SourceInputColumnLineageID">#30</property>
+                              </properties>
+                            </outputColumn>
+                          </outputColumns>
+                        </output>
+                      </outputs>
+                    </component>
+
+                    <component id="5" refId="Package\DFT Load Customers\OLE DB Destination" name="OLE DB Destination" componentClassID="Microsoft.OLEDBDestination">
+                      <inputs>
+                        <input id="500" refId="Package\DFT Load Customers\OLE DB Destination.Inputs[OLE DB Destination Input]" name="OLE DB Destination Input">
+                          <inputColumns>
+                            <inputColumn id="5001" cachedName="CustomerId" lineageId="10" externalMetadataColumnId="5501" />
+                            <inputColumn id="5002" cachedName="NarrowName" lineageId="40" externalMetadataColumnId="5502" />
+                            <inputColumn id="5003" cachedName="RegionName" lineageId="20" externalMetadataColumnId="5503" />
+                          </inputColumns>
+                          <externalMetadataColumns>
+                            <externalMetadataColumn id="5501" name="CustomerKey" dataType="i4" />
+                            <externalMetadataColumn id="5502" name="CustomerName" dataType="wstr" length="40" />
+                            <externalMetadataColumn id="5503" name="Region" dataType="wstr" length="60" />
+                          </externalMetadataColumns>
+                        </input>
+                      </inputs>
+                    </component>
+
+                    <component id="6" refId="Package\DFT Load Customers\Error File Destination" name="Error File Destination" componentClassID="Microsoft.FlatFileDestination">
+                      <inputs>
+                        <input id="600" refId="Package\DFT Load Customers\Error File Destination.Inputs[Flat File Destination Input]" name="Flat File Destination Input">
+                          <inputColumns>
+                            <inputColumn id="6001" cachedName="CustomerId" lineageId="10" />
+                            <inputColumn id="6002" cachedName="ErrorCode" lineageId="911" />
+                            <inputColumn id="6003" cachedName="ErrorColumn" lineageId="912" />
+                          </inputColumns>
+                        </input>
+                      </inputs>
+                    </component>
+                  </components>
+                  <paths>
+                    <path id="p1" name="Source to Lookup" startId="101" endId="200" />
+                    <path id="p2" name="Lookup Match to Derived" startId="201" endId="300" />
+                    <path id="p3" name="Derived to Data Conversion" startId="301" endId="400" />
+                    <path id="p4" name="Data Conversion to Dest" startId="401" endId="500" />
+                    <path id="p5" name="Lookup Error to Error File" startId="202" endId="600" />
+                  </paths>
+                </pipeline>
+              </DTS:ObjectData>
+            </DTS:Executable>
+          </DTS:Executables>
+        </DTS:Executable>
+        """;
+}

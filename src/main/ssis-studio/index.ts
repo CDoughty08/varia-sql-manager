@@ -20,3 +20,4 @@ export {
   type SsisResolvedConnectionProject
 } from './connections'
 export { loadSsisPackageGraph, registerSsisStudioGraphIpc, saveSsisPackageGraph, saveSsisPackageLayout, type SsisStudioGraphIpcDeps } from './graph'
+export { loadSsisDataFlow, refreshSsisMetadata, registerSsisStudioDataFlowIpc, saveSsisDataFlow, type SsisStudioDataFlowIpcDeps } from './dataflow'

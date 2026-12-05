@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostMetadataClient, SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
@@ -1199,7 +1199,17 @@ app.whenReady().then(async () => {
     savedPasswords,
     providerOfConnection: id => backend.providerOf(id)
   })
-  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections })
+  const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
+  registerSsisStudioIpc({
+    ipcMain,
+    trusted,
+    getWindow: () => mainWindow,
+    session: ssisStudioSession,
+    connections: ssisConnections,
+    trust: ssisTrust,
+    hostMetadata: ssisHostMetadata,
+    providerOfConnection: id => backend.providerOf(id)
+  })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false

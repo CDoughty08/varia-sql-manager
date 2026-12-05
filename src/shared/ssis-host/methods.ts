@@ -99,6 +99,36 @@ export interface SsisHostMethods {
       readonly code?: string
     }
   }
+  'ssisHost.metadata.refresh': {
+    params: {
+      readonly trusted: boolean
+      readonly taskId: string
+      readonly componentId?: string
+      readonly stageId?: string
+      readonly packageXmlBase64?: string
+      readonly packagePassword?: string
+      readonly targetBand?: SsisHostTargetBand
+      readonly timeoutSeconds?: number
+    }
+    result: {
+      readonly ok: boolean
+      readonly status: 'succeeded' | 'failed' | 'unsupported'
+      readonly elapsedMs: number
+      readonly message: string
+      readonly componentId?: string
+      readonly componentName?: string
+      readonly columns: readonly {
+        readonly name: string
+        readonly lineageId?: string
+        readonly dataType?: string
+        readonly length?: number
+        readonly precision?: number
+        readonly scale?: number
+        readonly codePage?: number
+      }[]
+      readonly code?: string
+    }
+  }
 }
 
 export type SsisHostMethod = keyof SsisHostMethods
@@ -122,7 +152,8 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.stage.abort': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.dpapi.protect': { kind: 'unary', deadlineMs: 10_000, sensitive: true },
   'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true },
-  'ssisHost.connection.test': { kind: 'unary', deadlineMs: 45_000, sensitive: true }
+  'ssisHost.connection.test': { kind: 'unary', deadlineMs: 45_000, sensitive: true },
+  'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */

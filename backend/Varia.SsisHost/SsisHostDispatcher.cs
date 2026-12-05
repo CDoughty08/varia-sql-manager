@@ -16,7 +16,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.stage.chunk",
         "ssisHost.dpapi.protect",
         "ssisHost.dpapi.unprotect",
-        "ssisHost.connection.test"
+        "ssisHost.connection.test",
+        "ssisHost.metadata.refresh"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
@@ -40,6 +41,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new DpapiProtectHandler());
         Register(new DpapiUnprotectHandler());
         Register(new ConnectionTestHandler(RuntimeLoader));
+        Register(new MetadataRefreshHandler(StageStore, RuntimeLoader));
     }
 
     public StageStore StageStore { get; }

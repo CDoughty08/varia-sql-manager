@@ -16,7 +16,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
     public SsisStudioDispatcher(
         SsisStudioWorkspaceState? state = null,
         IEnumerable<ISsisStudioHandler>? extraHandlers = null,
-        SsisConnectionTestService? connectionTestService = null)
+        SsisConnectionTestService? connectionTestService = null,
+        SsisMetadataRefreshService? metadataRefreshService = null)
     {
         State = state ?? new SsisStudioWorkspaceState();
         Register(new OpenSolutionHandler(State));
@@ -46,6 +47,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new LoadPackageGraphHandler(State));
         Register(new SavePackageGraphHandler(State));
         Register(new SavePackageLayoutHandler());
+        Register(new LoadDataFlowHandler(State));
+        Register(new SaveDataFlowHandler(State));
+        Register(new RefreshMetadataHandler(metadataRefreshService ?? new SsisMetadataRefreshService(State)));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

@@ -99,6 +99,27 @@ const connectionTestResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
+const refreshedHostColumnSchema = z.object({
+  name: z.string().min(1).max(260),
+  lineageId: z.string().max(1024).optional(),
+  dataType: z.string().max(64).optional(),
+  length: z.number().int().min(0).max(1_000_000).optional(),
+  precision: z.number().int().min(0).max(128).optional(),
+  scale: z.number().int().min(0).max(128).optional(),
+  codePage: z.number().int().min(0).max(1_000_000).optional()
+}).strict()
+
+const metadataRefreshResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  elapsedMs: z.number().int().min(0),
+  message: z.string().max(2048),
+  componentId: z.string().max(1024).optional(),
+  componentName: z.string().max(260).optional(),
+  columns: z.array(refreshedHostColumnSchema).max(1024),
+  code: z.string().max(64).optional()
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -458,7 +479,8 @@ export class SsisHostSupervisor {
             : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
               : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
                 : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
-                  : connectionTestResultSchema
+                  : method === 'ssisHost.connection.test' ? connectionTestResultSchema
+                    : metadataRefreshResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data
