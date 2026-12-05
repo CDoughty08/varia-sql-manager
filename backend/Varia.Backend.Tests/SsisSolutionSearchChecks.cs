@@ -66,7 +66,7 @@ internal static class SsisSolutionSearchChecks
             "@[$Project::TargetEnv] + \".corp.local\""));
         dwConn.PropertyExpressions.Add(new SsisPropertyExpression(
             "ConnectionString",
-            "\"Data Source=\" + @[$Project::TargetEnv] + \";Password=EXPR_CS_PWD_997;AccountKey=EXPR_CS_KEY_998;ApiKey=EXPR_CS_API_999;\""));
+            "\"Data Source=\" + @[$Project::TargetEnv] + \";Password='EXPR_CS_PWD_997;EXPR_CS_SEMI_997B';AccountKey=EXPR_CS_KEY_998;ApiKey=\\\"EXPR_CS_API_999;EXPR_CS_API_SEMI_999B\\\";\""));
         File.WriteAllText(
             Path.Combine(projADir, "DW_Conn.conmgr"),
             ConnectionManagerSerializer.Write(dwConn, stripSensitive: false),
@@ -344,8 +344,10 @@ internal static class SsisSolutionSearchChecks
             "SUPER_SECRET_XML_ENC_995",
             "SENSITIVE_VAR_EXPR_SECRET_996",
             "EXPR_CS_PWD_997",
+            "EXPR_CS_SEMI_997B",
             "EXPR_CS_KEY_998",
             "EXPR_CS_API_999",
+            "EXPR_CS_API_SEMI_999B",
             "OVERSIZED_SCRIPT_SECRET_MARKER",
             "SECRET_CS_PASSWORD_101",
             "SECRET_CS_PWD_102",

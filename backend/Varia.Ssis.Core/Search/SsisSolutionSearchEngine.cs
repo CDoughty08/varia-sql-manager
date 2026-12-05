@@ -275,7 +275,7 @@ public static class SsisSolutionSearchEngine
         SsisSearchLimits.RegexTimeout);
 
     private static readonly Regex InlineConnectionSecretRegex = new(
-        @"(?<key>\b(?:Password|Pwd|AccountKey|Account\s+Key|AccessToken|Access\s+Token|SharedAccessSignature|Shared\s+Access\s+Signature|SharedAccessKey|Shared\s+Access\s+Key|ClientSecret|Client\s+Secret|UserSecret|User\s+Secret|ApiKey|Api\s+Key|API_KEY|Token)\s*=\s*)(?<val>[^;""\r\n]+)",
+        @"(?<key>\b(?:Password|Pwd|AccountKey|Account\s+Key|AccessToken|Access\s+Token|SharedAccessSignature|Shared\s+Access\s+Signature|SharedAccessKey|Shared\s+Access\s+Key|ClientSecret|Client\s+Secret|UserSecret|User\s+Secret|ApiKey|Api\s+Key|API_KEY|Token)\s*=\s*)(?<val>'(?:''|[^'\r\n])*'|\\""(?:\\\\|\\""|[^""\r\n])*\\""|[^;""\r\n]+)",
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant,
         SsisSearchLimits.RegexTimeout);
 

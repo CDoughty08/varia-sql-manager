@@ -176,7 +176,7 @@ export default function PackageDesignerTab({
 
   const lastNavSeqRef = useRef(0)
   useEffect(() => {
-    if (!navigationRequest || navigationRequest.seq === lastNavSeqRef.current) return
+    if (!model || !navigationRequest || navigationRequest.seq === lastNavSeqRef.current) return
     lastNavSeqRef.current = navigationRequest.seq
     setSubTab(navigationRequest.subTab)
     if (navigationRequest.subTab === 'dataFlow' && navigationRequest.dataFlowTaskId) {
@@ -187,7 +187,7 @@ export default function PackageDesignerTab({
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
     }
-  }, [navigationRequest])
+  }, [model, navigationRequest])
 
   // Inline rename input state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null)
