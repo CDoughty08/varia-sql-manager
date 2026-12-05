@@ -1194,12 +1194,26 @@ export class SsisCanvasEngine {
     const df = this.options.dataFlow!
     const fromComp = df.scene.componentById.get(edge.path.sourceComponentId)?.component.name
     const toComp = df.scene.componentById.get(edge.path.targetComponentId)?.component.name
+    // Only allow bare `fromComp` fallback (from OnInformation "wrote N rows") when this component
+    // has a single non-error outgoing path, preventing counts from bleeding onto sibling outputs
+    // of multi-output transforms such as Lookup (Match vs No Match) or Conditional Split.
+    let allowBareSourceFallback = false
+    if (fromComp && !edge.path.isErrorOutput) {
+      let nonErrorOutCount = 0
+      for (const p of df.scene.paths) {
+        if (p.path.sourceComponentId === edge.path.sourceComponentId && !p.path.isErrorOutput) {
+          nonErrorOutCount++
+          if (nonErrorOutCount > 1) break
+        }
+      }
+      allowBareSourceFallback = nonErrorOutCount === 1
+    }
     const candidates = [
       edge.id,
       edge.path.refId,
       edge.path.name,
       fromComp && toComp ? `${fromComp}->${toComp}` : undefined,
-      fromComp
+      allowBareSourceFallback ? fromComp : undefined
     ]
     for (const key of candidates) {
       if (!key) continue

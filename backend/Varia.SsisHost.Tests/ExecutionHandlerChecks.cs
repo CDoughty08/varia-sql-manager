@@ -66,6 +66,8 @@ internal static class ExecutionHandlerChecks
         CheckCancelStopsPausedAndRunningExecution(check);
         CheckBoundedEventQueueUnderBurst(check);
         CheckTrustEncryptionAndStageStoreZeroPlaintextTempFiles(check, checkThrows);
+        CheckEventsBridgeOnErrorCumulativeRowsAndRunningScriptProxyPid(check);
+        CheckRuntimeSubsetReenablesDisabledAncestorsAndUsesReferenceEquality(check);
         CheckOptionalLiveWindowsSsisExecution(check);
     }
 
@@ -462,6 +464,122 @@ internal static class ExecutionHandlerChecks
         _ = checkThrows;
     }
 
+    private static void CheckEventsBridgeOnErrorCumulativeRowsAndRunningScriptProxyPid(Action<bool, string> check)
+    {
+        // 1. OnError must return isCancelled() (false when running so MaximumErrorCount / FailPackageOnFailure / OnError handlers work; true only when stopped).
+        var emitted = new List<Dictionary<string, object?>>();
+        var cancelled = false;
+        using (var batcher = new ExecutionEventBatcher("run-onerror-1", (payload, _) => { if (payload is Dictionary<string, object?> d) emitted.Add(d); }))
+        {
+            var bridge = new DtsEventsBridge(batcher, isCancelled: () => cancelled);
+            var firstReturn = bridge.Invoke("OnError", new object?[] { "TaskA", 500, "TaskA", "Recoverable warning-level error", "", 0, "" });
+            check(firstReturn is bool b1 && !b1, "IDTSEvents.OnError returns false when not cancelled (preserves MaximumErrorCount / OnError handlers)");
+
+            cancelled = true;
+            var secondReturn = bridge.Invoke("OnError", new object?[] { "TaskA", 501, "TaskA", "Cancelled error", "", 0, "" });
+            check(secondReturn is bool b2 && b2, "IDTSEvents.OnError returns true only when execution is cancelled");
+            check(bridge.ErrorCount == 2, "DtsEventsBridge counts both OnError invocations");
+        }
+
+        // 2. Multi-buffer OnPipelineRowsSent accumulates per-buffer rowsSent into a cumulative total (15 * 10,000 = 150,000).
+        var rowEvents = new List<Dictionary<string, object?>>();
+        using (var batcher = new ExecutionEventBatcher("run-multibuf-1", (payload, _) => { if (payload is Dictionary<string, object?> d) rowEvents.Add(d); }))
+        {
+            var bridge = new DtsEventsBridge(batcher, isCancelled: () => false);
+            for (var i = 0; i < 15; i++)
+            {
+                var customArgs = new object[] { "path-lookup", "Source -> Lookup", "src-1", "OLE DB Source", "dst-1", "Lookup", 10_000 };
+                bridge.Invoke("OnCustomEvent", new object?[] { "Load FactSales", "OnPipelineRowsSent", "Buffer sent", customArgs, "Load FactSales", true });
+            }
+            batcher.FlushFinal();
+        }
+        var maxAccumulated = rowEvents
+            .Where(e => (string?)e["type"] == "execution.rowCounts")
+            .SelectMany(e => (List<object?>)e["updates"]!)
+            .Cast<Dictionary<string, object?>>()
+            .Select(u => Convert.ToInt64(u["rows"]))
+            .DefaultIfEmpty(0L)
+            .Max();
+        check(maxAccumulated == 150_000L, $"Multi-buffer OnPipelineRowsSent accumulated 15 x 10,000 = 150,000 rows (got {maxAccumulated})");
+
+        // 3. Running (non-paused) VariaScriptProxyDebuggerWait event must emit execution.scriptProxy and NEVER emit execution.paused.
+        var asm = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(asm));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ExecScriptProxyRunning");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        var scriptProxyXml = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts""
+  DTS:ExecutableType=""Microsoft.Package""
+  DTS:ObjectName=""ScriptProxyRunningPackage""
+  DTS:DTSID=""{99990001-0000-0000-0000-000000000001}""
+  DTS:refId=""Package""
+  DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ScriptTask"" DTS:ObjectName=""EmitScriptProxyPid"" DTS:DTSID=""{99990002-0000-0000-0000-000000000002}"" DTS:refId=""Package\EmitScriptProxyPid"" />
+  </DTS:Executables>
+</DTS:Executable>";
+
+        var capturedRunningEvents = new ConcurrentQueue<Dictionary<string, object?>>();
+        using var ctx = new RequestContext(
+            41,
+            ExecutionRunHandler.MethodName,
+            10_000,
+            sendEvent: (_, payload, _) => { if (payload is Dictionary<string, object?> d) capturedRunningEvents.Enqueue(d); });
+
+        var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["runId"] = "run-script-proxy-running",
+            ["scope"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(scriptProxyXml)),
+            ["targetBand"] = "16.0",
+            ["pauseAtStart"] = false
+        }, ctx).GetAwaiter().GetResult();
+
+        check((bool?)res["ok"] == true, "Running execution with Script Proxy PID completed cleanly");
+        check(Convert.ToInt32(res["scriptProxyPid"]) == 88412, "Final outcome surfaces runtime Script Proxy PID");
+        check(!capturedRunningEvents.Any(e => (string?)e["type"] == "execution.paused"), "Running Script Proxy PID NEVER emits execution.paused");
+        check(capturedRunningEvents.Any(e => (string?)e["type"] == "execution.scriptProxy" && Convert.ToInt32(e["scriptProxyPid"]) == 88412),
+            "Running Script Proxy PID emits non-pausing execution.scriptProxy event");
+    }
+
+    private sealed class MockComEqualExecutable
+    {
+        public string ID { get; set; } = string.Empty;
+        public string RefId { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public bool Disable { get; set; }
+        public List<object> Executables { get; } = new();
+
+        // Simulate COM wrappers whose value-equality collapses distinct instances.
+        public override bool Equals(object? obj) => obj is MockComEqualExecutable;
+        public override int GetHashCode() => 42;
+    }
+
+    private static void CheckRuntimeSubsetReenablesDisabledAncestorsAndUsesReferenceEquality(Action<bool, string> check)
+    {
+        var selectedChild = new MockComEqualExecutable { ID = "{A1}", RefId = @"Package\Seq\ChildA", Name = "ChildA", Disable = true };
+        var siblingChild = new MockComEqualExecutable { ID = "{A2}", RefId = @"Package\Seq\ChildB", Name = "ChildB", Disable = false };
+        var disabledParent = new MockComEqualExecutable { ID = "{P1}", RefId = @"Package\Seq", Name = "Seq", Disable = true };
+        disabledParent.Executables.Add(selectedChild);
+        disabledParent.Executables.Add(siblingChild);
+        var rootOther = new MockComEqualExecutable { ID = "{R2}", RefId = @"Package\Other", Name = "Other", Disable = false };
+        var rootPkg = new MockComEqualExecutable { ID = "{PKG}", RefId = "Package", Name = "Pkg", Disable = false };
+        rootPkg.Executables.Add(disabledParent);
+        rootPkg.Executables.Add(rootOther);
+
+        var (selected, skipped) = SubsetPackageMutator.ApplyToRuntimePackage(rootPkg, new[] { "{A1}" });
+        check(selected.Count == 1 && selected[0] == "{A1}", "ApplyToRuntimePackage selected ChildA under COM-equal wrappers");
+        check(!disabledParent.Disable, "ApplyToRuntimePackage re-enables disabled ancestor container of selected task");
+        check(!selectedChild.Disable, "ApplyToRuntimePackage re-enables selected task");
+        check(siblingChild.Disable, "ApplyToRuntimePackage disables unselected sibling inside kept container");
+        check(rootOther.Disable, "ApplyToRuntimePackage disables unselected root sibling");
+        check(skipped.Contains("{A2}") && skipped.Contains("{R2}"), "ApplyToRuntimePackage reports both skipped siblings");
+    }
+
     private static void CheckOptionalLiveWindowsSsisExecution(Action<bool, string> check)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_SSIS_LIVE"), "1", StringComparison.Ordinal))
@@ -709,6 +827,11 @@ public static class SyntheticDtsRuntimeCore
                 et.GetMethod("OnWarning")?.Invoke(events, new object?[] { node, 1001, name, "36 unmatched rows diverted.", "", 0, "" });
                 var customArgs = new object?[] { node, "OnPipelineRowsSent", "Rows sent", new object[] { "path-1", "Source -> Dest", "src", "OLE DB Source", "dst", "OLE DB Destination", 142800 }, name, true };
                 et.GetMethod("OnCustomEvent")?.Invoke(events, customArgs);
+            }
+            if (name == "EmitScriptProxyPid")
+            {
+                var proxyArgs = new object?[] { node, "VariaScriptProxyDebuggerWait", "Script proxy active", new object[] { 88412 }, name, true };
+                et.GetMethod("OnCustomEvent")?.Invoke(events, proxyArgs);
             }
         }
 

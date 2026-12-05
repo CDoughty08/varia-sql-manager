@@ -96,6 +96,13 @@ export type SsisExecutionEvent =
       readonly ssisHostPid: number
     }
   | {
+      readonly type: 'scriptProxy'
+      readonly runId: string
+      readonly packageId: string
+      readonly ssisHostPid: number
+      readonly scriptProxyPid: number
+    }
+  | {
       readonly type: 'nodeStatus'
       readonly runId: string
       readonly packageId: string

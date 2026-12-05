@@ -28,6 +28,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private readonly Action<int>? onScriptProxyPid;
     private readonly ConcurrentDictionary<string, long> startTicks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> failedNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> cumulativePipelineRows = new(StringComparer.OrdinalIgnoreCase);
     private int errorCount;
     private int warningCount;
 
@@ -65,7 +66,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
             case "OnError":
                 HandleError(args);
-                return true;
+                // Returning true tells ManagedDTS to cancel/abort execution immediately (ignoring
+                // MaximumErrorCount / FailPackageOnFailure / OnError handlers); only return true when stopped.
+                return isCancelled();
 
             case "OnWarning":
                 HandleWarning(args);
@@ -290,19 +293,30 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
         if (string.Equals(eventName, "OnPipelineRowsSent", StringComparison.OrdinalIgnoreCase) && eventArgs is not null && eventArgs.Length >= 5)
         {
-            // SSIS OnPipelineRowsSent arguments: [pathID, pathName, sourceID, sourceName, destID, destName, rowsSent]
+            // SSIS OnPipelineRowsSent fires once per buffer with that buffer's rowsSent (not cumulative):
+            // [pathID, pathName, sourceID, sourceName, destID, destName, rowsSent].
             var pathId = eventArgs[0]?.ToString();
             var pathName = eventArgs.Length > 1 ? eventArgs[1]?.ToString() : null;
             var srcName = eventArgs.Length > 3 ? eventArgs[3]?.ToString() : null;
             var dstName = eventArgs.Length > 5 ? eventArgs[5]?.ToString() : null;
-            var rows = TryToInt64(eventArgs[eventArgs.Length - 1]) ?? 0L;
+            var bufferRows = Math.Max(0L, TryToInt64(eventArgs[eventArgs.Length - 1]) ?? 0L);
 
-            batcher.EnqueueRowCount(pathId, pathName, srcName, dstName, rows, active: true);
+            var pathKey = !string.IsNullOrWhiteSpace(pathId)
+                ? pathId!.Trim()
+                : !string.IsNullOrWhiteSpace(pathName)
+                    ? pathName!.Trim()
+                    : $"{srcName?.Trim() ?? string.Empty}->{dstName?.Trim() ?? string.Empty}";
+            var cumulativeRows = cumulativePipelineRows.AddOrUpdate(
+                pathKey,
+                bufferRows,
+                (_, existing) => checked(existing + bufferRows));
+
+            batcher.EnqueueRowCount(pathId, pathName, srcName, dstName, cumulativeRows, active: true);
             batcher.EnqueueLog(
                 "rows",
                 string.IsNullOrWhiteSpace(pathName) ? sourceName : pathName!,
-                $"{srcName ?? "Source"} to {dstName ?? "Destination"}: {rows:N0} rows",
-                rows: rows);
+                $"{srcName ?? "Source"} to {dstName ?? "Destination"}: {cumulativeRows:N0} rows",
+                rows: cumulativeRows);
             return;
         }
 

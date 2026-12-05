@@ -24,6 +24,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 {
     public const string MethodName = "ssisHost.exec.run";
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
+    public const int MaxStagePayloadBytes = 64 * 1024 * 1024;
     public const int MaxIdChars = 1024;
     public const int MaxPasswordChars = 1024;
     public const int MaxSelectedExecutables = 512;
@@ -132,10 +133,13 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         try
         {
             // 1. Read payload strictly in memory (zero plaintext temp files).
+            int ownedLength;
             if (hasStage)
             {
                 using var stream = stageStore.OpenCommittedReadOnly(stageId!);
-                ownedBytes = new byte[stream.Length];
+                if (stream.Length > MaxStagePayloadBytes)
+                    throw new RequestException("TOO_LARGE", $"Staged SSIS payload exceeds the {MaxStagePayloadBytes / (1024 * 1024)} MiB in-memory limit.");
+                ownedBytes = new byte[(int)stream.Length];
                 var read = 0;
                 while (read < ownedBytes.Length)
                 {
@@ -143,15 +147,17 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     if (n == 0) break;
                     read += n;
                 }
+                ownedLength = read;
             }
             else
             {
                 ownedBytes = ParamValidation.DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64");
+                ownedLength = ownedBytes.Length;
             }
 
             if (kind == "package")
             {
-                var packageXml = Encoding.UTF8.GetString(ownedBytes);
+                var packageXml = Encoding.UTF8.GetString(ownedBytes, 0, ownedLength);
                 if (packageXml.Length > 0 && packageXml[0] == '\uFEFF')
                     packageXml = packageXml.Substring(1);
 
@@ -279,7 +285,22 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 {
                     if (session.TrySetScriptProxyPid(pid))
                     {
-                        EmitPausedEvent(context, runId, hostPid, pid, targetBand, scope);
+                        if (session.IsPaused)
+                        {
+                            EmitPausedEvent(context, runId, hostPid, pid, targetBand, scope);
+                        }
+                        else
+                        {
+                            // Execution is already running (not paused); surface the child PID without flipping state to paused.
+                            context.SendEvent(new Dictionary<string, object?>(StringComparer.Ordinal)
+                            {
+                                ["type"] = "execution.scriptProxy",
+                                ["runId"] = runId,
+                                ["ssisHostPid"] = (long)hostPid,
+                                ["scriptProxyPid"] = (long)pid
+                            }, droppable: false);
+                            batcher.EnqueueLog("info", "Varia.SsisHost", $".NET Script Proxy child active (PID {pid}).");
+                        }
                     }
                 });
 
@@ -295,6 +316,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 scope,
                 effectiveXml,
                 ownedBytes,
+                ownedLength,
                 packageEntryName,
                 packagePassword,
                 targetExecutableId,
@@ -337,6 +359,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         string scope,
         string? effectiveXml,
         byte[] rawBytes,
+        int rawLength,
         string? packageEntryName,
         string? packagePassword,
         string? targetExecutableId,
@@ -353,7 +376,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         {
             if (kind == "project")
             {
-                loadedProject = OpenProjectInMemory(managedDts, rawBytes, packagePassword);
+                loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword);
                 if (loadedProject is null)
                     return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR");
                 loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!);
@@ -435,13 +458,12 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
     }
 
-    private static object? OpenProjectInMemory(Assembly managedDts, byte[] rawBytes, string? password)
+    private static object? OpenProjectInMemory(Assembly managedDts, byte[] rawBytes, int rawLength, string? password)
     {
         var projType = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.Project", throwOnError: false, ignoreCase: false);
         if (projType is null)
             throw new RequestException("SSIS_RUNTIME_ERROR", "Microsoft.SqlServer.Dts.Runtime.Project type was not found.");
 
-        var stream = new MemoryStream(rawBytes, writable: false);
         MethodInfo? best = null;
         foreach (var method in projType.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
@@ -461,19 +483,28 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         if (best is null)
             throw new RequestException("SSIS_RUNTIME_ERROR", "Project.OpenProject(Stream, ...) was not found on runtime assembly.");
 
-        var parameters = best.GetParameters();
-        var args = new object?[parameters.Length];
-        args[0] = stream;
-        if (parameters.Length >= 2)
+        var stream = new MemoryStream(rawBytes, 0, rawLength, writable: false);
+        try
         {
-            args[1] = parameters[1].ParameterType.IsEnum
-                ? Enum.ToObject(parameters[1].ParameterType, 1) // StorageAccessMode.Read
-                : (object?)null;
-        }
-        if (parameters.Length >= 3)
-            args[2] = password;
+            var parameters = best.GetParameters();
+            var args = new object?[parameters.Length];
+            args[0] = stream;
+            if (parameters.Length >= 2)
+            {
+                args[1] = parameters[1].ParameterType.IsEnum
+                    ? Enum.ToObject(parameters[1].ParameterType, 1) // StorageAccessMode.Read
+                    : (object?)null;
+            }
+            if (parameters.Length >= 3)
+                args[2] = password;
 
-        return best.Invoke(null, args);
+            return best.Invoke(null, args);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     private static object? ResolvePackageFromProject(object project, string packageEntryName)

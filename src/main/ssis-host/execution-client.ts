@@ -32,6 +32,7 @@ export interface SsisHostExecutionTransport {
     bytes: Uint8Array,
     options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
   ): Promise<{ stageId: string; generation: number; bytes: number; sha256: string }>
+  abortStage?(stageId: string, options?: SsisHostRequestOptions): Promise<unknown>
   runExecution(
     params: SsisHostMethods['ssisHost.exec.run']['params'],
     options?: SsisHostRequestOptions
@@ -108,6 +109,13 @@ const hostResumedEventSchema = z.object({
   ssisHostPid: z.number().int().min(1)
 }).strict()
 
+const hostScriptProxyEventSchema = z.object({
+  type: z.literal('execution.scriptProxy'),
+  runId: z.string().min(1).max(64),
+  ssisHostPid: z.number().int().min(1),
+  scriptProxyPid: z.number().int().min(1)
+}).strict()
+
 const hostNodeStatusEventSchema = z.object({
   type: z.literal('execution.nodeStatus'),
   runId: z.string().min(1).max(64),
@@ -152,6 +160,7 @@ const hostEventSchema = z.discriminatedUnion('type', [
   hostStartedEventSchema,
   hostPausedEventSchema,
   hostResumedEventSchema,
+  hostScriptProxyEventSchema,
   hostNodeStatusEventSchema,
   hostRowCountsEventSchema,
   hostLogEventSchema
@@ -170,6 +179,7 @@ export class SsisHostExecutionClient {
   private readonly stopGraceMs: number
   private readonly activeByRunId = new Map<string, ActiveRunEntry>()
   private readonly activeByPackageId = new Map<string, ActiveRunEntry>()
+  private readonly startingPackages = new Set<string>()
 
   constructor(private readonly deps: SsisHostExecutionClientDeps = {}) {
     this.inlineThresholdBytes = deps.inlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD_BYTES
@@ -205,78 +215,84 @@ export class SsisHostExecutionClient {
       }
     }
 
-    if (this.activeByPackageId.has(params.packageId)) {
+    if (this.activeByPackageId.has(params.packageId) || this.startingPackages.has(params.packageId)) {
       throw new Error(`Package "${params.packageName}" is already running locally. Stop the active run first.`)
     }
 
-    // Probe installed ManagedDTS bands cleanly before launching execution.
-    let probeResult: SsisHostProbeResult
+    // Reserve synchronously before awaiting host.probe so concurrent start() calls for the same package cannot race.
+    this.startingPackages.add(params.packageId)
     try {
-      probeResult = await host.probe(params.targetBand)
-    } catch (error) {
-      const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
-      return {
-        supported: false,
-        reason: 'host-unavailable',
-        message: detail
+      // Probe installed ManagedDTS bands cleanly before launching execution.
+      let probeResult: SsisHostProbeResult
+      try {
+        probeResult = await host.probe(params.targetBand)
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
+        return {
+          supported: false,
+          reason: 'host-unavailable',
+          message: detail
+        }
       }
-    }
 
-    if (!probeResult.supported) {
-      return {
-        supported: false,
-        reason: 'windows-only',
-        message: 'Local SSIS package execution requires Windows.'
+      if (!probeResult.supported) {
+        return {
+          supported: false,
+          reason: 'windows-only',
+          message: 'Local SSIS package execution requires Windows.'
+        }
       }
-    }
 
-    const installedBands = probeResult.bands.filter(b => b.installed)
-    if (installedBands.length === 0) {
-      return {
-        supported: false,
-        reason: 'runtime-missing',
-        message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to execute packages locally.'
+      const installedBands = probeResult.bands.filter(b => b.installed)
+      if (installedBands.length === 0) {
+        return {
+          supported: false,
+          reason: 'runtime-missing',
+          message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to execute packages locally.'
+        }
       }
-    }
 
-    const effectiveBand: SsisHostTargetBand = installedBands.some(b => b.band === params.targetBand)
-      ? params.targetBand
-      : installedBands[installedBands.length - 1]!.band
+      const effectiveBand: SsisHostTargetBand = installedBands.some(b => b.band === params.targetBand)
+        ? params.targetBand
+        : installedBands[installedBands.length - 1]!.band
 
-    const runId = randomUUID()
-    const pauseAtStart = params.pauseAtStart === true
-    let resolveDone!: () => void
-    const done = new Promise<void>(resolve => { resolveDone = resolve })
+      const runId = randomUUID()
+      const pauseAtStart = params.pauseAtStart === true
+      let resolveDone!: () => void
+      const done = new Promise<void>(resolve => { resolveDone = resolve })
 
-    const entry: ActiveRunEntry = {
-      snapshot: {
+      const entry: ActiveRunEntry = {
+        snapshot: {
+          runId,
+          packageId: params.packageId,
+          packageName: params.packageName,
+          scope: params.scope,
+          status: 'starting',
+          targetBand: effectiveBand,
+          startedAt: new Date().toISOString()
+        },
+        stopping: false,
+        settled: false,
+        done
+      }
+
+      this.activeByRunId.set(runId, entry)
+      this.activeByPackageId.set(params.packageId, entry)
+
+      // Launch execution in the background so `start()` returns immediately and events stream live over IPC.
+      void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, resolveDone)
+
+      return {
+        supported: true,
         runId,
         packageId: params.packageId,
         packageName: params.packageName,
         scope: params.scope,
-        status: 'starting',
         targetBand: effectiveBand,
-        startedAt: new Date().toISOString()
-      },
-      stopping: false,
-      settled: false,
-      done
-    }
-
-    this.activeByRunId.set(runId, entry)
-    this.activeByPackageId.set(params.packageId, entry)
-
-    // Launch execution in the background so `start()` returns immediately and events stream live over IPC.
-    void this.driveRun(host, entry, params, effectiveBand, pauseAtStart, resolveDone)
-
-    return {
-      supported: true,
-      runId,
-      packageId: params.packageId,
-      packageName: params.packageName,
-      scope: params.scope,
-      targetBand: effectiveBand,
-      pauseAtStart
+        pauseAtStart
+      }
+    } finally {
+      this.startingPackages.delete(params.packageId)
     }
   }
 
@@ -359,6 +375,22 @@ export class SsisHostExecutionClient {
         const staged = await host.stageSnapshot(xmlBytes, { kind: 'package', targetBand: effectiveBand })
         pinnedGeneration = staged.generation
         entry.generation = staged.generation
+        // If stop() was invoked while chunked staging was in flight, abort the stage and exit without launching execution.
+        if (entry.stopping) {
+          await host.abortStage?.(staged.stageId, { generation: staged.generation }).catch(() => {})
+          this.emit({
+            type: 'completed',
+            runId: entry.snapshot.runId,
+            packageId: entry.snapshot.packageId,
+            status: 'cancelled',
+            elapsedMs: Date.now() - startedMs,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            message: 'Local SSIS execution was cancelled before starting.'
+          })
+          return
+        }
         runParams = {
           trusted: true,
           runId: entry.snapshot.runId,
@@ -372,6 +404,20 @@ export class SsisHostExecutionClient {
           pauseAtStart
         }
       } else {
+        if (entry.stopping) {
+          this.emit({
+            type: 'completed',
+            runId: entry.snapshot.runId,
+            packageId: entry.snapshot.packageId,
+            status: 'cancelled',
+            elapsedMs: Date.now() - startedMs,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            message: 'Local SSIS execution was cancelled before starting.'
+          })
+          return
+        }
         runParams = {
           trusted: true,
           runId: entry.snapshot.runId,
@@ -392,6 +438,11 @@ export class SsisHostExecutionClient {
         onSent: (id, gen) => {
           entry.requestId = id
           entry.generation = gen
+          // If stop() raced with framing before onSent fired, immediately deliver CANCEL + stopExecution.
+          if (entry.stopping) {
+            host.cancel(gen, id, cancelReasons.user)
+            void host.stopExecution({ runId: entry.snapshot.runId }, { generation: gen }).catch(() => {})
+          }
         },
         onEvent: raw => this.handleHostEvent(entry, raw)
       })
@@ -512,6 +563,21 @@ export class SsisHostExecutionClient {
           runId: ev.runId,
           packageId,
           ssisHostPid: ev.ssisHostPid
+        })
+        return true
+
+      case 'execution.scriptProxy':
+        entry.snapshot = {
+          ...entry.snapshot,
+          ssisHostPid: ev.ssisHostPid,
+          scriptProxyPid: ev.scriptProxyPid
+        }
+        this.emit({
+          type: 'scriptProxy',
+          runId: ev.runId,
+          packageId,
+          ssisHostPid: ev.ssisHostPid,
+          scriptProxyPid: ev.scriptProxyPid
         })
         return true
 

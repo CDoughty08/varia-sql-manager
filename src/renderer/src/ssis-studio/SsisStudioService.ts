@@ -317,6 +317,29 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         }
       }
     }
+    // Prune stale package execution state (and release matching local LongRuns) on workspace close/unload.
+    let nextExecutions = current.executionsByPackage
+    let executionsChanged = false
+    if (workspaceCleared) {
+      if (Object.keys(current.executionsByPackage).length > 0) {
+        for (const exec of Object.values(current.executionsByPackage)) {
+          this.releaseLocalLongRun(exec.runId)
+        }
+        nextExecutions = {}
+        executionsChanged = true
+      }
+    } else if (Object.keys(current.executionsByPackage).length > 0) {
+      const pruned: Record<string, SsisPackageExecutionState> = {}
+      for (const [pkgId, exec] of Object.entries(current.executionsByPackage)) {
+        if (validPackageIds.has(pkgId)) {
+          pruned[pkgId] = exec
+        } else {
+          this.releaseLocalLongRun(exec.runId)
+          executionsChanged = true
+        }
+      }
+      if (executionsChanged) nextExecutions = pruned
+    }
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
@@ -325,6 +348,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptSession: nextScriptSession,
       activeScriptDiagnostics: nextScriptDiagnostics,
       activeScriptBuildOutcome: nextScriptBuildOutcome,
+      ...(executionsChanged ? { executionsByPackage: nextExecutions } : {}),
       ...(workspaceCleared ? {
         activeTab: 'overview',
         connectionsByProject: {},
@@ -1122,8 +1146,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const result = unwrap(await ssis.startExecution(input))
     if (this.disposed) return result
     if (result.supported) {
-      this.trackLocalLongRun(result.runId, result.packageName || packageName)
       const existing = this.getSnapshot().executionsByPackage[input.packageId]
+      const alreadyTerminal = !!existing
+        && existing.runId === result.runId
+        && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
+      // Guard against fast completion where `completed` arrived over onExecutionEvent before invoke resolved.
+      if (!alreadyTerminal) {
+        this.trackLocalLongRun(result.runId, result.packageName || packageName)
+      }
       // Preserve early events if main already emitted them before the invoke promise resolved.
       if (!existing || existing.runId !== result.runId) {
         this.patch({
@@ -1232,6 +1262,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           pauseMessage: undefined
         }
         break
+      case 'scriptProxy':
+        next = {
+          ...base,
+          ssisHostPid: event.ssisHostPid,
+          scriptProxyPid: event.scriptProxyPid
+        }
+        break
       case 'nodeStatus': {
         const updated: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
         for (const u of event.updates) {
@@ -1248,11 +1285,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       case 'rowCounts': {
         const updated: Record<string, SsisPathRowCountUpdate> = { ...base.pathRowCounts }
         for (const u of event.updates) {
+          // Only index by bare `sourceName` when neither `pathId` nor `destName` is present
+          // (OnInformation "wrote N rows"), so multi-output transforms (e.g. Lookup Match vs No Match)
+          // never bleed counts onto sibling outgoing paths.
           const keys = [
             u.pathId,
             u.pathName,
             u.sourceName && u.destName ? `${u.sourceName}->${u.destName}` : undefined,
-            u.sourceName
+            !u.pathId && !u.destName ? u.sourceName : undefined
           ].filter((k): k is string => !!k)
           for (const key of keys) {
             updated[key] = u
@@ -1281,8 +1321,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         }
         break
       }
-      case 'completed':
+      case 'completed': {
         this.releaseLocalLongRun(event.runId)
+        const settledNodes: Record<string, SsisNodeExecutionStatus> = {}
+        for (const [k, v] of Object.entries(base.nodeStatuses)) {
+          settledNodes[k] = v === 'running' ? event.status : v
+        }
+        const settledRowCounts: Record<string, SsisPathRowCountUpdate> = {}
+        for (const [k, v] of Object.entries(base.pathRowCounts)) {
+          settledRowCounts[k] = v.active ? { ...v, active: false } : v
+        }
         next = {
           ...base,
           status: event.status,
@@ -1291,12 +1339,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           ...(event.ssisHostPid !== undefined ? { ssisHostPid: event.ssisHostPid } : {}),
           ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
           pauseMessage: undefined,
+          nodeStatuses: settledNodes,
+          pathRowCounts: settledRowCounts,
           errorCount: Math.max(base.errorCount, event.errorCount),
           warningCount: Math.max(base.warningCount, event.warningCount),
           droppedCount: Math.max(base.droppedCount, event.droppedEvents),
           summary: event.message
         }
         break
+      }
     }
 
     this.patch({

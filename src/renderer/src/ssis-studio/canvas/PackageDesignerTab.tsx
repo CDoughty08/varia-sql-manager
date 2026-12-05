@@ -147,6 +147,8 @@ export default function PackageDesignerTab({
   const [outputOpen, setOutputOpen] = useState(false)
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
+  const [startingExecution, setStartingExecution] = useState(false)
+  const startingExecutionRef = useRef(false)
 
   // Event Handlers tab state
   const [ehTargetId, setEhTargetId] = useState('__package__')
@@ -770,40 +772,42 @@ export default function PackageDesignerTab({
     : undefined
 
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
-    if (!model || !graphMeta) return
+    if (!model || !graphMeta || startingExecutionRef.current) return
     setExecNotice('')
     setSaveError('')
     if (!projectTrusted) {
       setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running packages locally.')
       return
     }
-    if (historyRef.current?.isLogicalDirty) {
-      const saved = await saveLogicalPackage()
-      if (!saved || !mountedRef.current) return
-    }
-
-    let scope: 'package' | 'container' | 'subset' = 'package'
-    let targetExecutableId: string | undefined
-    let selectedExecutableIds: string[] | undefined
-
-    if (mode === 'selected') {
-      const ids = [...selectedNodes]
-      if (ids.length === 0) return
-      const resolved = ids
-        .map(id => findExecutableById(model.executables, id))
-        .filter((exec): exec is SsisExecutableDto => !!exec)
-      if (resolved.length === 0) return
-      if (resolved.length === 1 && resolved[0]!.isContainer) {
-        scope = 'container'
-        targetExecutableId = resolved[0]!.dtsId || resolved[0]!.refId || resolved[0]!.objectName
-      } else {
-        scope = 'subset'
-        selectedExecutableIds = resolved.map(exec => exec.dtsId || exec.refId || exec.objectName)
-      }
-    }
-
-    setOutputOpen(true)
+    startingExecutionRef.current = true
+    setStartingExecution(true)
     try {
+      if (historyRef.current?.isLogicalDirty) {
+        const saved = await saveLogicalPackage()
+        if (!saved || !mountedRef.current) return
+      }
+
+      let scope: 'package' | 'container' | 'subset' = 'package'
+      let targetExecutableId: string | undefined
+      let selectedExecutableIds: string[] | undefined
+
+      if (mode === 'selected') {
+        const ids = [...selectedNodes]
+        if (ids.length === 0) return
+        const resolved = ids
+          .map(id => findExecutableById(model.executables, id))
+          .filter((exec): exec is SsisExecutableDto => !!exec)
+        if (resolved.length === 0) return
+        if (resolved.length === 1 && resolved[0]!.isContainer) {
+          scope = 'container'
+          targetExecutableId = resolved[0]!.dtsId || resolved[0]!.refId || resolved[0]!.objectName
+        } else {
+          scope = 'subset'
+          selectedExecutableIds = resolved.map(exec => exec.dtsId || exec.refId || exec.objectName)
+        }
+      }
+
+      setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
         packageId,
         scope,
@@ -818,6 +822,9 @@ export default function PackageDesignerTab({
     } catch (error) {
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
+    } finally {
+      startingExecutionRef.current = false
+      if (mountedRef.current) setStartingExecution(false)
     }
   }, [model, graphMeta, projectTrusted, saveLogicalPackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart])
 
@@ -1153,7 +1160,7 @@ export default function PackageDesignerTab({
 
     {/* PR 5B Calm Pro Local Execution Bar (Run Package, Run Selected (N), Pause at Start, Stop, live status + timer, Output dock) */}
     <RunBar
-      status={execStatus}
+      status={startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled') ? 'starting' : execStatus}
       startedAtMs={execState?.startedAtMs}
       elapsedMs={execState?.elapsedMs}
       selectedCount={subTab === 'controlFlow' ? selectedNodes.size : 0}

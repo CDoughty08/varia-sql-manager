@@ -10,6 +10,7 @@ import { SsisHostSupervisor } from '../src/main/ssis-host/supervisor'
 import type { SsisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { SsisExecutionService, SsisExecutionUntrustedError } from '../src/main/ssis-studio/execution'
 import { ssisStartExecutionSchema, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
+import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
@@ -268,7 +269,28 @@ describe('PR 5B — ssis.localRun LongRun scope isolation (close/reload guarded;
       platform: 'win32',
       confirmClose: async () => ({ ok: true, value: 'discard' as const }),
       ssisStudio: {
-        getWorkspace: async () => ({ ok: true, value: { kind: 'none', name: '', displayLocation: '', trusted: true, projects: [], vaultAvailable: false, hostState: { supported: true, status: 'standby' } } }),
+        getWorkspace: async () => ({
+          ok: true,
+          value: {
+            kind: 'standalone',
+            solutionId: 'sol-1',
+            name: 'DailyWarehouseLoad.dtsx',
+            displayLocation: 'C:\\DailyWarehouseLoad.dtsx',
+            trusted: true,
+            projects: [],
+            standalonePackage: {
+              id: 'pkg-1',
+              name: 'DailyWarehouseLoad.dtsx',
+              relativePath: 'DailyWarehouseLoad.dtsx',
+              entryPoint: true,
+              protectionLevel: 'DontSaveSensitive',
+              executableCount: 1,
+              hasLayoutSidecar: false
+            },
+            vaultAvailable: false,
+            hostState: { supported: true, status: 'standby' }
+          }
+        }),
         listRecent: async () => ({ ok: true, value: [] }),
         listVault: async () => ({ ok: true, value: { available: false, entries: [] } }),
         openSolutionDialog: async () => ({ ok: true, value: null }),
@@ -451,5 +473,246 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
 
     await act(async () => { stopBtn.click() })
     expect(onStop).toHaveBeenCalledWith('run-42')
+  })
+
+  it('prevents concurrent TOCTOU duplicate runs for the same package and aborts cleanly if stopped during staging', async () => {
+    // 1. Concurrent start() calls while probe() is pending must reject the second call synchronously.
+    let resolveProbe!: () => void
+    const probeGate = new Promise<void>(r => { resolveProbe = r })
+    let runCalls = 0
+    const abortStageCalls: string[] = []
+    let resolveStage!: () => void
+    const stageGate = new Promise<void>(r => { resolveStage = r })
+
+    const fakeTransport = {
+      supported: true,
+      probe: async () => {
+        await probeGate
+        return {
+          supported: true as const,
+          arch: 'x64' as const,
+          runtime: 'net48' as const,
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0' as const, sqlVersion: '2022' as const, assemblyVersion: '16.0.0.0', installed: true }]
+        }
+      },
+      stageSnapshot: async () => {
+        await stageGate
+        return { stageId: 'stage-race-1', generation: 7, bytes: 2048, sha256: 'abc' }
+      },
+      abortStage: async (stageId: string) => {
+        abortStageCalls.push(stageId)
+      },
+      runExecution: async () => {
+        runCalls++
+        return {
+          ok: true,
+          status: 'succeeded' as const,
+          elapsedMs: 10,
+          ssisHostPid: 1001,
+          errorCount: 0,
+          warningCount: 0,
+          droppedEvents: 0,
+          skippedExecutableIds: [],
+          message: 'ok'
+        }
+      },
+      resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+      stopExecution: async () => ({ runId: '', stopped: true, found: true }),
+      cancel: () => {},
+      stop: async () => {}
+    }
+
+    const collector = new EventCollector()
+    const client = new SsisHostExecutionClient({
+      host: fakeTransport,
+      inlineThresholdBytes: 16, // Force chunked staging path
+      onEvent: collector.push
+    })
+
+    const firstPromise = client.start({
+      trusted: true,
+      packageId: 'pkg-race',
+      packageName: 'RacePkg.dtsx',
+      packageXml: '<DTS:Executable>payload-larger-than-16-bytes</DTS:Executable>',
+      scope: 'package',
+      targetBand: '16.0'
+    })
+
+    // Second concurrent start() while first is still awaiting probe() MUST throw!
+    await expect(client.start({
+      trusted: true,
+      packageId: 'pkg-race',
+      packageName: 'RacePkg.dtsx',
+      packageXml: '<DTS:Executable>payload-larger-than-16-bytes</DTS:Executable>',
+      scope: 'package',
+      targetBand: '16.0'
+    })).rejects.toThrow(/already running locally/i)
+
+    resolveProbe()
+    const started = await firstPromise
+    expect(started.supported).toBe(true)
+    if (!started.supported) return
+
+    // 2. Call stop(runId) while driveRun is awaiting stageSnapshot(); must abort stage and NEVER call runExecution!
+    const stopPromise = client.stop(started.runId)
+    resolveStage()
+    const stopped = await stopPromise
+    expect(stopped.stopped).toBe(true)
+    const completed = await collector.waitFor(e => e.type === 'completed')
+    expect(abortStageCalls).toEqual(['stage-race-1'])
+    expect(runCalls).toBe(0)
+    expect(completed.type === 'completed' && completed.status).toBe('cancelled')
+  })
+
+  it('does not leak a LongRun on fast completion, prunes on workspace close, settles rowCounts/nodes, and isolates multi-output path counts', async () => {
+    const setLongRuns = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const longRuns = new LongRunService({ api: { setLongRuns } })
+    let emitExecEvent: ((event: SsisExecutionEvent) => void) | undefined
+    let emitWorkspace: ((ws: SsisWorkspaceSnapshot) => void) | undefined
+
+    const api = {
+      platform: 'win32' as const,
+      confirmClose: async () => ({ ok: true as const, value: 'discard' as const }),
+      ssisStudio: {
+        getWorkspace: async () => ({
+          ok: true as const,
+          value: {
+            kind: 'standalone' as const,
+            solutionId: 'sol-1',
+            name: 'FastPkg.dtsx',
+            displayLocation: 'C:\\FastPkg.dtsx',
+            trusted: true,
+            projects: [],
+            standalonePackage: {
+              id: 'pkg-fast',
+              name: 'FastPkg.dtsx',
+              relativePath: 'FastPkg.dtsx',
+              entryPoint: true,
+              protectionLevel: 'DontSaveSensitive',
+              executableCount: 1,
+              hasLayoutSidecar: false
+            },
+            vaultAvailable: true,
+            hostState: { supported: true, status: 'ready' as const }
+          }
+        }),
+        listRecent: async () => ({ ok: true as const, value: [] }),
+        listVault: async () => ({ ok: true as const, value: { available: true, entries: [] } }),
+        getExecutionState: async () => ({ ok: true as const, value: { supported: true, activeRuns: [] } }),
+        startExecution: async () => {
+          // Simulate fast completion arriving over onExecutionEvent BEFORE startExecution IPC resolves!
+          emitExecEvent?.({
+            type: 'started',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            packageName: 'FastPkg.dtsx',
+            scope: 'package',
+            targetBand: '16.0',
+            ssisHostPid: 4000,
+            skippedExecutableIds: []
+          })
+          emitExecEvent?.({
+            type: 'nodeStatus',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            updates: [{ executableId: 'task-1', name: 'Task 1', status: 'running' }]
+          })
+          emitExecEvent?.({
+            type: 'rowCounts',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            updates: [
+              { pathId: 'path-match', pathName: 'Lookup Match Output', sourceName: 'Lookup', destName: 'MatchDest', rows: 500, active: true }
+            ]
+          })
+          emitExecEvent?.({
+            type: 'scriptProxy',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            ssisHostPid: 4000,
+            scriptProxyPid: 4111
+          })
+          emitExecEvent?.({
+            type: 'completed',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            status: 'succeeded',
+            elapsedMs: 12,
+            ssisHostPid: 4000,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            message: 'Succeeded quickly.'
+          })
+          return {
+            ok: true as const,
+            value: {
+              supported: true as const,
+              runId: 'run-fast',
+              packageId: 'pkg-fast',
+              packageName: 'FastPkg.dtsx',
+              scope: 'package' as const,
+              targetBand: '16.0' as const,
+              pauseAtStart: false
+            }
+          }
+        },
+        resumeExecution: async () => ({ ok: true as const, value: { runId: 'run-fast', resumed: false, found: false } }),
+        stopExecution: async () => ({ ok: true as const, value: { runId: 'run-fast', stopped: true, found: true } }),
+        onWorkspaceChanged: (cb: (ws: SsisWorkspaceSnapshot) => void) => { emitWorkspace = cb; return () => {} },
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => { emitExecEvent = cb; return () => {} }
+      }
+    }
+
+    const service = new SsisStudioService(api as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const binding = service.useLongRuns(longRuns)
+
+    await service.startLocalExecution({ packageId: 'pkg-fast', scope: 'package' }, 'FastPkg.dtsx')
+
+    // Fast completion must NOT leak a LongRun handle!
+    expect(longRuns.getSnapshot().runs).toEqual([])
+    expect(longRuns.closeRefusal()).toBeUndefined()
+    const state = service.getSnapshot().executionsByPackage['pkg-fast']
+    expect(state?.status).toBe('succeeded')
+    expect(state?.scriptProxyPid).toBe(4111)
+    // Still-running nodes settle to terminal status & rowCount pills flip active -> false!
+    expect(state?.nodeStatuses['task-1']).toBe('succeeded')
+    expect(state?.pathRowCounts['path-match']?.active).toBe(false)
+    // Bare `Lookup` key MUST NOT be indexed when destName/pathId are present (prevents bleeding onto No Match path)!
+    expect(state?.pathRowCounts['Lookup']).toBeUndefined()
+    expect(state?.pathRowCounts['lookup']).toBeUndefined()
+    expect(state?.pathRowCounts['Lookup->MatchDest']?.rows).toBe(500)
+
+    // Closing the workspace must prune executionsByPackage and release any active LongRun!
+    emitExecEvent?.({
+      type: 'started',
+      runId: 'run-active-2',
+      packageId: 'pkg-fast',
+      packageName: 'FastPkg.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 4000,
+      skippedExecutableIds: []
+    })
+    expect(longRuns.getSnapshot().runs.length).toBe(1)
+
+    emitWorkspace?.({
+      kind: 'none',
+      name: '',
+      displayLocation: '',
+      trusted: false,
+      projects: [],
+      vaultAvailable: true,
+      hostState: { supported: true, status: 'standby' }
+    })
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+    expect(longRuns.getSnapshot().runs).toEqual([])
+
+    binding.dispose()
+    service.dispose()
+    longRuns.dispose()
   })
 })

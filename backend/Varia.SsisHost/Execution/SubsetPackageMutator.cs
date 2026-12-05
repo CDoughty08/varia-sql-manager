@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Xml;
 using Varia.SsisHost.Protocol;
@@ -157,8 +158,9 @@ internal static class SubsetPackageMutator
             throw new RequestException("INVALID_PARAMS", "Partial subset execution requires at least one selected executable.");
 
         var all = new List<(object Exec, object? Parent, string? Id, string? RefId, string? Name)>();
-        var parentMap = new Dictionary<object, object?>();
-        var childrenMap = new Dictionary<object, List<object>>();
+        var refComparer = ReferenceEqualityComparer.Instance;
+        var parentMap = new Dictionary<object, object?>(refComparer);
+        var childrenMap = new Dictionary<object, List<object>>(refComparer);
 
         void Walk(object container, object? parentExec, int depth)
         {
@@ -192,7 +194,7 @@ internal static class SubsetPackageMutator
         if (all.Count == 0)
             throw new RequestException("NOT_FOUND", "The package contains no control flow executables to run.");
 
-        var matched = new HashSet<object>();
+        var matched = new HashSet<object>(refComparer);
         foreach (var rawTarget in selectedIds)
         {
             var target = rawTarget?.Trim();
@@ -210,7 +212,7 @@ internal static class SubsetPackageMutator
         if (matched.Count == 0)
             throw new RequestException("NOT_FOUND", "None of the selected executables were found in the package.");
 
-        var keep = new HashSet<object>();
+        var keep = new HashSet<object>(refComparer);
         void AddDescendants(object node)
         {
             keep.Add(node);
@@ -238,10 +240,12 @@ internal static class SubsetPackageMutator
             var disableProp = entry.Exec.GetType().GetProperty("Disable");
             if (keep.Contains(entry.Exec))
             {
+                // Re-enable both matched executables and ancestor containers needed to reach them,
+                // mirroring MutateForSubset so a selected task inside a disabled container can execute.
+                if (disableProp?.CanWrite == true) disableProp.SetValue(entry.Exec, false);
                 if (matched.Contains(entry.Exec))
                 {
                     selectedOut.Add(primary);
-                    if (disableProp?.CanWrite == true) disableProp.SetValue(entry.Exec, false);
                 }
             }
             else
@@ -252,6 +256,13 @@ internal static class SubsetPackageMutator
         }
 
         return (selectedOut, skippedOut);
+    }
+
+    private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
+    {
+        public static readonly ReferenceEqualityComparer Instance = new();
+        public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
+        public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
     }
 
     private static XmlDocument LoadHardenedXml(string xml)

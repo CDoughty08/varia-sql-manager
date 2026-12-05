@@ -292,6 +292,12 @@ export class SsisHostSupervisor {
     }
   }
 
+  /** Aborts a staged payload by ID on the given host generation so sensitive buffers are zeroed immediately. */
+  async abortStage(stageId: string, options: SsisHostRequestOptions = {}): Promise<void> {
+    if (!this.supported) return
+    await this.request('ssisHost.stage.abort', { stageId }, options).catch(() => {})
+  }
+
   /** Protects sensitive bytes with Windows DPAPI CurrentUser (UserKey) scope. */
   async dpapiProtect(data: Uint8Array, entropy?: Uint8Array): Promise<string> {
     if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
