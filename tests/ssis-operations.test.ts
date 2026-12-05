@@ -285,7 +285,7 @@ describe('Integration Services Operations documents', () => {
     fixture.handle().set({ status: 'live', probes: { 'ssis.operations.list': { state: 'unavailable', intervalMs: 2000, effectiveIntervalMs: 2000, reason: 'NOT_SUPPORTED', note: 'n/a' } } })
     const markup = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(SsisOperations, { documentId: id }) }))
     expect(markup).toContain(operationsText.stoppingOperation(42))
-    expect(markup).toContain('Cancel stopping operation 42')
+    expect(markup).toContain('aria-label="Cancel stopping operation 42"')
     fixture.handle().set({ status: 'live', probes: {} })
 
     const requestId = api.executeSsis.mock.calls[0][0].requestId

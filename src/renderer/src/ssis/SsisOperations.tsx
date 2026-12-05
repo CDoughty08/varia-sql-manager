@@ -127,7 +127,7 @@ function StoppingBar({ stopping, onCancel }: { readonly stopping: readonly numbe
     {stopping.map(operationId => <div key={operationId} className="ssis-notice" role="status">
       <Icon name="loading" spin />
       <span className="ssis-notice-text">{operationsText.stoppingOperation(operationId)}</span>
-      <button type="button" className="ssis-tool" title={`Cancel stopping operation ${operationId}`} onClick={() => onCancel(operationId)}>Cancel</button>
+      <button type="button" className="ssis-tool" aria-label={`Cancel stopping operation ${operationId}`} title={`Cancel stopping operation ${operationId}`} onClick={() => onCancel(operationId)}>Cancel</button>
     </div>)}
   </>
 }
