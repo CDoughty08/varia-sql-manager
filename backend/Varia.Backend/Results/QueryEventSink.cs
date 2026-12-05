@@ -23,6 +23,7 @@ internal sealed class QueryEventSink : IDisposable
     private int characters;
     private long lastProgress, lastFlush;
     private volatile bool dirty;
+    private int ticking;
     private bool stopped;
     private int completedBatches, totalBatches, batchNumber, iteration;
 
@@ -171,12 +172,45 @@ internal sealed class QueryEventSink : IDisposable
 
     private void Tick()
     {
+        if (Interlocked.CompareExchange(ref ticking, 1, 0) != 0) return;
+        try
+        {
+            List<ResultSetBuffer>? due = null;
+            lock (gate)
+            {
+                if (stopped) return;
+                foreach (var set in open)
+                {
+                    if (set.AutoSeal) (due ??= []).Add(set);
+                }
+            }
+            if (due is not null)
+            {
+                var sealNow = Environment.TickCount64;
+                foreach (var set in due)
+                {
+                    if (set.TrySealIfDue(sealNow)) SealedIfOpen(set);
+                }
+            }
+            lock (gate)
+            {
+                if (stopped) return;
+                var now = Environment.TickCount64;
+                if (now - lastFlush >= IntervalMs) FlushMessages();
+                if (dirty && now - Interlocked.Read(ref lastProgress) >= IntervalMs) EmitProgress();
+            }
+        }
+        finally { Volatile.Write(ref ticking, 0); }
+    }
+
+    private void SealedIfOpen(ResultSetBuffer set)
+    {
         lock (gate)
         {
-            if (stopped) return;
-            var now = Environment.TickCount64;
-            if (now - lastFlush >= IntervalMs) FlushMessages();
-            if (dirty && now - Interlocked.Read(ref lastProgress) >= IntervalMs) EmitProgress();
+            if (stopped || !open.Contains(set)) return;
+            dirty = true;
+            if (emit is null) return;
+            if (firstSeals.Add(set.ResultId) || Environment.TickCount64 - Interlocked.Read(ref lastProgress) >= IntervalMs) EmitProgress();
         }
     }
 
