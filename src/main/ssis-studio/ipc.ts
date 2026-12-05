@@ -29,6 +29,7 @@ import { registerSsisConnectionsIpc, type SsisConnectionsService } from './conne
 import { registerSsisStudioGraphIpc } from './graph'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 import { registerSsisStudioDataFlowIpc } from './dataflow'
+import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -37,6 +38,7 @@ export interface SsisStudioIpcDeps {
   readonly session: SsisStudioSessionService
   readonly connections?: SsisConnectionsService
   readonly winforms?: SsisWinFormsService
+  readonly execution?: SsisExecutionService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
@@ -247,4 +249,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
   }
   registerSsisStudioDataFlowIpc(deps)
+  if (deps.execution) {
+    registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
+  }
 }

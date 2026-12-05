@@ -35,3 +35,10 @@ export {
   type SsisWinFormsServiceDeps
 } from './winforms'
 export { loadSsisDataFlow, refreshSsisMetadata, registerSsisStudioDataFlowIpc, saveSsisDataFlow, type SsisStudioDataFlowIpcDeps } from './dataflow'
+export {
+  SsisExecutionUntrustedError,
+  SsisExecutionService,
+  registerSsisStudioExecutionIpc,
+  type SsisExecutionServiceDeps,
+  type SsisStudioExecutionIpcDeps
+} from './execution'

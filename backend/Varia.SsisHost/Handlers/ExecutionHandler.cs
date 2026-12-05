@@ -1,0 +1,781 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Varia.SsisHost.Execution;
+using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
+
+namespace Varia.SsisHost.Handlers;
+
+/// <summary>
+/// Runs an SSIS package, single container, or Ctrl+Click partial subset strictly in memory via runtime-loaded
+/// ManagedDTS reflection and a dynamically emitted Reflection.Emit IDTSEvents proxy (zero compile-time
+/// Microsoft.SqlServer.* references; zero plaintext temp files).
+/// Supports Pause-at-Start gating (surfacing both Varia.SsisHost PID and optional Tier B .NET Script Proxy PID),
+/// bounded event batching, and responsive CANCEL / stop.
+/// </summary>
+internal sealed class ExecutionRunHandler : ISsisHostHandler
+{
+    public const string MethodName = "ssisHost.exec.run";
+    public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
+    public const int MaxStagePayloadBytes = 64 * 1024 * 1024;
+    public const int MaxIdChars = 1024;
+    public const int MaxPasswordChars = 1024;
+    public const int MaxSelectedExecutables = 512;
+
+    private static readonly int MaxInlineBase64Chars = ((MaxInlineXmlBytes + 2) / 3) * 4 + 4;
+
+    private readonly StageStore stageStore;
+    private readonly RuntimeAssemblyLoader runtimeLoader;
+    private readonly DynamicAdapterEmitter adapterEmitter;
+    private readonly ExecutionRegistry registry;
+    private readonly Func<int?>? scriptProxyPidProbe;
+
+    public ExecutionRunHandler(
+        StageStore stageStore,
+        RuntimeAssemblyLoader runtimeLoader,
+        DynamicAdapterEmitter adapterEmitter,
+        ExecutionRegistry registry,
+        Func<int?>? scriptProxyPidProbe = null)
+    {
+        this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
+        this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
+        this.adapterEmitter = adapterEmitter ?? throw new ArgumentNullException(nameof(adapterEmitter));
+        this.registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        this.scriptProxyPidProbe = scriptProxyPidProbe;
+    }
+
+    public string Method => MethodName;
+    public bool IsSensitiveRequest => true;
+    public bool IsSensitiveResponse => false;
+
+    public async Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
+    {
+        ParamValidation.EnsureOnlyKeys(
+            parameters,
+            "trusted",
+            "runId",
+            "kind",
+            "scope",
+            "stageId",
+            "packageXmlBase64",
+            "packageEntryName",
+            "packagePassword",
+            "targetBand",
+            "targetExecutableId",
+            "selectedExecutableIds",
+            "pauseAtStart");
+        context.Token.ThrowIfCancellationRequested();
+
+        // Defense-in-depth Workspace Trust check inside Varia.SsisHost.
+        if (!parameters.TryGetValue("trusted", out var trustedObj) || trustedObj is not bool trusted || !trusted)
+        {
+            throw new RequestException(
+                "SSIS_UNTRUSTED_WORKSPACE",
+                "Local SSIS execution is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+        }
+
+        var runId = ParamValidation.OptionalString(parameters, "runId", 1, 64)?.Trim() ?? Guid.NewGuid().ToString("D");
+        var kind = ParamValidation.OptionalString(parameters, "kind", 1, 16) ?? "package";
+        if (kind != "package" && kind != "project")
+            throw new RequestException("INVALID_PARAMS", "Parameter 'kind' must be 'package' or 'project'.");
+
+        var scope = ParamValidation.OptionalString(parameters, "scope", 1, 16) ?? "package";
+        if (scope != "package" && scope != "container" && scope != "subset")
+            throw new RequestException("INVALID_PARAMS", "Parameter 'scope' must be 'package', 'container', or 'subset'.");
+
+        var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
+        var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
+        var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
+        var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
+        var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+        if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
+            throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+
+        var targetExecutableId = ParamValidation.OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
+        var selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
+        var pauseAtStart = parameters.TryGetValue("pauseAtStart", out var pauseObj) && pauseObj is bool p && p;
+
+        if (parameters.TryGetValue("pauseAtStart", out var rawPause) && rawPause is not null && rawPause is not bool)
+            throw new RequestException("INVALID_PARAMS", "Parameter 'pauseAtStart' must be a boolean.");
+
+        if (scope == "container" && string.IsNullOrEmpty(targetExecutableId))
+            throw new RequestException("INVALID_PARAMS", "Single-container execution requires 'targetExecutableId'.");
+        if (scope == "subset" && selectedExecutableIds.Count == 0)
+            throw new RequestException("INVALID_PARAMS", "Partial subset execution requires at least one entry in 'selectedExecutableIds'.");
+        if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
+            throw new RequestException("INVALID_PARAMS", "Project stream execution requires 'packageEntryName'.");
+
+        var hasStage = !string.IsNullOrEmpty(stageId);
+        var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
+        if (hasStage == hasInline)
+            throw new RequestException("INVALID_PARAMS", "Exactly one of 'stageId' or 'packageXmlBase64' must be provided.");
+
+        var sw = Stopwatch.StartNew();
+        var hostPid = Process.GetCurrentProcess().Id;
+        var session = registry.Register(runId, context.Token);
+        byte[]? ownedBytes = null;
+        string? effectiveXml = null;
+        IReadOnlyList<string> skippedIds = Array.Empty<string>();
+        var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : new[] { packagePassword! };
+
+        using var batcher = new ExecutionEventBatcher(
+            runId,
+            (payload, droppable) => context.SendEvent(payload, droppable),
+            secretsToScrub: secrets);
+
+        try
+        {
+            // 1. Read payload strictly in memory (zero plaintext temp files).
+            int ownedLength;
+            if (hasStage)
+            {
+                using var stream = stageStore.OpenCommittedReadOnly(stageId!);
+                if (stream.Length > MaxStagePayloadBytes)
+                    throw new RequestException("TOO_LARGE", $"Staged SSIS payload exceeds the {MaxStagePayloadBytes / (1024 * 1024)} MiB in-memory limit.");
+                ownedBytes = new byte[(int)stream.Length];
+                var read = 0;
+                while (read < ownedBytes.Length)
+                {
+                    var n = stream.Read(ownedBytes, read, ownedBytes.Length - read);
+                    if (n == 0) break;
+                    read += n;
+                }
+                ownedLength = read;
+            }
+            else
+            {
+                ownedBytes = ParamValidation.DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64");
+                ownedLength = ownedBytes.Length;
+            }
+
+            if (kind == "package")
+            {
+                var packageXml = Encoding.UTF8.GetString(ownedBytes, 0, ownedLength);
+                if (packageXml.Length > 0 && packageXml[0] == '\uFEFF')
+                    packageXml = packageXml.Substring(1);
+
+                // Fail closed on UserKey or locked password-protected packages.
+                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+
+                if (scope == "subset")
+                {
+                    var mutated = SubsetPackageMutator.MutateForSubset(packageXml, selectedExecutableIds);
+                    effectiveXml = mutated.EffectiveXml;
+                    skippedIds = mutated.SkippedExecutableIds;
+                }
+                else
+                {
+                    effectiveXml = packageXml;
+                }
+            }
+
+            // 2. Load ManagedDTS runtime assembly for targetBand (zero compile-time Microsoft.SqlServer.* refs).
+            Assembly managedDts;
+            try
+            {
+                managedDts = runtimeLoader.LoadBand(targetBand);
+            }
+            catch (FileNotFoundException)
+            {
+                return BuildOutcome(
+                    ok: false,
+                    status: "unsupported",
+                    elapsedMs: sw.ElapsedMilliseconds,
+                    hostPid: hostPid,
+                    scriptProxyPid: null,
+                    errorCount: 0,
+                    warningCount: 0,
+                    droppedEvents: 0,
+                    skippedIds: skippedIds,
+                    message: $"SQL Server Integration Services runtime (ManagedDTS {targetBand}) is not installed on this machine.",
+                    code: "SSIS_RUNTIME_MISSING");
+            }
+            catch (BadImageFormatException ex)
+            {
+                return BuildOutcome(
+                    ok: false,
+                    status: "unsupported",
+                    elapsedMs: sw.ElapsedMilliseconds,
+                    hostPid: hostPid,
+                    scriptProxyPid: null,
+                    errorCount: 0,
+                    warningCount: 0,
+                    droppedEvents: 0,
+                    skippedIds: skippedIds,
+                    message: "ManagedDTS assembly architecture mismatch: " + ex.Message,
+                    code: "SSIS_RUNTIME_MISSING");
+            }
+
+            // 3. Emit execution.started event (and skipped node statuses for subset runs).
+            var startedSkipped = new List<object?>(skippedIds.Count);
+            foreach (var skipped in skippedIds)
+            {
+                startedSkipped.Add(skipped);
+                batcher.EnqueueNodeStatus(skipped, skipped, null, "skipped");
+            }
+            context.SendEvent(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "execution.started",
+                ["runId"] = runId,
+                ["scope"] = scope,
+                ["targetBand"] = targetBand,
+                ["ssisHostPid"] = (long)hostPid,
+                ["skippedExecutableIds"] = startedSkipped
+            }, droppable: false);
+            batcher.Flush(essential: true);
+
+            // 4. Pause at Start gate (if requested): wait cleanly on ManualResetEventSlim / TaskCompletionSource
+            //    before running the first task, surfacing both Varia.SsisHost PID and optional Tier B Script Proxy PID.
+            if (pauseAtStart)
+            {
+                session.EnterPause();
+                var probedProxyPid = scriptProxyPidProbe?.Invoke();
+                if (probedProxyPid.HasValue && probedProxyPid.Value > 0)
+                    session.TrySetScriptProxyPid(probedProxyPid.Value);
+
+                EmitPausedEvent(context, runId, hostPid, session.ScriptProxyPid, targetBand, scope);
+                batcher.EnqueueLog(
+                    "info",
+                    "Varia.SsisHost",
+                    session.ScriptProxyPid.HasValue
+                        ? $"Paused at start — Varia.SsisHost PID {hostPid}, .NET Script Proxy PID {session.ScriptProxyPid.Value}. Attach debugger and click Resume."
+                        : $"Paused at start — Varia.SsisHost PID {hostPid}. Attach debugger and click Resume.");
+                batcher.Flush(essential: true);
+
+                var resumed = await session.WaitForResumeAsync().ConfigureAwait(false);
+                if (!resumed || session.IsCancelled)
+                {
+                    batcher.EnqueueLog("warning", "Varia.SsisHost", "Execution cancelled while paused at start.");
+                    batcher.FlushFinal();
+                    return BuildOutcome(
+                        ok: false,
+                        status: "cancelled",
+                        elapsedMs: sw.ElapsedMilliseconds,
+                        hostPid: hostPid,
+                        scriptProxyPid: session.ScriptProxyPid,
+                        errorCount: 0,
+                        warningCount: 0,
+                        droppedEvents: batcher.DroppedCount,
+                        skippedIds: skippedIds,
+                        message: "Local SSIS execution was cancelled while paused at start.");
+                }
+
+                context.SendEvent(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "execution.resumed",
+                    ["runId"] = runId,
+                    ["ssisHostPid"] = (long)hostPid
+                }, droppable: false);
+                batcher.EnqueueLog("info", "Varia.SsisHost", "Resumed execution.");
+                batcher.Flush(essential: true);
+            }
+
+            // 5. Execute strictly in memory on a worker thread with dynamically emitted IDTSEvents proxy.
+            var bridge = new DtsEventsBridge(
+                batcher,
+                isCancelled: () => session.IsCancelled,
+                onScriptProxyPid: pid =>
+                {
+                    if (session.TrySetScriptProxyPid(pid))
+                    {
+                        if (session.IsPaused)
+                        {
+                            EmitPausedEvent(context, runId, hostPid, pid, targetBand, scope);
+                        }
+                        else
+                        {
+                            // Execution is already running (not paused); surface the child PID without flipping state to paused.
+                            context.SendEvent(new Dictionary<string, object?>(StringComparer.Ordinal)
+                            {
+                                ["type"] = "execution.scriptProxy",
+                                ["runId"] = runId,
+                                ["ssisHostPid"] = (long)hostPid,
+                                ["scriptProxyPid"] = (long)pid
+                            }, droppable: false);
+                            batcher.EnqueueLog("info", "Varia.SsisHost", $".NET Script Proxy child active (PID {pid}).");
+                        }
+                    }
+                });
+
+            var eventsInterface = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", throwOnError: false, ignoreCase: false)
+                ?? managedDts.GetType("MockDts.IDTSEvents", throwOnError: false, ignoreCase: false);
+            var eventsProxy = eventsInterface is not null && eventsInterface.IsInterface
+                ? adapterEmitter.CreateProxy(eventsInterface, bridge)
+                : null;
+
+            var execResult = await Task.Run(() => ExecuteInMemory(
+                managedDts,
+                kind,
+                scope,
+                effectiveXml,
+                ownedBytes,
+                ownedLength,
+                packageEntryName,
+                packagePassword,
+                targetExecutableId,
+                selectedExecutableIds,
+                eventsProxy,
+                session,
+                batcher,
+                ref skippedIds)).ConfigureAwait(false);
+
+            batcher.FlushFinal();
+
+            var finalStatus = session.IsCancelled
+                ? "cancelled"
+                : execResult.Status;
+
+            return BuildOutcome(
+                ok: finalStatus == "succeeded",
+                status: finalStatus,
+                elapsedMs: sw.ElapsedMilliseconds,
+                hostPid: hostPid,
+                scriptProxyPid: session.ScriptProxyPid,
+                errorCount: bridge.ErrorCount,
+                warningCount: bridge.WarningCount,
+                droppedEvents: batcher.DroppedCount,
+                skippedIds: skippedIds,
+                message: ConnectionTestHandler.ScrubDiagnostics(execResult.Message, secrets),
+                code: execResult.Code);
+        }
+        finally
+        {
+            if (ownedBytes is not null) SecureBuffer.Zero(ownedBytes);
+            if (hasStage) stageStore.Abort(stageId!);
+            registry.Unregister(runId);
+        }
+    }
+
+    private (string Status, string Message, string? Code) ExecuteInMemory(
+        Assembly managedDts,
+        string kind,
+        string scope,
+        string? effectiveXml,
+        byte[] rawBytes,
+        int rawLength,
+        string? packageEntryName,
+        string? packagePassword,
+        string? targetExecutableId,
+        IReadOnlyList<string> selectedExecutableIds,
+        object? eventsProxy,
+        ExecutionSession session,
+        ExecutionEventBatcher batcher,
+        ref IReadOnlyList<string> skippedIds)
+    {
+        object? loadedProject = null;
+        object? loadedPackage = null;
+
+        try
+        {
+            if (kind == "project")
+            {
+                loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword);
+                if (loadedProject is null)
+                    return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR");
+                loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!);
+                if (loadedPackage is null)
+                    return ("failed", $"Package '{packageEntryName}' was not found inside the staged project stream.", "NOT_FOUND");
+                if (scope == "subset")
+                {
+                    var (_, runtimeSkipped) = SubsetPackageMutator.ApplyToRuntimePackage(loadedPackage, selectedExecutableIds);
+                    skippedIds = runtimeSkipped;
+                    foreach (var s in runtimeSkipped)
+                        batcher.EnqueueNodeStatus(s, s, null, "skipped");
+                }
+            }
+            else
+            {
+                var appType = runtimeLoader.ResolveRequiredType(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
+                var app = Activator.CreateInstance(appType);
+                if (app is null)
+                    return ("failed", "Could not instantiate ManagedDTS Application.", "SSIS_RUNTIME_ERROR");
+                if (!string.IsNullOrEmpty(packagePassword))
+                    appType.GetProperty("PackagePassword")?.SetValue(app, packagePassword);
+
+                var loadMethod = FindLoadFromXmlMethod(appType);
+                if (loadMethod is null)
+                    return ("failed", "Application.LoadFromXml was not found on runtime assembly.", "SSIS_RUNTIME_ERROR");
+
+                var loadParams = loadMethod.GetParameters();
+                var loadArgs = loadParams.Length == 2
+                    ? new object?[] { effectiveXml, eventsProxy }
+                    : new object?[] { effectiveXml };
+                loadedPackage = loadMethod.Invoke(app, loadArgs);
+                if (loadedPackage is null)
+                    return ("failed", "Application.LoadFromXml returned null package.", "SSIS_RUNTIME_ERROR");
+            }
+
+            if (session.IsCancelled)
+                return ("cancelled", "Local SSIS execution was cancelled before start.", null);
+
+            object targetExecutable = loadedPackage;
+            if (scope == "container")
+            {
+                var found = FindExecutableRecursive(loadedPackage, targetExecutableId!);
+                if (found is null)
+                    return ("failed", $"Executable '{targetExecutableId}' was not found in the loaded package.", "NOT_FOUND");
+                targetExecutable = found;
+            }
+
+            var dtsResult = InvokeExecute(targetExecutable, loadedPackage, eventsProxy);
+            if (session.IsCancelled)
+                return ("cancelled", "Local SSIS execution was cancelled.", null);
+
+            var outcome = InterpretDtsExecResult(dtsResult);
+            return outcome switch
+            {
+                "succeeded" => ("succeeded", "Local SSIS execution succeeded.", null),
+                "cancelled" => ("cancelled", "Local SSIS execution was cancelled.", null),
+                _ => ("failed", "Local SSIS execution failed. Review errors in Build & Execution Output.", "EXECUTION_FAILED")
+            };
+        }
+        catch (TargetInvocationException tie)
+        {
+            var inner = tie.InnerException ?? tie;
+            if (inner is OperationCanceledException || session.IsCancelled)
+                return ("cancelled", "Local SSIS execution was cancelled.", null);
+            return ("failed", inner.Message, "EXECUTION_FAILED");
+        }
+        catch (OperationCanceledException)
+        {
+            return ("cancelled", "Local SSIS execution was cancelled.", null);
+        }
+        catch (Exception ex)
+        {
+            return ("failed", ex.Message, "EXECUTION_FAILED");
+        }
+        finally
+        {
+            if (loadedPackage is IDisposable pkgDisp) { try { pkgDisp.Dispose(); } catch { } }
+            if (loadedProject is IDisposable projDisp) { try { projDisp.Dispose(); } catch { } }
+        }
+    }
+
+    private static object? OpenProjectInMemory(Assembly managedDts, byte[] rawBytes, int rawLength, string? password)
+    {
+        var projType = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.Project", throwOnError: false, ignoreCase: false);
+        if (projType is null)
+            throw new RequestException("SSIS_RUNTIME_ERROR", "Microsoft.SqlServer.Dts.Runtime.Project type was not found.");
+
+        MethodInfo? best = null;
+        foreach (var method in projType.GetMethods(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (method.Name != "OpenProject") continue;
+            var ps = method.GetParameters();
+            if (ps.Length >= 1 && typeof(Stream).IsAssignableFrom(ps[0].ParameterType))
+            {
+                if (best is null || ps.Length < best.GetParameters().Length)
+                    best = method;
+                if (!string.IsNullOrEmpty(password) && ps.Length == 3)
+                {
+                    best = method;
+                    break;
+                }
+            }
+        }
+        if (best is null)
+            throw new RequestException("SSIS_RUNTIME_ERROR", "Project.OpenProject(Stream, ...) was not found on runtime assembly.");
+
+        var stream = new MemoryStream(rawBytes, 0, rawLength, writable: false);
+        try
+        {
+            var parameters = best.GetParameters();
+            var args = new object?[parameters.Length];
+            args[0] = stream;
+            if (parameters.Length >= 2)
+            {
+                args[1] = parameters[1].ParameterType.IsEnum
+                    ? Enum.ToObject(parameters[1].ParameterType, 1) // StorageAccessMode.Read
+                    : (object?)null;
+            }
+            if (parameters.Length >= 3)
+                args[2] = password;
+
+            return best.Invoke(null, args);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static object? ResolvePackageFromProject(object project, string packageEntryName)
+    {
+        var items = project.GetType().GetProperty("PackageItems")?.GetValue(project) as IEnumerable;
+        if (items is null) return null;
+        foreach (var item in items)
+        {
+            if (item is null) continue;
+            var streamName = item.GetType().GetProperty("StreamName")?.GetValue(item)?.ToString();
+            var name = item.GetType().GetProperty("Name")?.GetValue(item)?.ToString();
+            if (string.Equals(streamName, packageEntryName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, packageEntryName, StringComparison.OrdinalIgnoreCase))
+            {
+                return item.GetType().GetProperty("Package")?.GetValue(item);
+            }
+        }
+        return null;
+    }
+
+    private static object? InvokeExecute(object targetExecutable, object rootPackage, object? eventsProxy)
+    {
+        var type = targetExecutable.GetType();
+        var connections = rootPackage.GetType().GetProperty("Connections")?.GetValue(rootPackage);
+        var variables = rootPackage.GetType().GetProperty("Variables")?.GetValue(rootPackage);
+
+        // Prefer standard ManagedDTS 5-parameter Executable.Execute(Connections, Variables, IDTSEvents, IDTSLogging, object transaction)
+        foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (method.Name != "Execute") continue;
+            var ps = method.GetParameters();
+            if (ps.Length == 5)
+            {
+                return method.Invoke(targetExecutable, new[] { connections, variables, eventsProxy, null, null });
+            }
+        }
+        // Fallback: Execute(IDTSEvents)
+        foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (method.Name != "Execute") continue;
+            var ps = method.GetParameters();
+            if (ps.Length == 1 && (eventsProxy is null || ps[0].ParameterType.IsInstanceOfType(eventsProxy)))
+            {
+                return method.Invoke(targetExecutable, new[] { eventsProxy });
+            }
+        }
+        // Fallback: Execute()
+        var zeroArg = type.GetMethod("Execute", Type.EmptyTypes);
+        if (zeroArg is not null)
+            return zeroArg.Invoke(targetExecutable, null);
+
+        throw new MissingMethodException(type.FullName, "Execute");
+    }
+
+    private static string InterpretDtsExecResult(object? result)
+    {
+        if (result is null) return "succeeded";
+        var text = result.ToString() ?? string.Empty;
+        if (string.Equals(text, "Success", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "Completion", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "0", StringComparison.Ordinal))
+            return "succeeded";
+        if (string.Equals(text, "Canceled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "Cancelled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "3", StringComparison.Ordinal))
+            return "cancelled";
+        return "failed";
+    }
+
+    private static MethodInfo? FindLoadFromXmlMethod(Type appType)
+    {
+        foreach (var method in appType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (method.Name != "LoadFromXml") continue;
+            var ps = method.GetParameters();
+            if (ps.Length >= 1 && ps.Length <= 2 && ps[0].ParameterType == typeof(string))
+                return method;
+        }
+        return null;
+    }
+
+    private static object? FindExecutableRecursive(object container, string targetId)
+    {
+        var all = new List<object>();
+        CollectExecutables(container, all, 0);
+
+        foreach (var item in all)
+        {
+            if (MatchesId(item.GetType().GetProperty("ID")?.GetValue(item)?.ToString(), targetId))
+                return item;
+        }
+        foreach (var item in all)
+        {
+            var t = item.GetType();
+            var refId = t.GetProperty("RefId")?.GetValue(item)?.ToString()
+                ?? t.GetProperty("PackagePath")?.GetValue(item)?.ToString();
+            if (MatchesId(refId, targetId))
+                return item;
+        }
+        foreach (var item in all)
+        {
+            if (MatchesId(item.GetType().GetProperty("Name")?.GetValue(item)?.ToString(), targetId))
+                return item;
+        }
+        return null;
+    }
+
+    private static void CollectExecutables(object container, List<object> results, int depth)
+    {
+        if (depth > 32) return;
+        if (container.GetType().GetProperty("Executables")?.GetValue(container) is not IEnumerable executables)
+            return;
+        foreach (var exec in executables)
+        {
+            if (exec is null) continue;
+            results.Add(exec);
+            CollectExecutables(exec, results, depth + 1);
+        }
+    }
+
+    private static bool MatchesId(string? candidate, string target)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        var a = candidate!.Trim();
+        var b = target.Trim();
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        var ac = a.Trim('{', '}');
+        var bc = b.Trim('{', '}');
+        return ac.Length >= 32 && string.Equals(ac, bc, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IReadOnlyList<string> ParseStringList(
+        IReadOnlyDictionary<string, object?> parameters,
+        string key,
+        int maxItems,
+        int maxItemChars)
+    {
+        if (!parameters.TryGetValue(key, out var raw) || raw is null)
+            return Array.Empty<string>();
+        if (raw is not IList list)
+            throw new RequestException("INVALID_PARAMS", $"Parameter '{key}' must be an array of strings.");
+        if (list.Count > maxItems)
+            throw new RequestException("INVALID_PARAMS", $"Parameter '{key}' exceeds the maximum of {maxItems} items.");
+
+        var result = new List<string>(list.Count);
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i] is not string item || item.Length == 0 || item.Length > maxItemChars)
+                throw new RequestException("INVALID_PARAMS", $"Every item in '{key}' must be a non-empty string.");
+            result.Add(item);
+        }
+        return result;
+    }
+
+    private static void EmitPausedEvent(
+        RequestContext context,
+        string runId,
+        int hostPid,
+        int? scriptProxyPid,
+        string targetBand,
+        string scope)
+    {
+        var ev = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "execution.paused",
+            ["runId"] = runId,
+            ["ssisHostPid"] = (long)hostPid,
+            ["targetBand"] = targetBand,
+            ["scope"] = scope,
+            ["message"] = scriptProxyPid.HasValue
+                ? $"Paused at start — attach debugger to Varia.SsisHost (PID {hostPid}) or .NET Script Proxy (PID {scriptProxyPid.Value})."
+                : $"Paused at start — attach debugger to Varia.SsisHost (PID {hostPid})."
+        };
+        if (scriptProxyPid.HasValue) ev["scriptProxyPid"] = (long)scriptProxyPid.Value;
+        context.SendEvent(ev, droppable: false);
+    }
+
+    private static Dictionary<string, object?> BuildOutcome(
+        bool ok,
+        string status,
+        long elapsedMs,
+        int hostPid,
+        int? scriptProxyPid,
+        int errorCount,
+        int warningCount,
+        long droppedEvents,
+        IReadOnlyList<string> skippedIds,
+        string message,
+        string? code = null)
+    {
+        var skipped = new List<object?>(skippedIds.Count);
+        for (var i = 0; i < skippedIds.Count; i++) skipped.Add(skippedIds[i]);
+
+        var dict = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["ok"] = ok,
+            ["status"] = status,
+            ["elapsedMs"] = elapsedMs,
+            ["ssisHostPid"] = (long)hostPid,
+            ["errorCount"] = (long)errorCount,
+            ["warningCount"] = (long)warningCount,
+            ["droppedEvents"] = droppedEvents,
+            ["skippedExecutableIds"] = skipped,
+            ["message"] = message
+        };
+        if (scriptProxyPid.HasValue) dict["scriptProxyPid"] = (long)scriptProxyPid.Value;
+        if (!string.IsNullOrEmpty(code)) dict["code"] = code;
+        return dict;
+    }
+}
+
+/// <summary>Releases a Pause-at-Start gate for an active local SSIS execution.</summary>
+internal sealed class ExecutionResumeHandler : ISsisHostHandler
+{
+    public const string MethodName = "ssisHost.exec.resume";
+
+    private readonly ExecutionRegistry registry;
+
+    public ExecutionResumeHandler(ExecutionRegistry registry)
+    {
+        this.registry = registry ?? throw new ArgumentNullException(nameof(registry));
+    }
+
+    public string Method => MethodName;
+    public bool IsSensitiveRequest => false;
+    public bool IsSensitiveResponse => false;
+
+    public Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
+    {
+        ParamValidation.EnsureOnlyKeys(parameters, "runId");
+        context.Token.ThrowIfCancellationRequested();
+        var runId = ParamValidation.RequireString(parameters, "runId", 1, 64).Trim();
+        var (resumed, found) = registry.Resume(runId);
+
+        return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["runId"] = runId,
+            ["resumed"] = resumed,
+            ["found"] = found
+        });
+    }
+}
+
+/// <summary>Cancels an active or paused local SSIS execution cleanly (triggers OnQueryCancel and unblocks pause gate).</summary>
+internal sealed class ExecutionStopHandler : ISsisHostHandler
+{
+    public const string MethodName = "ssisHost.exec.stop";
+
+    private readonly ExecutionRegistry registry;
+
+    public ExecutionStopHandler(ExecutionRegistry registry)
+    {
+        this.registry = registry ?? throw new ArgumentNullException(nameof(registry));
+    }
+
+    public string Method => MethodName;
+    public bool IsSensitiveRequest => false;
+    public bool IsSensitiveResponse => false;
+
+    public Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
+    {
+        ParamValidation.EnsureOnlyKeys(parameters, "runId");
+        context.Token.ThrowIfCancellationRequested();
+        var runId = ParamValidation.RequireString(parameters, "runId", 1, 64).Trim();
+        var (stopped, found) = registry.Stop(runId);
+
+        return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["runId"] = runId,
+            ["stopped"] = stopped,
+            ["found"] = found
+        });
+    }
+}

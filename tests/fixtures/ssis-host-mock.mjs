@@ -11,6 +11,7 @@ const parser = new FrameParser({ maxBody: limits.requestBody, direction: 'toBack
 const stages = new Map()
 const committedStages = new Map()
 const abortedIds = []
+const activeExecutions = new Map()
 let activeWinFormsSessionId = null
 let generation = 0
 let helloSent = false
@@ -194,6 +195,226 @@ function handleRequest(id, envelope) {
       })
       return
     }
+    case 'ssisHost.exec.run': {
+      if (!params?.trusted) {
+        respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Local SSIS execution is blocked in Restricted (Untrusted) Mode.')
+        return
+      }
+      let xml = ''
+      if (params.stageId) {
+        const buf = committedStages.get(params.stageId)
+        if (!buf) return respondErr(id, 'NOT_FOUND', 'Committed stage not found.')
+        xml = buf.toString('utf8')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      } else if (params.packageXmlBase64) {
+        xml = Buffer.from(params.packageXmlBase64, 'base64').toString('utf8')
+      } else {
+        return respondErr(id, 'INVALID_PARAMS', 'stageId or packageXmlBase64 required.')
+      }
+
+      const runId = params.runId ?? randomUUID()
+      const scope = params.scope ?? 'package'
+      const targetBand = params.targetBand ?? '16.0'
+      const skipped = []
+      const execTags = [...xml.matchAll(/<DTS:Executable\b([^>]*)>/g)]
+      const executables = []
+      for (const m of execTags) {
+        const attrs = m[1] ?? ''
+        const typeMatch = /DTS:ExecutableType="([^"]+)"/.exec(attrs)
+        const nameMatch = /DTS:ObjectName="([^"]+)"/.exec(attrs)
+        const idMatch = /DTS:DTSID="([^"]+)"/.exec(attrs)
+        const type = typeMatch?.[1] ?? ''
+        const name = nameMatch?.[1] ?? ''
+        if (!name || type === 'Microsoft.Package') continue
+        const isContainer = type.startsWith('STOCK:')
+        executables.push({ name, dtsId: idMatch?.[1], isContainer })
+      }
+      const leafTasks = executables.filter(e => !e.isContainer)
+      const taskNames = leafTasks.length > 0
+        ? leafTasks.map(e => e.name)
+        : (executables.length > 0 ? executables.map(e => e.name) : ['Prepare Staging', 'Load FactSales', 'Archive Batch'])
+      const firstContainer = executables.find(e => e.isContainer)
+
+      const emitEvent = body => send(FrameKind.EVENT, id, 0, body)
+      const state = { id, runId, cancelled: false, paused: false, resumeTimer: null, finishTimer: null }
+      activeExecutions.set(runId, state)
+
+      emitEvent({
+        type: 'execution.started',
+        runId,
+        scope,
+        targetBand,
+        ssisHostPid: process.pid,
+        skippedExecutableIds: skipped
+      })
+
+      const runTasks = () => {
+        if (state.cancelled) return
+        let seq = 10
+        const first = taskNames[0] ?? 'Prepare Staging'
+        const second = taskNames[1] ?? 'Load FactSales'
+        emitEvent({
+          type: 'execution.nodeStatus',
+          runId,
+          updates: [{ name: first, status: 'running' }]
+        })
+        emitEvent({
+          type: 'execution.log',
+          runId,
+          entries: [{
+            seq: seq++,
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            source: first,
+            message: `Executing '${first}' in-memory via ManagedDTS ${targetBand}.`
+          }]
+        })
+
+        state.finishTimer = setTimeout(() => {
+          if (state.cancelled) return
+          emitEvent({
+            type: 'execution.nodeStatus',
+            runId,
+            updates: [
+              { name: first, status: 'succeeded', durationMs: 42 },
+              ...(second !== first ? [{ name: second, status: 'succeeded', durationMs: 118 }] : [])
+            ]
+          })
+          emitEvent({
+            type: 'execution.rowCounts',
+            runId,
+            updates: [
+              { pathName: 'Source -> Lookup', sourceName: 'OLE DB Source', destName: 'Lookup DimCustomer', rows: 142800, active: false },
+              { pathName: 'Lookup -> FactSales', sourceName: 'Lookup DimCustomer', destName: 'OLE DB Destination', rows: 142764, active: false }
+            ]
+          })
+          emitEvent({
+            type: 'execution.log',
+            runId,
+            entries: [
+              { seq: seq++, timestamp: new Date().toISOString(), level: 'rows', source: second, message: `"OLE DB Source" wrote 142,800 rows.`, rows: 142800 },
+              { seq: seq++, timestamp: new Date().toISOString(), level: 'info', source: 'Package', message: 'Local SSIS execution completed cleanly.' }
+            ]
+          })
+          activeExecutions.delete(runId)
+          respondOk(id, {
+            ok: true,
+            status: 'succeeded',
+            elapsedMs: 160,
+            ssisHostPid: process.pid,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            skippedExecutableIds: skipped,
+            message: 'Local SSIS execution succeeded.'
+          })
+        }, mode === 'exec-slow' ? 500 : 15)
+      }
+
+      if (params.pauseAtStart) {
+        state.paused = true
+        const proxyPid = process.pid + 2552
+        // In exec-showcase mode (used for visual inspection), show an active paused run with live progress badges & logs.
+        if (mode === 'exec-showcase') {
+          const first = leafTasks[0]?.name ?? taskNames[0] ?? 'Prepare Staging'
+          const second = leafTasks[1]?.name ?? taskNames[1] ?? 'Load FactSales'
+          const firstId = leafTasks[0]?.dtsId
+          const secondId = leafTasks[1]?.dtsId
+          emitEvent({
+            type: 'execution.nodeStatus',
+            runId,
+            updates: [
+              { ...(firstId ? { executableId: firstId } : {}), name: first, status: 'succeeded', durationMs: 84 },
+              ...(firstContainer ? [{ ...(firstContainer.dtsId ? { executableId: firstContainer.dtsId } : {}), name: firstContainer.name, status: 'running' }] : []),
+              ...(second !== first ? [{ ...(secondId ? { executableId: secondId } : {}), name: second, status: 'running' }] : [])
+            ]
+          })
+          emitEvent({
+            type: 'execution.rowCounts',
+            runId,
+            updates: [
+              { pathName: 'stg.SalesRaw -> DimCustomer', sourceName: 'OLE DB Source', destName: 'Lookup DimCustomer', rows: 142800, active: true },
+              { pathName: 'Derived Column -> dw.FactSales', sourceName: 'Derived Column', destName: 'OLE DB Destination', rows: 142764, active: true }
+            ]
+          })
+          emitEvent({
+            type: 'execution.log',
+            runId,
+            entries: [
+              { seq: 1, timestamp: new Date().toISOString(), level: 'info', source: 'Varia.SsisHost', message: `Loaded package strictly in memory via ManagedDTS ${targetBand} (0 temp files).` },
+              { seq: 2, timestamp: new Date().toISOString(), level: 'info', source: first, message: `Finished '${first}' (succeeded, 84 ms).` },
+              { seq: 3, timestamp: new Date().toISOString(), level: 'rows', source: second, message: '"OLE DB Source" wrote 142,800 rows to Lookup DimCustomer.', rows: 142800 },
+              { seq: 4, timestamp: new Date().toISOString(), level: 'warning', source: second, message: '36 unmatched customer keys routed to ErrorRows.csv.' },
+              { seq: 5, timestamp: new Date().toISOString(), level: 'info', source: 'Varia.SsisHost', message: `Paused at start — Varia.SsisHost PID ${process.pid}, .NET Script Proxy PID ${proxyPid}. Attach debugger and click Resume.` }
+            ]
+          })
+        } else {
+          emitEvent({
+            type: 'execution.log',
+            runId,
+            entries: [{
+              seq: 1,
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              source: 'Varia.SsisHost',
+              message: `Paused at start — Varia.SsisHost PID ${process.pid}, .NET Script Proxy PID ${proxyPid}.`
+            }]
+          })
+        }
+        emitEvent({
+          type: 'execution.paused',
+          runId,
+          ssisHostPid: process.pid,
+          scriptProxyPid: proxyPid,
+          targetBand,
+          scope,
+          message: `Paused at start — attach debugger to Varia.SsisHost (PID ${process.pid}) or .NET Script Proxy (PID ${proxyPid}).`
+        })
+        state.onResume = () => {
+          state.paused = false
+          emitEvent({ type: 'execution.resumed', runId, ssisHostPid: process.pid })
+          runTasks()
+        }
+        return
+      }
+
+      runTasks()
+      return
+    }
+    case 'ssisHost.exec.resume': {
+      const state = activeExecutions.get(params.runId)
+      if (!state || !state.paused || state.cancelled) {
+        respondOk(id, { runId: params.runId, resumed: false, found: Boolean(state) })
+        return
+      }
+      respondOk(id, { runId: params.runId, resumed: true, found: true })
+      state.onResume?.()
+      return
+    }
+    case 'ssisHost.exec.stop': {
+      const state = activeExecutions.get(params.runId)
+      if (!state) {
+        respondOk(id, { runId: params.runId, stopped: false, found: false })
+        return
+      }
+      state.cancelled = true
+      if (state.finishTimer) clearTimeout(state.finishTimer)
+      activeExecutions.delete(params.runId)
+      respondOk(id, { runId: params.runId, stopped: true, found: true })
+      respondOk(state.id, {
+        ok: false,
+        status: 'cancelled',
+        elapsedMs: 10,
+        ssisHostPid: process.pid,
+        errorCount: 0,
+        warningCount: 0,
+        droppedEvents: 0,
+        skippedExecutableIds: [],
+        message: 'Local SSIS execution was cancelled.'
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }
@@ -223,6 +444,14 @@ process.stdin.on('data', chunk => {
       continue
     }
     if (frame.kind === FrameKind.CANCEL) {
+      for (const [runId, st] of activeExecutions) {
+        if (st.id === frame.id) {
+          st.cancelled = true
+          if (st.finishTimer) clearTimeout(st.finishTimer)
+          activeExecutions.delete(runId)
+          break
+        }
+      }
       respondErr(frame.id, 'CANCELLED', 'Cancelled by main.')
       continue
     }

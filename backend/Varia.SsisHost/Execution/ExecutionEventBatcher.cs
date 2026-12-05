@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Varia.SsisHost.Handlers;
+using Varia.SsisHost.Protocol;
+
+namespace Varia.SsisHost.Execution;
+
+internal sealed class ExecutionLogItem
+{
+    public ExecutionLogItem(long seq, string timestamp, string level, string source, string message, long? code = null, long? rows = null)
+    {
+        Seq = seq;
+        Timestamp = timestamp;
+        Level = level;
+        Source = source;
+        Message = message;
+        Code = code;
+        Rows = rows;
+    }
+
+    public long Seq { get; }
+    public string Timestamp { get; }
+    public string Level { get; }
+    public string Source { get; }
+    public string Message { get; }
+    public long? Code { get; }
+    public long? Rows { get; }
+}
+
+internal sealed class NodeStatusItem
+{
+    public NodeStatusItem(string? executableId, string? refId, string? name, string status, long? durationMs = null)
+    {
+        ExecutableId = executableId;
+        RefId = refId;
+        Name = name;
+        Status = status;
+        DurationMs = durationMs;
+    }
+
+    public string? ExecutableId { get; }
+    public string? RefId { get; }
+    public string? Name { get; }
+    public string Status { get; }
+    public long? DurationMs { get; }
+}
+
+internal sealed class RowCountItem
+{
+    public RowCountItem(string? pathId, string? pathName, string? sourceName, string? destName, long rows, bool active)
+    {
+        PathId = pathId;
+        PathName = pathName;
+        SourceName = sourceName;
+        DestName = destName;
+        Rows = rows;
+        Active = active;
+    }
+
+    public string? PathId { get; }
+    public string? PathName { get; }
+    public string? SourceName { get; }
+    public string? DestName { get; }
+    public long Rows { get; }
+    public bool Active { get; }
+}
+
+/// <summary>
+/// Bounded event queue and coalescing batcher for high-volume IDTSEvents and Data Flow row counts.
+/// Coalesces per-node statuses and per-path row counts so final counts and statuses are never dropped,
+/// while bounding pending log entries and batching flushes to prevent stdio IPC flooding.
+/// </summary>
+internal sealed class ExecutionEventBatcher : IDisposable
+{
+    public const int DefaultMaxQueueItems = 512;
+    public const int DefaultMaxBatchLogs = 32;
+    public const int DefaultFlushIntervalMs = 50;
+    public const int MaxSourceChars = 260;
+    public const int MaxMessageChars = 2048;
+
+    private readonly string runId;
+    private readonly Action<object, bool> emit;
+    private readonly string[] secretsToScrub;
+    private readonly int maxQueueItems;
+    private readonly int maxBatchLogs;
+    private readonly object gate = new();
+    private readonly Queue<ExecutionLogItem> logQueue = new();
+    private readonly Dictionary<string, NodeStatusItem> pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RowCountItem> pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Timer? timer;
+
+    private long nextSeq;
+    private long droppedCount;
+    private long flushedBatches;
+    private bool disposed;
+
+    public ExecutionEventBatcher(
+        string runId,
+        Action<object, bool> emit,
+        string[]? secretsToScrub = null,
+        int maxQueueItems = DefaultMaxQueueItems,
+        int maxBatchLogs = DefaultMaxBatchLogs,
+        int flushIntervalMs = DefaultFlushIntervalMs)
+    {
+        this.runId = runId ?? throw new ArgumentNullException(nameof(runId));
+        this.emit = emit ?? throw new ArgumentNullException(nameof(emit));
+        this.secretsToScrub = secretsToScrub ?? Array.Empty<string>();
+        this.maxQueueItems = Math.Max(8, maxQueueItems);
+        this.maxBatchLogs = Math.Max(1, Math.Min(128, maxBatchLogs));
+        if (flushIntervalMs > 0)
+        {
+            timer = new Timer(_ => Flush(essential: false), null, flushIntervalMs, flushIntervalMs);
+        }
+    }
+
+    public long DroppedCount
+    {
+        get { lock (gate) return droppedCount; }
+    }
+
+    public long FlushedBatches
+    {
+        get { lock (gate) return flushedBatches; }
+    }
+
+    public void EnqueueLog(string level, string source, string message, long? code = null, long? rows = null)
+    {
+        var shouldFlushNow = false;
+        lock (gate)
+        {
+            if (disposed) return;
+
+            var scrubbedSource = Clip(Scrub(source), MaxSourceChars);
+            var scrubbedMsg = Clip(Scrub(message), MaxMessageChars);
+            var isHighPriority = level == "error" || level == "warning";
+
+            if (logQueue.Count >= maxQueueItems)
+            {
+                if (!isHighPriority)
+                {
+                    // Drop incoming low-priority burst entry to protect memory & IPC bandwidth.
+                    droppedCount++;
+                    return;
+                }
+
+                // High-priority error/warning evicts oldest queued entry instead of being lost.
+                logQueue.Dequeue();
+                droppedCount++;
+            }
+
+            var item = new ExecutionLogItem(
+                seq: ++nextSeq,
+                timestamp: DateTime.UtcNow.ToString("O"),
+                level: level,
+                source: scrubbedSource,
+                message: scrubbedMsg,
+                code: code,
+                rows: rows);
+            logQueue.Enqueue(item);
+            if (logQueue.Count >= maxBatchLogs) shouldFlushNow = true;
+        }
+
+        if (shouldFlushNow) Flush(essential: false);
+    }
+
+    public void EnqueueNodeStatus(string? executableId, string? refId, string? name, string status, long? durationMs = null)
+    {
+        var key = !string.IsNullOrWhiteSpace(executableId)
+            ? executableId!.Trim()
+            : !string.IsNullOrWhiteSpace(refId)
+                ? refId!.Trim()
+                : (name ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(key)) return;
+
+        lock (gate)
+        {
+            if (disposed) return;
+            pendingStatuses[key] = new NodeStatusItem(
+                executableId: string.IsNullOrWhiteSpace(executableId) ? null : Clip(executableId!, MaxSourceChars),
+                refId: string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!, 1024),
+                name: string.IsNullOrWhiteSpace(name) ? null : Clip(name!, MaxSourceChars),
+                status: status,
+                durationMs: durationMs);
+        }
+    }
+
+    public void EnqueueRowCount(string? pathId, string? pathName, string? sourceName, string? destName, long rows, bool active)
+    {
+        var key = !string.IsNullOrWhiteSpace(pathId)
+            ? pathId!.Trim()
+            : (!string.IsNullOrWhiteSpace(sourceName) || !string.IsNullOrWhiteSpace(destName))
+                ? $"{sourceName?.Trim()}->{destName?.Trim()}"
+                : (pathName ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(key)) return;
+
+        lock (gate)
+        {
+            if (disposed) return;
+            var effectiveRows = rows < 0 ? 0L : rows;
+            if (pendingRowCounts.TryGetValue(key, out var existing) && existing.Rows > effectiveRows)
+            {
+                effectiveRows = existing.Rows;
+            }
+            pendingRowCounts[key] = new RowCountItem(
+                pathId: string.IsNullOrWhiteSpace(pathId) ? null : Clip(pathId!, MaxSourceChars),
+                pathName: string.IsNullOrWhiteSpace(pathName) ? null : Clip(pathName!, MaxSourceChars),
+                sourceName: string.IsNullOrWhiteSpace(sourceName) ? null : Clip(sourceName!, MaxSourceChars),
+                destName: string.IsNullOrWhiteSpace(destName) ? null : Clip(destName!, MaxSourceChars),
+                rows: effectiveRows,
+                active: active);
+        }
+    }
+
+    /// <summary>Drains up to one bounded batch of statuses, row counts, and logs onto the event channel.</summary>
+    public void Flush(bool essential)
+    {
+        List<NodeStatusItem>? statuses = null;
+        List<RowCountItem>? rowCounts = null;
+        List<ExecutionLogItem>? logs = null;
+        long currentDropped;
+
+        lock (gate)
+        {
+            if (pendingStatuses.Count > 0)
+            {
+                statuses = new List<NodeStatusItem>(pendingStatuses.Values);
+                pendingStatuses.Clear();
+            }
+            if (pendingRowCounts.Count > 0)
+            {
+                rowCounts = new List<RowCountItem>(pendingRowCounts.Values);
+                pendingRowCounts.Clear();
+            }
+            if (logQueue.Count > 0)
+            {
+                var take = essential ? Math.Min(logQueue.Count, maxBatchLogs * 2) : Math.Min(logQueue.Count, maxBatchLogs);
+                logs = new List<ExecutionLogItem>(take);
+                for (var i = 0; i < take; i++)
+                    logs.Add(logQueue.Dequeue());
+            }
+            currentDropped = droppedCount;
+            if (statuses is null && rowCounts is null && logs is null) return;
+            flushedBatches++;
+        }
+
+        if (statuses is not null && statuses.Count > 0)
+        {
+            var list = new List<object?>(statuses.Count);
+            foreach (var st in statuses)
+            {
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["status"] = st.Status
+                };
+                if (!string.IsNullOrEmpty(st.ExecutableId)) entry["executableId"] = st.ExecutableId;
+                if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
+                if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
+                if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
+                list.Add(entry);
+            }
+            emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "execution.nodeStatus",
+                ["runId"] = runId,
+                ["updates"] = list
+            }, false);
+        }
+
+        if (rowCounts is not null && rowCounts.Count > 0)
+        {
+            var list = new List<object?>(rowCounts.Count);
+            foreach (var rc in rowCounts)
+            {
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["rows"] = rc.Rows,
+                    ["active"] = rc.Active
+                };
+                if (!string.IsNullOrEmpty(rc.PathId)) entry["pathId"] = rc.PathId;
+                if (!string.IsNullOrEmpty(rc.PathName)) entry["pathName"] = rc.PathName;
+                if (!string.IsNullOrEmpty(rc.SourceName)) entry["sourceName"] = rc.SourceName;
+                if (!string.IsNullOrEmpty(rc.DestName)) entry["destName"] = rc.DestName;
+                list.Add(entry);
+            }
+            emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "execution.rowCounts",
+                ["runId"] = runId,
+                ["updates"] = list
+            }, !essential);
+        }
+
+        if (logs is not null && logs.Count > 0)
+        {
+            var list = new List<object?>(logs.Count);
+            foreach (var log in logs)
+            {
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["seq"] = log.Seq,
+                    ["timestamp"] = log.Timestamp,
+                    ["level"] = log.Level,
+                    ["source"] = log.Source,
+                    ["message"] = log.Message
+                };
+                if (log.Code.HasValue) entry["code"] = log.Code.Value;
+                if (log.Rows.HasValue) entry["rows"] = log.Rows.Value;
+                list.Add(entry);
+            }
+            var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "execution.log",
+                ["runId"] = runId,
+                ["entries"] = list
+            };
+            if (currentDropped > 0) payload["droppedCount"] = currentDropped;
+            emit(payload, !essential);
+        }
+    }
+
+    /// <summary>Drains all pending items synchronously before settling the final RPC response.</summary>
+    public void FlushFinal()
+    {
+        for (var i = 0; i < 64; i++)
+        {
+            bool hasMore;
+            lock (gate)
+            {
+                hasMore = pendingStatuses.Count > 0 || pendingRowCounts.Count > 0 || logQueue.Count > 0;
+            }
+            if (!hasMore) break;
+            Flush(essential: true);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+        }
+        try { timer?.Dispose(); } catch { }
+    }
+
+    private string Scrub(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        return ConnectionTestHandler.ScrubDiagnostics(text, secretsToScrub);
+    }
+
+    private static string Clip(string value, int maxChars)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value.Length <= maxChars ? value : value.Substring(0, maxChars);
+    }
+}

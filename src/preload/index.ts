@@ -12,6 +12,7 @@ import type { SettingsState } from '../shared/settings/schema'
 import type { UpdateState } from '../shared/updates'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studio/contracts.ts'
 import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.ts'
+import type { SsisExecutionEvent } from '../shared/ssis-studio/execution.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -333,6 +334,10 @@ const api: VariaApi = {
     loadDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-load-data-flow', input),
     saveDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-save-data-flow', input),
     refreshMetadata: input => ipcRenderer.invoke('varia:ssis-studio-refresh-metadata', input),
+    getExecutionState: () => ipcRenderer.invoke('varia:ssis-studio-exec-state'),
+    startExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-start', input),
+    resumeExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-resume', input),
+    stopExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-stop', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
@@ -348,6 +353,11 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, session: SsisWinFormsActiveSession | null) => callback(session)
       ipcRenderer.on('varia:ssis-studio-winforms-changed', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-winforms-changed', listener) }
+    },
+    onExecutionEvent: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, event: SsisExecutionEvent) => callback(event)
+      ipcRenderer.on('varia:ssis-studio-exec-event', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-exec-event', listener) }
     },
     scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
     openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),

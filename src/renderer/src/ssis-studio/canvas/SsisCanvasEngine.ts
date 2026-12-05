@@ -6,6 +6,7 @@ import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind } from '../../../../shared/ssis-studio/graph'
 import { dataFlowToolboxItemForKind, type SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow'
+import type { SsisNodeExecutionStatus, SsisPathRowCountUpdate } from '../../../../shared/ssis-studio/execution'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
 import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../../core/pixi-lifecycle'
@@ -69,6 +70,7 @@ export interface SsisDataFlowEngineOptions {
   selectedPaths: ReadonlySet<string>
   activeLineage: SsisColumnTraceDto | null
   selectedLineageId: string | null
+  pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
   onClickColumnPill(componentId: string, lineageId: string): void
@@ -83,6 +85,7 @@ export interface SsisCanvasOptions {
   colors: SsisCanvasColors
   selectedNodes: ReadonlySet<string>
   selectedConstraints: ReadonlySet<string>
+  nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   camera?: Camera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -347,12 +350,14 @@ export class SsisCanvasEngine {
     scene: ControlFlowScene,
     selectedNodes: ReadonlySet<string>,
     selectedConstraints: ReadonlySet<string>,
-    interactionMode: 'select' | 'pan'
+    interactionMode: 'select' | 'pan',
+    nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
     this.options.selectedConstraints = selectedConstraints
     this.options.interactionMode = interactionMode
+    this.options.nodeExecutionStatuses = nodeExecutionStatuses
     this.invalidate()
   }
 
@@ -362,7 +367,8 @@ export class SsisCanvasEngine {
     selectedPaths: ReadonlySet<string>,
     activeLineage: SsisColumnTraceDto | null,
     selectedLineageId: string | null,
-    interactionMode: 'select' | 'pan'
+    interactionMode: 'select' | 'pan',
+    pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -370,6 +376,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.selectedPaths = selectedPaths
     this.options.dataFlow.activeLineage = activeLineage
     this.options.dataFlow.selectedLineageId = selectedLineageId
+    this.options.dataFlow.pathRowCounts = pathRowCounts
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -1162,18 +1169,138 @@ export class SsisCanvasEngine {
     const ay2 = tip.y - len * Math.sin(edge.endAngle + spread)
     g.poly([tip.x, tip.y, ax1, ay1, ax2, ay2]).fill({ color, alpha })
 
-    // Midpoint path pill (Error output name or column count)
-    if (edge.badgeText && this.camera.scale >= 0.35) {
-      const style = this.styled(this.styles.badge, lit || selected ? c.textAccent : (isErr ? c.error : c.muted))
-      const bw = Math.ceil(this.measure(edge.badgeText, style)) + 14
+    // Midpoint path pill (live row count during/after local run, or Error output name / column count)
+    const liveRowCount = this.resolvePathRowCount(edge)
+    const pillText = liveRowCount
+      ? `${liveRowCount.rows.toLocaleString()} rows`
+      : edge.badgeText
+    if (pillText && this.camera.scale >= 0.35) {
+      const liveColor = liveRowCount ? (liveRowCount.active ? c.accent : c.success) : undefined
+      const style = this.styled(this.styles.badge, liveColor ?? (lit || selected ? c.textAccent : (isErr ? c.error : c.muted)))
+      const bw = Math.ceil(this.measure(pillText, style)) + 14
       const bh = 18
       const bx = edge.mid.x - bw / 2
       const by = edge.mid.y - bh / 2
       g.roundRect(bx, by, bw, bh, 9)
-        .fill({ color: lit || selected ? c.accentSurface : c.overlay, alpha: dimmed ? 0.24 : 0.96 })
-        .stroke({ color: lit || selected ? color : (isErr ? c.error : c.borderStrong), width: lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.9 })
-      putLabel(`dfb:${edge.id}`, edge.badgeText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+        .fill({ color: liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
+        .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
+      putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
     }
+  }
+
+  private resolvePathRowCount(edge: PlacedDataFlowPath): SsisPathRowCountUpdate | undefined {
+    const map = this.options.dataFlow?.pathRowCounts
+    if (!map) return undefined
+    const df = this.options.dataFlow!
+    const fromComp = df.scene.componentById.get(edge.path.sourceComponentId)?.component.name
+    const toComp = df.scene.componentById.get(edge.path.targetComponentId)?.component.name
+    // Only allow bare `fromComp` fallback (from OnInformation "wrote N rows") when this component
+    // has a single non-error outgoing path, preventing counts from bleeding onto sibling outputs
+    // of multi-output transforms such as Lookup (Match vs No Match) or Conditional Split.
+    let allowBareSourceFallback = false
+    if (fromComp && !edge.path.isErrorOutput) {
+      let nonErrorOutCount = 0
+      for (const p of df.scene.paths) {
+        if (p.path.sourceComponentId === edge.path.sourceComponentId && !p.path.isErrorOutput) {
+          nonErrorOutCount++
+          if (nonErrorOutCount > 1) break
+        }
+      }
+      allowBareSourceFallback = nonErrorOutCount === 1
+    }
+    const candidates = [
+      edge.id,
+      edge.path.refId,
+      edge.path.name,
+      fromComp && toComp ? `${fromComp}->${toComp}` : undefined,
+      allowBareSourceFallback ? fromComp : undefined
+    ]
+    for (const key of candidates) {
+      if (!key) continue
+      const found = map[key] ?? map[key.toLowerCase()]
+      if (found) return found
+    }
+    return undefined
+  }
+
+  private resolveNodeExecStatus(node: PlacedControlFlowNode): SsisNodeExecutionStatus | undefined {
+    const map = this.options.nodeExecutionStatuses
+    if (!map) return undefined
+    const candidates = [
+      node.id,
+      node.executable.dtsId,
+      node.executable.refId,
+      node.executable.objectName
+    ]
+    for (const key of candidates) {
+      if (!key) continue
+      const found = map[key] ?? map[key.toLowerCase()]
+      if (found) return found
+    }
+    return undefined
+  }
+
+  private drawExecStatusBadge(
+    g: Graphics,
+    key: string,
+    status: SsisNodeExecutionStatus,
+    rightX: number,
+    centerY: number,
+    alpha: number,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): number {
+    const c = this.options.colors
+    const tone = status === 'running'
+      ? c.accent
+      : status === 'succeeded'
+        ? c.success
+        : status === 'failed'
+          ? c.error
+          : c.muted
+    const label = status === 'running'
+      ? 'Running'
+      : status === 'succeeded'
+        ? 'OK'
+        : status === 'failed'
+          ? 'Failed'
+          : status === 'skipped'
+            ? 'Skipped'
+            : status === 'cancelled'
+              ? 'Stopped'
+              : ''
+    if (!label) return rightX
+
+    const style = this.styled(this.styles.badge, tone)
+    const iconSpace = status === 'succeeded' || status === 'failed' || status === 'running' ? 14 : 0
+    const bw = Math.ceil(this.measure(label, style)) + 12 + iconSpace
+    const bh = 18
+    const bx = rightX - bw
+    const by = Math.round(centerY - bh / 2)
+
+    g.roundRect(bx, by, bw, bh, 9)
+      .fill({ color: status === 'running' ? c.accentSurface : c.overlay, alpha: Math.min(1, alpha + 0.15) })
+      .stroke({ color: tone, width: 1.25, alpha: 0.9 })
+
+    if (status === 'succeeded') {
+      const ix = bx + 9
+      const iy = centerY
+      g.moveTo(ix - 3.5, iy).lineTo(ix - 1, iy + 2.8).lineTo(ix + 3.8, iy - 2.8)
+        .stroke({ color: c.success, width: 1.6, cap: 'round', join: 'round' })
+    } else if (status === 'failed') {
+      const ix = bx + 9
+      const iy = centerY
+      g.moveTo(ix - 3, iy - 3).lineTo(ix + 3, iy + 3)
+        .moveTo(ix + 3, iy - 3).lineTo(ix - 3, iy + 3)
+        .stroke({ color: c.error, width: 1.6, cap: 'round' })
+    } else if (status === 'running') {
+      const ix = bx + 9
+      const iy = centerY
+      g.circle(ix, iy, 3.2).fill(c.accent)
+      g.circle(ix, iy, 5.2).stroke({ color: c.accent, width: 1, alpha: 0.45 })
+    }
+
+    putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, by + 2.5, style, 0.5, 1)
+    return bx - 6
   }
 
   private drawDataFlowCard(
@@ -1359,12 +1486,13 @@ export class SsisCanvasEngine {
     const g = this.containersLayer
     const spec = toolboxItemForKind(node.executable.kind)
     const accent = this.accentColorFor(spec.accent)
-    const alpha = node.executable.disabled ? 0.52 : 1
+    const execStatus = this.resolveNodeExecStatus(node)
+    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : 1
     const r = radii.lg.px
 
-    if (selected) {
+    if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
-        .stroke({ color: c.accent, width: 3, alpha: 0.28 })
+        .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.38 : 0.28 })
     }
 
     // Container body
@@ -1387,12 +1515,18 @@ export class SsisCanvasEngine {
     }
 
     // Outer border (dashed when disabled)
-    const strokeColor = selected || hovered ? c.accent : c.borderStrong
-    if (node.executable.disabled) {
+    const strokeColor = execStatus === 'failed'
+      ? c.error
+      : execStatus === 'succeeded'
+        ? c.success
+        : execStatus === 'running' || selected || hovered
+          ? c.accent
+          : c.borderStrong
+    if (node.executable.disabled || execStatus === 'skipped') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected ? 2 : 1.5, alpha)
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: strokeColor, width: selected ? 2 : 1.5, alpha })
+        .stroke({ color: strokeColor, width: selected || execStatus === 'running' ? 2 : 1.5, alpha })
     }
 
     // Header icon
@@ -1424,8 +1558,11 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Badges on right of header (collapsed child count + fx indicator)
+    // Badges on right of header (live execution status + collapsed child count + fx indicator)
     let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
+    if (execStatus) {
+      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    }
     if (node.executable.propertyExpressions.length > 0) {
       const fxW = 22
       rightCursor -= fxW
@@ -1477,13 +1614,14 @@ export class SsisCanvasEngine {
     const g = this.cardsLayer
     const spec = toolboxItemForKind(node.executable.kind)
     const accent = this.accentColorFor(spec.accent)
-    const alpha = node.executable.disabled ? 0.52 : 1
+    const execStatus = this.resolveNodeExecStatus(node)
+    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : 1
     const r = radii.lg.px
 
-    // Subtle elevation shadow & selection ring
-    if (selected) {
+    // Subtle elevation shadow & selection / running ring
+    if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
-        .stroke({ color: c.accent, width: 3, alpha: 0.3 })
+        .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.4 : 0.3 })
     } else {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
@@ -1495,15 +1633,21 @@ export class SsisCanvasEngine {
 
     // Top 3px type accent stripe
     g.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, 2)
-      .fill({ color: accent, alpha })
+      .fill({ color: execStatus === 'succeeded' ? c.success : execStatus === 'failed' ? c.error : accent, alpha })
 
-    // Border (dashed when disabled)
-    const borderColor = selected ? c.accent : hovered ? c.accent : c.borderStrong
-    if (node.executable.disabled) {
+    // Border (dashed when disabled or skipped)
+    const borderColor = execStatus === 'failed'
+      ? c.error
+      : execStatus === 'succeeded'
+        ? c.success
+        : execStatus === 'running' || selected || hovered
+          ? c.accent
+          : c.borderStrong
+    if (node.executable.disabled || execStatus === 'skipped') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected ? 2 : 1.5, alpha)
     } else {
       g.roundRect(node.x, node.y, node.width, node.height, r)
-        .stroke({ color: borderColor, width: selected ? 2 : 1.5, alpha })
+        .stroke({ color: borderColor, width: selected || execStatus === 'running' ? 2 : 1.5, alpha })
     }
 
     // Icon badge (24x24 rounded)
@@ -1521,8 +1665,11 @@ export class SsisCanvasEngine {
         .restore()
     }
 
-    // Optional fx badge on right
+    // Optional live execution status badge + fx badge on right
     let rightLimit = node.x + node.width - 10
+    if (execStatus) {
+      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, node.y + 22, alpha, putLabel)
+    }
     if (node.executable.propertyExpressions.length > 0) {
       const fxW = 24
       rightLimit -= fxW

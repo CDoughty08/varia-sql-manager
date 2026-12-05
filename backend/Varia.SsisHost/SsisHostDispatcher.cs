@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Varia.SsisHost.Execution;
 using Varia.SsisHost.Handlers;
 using Varia.SsisHost.Protocol;
 using Varia.SsisHost.Runtime;
@@ -19,7 +20,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.dpapi.unprotect",
         "ssisHost.connection.test",
         "ssisHost.winforms.open",
-        "ssisHost.metadata.refresh"
+        "ssisHost.metadata.refresh",
+        "ssisHost.exec.run"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
@@ -36,6 +38,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         StaDispatcher = staDispatcher;
         ModalTracker = new WinFormsModalTracker();
         WindowFocus = windowFocus ?? new Win32WindowFocus();
+        ExecutionRegistry = new ExecutionRegistry();
+        ownedDisposables.Add(ExecutionRegistry);
 
         Register(new ProbeHandler(dtsLocator, staReady: () => staDispatcher?.IsReady ?? false));
         Register(new StageBeginHandler(StageStore));
@@ -48,6 +52,9 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new WinFormsOpenHandler(StageStore, RuntimeLoader, AdapterEmitter, () => StaDispatcher, ModalTracker, WindowFocus));
         Register(new WinFormsBringToFrontHandler(ModalTracker, WindowFocus));
         Register(new MetadataRefreshHandler(StageStore, RuntimeLoader));
+        Register(new ExecutionRunHandler(StageStore, RuntimeLoader, AdapterEmitter, ExecutionRegistry));
+        Register(new ExecutionResumeHandler(ExecutionRegistry));
+        Register(new ExecutionStopHandler(ExecutionRegistry));
     }
 
     public StageStore StageStore { get; }
@@ -56,6 +63,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
     public StaDispatcher? StaDispatcher { get; }
     public WinFormsModalTracker ModalTracker { get; }
     public IWin32WindowFocus WindowFocus { get; }
+    public ExecutionRegistry ExecutionRegistry { get; }
 
     public IReadOnlyList<string> Methods => methodNames;
 
@@ -84,6 +92,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
     public void CancelAll()
     {
         ModalTracker.RequestCloseActive(WindowFocus);
+        ExecutionRegistry.CancelAll();
     }
 
     public void Dispose()

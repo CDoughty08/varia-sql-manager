@@ -161,6 +161,55 @@ export interface SsisHostMethods {
       readonly code?: string
     }
   }
+  'ssisHost.exec.run': {
+    params: {
+      readonly trusted: boolean
+      readonly runId: string
+      readonly kind?: 'package' | 'project'
+      readonly scope: 'package' | 'container' | 'subset'
+      readonly stageId?: string
+      readonly packageXmlBase64?: string
+      readonly packageEntryName?: string
+      readonly packagePassword?: string
+      readonly targetBand?: SsisHostTargetBand
+      readonly targetExecutableId?: string
+      readonly selectedExecutableIds?: readonly string[]
+      readonly pauseAtStart?: boolean
+    }
+    result: {
+      readonly ok: boolean
+      readonly status: 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
+      readonly elapsedMs: number
+      readonly ssisHostPid: number
+      readonly scriptProxyPid?: number
+      readonly errorCount: number
+      readonly warningCount: number
+      readonly droppedEvents: number
+      readonly skippedExecutableIds: readonly string[]
+      readonly message: string
+      readonly code?: string
+    }
+  }
+  'ssisHost.exec.resume': {
+    params: {
+      readonly runId: string
+    }
+    result: {
+      readonly runId: string
+      readonly resumed: boolean
+      readonly found: boolean
+    }
+  }
+  'ssisHost.exec.stop': {
+    params: {
+      readonly runId: string
+    }
+    result: {
+      readonly runId: string
+      readonly stopped: boolean
+      readonly found: boolean
+    }
+  }
 }
 
 export type SsisHostMethod = keyof SsisHostMethods
@@ -187,7 +236,10 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.connection.test': { kind: 'unary', deadlineMs: 45_000, sensitive: true },
   'ssisHost.winforms.open': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveResponse: true },
   'ssisHost.winforms.bringToFront': { kind: 'unary', deadlineMs: 5_000 },
-  'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true }
+  'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
+  'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true },
+  'ssisHost.exec.resume': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */
