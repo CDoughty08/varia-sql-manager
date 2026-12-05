@@ -119,10 +119,10 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
 
         using var scope = CreateOperationScope(cancellationToken);
         var ct = scope.Token;
-        ct.ThrowIfCancellationRequested();
 
         var projectName = ScriptLangPathGuard.ValidateProjectName(request.ProjectName);
         var sessionId = string.IsNullOrWhiteSpace(request.SessionId)
@@ -171,6 +171,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         AdhocWorkspace? workspace = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
             var resolvedRefs = referenceProvider.ResolveReferences(
                 new ScriptReferenceRequest(tier, tfm, request.TargetServerVersion, allowlistedRefs),
                 ct);
