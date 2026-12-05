@@ -1,5 +1,12 @@
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
-import type { SsisExtensionsCatalogResult } from '../../shared/ssis-studio/extensions.ts'
+import {
+  maxTotalExtensionIconDataUrlChars,
+  sanitizeExtensionIconDataUrl,
+  type SsisExtensionComponentView,
+  type SsisExtensionConnectionView,
+  type SsisExtensionsCatalogResult,
+  type SsisExtensionTaskView
+} from '../../shared/ssis-studio/extensions.ts'
 import type { SsisHostSupervisor } from './supervisor'
 
 export interface SsisHostExtensionsClientDeps {
@@ -86,14 +93,30 @@ export class SsisHostExtensionsClient {
         ...(options.targetBand ? { targetBand: options.targetBand } : {})
       })
 
+      const iconBudget = { remaining: maxTotalExtensionIconDataUrlChars }
+      const sanitizeIcon = <T extends { readonly iconDataUrl?: string }>(item: T): T => {
+        const valid = sanitizeExtensionIconDataUrl(item.iconDataUrl)
+        if (valid && valid.length <= iconBudget.remaining) {
+          iconBudget.remaining -= valid.length
+          return { ...item, iconDataUrl: valid }
+        }
+        if (item.iconDataUrl === undefined) return item
+        const { iconDataUrl: _dropped, ...rest } = item
+        return rest as T
+      }
+
+      const tasks: readonly SsisExtensionTaskView[] = (raw.tasks ?? []).map(sanitizeIcon)
+      const components: readonly SsisExtensionComponentView[] = (raw.components ?? []).map(sanitizeIcon)
+      const connections: readonly SsisExtensionConnectionView[] = (raw.connections ?? []).map(sanitizeIcon)
+
       const result: SsisExtensionsCatalogResult = {
         supported: true,
         installed: raw.installed,
         ...(raw.band ? { band: raw.band } : {}),
         ...(raw.sqlVersion ? { sqlVersion: raw.sqlVersion } : {}),
-        tasks: raw.tasks ?? [],
-        components: raw.components ?? [],
-        connections: raw.connections ?? [],
+        tasks,
+        components,
+        connections,
         truncated: raw.truncated === true,
         cached: false,
         scannedAtMs: this.now(),

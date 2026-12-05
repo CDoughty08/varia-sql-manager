@@ -1,11 +1,12 @@
 // PixiJS WebGL engine for SSIS Studio Control Flow & Event Handlers (PR 3A).
 // Imports 'pixi.js/unsafe-eval' to preserve Varia's strict CSP (matching PlanCanvas.ts & FlowCanvas.ts).
 import 'pixi.js/unsafe-eval'
-import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle, TexturePool } from 'pixi.js'
+import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Sprite, Text, TextStyle, Texture, TexturePool } from 'pixi.js'
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
-import { toolboxItemForKind } from '../../../../shared/ssis-studio/graph'
-import { dataFlowToolboxItemForKind, type SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow'
+import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
+import { dataFlowToolboxItemForKind, type SsisColumnTraceDto, type SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
+import { ComponentIconTextureCache } from './component-icon-textures'
 import type { SsisNodeExecutionStatus, SsisPathRowCountUpdate } from '../../../../shared/ssis-studio/execution'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
@@ -71,6 +72,7 @@ export interface SsisDataFlowEngineOptions {
   activeLineage: SsisColumnTraceDto | null
   selectedLineageId: string | null
   pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+  resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
   onClickColumnPill(componentId: string, lineageId: string): void
@@ -86,6 +88,7 @@ export interface SsisCanvasOptions {
   selectedNodes: ReadonlySet<string>
   selectedConstraints: ReadonlySet<string>
   nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   camera?: Camera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -114,6 +117,7 @@ export class SsisCanvasEngine {
   private readonly containersLayer = new Graphics()
   private readonly edgesLayer = new Graphics()
   private readonly cardsLayer = new Graphics()
+  private readonly iconsLayer = new Container()
   private readonly labelsLayer = new Container()
   private readonly overlayLayer = new Graphics()
 
@@ -132,6 +136,21 @@ export class SsisCanvasEngine {
     this.labelsLayer.addChild(sprite)
     return sprite
   }, sprite => { sprite.visible = false }, sprite => sprite.destroy(), 256)
+  private readonly iconTextures = new ComponentIconTextureCache({
+    onTextureReady: () => this.invalidate()
+  })
+  private readonly iconPool = new LabelPool<Sprite>(() => {
+    const sprite = new Sprite(Texture.EMPTY)
+    sprite.roundPixels = true
+    this.iconsLayer.addChild(sprite)
+    return sprite
+  }, sprite => {
+    sprite.visible = false
+    sprite.texture = Texture.EMPTY
+  }, sprite => {
+    sprite.texture = Texture.EMPTY
+    sprite.destroy()
+  }, 256)
 
   private camera: Camera
   private cameraRequested: boolean
@@ -239,7 +258,7 @@ export class SsisCanvasEngine {
       this.app.canvas.setAttribute('aria-hidden', 'true')
       this.app.canvas.addEventListener('webglcontextlost', this.contextLost)
       this.options.root.append(this.app.canvas)
-      this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.labelsLayer, this.overlayLayer)
+      this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.iconsLayer, this.labelsLayer, this.overlayLayer)
       this.app.stage.addChild(this.grid, this.world)
 
       const gl = this.gl
@@ -351,13 +370,15 @@ export class SsisCanvasEngine {
     selectedNodes: ReadonlySet<string>,
     selectedConstraints: ReadonlySet<string>,
     interactionMode: 'select' | 'pan',
-    nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+    nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>,
+    resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
     this.options.selectedConstraints = selectedConstraints
     this.options.interactionMode = interactionMode
     this.options.nodeExecutionStatuses = nodeExecutionStatuses
+    this.options.resolveTaskIcon = resolveTaskIcon
     this.invalidate()
   }
 
@@ -368,7 +389,8 @@ export class SsisCanvasEngine {
     activeLineage: SsisColumnTraceDto | null,
     selectedLineageId: string | null,
     interactionMode: 'select' | 'pan',
-    pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+    pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>,
+    resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -377,6 +399,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.activeLineage = activeLineage
     this.options.dataFlow.selectedLineageId = selectedLineageId
     this.options.dataFlow.pathRowCounts = pathRowCounts
+    this.options.dataFlow.resolveComponentIcon = resolveComponentIcon
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -986,6 +1009,7 @@ export class SsisCanvasEngine {
     this.cardsLayer.clear()
     this.overlayLayer.clear()
     this.pool.begin()
+    this.iconPool.begin()
 
     const putLabel = (key: string, text: string, x: number, y: number, style: TextStyle, anchorX = 0, alpha = 1) => {
       const sprite = this.pool.get(key)
@@ -998,8 +1022,18 @@ export class SsisCanvasEngine {
       sprite.visible = true
     }
 
+    const putIconSprite = (key: string, texture: Texture, x: number, y: number, size: number, alpha = 1) => {
+      const sprite = this.iconPool.get(key)
+      if (sprite.texture !== texture) sprite.texture = texture
+      sprite.position.set(x, y)
+      sprite.width = size
+      sprite.height = size
+      sprite.alpha = alpha
+      sprite.visible = true
+    }
+
     if (this.options.dataFlow) {
-      this.drawDataFlow(putLabel)
+      this.drawDataFlow(putLabel, putIconSprite)
     } else {
       // 1. Containers (back-to-front by depth)
       for (const node of scene.nodes) {
@@ -1015,7 +1049,7 @@ export class SsisCanvasEngine {
       // 3. Task Cards
       for (const node of scene.nodes) {
         if (node.isContainer) continue
-        this.drawTaskCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
+        this.drawTaskCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel, putIconSprite)
       }
 
       // 4. Live Port Connecting Wire
@@ -1056,13 +1090,16 @@ export class SsisCanvasEngine {
       }
     }
 
-    if (this.pool.end()) TexturePool.clear(true)
+    const poolEvicted = this.pool.end()
+    this.iconPool.end()
+    if (poolEvicted) TexturePool.clear(true)
     this.app.render()
     this.pruneTextCache()
   }
 
   private drawDataFlow(
-    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
+    putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
     const df = this.options.dataFlow!
     const c = this.options.colors
@@ -1083,7 +1120,7 @@ export class SsisCanvasEngine {
       const hovered = this.hoveredNodeId === comp.id
       const lit = lineageSets ? lineageSets.components.has(comp.id) : false
       const dimmed = lineageSets !== null && !lit
-      this.drawDataFlowCard(comp, selected, hovered, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel)
+      this.drawDataFlowCard(comp, selected, hovered, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel, putIconSprite)
     }
 
     // 3. Live connecting wire (Data Output blue/teal vs Error Output red dashed)
@@ -1311,7 +1348,8 @@ export class SsisCanvasEngine {
     dimmed: boolean,
     highlightedLineageIds: ReadonlySet<string> | null,
     selectedLineageId: string | null,
-    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
+    putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
     const c = this.options.colors
     const g = this.cardsLayer
@@ -1353,19 +1391,28 @@ export class SsisCanvasEngine {
     g.roundRect(node.x, node.y, node.width, node.height, r)
       .stroke({ color: borderColor, width: selected || lit ? 2 : 1.5, alpha })
 
-    // 26x26 Icon box
+    // 26x26 Icon box (renders registered component PNG sprite if available, else crisp Calm Pro vector fallback)
     const iconBoxX = node.x + 10
     const iconBoxY = node.y + 14
-    g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
-      .fill({ color: accent, alpha: (c.isDark ? 0.16 : 0.12) * alpha })
-      .stroke({ color: accent, width: 1, alpha: 0.35 * alpha })
-    const iconPath = iconPaths.get(spec.icon)
-    if (iconPath) {
-      g.context.save()
-        .setTransform(1, 0, 0, 1, iconBoxX + 5, iconBoxY + 5)
-        .path(iconPath)
-        .stroke({ color: accent, width: iconStroke, alpha })
-        .restore()
+    const customIconUrl = this.options.dataFlow?.resolveComponentIcon?.(comp)
+    const customTexture = customIconUrl ? this.iconTextures.getOrLoad(customIconUrl) : undefined
+    if (customTexture) {
+      g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
+        .fill({ color: c.isDark ? c.borderStrong : c.overlay, alpha: (c.isDark ? 0.68 : 0.96) * alpha })
+        .stroke({ color: accent, width: 1, alpha: 0.45 * alpha })
+      putIconSprite(`dfic:${node.id}`, customTexture, iconBoxX + 4, iconBoxY + 4, 18, alpha)
+    } else {
+      g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
+        .fill({ color: accent, alpha: (c.isDark ? 0.16 : 0.12) * alpha })
+        .stroke({ color: accent, width: 1, alpha: 0.35 * alpha })
+      const iconPath = iconPaths.get(spec.icon)
+      if (iconPath) {
+        g.context.save()
+          .setTransform(1, 0, 0, 1, iconBoxX + 5, iconBoxY + 5)
+          .path(iconPath)
+          .stroke({ color: accent, width: iconStroke, alpha })
+          .restore()
+      }
     }
 
     // Right badges: diagnostic error count or role tag
@@ -1608,7 +1655,8 @@ export class SsisCanvasEngine {
     node: PlacedControlFlowNode,
     selected: boolean,
     hovered: boolean,
-    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
+    putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
     const c = this.options.colors
     const g = this.cardsLayer
@@ -1650,19 +1698,28 @@ export class SsisCanvasEngine {
         .stroke({ color: borderColor, width: selected || execStatus === 'running' ? 2 : 1.5, alpha })
     }
 
-    // Icon badge (24x24 rounded)
+    // Icon badge (26x26 rounded; renders registered component PNG sprite if available, else Calm Pro vector fallback)
     const iconBoxX = node.x + 10
     const iconBoxY = node.y + 14
-    g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
-      .fill({ color: accent, alpha: c.isDark ? 0.16 * alpha : 0.12 * alpha })
-      .stroke({ color: accent, width: 1, alpha: 0.35 * alpha })
-    const iconPath = iconPaths.get(spec.icon)
-    if (iconPath) {
-      g.context.save()
-        .setTransform(1, 0, 0, 1, iconBoxX + 5, iconBoxY + 5)
-        .path(iconPath)
-        .stroke({ color: accent, width: iconStroke, alpha })
-        .restore()
+    const customIconUrl = this.options.resolveTaskIcon?.(node.executable)
+    const customTexture = customIconUrl ? this.iconTextures.getOrLoad(customIconUrl) : undefined
+    if (customTexture) {
+      g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
+        .fill({ color: c.isDark ? c.borderStrong : c.overlay, alpha: (c.isDark ? 0.68 : 0.96) * alpha })
+        .stroke({ color: accent, width: 1, alpha: 0.45 * alpha })
+      putIconSprite(`cfic:${node.id}`, customTexture, iconBoxX + 4, iconBoxY + 4, 18, alpha)
+    } else {
+      g.roundRect(iconBoxX, iconBoxY, 26, 26, 5)
+        .fill({ color: accent, alpha: c.isDark ? 0.16 * alpha : 0.12 * alpha })
+        .stroke({ color: accent, width: 1, alpha: 0.35 * alpha })
+      const iconPath = iconPaths.get(spec.icon)
+      if (iconPath) {
+        g.context.save()
+          .setTransform(1, 0, 0, 1, iconBoxX + 5, iconBoxY + 5)
+          .path(iconPath)
+          .stroke({ color: accent, width: iconStroke, alpha })
+          .restore()
+      }
     }
 
     // Optional live execution status badge + fx badge on right
@@ -1809,6 +1866,8 @@ export class SsisCanvasEngine {
     this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
 
     this.pool.dispose()
+    this.iconPool.dispose()
+    this.iconTextures.dispose()
     this.fitted.clear()
     if (this.ready) {
       this.app.canvas.removeEventListener('webglcontextlost', this.contextLost)

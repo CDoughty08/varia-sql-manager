@@ -330,6 +330,33 @@ function SsisCenterSurface() {
   const connections = connectionProjectId ? (state.connectionsByProject[connectionProjectId] ?? []) : []
   const testingSet = useMemo(() => new Set(state.testingConnectionIds), [state.testingConnectionIds])
   const projectTrusted = isStandalone ? workspace.trusted : (activeProject?.trusted ?? workspace.trusted)
+  const expectedExtKey = activeProject?.targetServerVersion
+    ? `version:${activeProject.targetServerVersion}`
+    : activeProject?.id
+      ? `project:${activeProject.id}`
+      : 'default'
+  const autoScannedExtRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (state.activeTab !== 'connections') return
+    if (shell.platform !== 'win32' || !workspace.hostState.supported || !projectTrusted) return
+    if (autoScannedExtRef.current === expectedExtKey) return
+    if (state.extensions !== null && state.extensionsTargetKey === expectedExtKey) {
+      autoScannedExtRef.current = expectedExtKey
+      return
+    }
+    autoScannedExtRef.current = expectedExtKey
+    void ssisStudio.listExtensions(activeProject?.id ? { projectId: activeProject.id } : undefined).catch(() => {})
+  }, [
+    state.activeTab,
+    shell.platform,
+    workspace.hostState.supported,
+    projectTrusted,
+    state.extensions,
+    state.extensionsTargetKey,
+    expectedExtKey,
+    ssisStudio,
+    activeProject?.id
+  ])
 
   return <div className="ssis-center-stack">
     <div className="ssis-doc-tabstrip" role="tablist" aria-label="SSIS Studio documents">
@@ -362,6 +389,7 @@ function SsisCenterSurface() {
         isStandalone={isStandalone}
         standalonePackage={workspace.standalonePackage}
         connections={connections}
+        extensions={state.extensions}
         testResults={state.testResults}
         testingIds={testingSet}
         trusted={projectTrusted}
@@ -421,6 +449,7 @@ function SsisCenterSurface() {
 
     <ConnectionManagersTray
       connections={connections}
+      extensions={state.extensions}
       testResults={state.testResults}
       testingIds={testingSet}
       trusted={projectTrusted}

@@ -5,16 +5,31 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { methodPolicies } from '../src/shared/ipc/methods'
+import { contentSecurityPolicy } from '../src/shared/csp'
 import { ssisHostMethods, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import {
+  buildExtensionIconIndex,
+  isValidExtensionIconDataUrl,
+  maxExtensionIconDataUrlChars,
+  maxTotalExtensionIconDataUrlChars,
   parseExtensionComponentDragPayload,
   parseExtensionTaskDragPayload,
+  resolveExtensionComponentIcon,
+  resolveExtensionConnectionIcon,
+  resolveExtensionTaskIcon,
+  sanitizeExtensionIconDataUrl,
+  ssisExtensionIconDataUrlSchema,
   ssisListExtensionsSchema,
   type SsisExtensionComponentView,
   type SsisExtensionsCatalogResult,
   type SsisExtensionTaskView
 } from '../src/shared/ssis-studio/extensions'
+import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import SsisComponentIcon from '../src/renderer/src/ssis-studio/SsisComponentIcon'
+import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
+import ConnectionManagersTab from '../src/renderer/src/ssis-studio/ConnectionManagersTab'
+import { ComponentIconTextureCache, type DisposableTexture, type IconImageLike } from '../src/renderer/src/ssis-studio/canvas/component-icon-textures'
 import { SsisHostExtensionsClient, SsisHostSupervisor, type SsisHostSpawnSpec } from '../src/main/ssis-host'
 import { registerSsisStudioExtensionsIpc, SsisExtensionsService } from '../src/main/ssis-studio/extensions'
 import { addExtensionTaskFromToolbox, type GraphScopeState } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -475,5 +490,362 @@ describe('PR 3C-5 — Installed 3rd-Party SSIS Extension Discovery & Toolbox', (
     }))
     expect(cleanComp?.role).toBe('source')
     expect(cleanComp?.description).toBe('Reads Azure files')
+  })
+})
+
+const validTestPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+const validTestPng2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAADYv8WvAAAADklEQVR42mNk+M9QzwAEAAgB/w2S260AAAAASUVORK5CYII='
+
+describe('PR 3C-6 — Component-Registered Icons with Generic Fallback', () => {
+  it('strictly validates PNG data URIs, rejects unsafe/oversized schemes, and confirms CSP permits data: images', () => {
+    expect(isValidExtensionIconDataUrl(validTestPng)).toBe(true)
+    expect(sanitizeExtensionIconDataUrl(validTestPng)).toBe(validTestPng)
+    expect(ssisExtensionIconDataUrlSchema.safeParse(validTestPng).success).toBe(true)
+
+    const badValues = [
+      '',
+      'data:image/png;base64,short',
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/',
+      'https://example.com/icon.png',
+      'javascript:alert(1)',
+      'data:image/png;base64,abc<script>alert(1)</script>',
+      `data:image/png;base64,${'A'.repeat(maxExtensionIconDataUrlChars)}`
+    ]
+    for (const bad of badValues) {
+      expect(isValidExtensionIconDataUrl(bad), bad.slice(0, 48)).toBe(false)
+      expect(sanitizeExtensionIconDataUrl(bad), bad.slice(0, 48)).toBeUndefined()
+      expect(ssisExtensionIconDataUrlSchema.safeParse(bad).success, bad.slice(0, 48)).toBe(false)
+    }
+
+    // Electron CSP must permit data: images without weakening default-src or script-src.
+    const prodCsp = contentSecurityPolicy()
+    expect(prodCsp).toContain("img-src 'self' data:")
+    expect(prodCsp).not.toContain("'unsafe-eval'")
+  })
+
+  it('sanitizes invalid iconDataUrl values and enforces the 512 KiB total icon budget in SsisHostExtensionsClient', async () => {
+    const oversizedChunk = `data:image/png;base64,${'A'.repeat(20_000)}`
+    const tasks = Array.from({ length: 30 }, (_, i) => ({
+      id: `task-${i}`,
+      name: `Task ${i}`,
+      creationName: `Vendor.Task${i}, Vendor`,
+      isThirdParty: true,
+      iconDataUrl: i === 0 ? 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' : oversizedChunk
+    }))
+
+    const client = new SsisHostExtensionsClient({
+      host: {
+        supported: true,
+        request: vi.fn(async () => ({
+          supported: true as const,
+          installed: true,
+          band: '17.0' as const,
+          sqlVersion: '2025' as const,
+          tasks,
+          components: [{
+            id: 'comp-ok',
+            name: 'Valid Comp',
+            creationName: 'Vendor.Comp, Vendor',
+            role: 'source' as const,
+            isThirdParty: true,
+            iconDataUrl: validTestPng
+          }],
+          connections: [{
+            id: 'conn-bad',
+            name: 'Bad Conn',
+            creationName: 'Vendor.Conn, Vendor',
+            isThirdParty: true,
+            iconDataUrl: 'javascript:alert(1)'
+          }],
+          truncated: false
+        }))
+      }
+    })
+
+    const res = await client.listExtensions({ targetBand: '17.0' })
+    // Index 0 SVG was stripped.
+    expect(res.tasks[0]?.iconDataUrl).toBeUndefined()
+    // Connection javascript: URI was stripped.
+    expect(res.connections[0]?.iconDataUrl).toBeUndefined()
+    // Total icon bytes across entire catalog never exceeds 512 KiB!
+    const totalChars = [...res.tasks, ...res.components, ...res.connections]
+      .reduce((acc, item) => acc + (item.iconDataUrl?.length ?? 0), 0)
+    expect(totalChars).toBeGreaterThan(0)
+    expect(totalChars).toBeLessThanOrEqual(maxTotalExtensionIconDataUrlChars)
+    // Once 512 KiB budget is consumed by tasks, remaining tasks gracefully omit iconDataUrl.
+    expect(res.tasks.some(t => t.iconDataUrl === undefined)).toBe(true)
+  })
+
+  it('matches Control Flow tasks, Data Flow ManagedComponentHost components, and Connection Managers across versions while preserving built-ins', () => {
+    const catalogWithIcons: SsisExtensionsCatalogResult = {
+      ...sampleCatalog,
+      tasks: [{ ...sampleTaskExtension, iconDataUrl: validTestPng }],
+      components: [
+        { ...sampleComponentExtensions[0]!, iconDataUrl: validTestPng },
+        {
+          id: 'ext-odbc-src',
+          name: 'ODBC Source',
+          creationName: 'DTSAdapter.ODBCSource.3',
+          role: 'source',
+          isThirdParty: false,
+          iconDataUrl: validTestPng2
+        }
+      ],
+      connections: [{
+        id: 'ext-odata-cm',
+        name: 'OData Source',
+        creationName: 'Microsoft.SqlServer.IntegrationServices.OData.ODataConnectionManager, Microsoft.SqlServer.IntegrationServices.ODataConnectionManager, Version=17.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91',
+        connectionType: 'ODATA',
+        isThirdParty: false,
+        iconDataUrl: validTestPng
+      }]
+    }
+
+    const index = buildExtensionIconIndex(catalogWithIcons)
+
+    // Exact match & cross-version short-type match (Version=16.0.0.0 in package matching Version=17.1.0.0 catalog!)
+    expect(resolveExtensionTaskIcon(index, { creationName: sampleTaskExtension.creationName })).toBe(validTestPng)
+    expect(resolveExtensionTaskIcon(index, {
+      creationName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileTask.ExtensibleFileTask, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileTask, Version=16.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'
+    })).toBe(validTestPng)
+    // Built-in Execute SQL Task stays undefined so Calm Pro built-in icon is preserved.
+    expect(resolveExtensionTaskIcon(index, { creationName: 'Microsoft.ExecuteSQLTask' })).toBeUndefined()
+
+    // ManagedComponentHost resolves via UserComponentTypeName property!
+    expect(resolveExtensionComponentIcon(index, {
+      componentClassId: 'Microsoft.ManagedComponentHost',
+      properties: [{ name: 'UserComponentTypeName', value: sampleComponentExtensions[0]!.creationName }]
+    })).toBe(validTestPng)
+    // Native COM component matches across version suffix (.9 vs .3)
+    expect(resolveExtensionComponentIcon(index, { componentClassId: 'DTSAdapter.ODBCSource.9' })).toBe(validTestPng2)
+    // Built-in OLE DB Source stays undefined
+    expect(resolveExtensionComponentIcon(index, { componentClassId: 'Microsoft.OLEDBSource' })).toBeUndefined()
+
+    // Connection Manager matches by connectionType ('ODATA') or full creationName, while OLEDB stays built-in
+    expect(resolveExtensionConnectionIcon(index, { creationName: 'ODATA' })).toBe(validTestPng)
+    expect(resolveExtensionConnectionIcon(index, { creationName: 'OLEDB' })).toBeUndefined()
+  })
+
+  it('renders <SsisComponentIcon /> with PNG data URI and instantaneously falls back to <Icon /> on missing, invalid, or image error', () => {
+    const host = mount(createElement(SsisComponentIcon, {
+      iconDataUrl: validTestPng,
+      fallback: 'cloud',
+      size: 16
+    }))
+    const img = host.querySelector('img.ssis-comp-icon-img') as HTMLImageElement | null
+    expect(img).not.toBeNull()
+    expect(img?.getAttribute('src')).toBe(validTestPng)
+
+    // Simulate broken PNG decode -> instantly swaps to fallback <Icon name="cloud" />
+    act(() => {
+      img!.dispatchEvent(new Event('error'))
+    })
+    expect(host.querySelector('img.ssis-comp-icon-img')).toBeNull()
+    expect(host.querySelector('.codicon-cloud')).not.toBeNull()
+
+    // Invalid SVG URI never mounts an <img> at all -> immediate fallback
+    const badHost = mount(createElement(SsisComponentIcon, {
+      iconDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      fallback: 'plug',
+      size: 16
+    }))
+    expect(badHost.querySelector('img')).toBeNull()
+    expect(badHost.querySelector('.codicon-plug')).not.toBeNull()
+  })
+
+  it('renders registered icons in Toolbox, DataFlowToolbox, and ConnectionManagers while stripping iconDataUrl from drag payloads', () => {
+    const iconCatalog: SsisExtensionsCatalogResult = {
+      ...sampleCatalog,
+      tasks: [
+        { ...sampleTaskExtension, iconDataUrl: validTestPng },
+        { ...sampleTaskExtension, id: 'ext-no-icon', name: 'No Icon Task', creationName: 'Acme.NoIconTask, Acme' }
+      ],
+      components: [
+        { ...sampleComponentExtensions[0]!, iconDataUrl: validTestPng },
+        { ...sampleComponentExtensions[1]! }
+      ],
+      connections: [{
+        id: 'ext-odata-cm',
+        name: 'OData Source',
+        creationName: 'ODATA',
+        connectionType: 'ODATA',
+        isThirdParty: false,
+        iconDataUrl: validTestPng
+      }]
+    }
+
+    // Toolbox: 1 item with custom PNG <img>, 1 item with fallback icon; drag payload omits iconDataUrl
+    const tbHost = mount(createElement(Toolbox, {
+      onInsert: vi.fn(),
+      onInsertExtension: vi.fn(),
+      extensions: iconCatalog,
+      onScanExtensions: vi.fn()
+    }))
+    expect(tbHost.querySelectorAll('img.ssis-comp-icon-img')).toHaveLength(1)
+    const extItems = tbHost.querySelectorAll('[data-ssis-toolbox-ext-task]')
+    expect(extItems).toHaveLength(2)
+
+    const dragStore = new Map<string, string>()
+    const dragEv = new Event('dragstart', { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown }
+    Object.defineProperty(dragEv, 'dataTransfer', {
+      value: {
+        setData: (type: string, val: string) => { dragStore.set(type, val) },
+        effectAllowed: ''
+      }
+    })
+    act(() => { extItems[0]!.dispatchEvent(dragEv) })
+    const serializedTask = dragStore.get('application/x-varia-ssis-ext-task') ?? ''
+    expect(serializedTask).not.toContain('iconDataUrl')
+    expect(parseExtensionTaskDragPayload(serializedTask)?.name).toBe('Flexible File Task')
+
+    // DataFlowToolbox: 1 item with custom PNG <img>, 1 item with fallback icon
+    const dfHost = mount(createElement(DataFlowToolbox, {
+      onInsert: vi.fn(),
+      onInsertExtension: vi.fn(),
+      extensions: iconCatalog,
+      onScanExtensions: vi.fn()
+    }))
+    expect(dfHost.querySelectorAll('img.ssis-comp-icon-img')).toHaveLength(1)
+
+    // ConnectionManagersTray & ConnectionManagersTab: OData shows registered PNG, OLEDB keeps generic built-in icon
+    const sampleConns: readonly SsisConnectionManagerView[] = [
+      {
+        id: 'cm-odata',
+        projectId: 'p1',
+        projectName: 'DemoProj',
+        dtsId: '{11111111-1111-1111-1111-111111111111}',
+        secretSlotOwnerId: 'p1',
+        name: 'ODataFeed',
+        creationName: 'ODATA',
+        kind: 'custom',
+        scope: 'project',
+        sanitizedConnectionString: 'Service Document Url=https://example.invalid/odata',
+        parsedFields: {},
+        hasPassword: false,
+        retainSameConnection: false,
+        delayValidation: false,
+        isSqlServerTarget: false,
+        propertyExpressions: []
+      },
+      {
+        id: 'cm-oledb',
+        projectId: 'p1',
+        projectName: 'DemoProj',
+        dtsId: '{22222222-2222-2222-2222-222222222222}',
+        secretSlotOwnerId: 'p1',
+        name: 'WarehouseSql',
+        creationName: 'OLEDB',
+        kind: 'oledb',
+        scope: 'project',
+        sanitizedConnectionString: 'Data Source=.;Initial Catalog=DW;',
+        parsedFields: {},
+        hasPassword: false,
+        retainSameConnection: false,
+        delayValidation: false,
+        isSqlServerTarget: true,
+        propertyExpressions: []
+      }
+    ]
+
+    const trayHost = mount(createElement(ConnectionManagersTray, {
+      connections: sampleConns,
+      extensions: iconCatalog,
+      testResults: {},
+      testingIds: new Set<string>(),
+      trusted: true,
+      loading: false,
+      onOpenStudioTab: vi.fn(),
+      onNewConnection: vi.fn(),
+      onEditConnection: vi.fn(),
+      onTestConnection: vi.fn(),
+      onTestAll: vi.fn(),
+      onOpenExpression: vi.fn(),
+      onOpenInSqlWorkbench: vi.fn()
+    }))
+    expect(trayHost.querySelectorAll('img.ssis-comp-icon-img')).toHaveLength(1)
+
+    const tabHost = mount(createElement(ConnectionManagersTab, {
+      project: undefined,
+      connections: sampleConns,
+      extensions: iconCatalog,
+      testResults: {},
+      testingIds: new Set<string>(),
+      trusted: true,
+      loading: false,
+      error: '',
+      onDismissError: vi.fn(),
+      onTrustWorkspace: vi.fn(),
+      onRefresh: vi.fn(),
+      onNewConnection: vi.fn(),
+      onEditConnection: vi.fn(),
+      onDeleteConnection: vi.fn(),
+      onMoveScope: vi.fn(),
+      onTestConnection: vi.fn(),
+      onTestAll: vi.fn(),
+      onOpenExpression: vi.fn(),
+      onOpenInSqlWorkbench: vi.fn()
+    }))
+    expect(tabHost.querySelectorAll('img.ssis-comp-icon-img')).toHaveLength(1)
+  })
+
+  it('caches PixiJS component icon textures with bounded LRU eviction, error fallback, and clean disposal', () => {
+    const images: IconImageLike[] = []
+    const destroyed: string[] = []
+    const onReady = vi.fn()
+
+    const cache = new ComponentIconTextureCache<DisposableTexture & { readonly id: string }>({
+      maxEntries: 2,
+      onTextureReady: onReady,
+      createImage: () => {
+        const img: IconImageLike = {
+          src: '',
+          naturalWidth: 32,
+          naturalHeight: 32,
+          onload: null,
+          onerror: null
+        }
+        images.push(img)
+        return img
+      },
+      createTexture: img => ({
+        id: img.src,
+        destroy: () => { destroyed.push(img.src) }
+      })
+    })
+
+    // First call starts async Image load and returns undefined (triggers generic fallback)
+    expect(cache.getOrLoad(validTestPng)).toBeUndefined()
+    // Repeated call while loading deduplicates Image creation
+    expect(cache.getOrLoad(validTestPng)).toBeUndefined()
+    expect(images).toHaveLength(1)
+
+    // Image finishes decoding -> triggers onTextureReady and subsequent getOrLoad returns texture!
+    ;(images[0]!.onload as () => void)()
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(cache.getOrLoad(validTestPng)?.id).toBe(validTestPng)
+
+    // Load second icon -> cache size reaches maxEntries (2)
+    expect(cache.getOrLoad(validTestPng2)).toBeUndefined()
+    ;(images[1]!.onload as () => void)()
+    expect(cache.size).toBe(2)
+
+    // Load a third icon -> evicts oldest (validTestPng) and calls destroy(true)!
+    const validTestPng3 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAQAAAD8IX00AAAADElEQVR42mNkYGBgAAAABAABJzQnCgAAAABJRU5ErkJggg=='
+    expect(cache.getOrLoad(validTestPng3)).toBeUndefined()
+    expect(destroyed).toContain(validTestPng)
+    // Error on third icon marks it failed cleanly without retry loops
+    ;(images[2]!.onerror as () => void)()
+    expect(cache.getOrLoad(validTestPng3)).toBeUndefined()
+    expect(images).toHaveLength(3)
+
+    // Invalid URL never creates an Image
+    expect(cache.getOrLoad('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeUndefined()
+    expect(images).toHaveLength(3)
+
+    // dispose() destroys all remaining textures cleanly
+    cache.dispose()
+    expect(destroyed).toContain(validTestPng2)
+    expect(cache.size).toBe(0)
   })
 })

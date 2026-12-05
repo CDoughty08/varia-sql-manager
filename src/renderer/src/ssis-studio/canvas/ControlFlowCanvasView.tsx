@@ -36,6 +36,7 @@ export interface ControlFlowCanvasViewProps {
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
   readonly onInteractionModeChange: (mode: 'select' | 'pan') => void
@@ -96,6 +97,7 @@ export default function ControlFlowCanvasView({
   selectedNodes,
   selectedConstraints,
   nodeExecutionStatuses,
+  resolveTaskIcon,
   interactionMode,
   showMinimap,
   onInteractionModeChange,
@@ -144,6 +146,7 @@ export default function ControlFlowCanvasView({
     selectedNodes,
     selectedConstraints,
     nodeExecutionStatuses,
+    resolveTaskIcon,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -160,6 +163,7 @@ export default function ControlFlowCanvasView({
     selectedNodes,
     selectedConstraints,
     nodeExecutionStatuses,
+    resolveTaskIcon,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -277,6 +281,7 @@ export default function ControlFlowCanvasView({
         selectedNodes: cur.selectedNodes,
         selectedConstraints: cur.selectedConstraints,
         nodeExecutionStatuses: cur.nodeExecutionStatuses,
+        resolveTaskIcon: cur.resolveTaskIcon,
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -312,8 +317,8 @@ export default function ControlFlowCanvasView({
   }, [scopeKey, retryCount, platform])
 
   useEffect(() => {
-    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses)
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses])
+    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon)
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon])
 
   useEffect(() => {
     engineRef.current?.colors(palette)

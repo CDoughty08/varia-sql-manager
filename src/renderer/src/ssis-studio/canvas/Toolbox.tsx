@@ -7,11 +7,13 @@ import {
   type SsisToolboxCategory,
   type SsisToolboxItem
 } from '../../../../shared/ssis-studio/graph'
-import type {
-  SsisExtensionsCatalogResult,
-  SsisExtensionTaskView
+import {
+  isValidExtensionIconDataUrl,
+  type SsisExtensionsCatalogResult,
+  type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
+import SsisComponentIcon from '../SsisComponentIcon'
 
 export const SSIS_TOOLBOX_MIME = 'application/x-varia-ssis-kind'
 export const SSIS_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-ext-task'
@@ -219,6 +221,7 @@ export default function Toolbox({
           {extensions?.installed && filteredExtensions.map(ext => {
             const canInsert = !disabled && !!onInsertExtension
             const iconName = extensionIconFor(ext)
+            const hasCustomIcon = isValidExtensionIconDataUrl(ext.iconDataUrl)
             return <div
               key={ext.id || ext.creationName}
               className={`ssis-toolbox-item${!canInsert ? ' is-disabled' : ''}`}
@@ -229,7 +232,8 @@ export default function Toolbox({
               title={`${ext.name}${ext.description ? ` — ${ext.description}` : ''}. Double-click or drag onto the canvas.`}
               onDragStart={event => {
                 if (!canInsert) { event.preventDefault(); return }
-                event.dataTransfer.setData(SSIS_TOOLBOX_EXT_MIME, JSON.stringify(ext))
+                const { iconDataUrl: _icon, ...dragPayload } = ext
+                event.dataTransfer.setData(SSIS_TOOLBOX_EXT_MIME, JSON.stringify(dragPayload))
                 event.dataTransfer.setData('text/plain', ext.name)
                 event.dataTransfer.effectAllowed = 'copy'
               }}
@@ -241,8 +245,8 @@ export default function Toolbox({
                 }
               }}
             >
-              <span className={`ssis-toolbox-ic ${ext.isThirdParty ? 'tone-blue' : 'tone-muted'}`} aria-hidden="true">
-                <Icon name={iconName} />
+              <span className={`ssis-toolbox-ic ${ext.isThirdParty ? 'tone-blue' : 'tone-muted'}${hasCustomIcon ? ' has-custom-icon' : ''}`} aria-hidden="true">
+                <SsisComponentIcon iconDataUrl={ext.iconDataUrl} fallback={iconName} size={16} />
               </span>
               <span className="ssis-toolbox-copy">
                 <span className="ssis-toolbox-ext-head">

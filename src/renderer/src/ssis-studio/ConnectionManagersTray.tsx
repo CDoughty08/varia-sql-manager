@@ -1,14 +1,22 @@
+import { useMemo } from 'react'
 import type {
   SsisConnectionKind,
   SsisConnectionManagerView,
   SsisTestConnectionResult
 } from '../../../shared/ssis-studio/connections'
+import {
+  buildExtensionIconIndex,
+  resolveExtensionConnectionIcon,
+  type SsisExtensionsCatalogResult
+} from '../../../shared/ssis-studio/extensions'
 import type { IconId } from '../../../shared/icons'
 import { connectionKindLabel } from '../../../shared/ssis-studio/connections'
 import Icon from '../Icon'
+import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTrayProps {
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly extensions?: SsisExtensionsCatalogResult | null
   readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
@@ -56,6 +64,7 @@ function statusPill(result: SsisTestConnectionResult | undefined, testing: boole
  */
 export default function ConnectionManagersTray({
   connections,
+  extensions,
   testResults,
   testingIds,
   trusted,
@@ -68,6 +77,7 @@ export default function ConnectionManagersTray({
   onOpenExpression,
   onOpenInSqlWorkbench
 }: ConnectionManagersTrayProps) {
+  const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
   return <section className="ssis-conn-tray" aria-label="Connection Managers Tray">
     <div className="ssis-conn-tray-bar">
       <div className="ssis-conn-tray-title">
@@ -115,11 +125,12 @@ export default function ConnectionManagersTray({
           const result = testResults[conn.id]
           const pill = statusPill(result, testing)
           const primaryExpr = conn.propertyExpressions[0]
+          const customIconUrl = resolveExtensionConnectionIcon(iconIndex, conn)
 
           return <article key={conn.id} className="ssis-conn-tile" data-connection-scope={conn.scope}>
             <div className="ssis-conn-tile-top">
-              <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
-                <Icon name={kindIcon(conn.kind)} />
+              <span className={`ssis-cm-kind-ic kind-${conn.kind}${customIconUrl ? ' has-custom-icon' : ''}`} aria-hidden="true">
+                <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
               </span>
               <button
                 type="button"

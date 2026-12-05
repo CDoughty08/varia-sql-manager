@@ -1,10 +1,30 @@
-// Shared contracts & strict zod schemas for discovered installed 3rd-party / Feature Pack SSIS extensions (PR 3C-5).
+// Shared contracts, strict zod schemas, and icon lookup helpers for discovered 3rd-party / Feature Pack SSIS extensions (PR 3C-5 + PR 3C-6).
 // Erasable TypeScript where imported by Node scripts.
 
 import { z } from 'zod'
 import { ssisHostTargetBands, type SsisHostTargetBand } from '../ssis-host/methods.ts'
 
 export type SsisExtensionComponentRole = 'source' | 'transform' | 'destination'
+
+export const maxExtensionIconDataUrlChars = 24_576
+export const maxTotalExtensionIconDataUrlChars = 512 * 1024
+const extensionIconDataUrlPrefix = 'data:image/png;base64,'
+const extensionIconDataUrlPattern = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/
+
+export const ssisExtensionIconDataUrlSchema = z.string()
+  .min(extensionIconDataUrlPrefix.length + 12)
+  .max(maxExtensionIconDataUrlChars)
+  .regex(extensionIconDataUrlPattern, 'Extension icon must be a valid PNG data URI.')
+
+export function isValidExtensionIconDataUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length < extensionIconDataUrlPrefix.length + 12 || value.length > maxExtensionIconDataUrlChars) return false
+  return extensionIconDataUrlPattern.test(value)
+}
+
+export function sanitizeExtensionIconDataUrl(value: unknown): string | undefined {
+  return isValidExtensionIconDataUrl(value) ? value : undefined
+}
 
 export interface SsisExtensionTaskView {
   readonly id: string
@@ -15,6 +35,7 @@ export interface SsisExtensionTaskView {
   readonly taskContact?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisExtensionComponentView {
@@ -26,6 +47,7 @@ export interface SsisExtensionComponentView {
   readonly uiTypeName?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisExtensionConnectionView {
@@ -37,6 +59,7 @@ export interface SsisExtensionConnectionView {
   readonly uiTypeName?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisExtensionsCatalogResult {
@@ -156,4 +179,125 @@ export function parseExtensionComponentDragPayload(raw: string): SsisExtensionCo
     isThirdParty,
     ...(vendor ? { vendor } : {})
   }
+}
+
+// ============================================================================
+// Extension Icon Lookup Index (Control Flow, Data Flow, Connection Managers)
+// ============================================================================
+
+export interface SsisExtensionIconIndex {
+  readonly taskIcons: ReadonlyMap<string, string>
+  readonly componentIcons: ReadonlyMap<string, string>
+  readonly connectionIcons: ReadonlyMap<string, string>
+}
+
+const emptyExtensionIconIndex: SsisExtensionIconIndex = {
+  taskIcons: new Map(),
+  componentIcons: new Map(),
+  connectionIcons: new Map()
+}
+
+function normalizedTypeKeys(raw: string | undefined): string[] {
+  if (!raw) return []
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const lower = trimmed.toLowerCase()
+  const keys = [lower]
+  const comma = lower.indexOf(',')
+  if (comma > 0) {
+    const shortType = lower.slice(0, comma).trim()
+    if (shortType && shortType !== lower) keys.push(shortType)
+  } else {
+    // Strip trailing COM version suffix (e.g. "dtsadapter.odbcsource.3" -> "dtsadapter.odbcsource")
+    const versionless = lower.replace(/\.\d+$/, '')
+    if (versionless && versionless !== lower) keys.push(versionless)
+  }
+  return keys
+}
+
+function registerKeys(map: Map<string, string>, keys: readonly string[], iconDataUrl: string): void {
+  for (const key of keys) {
+    if (key && !map.has(key)) map.set(key, iconDataUrl)
+  }
+}
+
+/**
+ * Builds case-insensitive lookup maps from a discovered extensions catalog so Toolbox items,
+ * PixiJS Control Flow / Data Flow nodes, and Connection Managers can resolve component-registered
+ * icons in O(1) while preserving Varia's Calm Pro built-in icons for core SSIS components.
+ */
+export function buildExtensionIconIndex(catalog: SsisExtensionsCatalogResult | null | undefined): SsisExtensionIconIndex {
+  if (!catalog || !catalog.installed) return emptyExtensionIconIndex
+
+  const taskIcons = new Map<string, string>()
+  for (const task of catalog.tasks) {
+    const valid = sanitizeExtensionIconDataUrl(task.iconDataUrl)
+    if (!valid) continue
+    registerKeys(taskIcons, [
+      ...normalizedTypeKeys(task.creationName),
+      ...normalizedTypeKeys(task.id),
+      ...normalizedTypeKeys(task.uiTypeName)
+    ], valid)
+  }
+
+  const componentIcons = new Map<string, string>()
+  for (const comp of catalog.components) {
+    const valid = sanitizeExtensionIconDataUrl(comp.iconDataUrl)
+    if (!valid) continue
+    registerKeys(componentIcons, [
+      ...normalizedTypeKeys(comp.creationName),
+      ...normalizedTypeKeys(comp.id),
+      ...normalizedTypeKeys(comp.uiTypeName)
+    ], valid)
+  }
+
+  const connectionIcons = new Map<string, string>()
+  for (const conn of catalog.connections) {
+    const valid = sanitizeExtensionIconDataUrl(conn.iconDataUrl)
+    if (!valid) continue
+    registerKeys(connectionIcons, [
+      ...normalizedTypeKeys(conn.creationName),
+      ...normalizedTypeKeys(conn.connectionType),
+      ...normalizedTypeKeys(conn.id)
+    ], valid)
+  }
+
+  return { taskIcons, componentIcons, connectionIcons }
+}
+
+function lookupKeys(map: ReadonlyMap<string, string>, candidates: readonly (string | undefined)[]): string | undefined {
+  if (map.size === 0) return undefined
+  for (const candidate of candidates) {
+    for (const key of normalizedTypeKeys(candidate)) {
+      const hit = map.get(key)
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
+
+export function resolveExtensionTaskIcon(
+  index: SsisExtensionIconIndex,
+  task: { readonly creationName?: string; readonly executableType?: string; readonly uiTypeName?: string }
+): string | undefined {
+  return lookupKeys(index.taskIcons, [task.creationName, task.executableType, task.uiTypeName])
+}
+
+export function resolveExtensionComponentIcon(
+  index: SsisExtensionIconIndex,
+  comp: {
+    readonly componentClassId?: string
+    readonly uiTypeName?: string
+    readonly properties?: readonly { readonly name: string; readonly value?: string }[]
+  }
+): string | undefined {
+  const userType = comp.properties?.find(p => p.name === 'UserComponentTypeName')?.value
+  return lookupKeys(index.componentIcons, [userType, comp.componentClassId, comp.uiTypeName])
+}
+
+export function resolveExtensionConnectionIcon(
+  index: SsisExtensionIconIndex,
+  conn: { readonly creationName?: string }
+): string | undefined {
+  return lookupKeys(index.connectionIcons, [conn.creationName])
 }

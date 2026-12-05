@@ -62,6 +62,7 @@ export interface SsisHostExtensionTaskInfo {
   readonly taskContact?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisHostExtensionComponentInfo {
@@ -73,6 +74,7 @@ export interface SsisHostExtensionComponentInfo {
   readonly uiTypeName?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisHostExtensionConnectionInfo {
@@ -84,6 +86,7 @@ export interface SsisHostExtensionConnectionInfo {
   readonly uiTypeName?: string
   readonly isThirdParty: boolean
   readonly vendor?: string
+  readonly iconDataUrl?: string
 }
 
 export interface SsisHostExtensionsListResult {
