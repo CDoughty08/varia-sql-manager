@@ -34,3 +34,4 @@ export {
   type SsisStudioWinFormsIpcDeps,
   type SsisWinFormsServiceDeps
 } from './winforms'
+export { loadSsisDataFlow, refreshSsisMetadata, registerSsisStudioDataFlowIpc, saveSsisDataFlow, type SsisStudioDataFlowIpcDeps } from './dataflow'

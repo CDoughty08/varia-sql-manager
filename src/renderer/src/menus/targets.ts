@@ -197,6 +197,7 @@ export interface SsisCanvasTarget {
   readonly collapsed?: boolean
   readonly constraintValue?: 'Success' | 'Failure' | 'Completion'
   readonly constraintOr?: boolean
+  readonly isDataFlow?: boolean
 }
 
 export interface SsisExplorerTarget {
@@ -271,7 +272,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,
     ssisCanvasContainerCollapsed: target?.kind === 'ssisCanvas' && !!target.collapsed,
     ssisCanvasConstraintValue: target?.kind === 'ssisCanvas' ? target.constraintValue ?? '' : '',
-    ssisCanvasConstraintOr: target?.kind === 'ssisCanvas' && !!target.constraintOr
+    ssisCanvasConstraintOr: target?.kind === 'ssisCanvas' && !!target.constraintOr,
+    ssisCanvasIsDataFlow: target?.kind === 'ssisCanvas' && !!target.isDataFlow
   }
 }
 /**

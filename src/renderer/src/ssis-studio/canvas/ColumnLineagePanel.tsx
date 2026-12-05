@@ -1,0 +1,323 @@
+// Interactive Column Lineage & Diagnostics Inspector Panel for SSIS Studio Data Flow (PR 3B).
+// Zero inline <svg> and zero Unicode symbol/arrow glyphs (renders all icons via <Icon /> per tests/icons.test.ts).
+import { useMemo, useState } from 'react'
+import type {
+  SsisColumnTraceDto,
+  SsisDataFlowComponentDto,
+  SsisDataFlowDiagnosticDto,
+  SsisLineageHopDto
+} from '../../../../shared/ssis-studio/dataflow'
+import Icon from '../../Icon'
+
+export interface ColumnLineagePanelProps {
+  readonly components: readonly SsisDataFlowComponentDto[]
+  readonly tracesByLineageId: Readonly<Record<string, SsisColumnTraceDto>>
+  readonly diagnostics: readonly SsisDataFlowDiagnosticDto[]
+  readonly activeLineageId: string | null
+  readonly selectedComponentId: string | null
+  readonly onSelectLineage: (lineageId: string | null) => void
+  readonly onFocusComponent: (componentId: string) => void
+}
+
+function hopBadgeLabel(hopKind: SsisLineageHopDto['hopKind']): string {
+  switch (hopKind) {
+    case 'origin': return 'Origin'
+    case 'transform': return 'Transform'
+    case 'rename': return 'Renamed'
+    case 'typeChange': return 'Type Cast'
+    case 'errorBranch': return 'Error Branch'
+    case 'destination': return 'Destination'
+    default: return 'Pass-through'
+  }
+}
+
+function hopToneClass(hopKind: SsisLineageHopDto['hopKind']): string {
+  switch (hopKind) {
+    case 'origin': return 'info'
+    case 'transform': return 'accent'
+    case 'rename': return 'warn'
+    case 'typeChange': return 'warn'
+    case 'errorBranch': return 'err'
+    case 'destination': return 'ok'
+    default: return 'neutral'
+  }
+}
+
+export default function ColumnLineagePanel({
+  components,
+  tracesByLineageId,
+  diagnostics,
+  activeLineageId,
+  selectedComponentId,
+  onSelectLineage,
+  onFocusComponent
+}: ColumnLineagePanelProps) {
+  const [filter, setFilter] = useState('')
+  const [panelTab, setPanelTab] = useState<'lineage' | 'diagnostics'>('lineage')
+
+  const activeTrace = activeLineageId ? tracesByLineageId[activeLineageId] ?? null : null
+
+  const allTraces = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    const list = Object.values(tracesByLineageId)
+    const filtered = q
+      ? list.filter(tr =>
+          tr.columnName.toLowerCase().includes(q)
+          || tr.originComponentName.toLowerCase().includes(q)
+          || tr.formattedType.toLowerCase().includes(q)
+          || tr.lineageId.toLowerCase().includes(q)
+        )
+      : list
+    // Sort: active first, then broken diagnostics, then highest hop count, then alphabetical
+    return [...filtered].sort((a, b) => {
+      if (a.lineageId === activeLineageId) return -1
+      if (b.lineageId === activeLineageId) return 1
+      const aErr = a.diagnostics.some(d => d.severity === 'error') ? 1 : 0
+      const bErr = b.diagnostics.some(d => d.severity === 'error') ? 1 : 0
+      if (aErr !== bErr) return bErr - aErr
+      if (a.highlightedComponentIds.length !== b.highlightedComponentIds.length) {
+        return b.highlightedComponentIds.length - a.highlightedComponentIds.length
+      }
+      return a.columnName.localeCompare(b.columnName)
+    })
+  }, [tracesByLineageId, filter, activeLineageId])
+
+  const selectedComp = useMemo(
+    () => (selectedComponentId ? components.find(c => c.id === selectedComponentId) ?? null : null),
+    [components, selectedComponentId]
+  )
+
+  const errorCount = diagnostics.filter(d => d.severity === 'error').length
+  const warnCount = diagnostics.filter(d => d.severity === 'warning').length
+
+  return <aside className="ssis-lineage-panel" aria-label="Column Lineage Inspector">
+    <div className="ssis-lineage-header">
+      <div className="ssis-lineage-tabs" role="tablist" aria-label="Data Flow inspector tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={panelTab === 'lineage'}
+          className={`ssis-lineage-tab${panelTab === 'lineage' ? ' is-active' : ''}`}
+          onClick={() => setPanelTab('lineage')}
+        >
+          <Icon name="type-hierarchy" />
+          <span>Column Lineage</span>
+          <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={panelTab === 'diagnostics'}
+          className={`ssis-lineage-tab${panelTab === 'diagnostics' ? ' is-active' : ''}`}
+          onClick={() => setPanelTab('diagnostics')}
+        >
+          <Icon name={errorCount > 0 ? 'error' : 'warning'} />
+          <span>Diagnostics</span>
+          {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}>
+            {diagnostics.length}
+          </span>}
+        </button>
+      </div>
+    </div>
+
+    {panelTab === 'lineage' ? <div className="ssis-lineage-body">
+      {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}
+      {activeTrace && <section className="ssis-lineage-trace-card" aria-label="Active Column Lineage trace">
+        <div className="ssis-lineage-trace-top">
+          <div className="ssis-lineage-trace-title">
+            <Icon name="type-hierarchy" />
+            <code>{activeTrace.columnName}</code>
+            <span className="ssis-pill info">{activeTrace.formattedType}</span>
+          </div>
+          <button
+            type="button"
+            className="ui-button icon-button"
+            title="Clear Lineage Trace"
+            aria-label="Clear Lineage Trace"
+            onClick={() => onSelectLineage(null)}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+
+        <div className="ssis-lineage-trace-meta">
+          <span>Origin: <strong>{activeTrace.originComponentName}</strong></span>
+          <span>{activeTrace.highlightedComponentIds.length} comps</span>
+          <span>{activeTrace.highlightedPathIds.length} paths</span>
+          {activeTrace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">
+            {activeTrace.errorBranchPathIds.length} error branch
+          </span>}
+        </div>
+
+        {activeTrace.diagnostics.length > 0 && <div className="ssis-lineage-trace-diags" role="alert">
+          {activeTrace.diagnostics.map((d, idx) => <div key={`${d.code}-${idx}`} className={`ssis-lineage-diag-row sev-${d.severity}`}>
+            <Icon name={d.severity === 'error' ? 'error' : 'warning'} />
+            <span>{d.message}</span>
+          </div>)}
+        </div>}
+
+        <div className="ssis-lineage-hops" role="list" aria-label="Column lineage hops">
+          {activeTrace.hops.map((hop, index) => <div key={`${hop.componentId}-${hop.lineageId}-${index}`} className="ssis-lineage-hop-wrap" role="listitem">
+            {index > 0 && <div className={`ssis-lineage-hop-connector${hop.isErrorBranch ? ' is-err' : ''}`} aria-hidden="true">
+              <Icon name="arrow-down" />
+            </div>}
+            <button
+              type="button"
+              className={`ssis-lineage-hop role-${hop.componentRole.toLowerCase()}${hop.direction === 'selected' ? ' is-selected' : ''}${hop.isErrorBranch ? ' is-error-branch' : ''}`}
+              onClick={() => onFocusComponent(hop.componentId)}
+              title={`Focus ${hop.componentName} on canvas`}
+            >
+              <div className="ssis-lineage-hop-head">
+                <span className="ssis-lineage-hop-comp">{hop.componentName}</span>
+                <span className={`ssis-pill ${hopToneClass(hop.hopKind)}`}>{hopBadgeLabel(hop.hopKind)}</span>
+              </div>
+              <div className="ssis-lineage-hop-col">
+                {hop.previousColumnName ? <>
+                  <code className="ssis-hop-prev">{hop.previousColumnName}</code>
+                  <Icon name="arrow-right" />
+                  <code>{hop.columnName}</code>
+                </> : <code>{hop.columnName}</code>}
+                <span className="ssis-hop-type">
+                  {hop.previousDataType ? <>
+                    <span className="ssis-hop-prev">{hop.previousDataType}</span>
+                    <Icon name="arrow-right" />
+                    <span>{hop.dataType}</span>
+                  </> : hop.dataType}
+                </span>
+              </div>
+              {hop.expression && <div className="ssis-lineage-hop-expr">
+                <Icon name="ssis-expression" />
+                <code>{hop.expression}</code>
+              </div>}
+              {hop.externalColumnName && <div className="ssis-lineage-hop-note">
+                <Icon name="table" />
+                <span>External column: <code>{hop.externalColumnName}</code></span>
+              </div>}
+              {hop.note && <div className="ssis-lineage-hop-note">
+                <Icon name="info" />
+                <span>{hop.note}</span>
+              </div>}
+            </button>
+          </div>)}
+        </div>
+      </section>}
+
+      {/* Selected Component Quick Column List */}
+      {selectedComp && <section className="ssis-lineage-section" aria-label={`Columns in ${selectedComp.name}`}>
+        <div className="ssis-lineage-sec-head">
+          <span>Selected: {selectedComp.name}</span>
+          <span className="ssis-toolbox-cat-count">{selectedComp.columns.length}</span>
+        </div>
+        {selectedComp.columns.length === 0 ? <div className="ssis-lineage-empty">No columns declared on this component.</div> : <div className="ssis-lineage-list">
+          {selectedComp.columns.map(col => {
+            const isActive = activeLineageId === col.lineageId
+            const trace = tracesByLineageId[col.lineageId]
+            return <button
+              key={`${selectedComp.id}:${col.lineageId}`}
+              type="button"
+              className={`ssis-lineage-item${isActive ? ' is-active' : ''}${col.hasBrokenLineage ? ' is-broken' : ''}`}
+              onClick={() => onSelectLineage(isActive ? null : col.lineageId)}
+            >
+              <code className="ssis-lineage-col-name">{col.name}</code>
+              <span className="ssis-lineage-col-type">{col.formattedType}</span>
+              {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
+              {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
+              {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
+              {trace && <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>}
+            </button>
+          })}
+        </div>}
+      </section>}
+
+      {/* All Pipeline Columns Explorer */}
+      <section className="ssis-lineage-section" aria-label="All pipeline columns">
+        <div className="ssis-lineage-sec-head">
+          <span>Pipeline Columns</span>
+          {activeLineageId && <button
+            type="button"
+            className="ssis-lineage-clear-link"
+            onClick={() => onSelectLineage(null)}
+          >
+            Clear
+          </button>}
+        </div>
+        <div className="ssis-toolbox-search-row">
+          <div className="ssis-search-box">
+            <Icon name="search" />
+            <input
+              type="search"
+              value={filter}
+              placeholder="Search columns or origin…"
+              aria-label="Search pipeline columns"
+              onChange={event => setFilter(event.target.value)}
+            />
+            {filter && <button
+              type="button"
+              className="ui-button icon-button ssis-search-clear"
+              aria-label="Clear column search"
+              onClick={() => setFilter('')}
+            >
+              <Icon name="close" />
+            </button>}
+          </div>
+        </div>
+        <div className="ssis-lineage-list">
+          {allTraces.length === 0 ? <div className="ssis-lineage-empty">
+            No columns in this Data Flow yet. Add a Source or run Metadata Refresh in a Trusted Workspace.
+          </div> : allTraces.map(trace => {
+            const isActive = activeLineageId === trace.lineageId
+            const hasErr = trace.diagnostics.some(d => d.severity === 'error')
+            return <button
+              key={trace.lineageId}
+              type="button"
+              className={`ssis-lineage-item${isActive ? ' is-active' : ''}${hasErr ? ' is-broken' : ''}`}
+              onClick={() => onSelectLineage(isActive ? null : trace.lineageId)}
+            >
+              <span className="ssis-lineage-item-main">
+                <code className="ssis-lineage-col-name">{trace.columnName}</code>
+                <span className="ssis-lineage-item-origin">{trace.originComponentName}</span>
+              </span>
+              <span className="ssis-lineage-item-meta">
+                <span className="ssis-lineage-col-type">{trace.formattedType}</span>
+                {hasErr && <Icon name="error" />}
+                {trace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">Err</span>}
+                <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
+              </span>
+            </button>
+          })}
+        </div>
+      </section>
+    </div> : <div className="ssis-lineage-body" aria-label="Data Flow diagnostics">
+      <div className="ssis-lineage-diag-summary">
+        <span className={`ssis-pill ${errorCount > 0 ? 'err' : 'ok'}`}>
+          <Icon name={errorCount > 0 ? 'error' : 'pass'} />
+          <span>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
+        </span>
+        <span className={`ssis-pill ${warnCount > 0 ? 'warn' : 'neutral'}`}>
+          <Icon name="warning" />
+          <span>{warnCount} {warnCount === 1 ? 'warning' : 'warnings'}</span>
+        </span>
+      </div>
+      {diagnostics.length === 0 ? <div className="ssis-lineage-empty">
+        <Icon name="pass" />
+        <span>All lineage IDs, paths, and column mappings resolved cleanly with zero diagnostics.</span>
+      </div> : <div className="ssis-lineage-diag-list" role="list">
+        {diagnostics.map((diag, idx) => <button
+          key={`${diag.code}-${idx}`}
+          type="button"
+          className={`ssis-lineage-diag-card sev-${diag.severity}`}
+          onClick={() => {
+            if (diag.lineageId && tracesByLineageId[diag.lineageId]) onSelectLineage(diag.lineageId)
+            if (diag.componentId) onFocusComponent(diag.componentId)
+          }}
+        >
+          <div className="ssis-lineage-diag-top">
+            <Icon name={diag.severity === 'error' ? 'error' : diag.severity === 'warning' ? 'warning' : 'info'} />
+            <strong className="ssis-lineage-diag-code">{diag.code}</strong>
+          </div>
+          <div className="ssis-lineage-diag-msg">{diag.message}</div>
+        </button>)}
+      </div>}
+    </div>}
+  </aside>
+}

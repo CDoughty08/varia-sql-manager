@@ -330,6 +330,9 @@ const api: VariaApi = {
     openWinFormsEditor: input => ipcRenderer.invoke('varia:ssis-studio-winforms-open', input),
     bringWinFormsToFront: () => ipcRenderer.invoke('varia:ssis-studio-winforms-bring-to-front'),
     forceCloseWinFormsHost: () => ipcRenderer.invoke('varia:ssis-studio-winforms-force-close'),
+    loadDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-load-data-flow', input),
+    saveDataFlow: input => ipcRenderer.invoke('varia:ssis-studio-save-data-flow', input),
+    refreshMetadata: input => ipcRenderer.invoke('varia:ssis-studio-refresh-metadata', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

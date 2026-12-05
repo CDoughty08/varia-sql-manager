@@ -4,6 +4,7 @@ import type { SsisStudioExpressionMainMethods } from './expressions.ts'
 
 import type { SsisStudioConnectionMainMethods } from './connections.ts'
 import type { SsisStudioWinFormsMainMethods } from './winforms.ts'
+import type { SsisStudioDataFlowMainMethods } from './dataflow.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -288,7 +289,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult

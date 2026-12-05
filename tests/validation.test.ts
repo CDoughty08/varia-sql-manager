@@ -635,7 +635,10 @@ describe('IPC validation', () => {
       'ssisStudio.savePackageGraph',
       'ssisStudio.savePackageLayout',
       'ssisStudio.readPackageXml',
-      'ssisStudio.applyPackageXml'
+      'ssisStudio.applyPackageXml',
+      'ssisStudio.loadDataFlow',
+      'ssisStudio.saveDataFlow',
+      'ssisStudio.refreshMetadata'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -650,6 +653,9 @@ describe('IPC validation', () => {
     expect(requestProvider('ssisStudio.testConnection', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
     expect(methodAllows('ssisStudio.testConnection', 'bigquery')).toBe(false)
     expect(methodAllows('ssisStudio.testConnection', 'sqlserver')).toBe(true)
+    expect(requestProvider('ssisStudio.refreshMetadata', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')
+    expect(methodAllows('ssisStudio.refreshMetadata', 'bigquery')).toBe(false)
+    expect(methodAllows('ssisStudio.refreshMetadata', 'sqlserver')).toBe(true)
     expect(methodPolicies['ssisStudio.createProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)

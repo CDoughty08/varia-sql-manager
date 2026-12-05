@@ -1997,31 +1997,31 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Disable SSIS Executable', category: 'Integration Services', icon: 'circle-slash', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 2, title: 'Disable', mnemonic: 'b', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 2, title: 'Disable', mnemonic: 'b', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.enable': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Enable SSIS Executable', category: 'Integration Services', icon: 'play', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 3, title: 'Enable', mnemonic: 'e', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 3, title: 'Enable', mnemonic: 'e', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.collapseContainer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Collapse SSIS Container', category: 'Integration Services', icon: 'collapse-all', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 4, title: 'Collapse Container', mnemonic: 'c', when: "ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 4, title: 'Collapse Container', mnemonic: 'c', when: "ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.expandContainer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Expand SSIS Container', category: 'Integration Services', icon: 'chevron-down', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 5, title: 'Expand Container', mnemonic: 'x', when: "ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 5, title: 'Expand Container', mnemonic: 'x', when: "ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.openEventHandlers': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Open Event Handlers', category: 'Integration Services', icon: 'zap', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 1, title: 'Event Handlers (OnError)…', mnemonic: 'v', when: "ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'canvas'" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 1, title: 'Event Handlers (OnError)…', mnemonic: 'v', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'canvas') && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.autoLayout': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2034,37 +2034,37 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Success', category: 'Integration Services', icon: 'pass', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 1, title: 'Success', mnemonic: 's', when: "ssisCanvasTargetKind == 'constraint'" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 1, title: 'Success', mnemonic: 's', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintFailure': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Failure', category: 'Integration Services', icon: 'error', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 2, title: 'Failure', mnemonic: 'f', when: "ssisCanvasTargetKind == 'constraint'" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 2, title: 'Failure', mnemonic: 'f', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintCompletion': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Set Constraint to Completion', category: 'Integration Services', icon: 'info', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 3, title: 'Completion', mnemonic: 'o', when: "ssisCanvasTargetKind == 'constraint'" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 3, title: 'Completion', mnemonic: 'o', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintLogicalOr': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Switch Constraint to Logical OR', category: 'Integration Services', icon: 'arrow-swap', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 1, title: 'Switch to Logical OR', mnemonic: 'g', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 1, title: 'Switch to Logical OR', mnemonic: 'g', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.constraintLogicalAnd': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Switch Constraint to Logical AND', category: 'Integration Services', icon: 'arrow-swap', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
   },
   'ssisCanvas.openWinFormsEditor': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

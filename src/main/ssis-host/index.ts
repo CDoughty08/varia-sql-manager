@@ -9,3 +9,4 @@ export {
   type WinFormsModalCoordinatorDeps,
   type WinFormsModalOpenParams
 } from './winforms-modal'
+export { SsisHostMetadataClient, type HostMetadataRefreshInput, type HostMetadataRefreshResult, type SsisHostMetadataRefreshClientDeps } from './metadata-client'

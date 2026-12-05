@@ -18,7 +18,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.dpapi.protect",
         "ssisHost.dpapi.unprotect",
         "ssisHost.connection.test",
-        "ssisHost.winforms.open"
+        "ssisHost.winforms.open",
+        "ssisHost.metadata.refresh"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
@@ -46,6 +47,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new ConnectionTestHandler(RuntimeLoader));
         Register(new WinFormsOpenHandler(StageStore, RuntimeLoader, AdapterEmitter, () => StaDispatcher, ModalTracker, WindowFocus));
         Register(new WinFormsBringToFrontHandler(ModalTracker, WindowFocus));
+        Register(new MetadataRefreshHandler(StageStore, RuntimeLoader));
     }
 
     public StageStore StageStore { get; }

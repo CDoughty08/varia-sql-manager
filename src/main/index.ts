@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostMetadataClient, SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
@@ -1223,7 +1223,18 @@ app.whenReady().then(async () => {
     coordinator: winFormsCoordinator,
     hostSupported: () => ssisHost?.supported ?? false
   })
-  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections, winforms: ssisWinForms })
+  const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
+  registerSsisStudioIpc({
+    ipcMain,
+    trusted,
+    getWindow: () => mainWindow,
+    session: ssisStudioSession,
+    connections: ssisConnections,
+    winforms: ssisWinForms,
+    trust: ssisTrust,
+    hostMetadata: ssisHostMetadata,
+    providerOfConnection: id => backend.providerOf(id)
+  })
   ssisScriptEditorHost = new SsisScriptEditorHost({
     scriptLang,
     registry: ssisRegistry,
