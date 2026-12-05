@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, extname, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
@@ -36,6 +37,16 @@ interface RegisteredBuiltArtifact {
   readonly projectId: string
   readonly canonicalRoot: string
   readonly ispacPath: string
+  readonly configuration: string
+  readonly protectionLevel: string
+  readonly passwordDigest: string | null
+  readonly tierBScripts: SsisBuildIspacView['tierBScripts']
+  readonly warnings: readonly string[]
+}
+
+function digestBuildPassword(password: string | undefined): string | null {
+  if (!password) return null
+  return createHash('sha256').update(password, 'utf8').digest('hex')
 }
 
 interface RegisteredIspacFile {
@@ -157,6 +168,7 @@ export class SsisDeployCoordinator {
       projectKey: project.projectKey
     }, input.requestId)
 
+    const effectiveConfiguration = input.configuration?.trim() || 'Development'
     let artifactId: string | undefined
     if (res.ispacPath) {
       artifactId = randomUUID()
@@ -164,7 +176,12 @@ export class SsisDeployCoordinator {
         artifactId,
         projectId: input.projectId,
         canonicalRoot: project.canonicalRoot,
-        ispacPath: res.ispacPath
+        ispacPath: res.ispacPath,
+        configuration: effectiveConfiguration,
+        protectionLevel: res.protectionLevel,
+        passwordDigest: digestBuildPassword(input.password),
+        tierBScripts: res.tierBScripts,
+        warnings: res.warnings
       })
     }
 
@@ -254,11 +271,22 @@ export class SsisDeployCoordinator {
       }
     }
 
-    // 2. Resolve or build fresh .ispac into bin/ before streaming to SSISDB.
-    let artifact = input.artifactId ? this.artifacts.get(input.artifactId) : undefined
-    let tierBScripts: SsisBuildIspacView['tierBScripts'] | undefined
-    let buildWarnings: readonly string[] | undefined
-    if (!artifact || artifact.projectId !== input.projectId || input.protectionLevel || input.password !== undefined) {
+    // 2. Reuse matching built .ispac artifact (same project, configuration, protection level, password digest, and file present on disk)
+    // or build a fresh .ispac into bin/ before streaming to SSISDB.
+    const requestedConfiguration = input.configuration?.trim() || 'Development'
+    const requestedPasswordDigest = digestBuildPassword(input.password)
+    const candidate = input.artifactId ? this.artifacts.get(input.artifactId) : undefined
+    const artifactMatches = !!candidate
+      && candidate.projectId === input.projectId
+      && candidate.configuration === requestedConfiguration
+      && (!input.protectionLevel || candidate.protectionLevel === input.protectionLevel)
+      && candidate.passwordDigest === requestedPasswordDigest
+      && existsSync(candidate.ispacPath)
+
+    let artifact = artifactMatches ? candidate : undefined
+    let tierBScripts: SsisBuildIspacView['tierBScripts'] | undefined = artifact?.tierBScripts
+    let buildWarnings: readonly string[] | undefined = artifact?.warnings
+    if (!artifact) {
       const built = await this.buildIspac({
         projectId: input.projectId,
         mode: 'ispac',

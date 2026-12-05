@@ -88,16 +88,35 @@ export default function ImportSsisdbModal({
 
   const onListCatalogRef = useRef(onListCatalog)
   onListCatalogRef.current = onListCatalog
+  const onCancelRequestRef = useRef(onCancelRequest)
+  onCancelRequestRef.current = onCancelRequest
+  const catalogSeqRef = useRef(0)
+  const activeCatalogReqRef = useRef<string | null>(null)
+
+  const cancelPendingCatalogLoad = useCallback(() => {
+    const prevReq = activeCatalogReqRef.current
+    if (prevReq) {
+      activeCatalogReqRef.current = null
+      void onCancelRequestRef.current(prevReq).catch(() => {})
+    }
+  }, [])
 
   const loadCatalog = useCallback(async (conn: LiveConnection) => {
+    cancelPendingCatalogLoad()
+    const seq = ++catalogSeqRef.current
     const reqId = crypto.randomUUID()
+    activeCatalogReqRef.current = reqId
+    setCatalogState(null)
+    setSelectedFolder('')
+    setSelectedProject('')
     setActiveRequestId(reqId)
     setPhase('catalog')
     setStatusMessage(`Loading SSISDB folders and projects from ${conn.displayName || conn.server}...`)
     setError('')
     try {
       const result = await onListCatalogRef.current({ connectionId: conn.id, requestId: reqId })
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== catalogSeqRef.current) return
+      activeCatalogReqRef.current = null
       setCatalogState(result)
       const firstFolder = result.folders.find(f => f.projects.length > 0) ?? result.folders[0]
       if (firstFolder) {
@@ -111,21 +130,36 @@ export default function ImportSsisdbModal({
         setError(result.catalogError)
       }
     } catch (err) {
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== catalogSeqRef.current) return
+      activeCatalogReqRef.current = null
       setError(err instanceof Error ? err.message : 'Could not browse SSISDB catalog.')
     } finally {
-      if (aliveRef.current) {
+      if (aliveRef.current && seq === catalogSeqRef.current) {
         setPhase('idle')
         setStatusMessage('')
-        setActiveRequestId(null)
+        setActiveRequestId(current => (current === reqId ? null : current))
       }
     }
-  }, [])
+  }, [cancelPendingCatalogLoad])
 
   useEffect(() => {
-    if (source !== 'ssisdb' || !selectedConnection) return
+    if (source !== 'ssisdb' || !selectedConnection) {
+      catalogSeqRef.current++
+      cancelPendingCatalogLoad()
+      setCatalogState(null)
+      setSelectedFolder('')
+      setSelectedProject('')
+      setPhase(current => (current === 'catalog' ? 'idle' : current))
+      setStatusMessage('')
+      setActiveRequestId(null)
+      return
+    }
     void loadCatalog(selectedConnection)
-  }, [source, selectedConnection?.id, loadCatalog])
+    return () => {
+      catalogSeqRef.current++
+      cancelPendingCatalogLoad()
+    }
+  }, [source, selectedConnection?.id, loadCatalog, cancelPendingCatalogLoad])
 
   const busy = phase !== 'idle'
   const localSqlAuth = selectedConnection ? authBadgeOf(selectedConnection).isSqlAuth : false
@@ -311,7 +345,7 @@ export default function ImportSsisdbModal({
                 <select
                   id="ssis-import-conn"
                   value={selectedConnection?.id ?? ''}
-                  disabled={busy || sqlConnections.length === 0}
+                  disabled={(busy && phase !== 'catalog') || sqlConnections.length === 0}
                   onChange={event => { setConnectionId(event.target.value); setError('') }}
                 >
                   {sqlConnections.length === 0 && <option value="">No live SQL Server connections</option>}

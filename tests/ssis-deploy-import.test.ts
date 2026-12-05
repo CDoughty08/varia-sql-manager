@@ -432,4 +432,293 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     }))
     expect(onClose).toHaveBeenCalled()
   })
+
+  it('reuses matching built .ispac artifact on deployProject without double-building, and rebuilds on mismatch or missing file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'varia-pr5a-reuse-'))
+    const ispacPath = join(dir, 'RetailDW.ispac')
+    writeFileSync(ispacPath, 'PK\x03\x04dummy', 'utf8')
+    try {
+      const invokeBackend = vi.fn(async (method: string) => {
+        if (method === 'ssisStudio.buildIspac') {
+          return {
+            mode: 'ispac',
+            projectName: 'RetailDW',
+            ispacPath,
+            stagedBinDirectory: dir,
+            sizeBytes: 1024,
+            sha256Hex: 'abc',
+            protectionLevel: 'DontSaveSensitive',
+            targetServerVersion: 'SQLServer2022',
+            packageNames: ['DailyLoad.dtsx'],
+            connectionManagerNames: [],
+            projectParameterCount: 1,
+            injectedScriptCount: 0,
+            tierBScripts: [],
+            hasProxyPathParameter: false,
+            warnings: []
+          }
+        }
+        return {
+          ok: true,
+          operationId: 5001,
+          folderName: 'Finance',
+          projectName: 'RetailDW',
+          folderCreated: false,
+          ispacSizeBytes: 1024,
+          elapsedMs: 50
+        }
+      })
+      const fakeSession = {
+        resolveConnectionProject: vi.fn().mockReturnValue({
+          solutionSessionId: 'sess-1',
+          projectId: 'proj-retail',
+          projectName: 'RetailDW',
+          projectKey: 'key-1',
+          canonicalRoot: dir,
+          canonicalPath: join(dir, 'RetailDW.dtproj'),
+          isStandalone: false,
+          packages: []
+        }),
+        resolvePickedFolder: vi.fn(),
+        openFromDialogPath: vi.fn(),
+        invokeBackend
+      } as unknown as SsisStudioSessionService
+
+      const coord = new SsisDeployCoordinator({
+        session: fakeSession,
+        trust: { isTrusted: vi.fn().mockResolvedValue(true) },
+        providerOfConnection: () => 'sqlserver'
+      })
+
+      const built = await coord.buildIspac({
+        projectId: 'proj-retail',
+        mode: 'ispac',
+        configuration: 'Development',
+        protectionLevel: 'DontSaveSensitive'
+      })
+      expect(built.artifactId).toBeTruthy()
+      expect(invokeBackend).toHaveBeenCalledTimes(1)
+
+      // Matching deploy MUST reuse artifact without calling buildIspac a second time
+      await coord.deployProject({
+        connectionId: winAuthConnection.id,
+        projectId: 'proj-retail',
+        artifactId: built.artifactId,
+        folderName: 'Finance',
+        projectName: 'RetailDW',
+        configuration: 'Development',
+        protectionLevel: 'DontSaveSensitive'
+      })
+      expect(invokeBackend.mock.calls.filter(c => c[0] === 'ssisStudio.buildIspac')).toHaveLength(1)
+
+      // Changing configuration MUST trigger a rebuild
+      await coord.deployProject({
+        connectionId: winAuthConnection.id,
+        projectId: 'proj-retail',
+        artifactId: built.artifactId,
+        folderName: 'Finance',
+        projectName: 'RetailDW',
+        configuration: 'Release',
+        protectionLevel: 'DontSaveSensitive'
+      })
+      expect(invokeBackend.mock.calls.filter(c => c[0] === 'ssisStudio.buildIspac')).toHaveLength(2)
+
+      // Deleting the on-disk .ispac MUST trigger a rebuild
+      rmSync(ispacPath, { force: true })
+      await coord.deployProject({
+        connectionId: winAuthConnection.id,
+        projectId: 'proj-retail',
+        artifactId: built.artifactId,
+        folderName: 'Finance',
+        projectName: 'RetailDW',
+        configuration: 'Development',
+        protectionLevel: 'DontSaveSensitive'
+      })
+      expect(invokeBackend.mock.calls.filter(c => c[0] === 'ssisStudio.buildIspac')).toHaveLength(3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels stale catalog loads on connection switch/unmount and invalidates buildResult & password on option changes', async () => {
+    const resolvers: Array<(value: SsisDiffDeployView) => void> = []
+    const onListCatalog = vi.fn(() => new Promise<SsisDiffDeployView>(resolve => { resolvers.push(resolve) }))
+    const onCancelRequest = vi.fn().mockResolvedValue(undefined)
+    const onBuild = vi.fn().mockResolvedValue({
+      mode: 'ispac',
+      projectId: 'proj-retail',
+      projectName: 'RetailDW',
+      artifactId: 'art-stale',
+      displayOutput: 'RetailDW/bin/Development/RetailDW.ispac',
+      sizeBytes: 2048,
+      protectionLevel: 'DontSaveSensitive',
+      targetServerVersion: 'SQLServer2022',
+      packageNames: ['DailyLoad.dtsx'],
+      connectionManagerNames: [],
+      projectParameterCount: 1,
+      injectedScriptCount: 0,
+      tierBScripts: [],
+      hasProxyPathParameter: false,
+      warnings: []
+    } satisfies SsisBuildIspacView)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    const renderDeploy = (connections: readonly LiveConnection[]) => {
+      act(() => {
+        root.render(createElement(DeployModal, {
+          projects: [sampleProject],
+          connections,
+          onBuild,
+          onListCatalog,
+          onDiff: vi.fn(),
+          onDeploy: vi.fn(),
+          onCancelRequest,
+          onTrustWorkspace: vi.fn(),
+          onBeginLongRun: vi.fn().mockReturnValue({ dispose: vi.fn() }),
+          onWatchOperations: vi.fn(),
+          onClose: vi.fn()
+        }))
+      })
+    }
+
+    renderDeploy([sqlAuthConnection, winAuthConnection])
+    expect(onListCatalog).toHaveBeenCalledTimes(1)
+    const firstReqId = (onListCatalog.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId
+
+    // Switch connection while first listCatalog is still pending: MUST cancel first request!
+    const connSelect = host.querySelector('#ssis-deploy-conn') as HTMLSelectElement
+    act(() => {
+      connSelect.value = winAuthConnection.id
+      connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(onCancelRequest).toHaveBeenCalledWith(firstReqId)
+    expect(onListCatalog).toHaveBeenCalledTimes(2)
+
+    // Resolving the stale first promise MUST NOT overwrite the second connection's state
+    await act(async () => {
+      resolvers[0]!({
+        catalogAvailable: true,
+        authMode: 'sql',
+        engineEdition: 3,
+        windowsAuthBlocked: true,
+        windowsAuthMessage: 'Stale 27123',
+        folders: [{ folderId: 99, name: 'StaleFolder', projects: [] }],
+        diff: null,
+        warnings: []
+      })
+      await Promise.resolve()
+    })
+    expect(host.textContent).not.toContain('Stale 27123')
+
+    // Resolve second connection cleanly
+    await act(async () => {
+      resolvers[1]!({
+        catalogAvailable: true,
+        authMode: 'integrated',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        folders: [{ folderId: 1, name: 'Finance', projects: [] }],
+        diff: null,
+        warnings: []
+      })
+      await Promise.resolve()
+    })
+
+    // Build .ispac, then change configuration -> buildResult banner MUST be invalidated
+    const buildBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Build .ispac')) as HTMLButtonElement
+    await act(async () => { buildBtn.click() })
+    expect(host.textContent).toContain('Built RetailDW/bin/Development/RetailDW.ispac')
+
+    const configSelect = host.querySelector('#ssis-deploy-config') as HTMLSelectElement
+    act(() => {
+      configSelect.value = 'Release'
+      configSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.textContent).not.toContain('Built RetailDW/bin/Development/RetailDW.ispac')
+
+    // Switch protection level to password mode, type password, then switch back -> password cleared!
+    const protSelect = host.querySelector('#ssis-deploy-protection') as HTMLSelectElement
+    act(() => {
+      protSelect.value = 'EncryptSensitiveWithPassword'
+      protSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const pwdInput = host.querySelector('#ssis-deploy-password') as HTMLInputElement
+    expect(pwdInput).toBeTruthy()
+    act(() => {
+      pwdInput.value = 'TempSecret!1'
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => {
+      protSelect.value = 'DontSaveSensitive'
+      protSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => {
+      protSelect.value = 'EncryptSensitiveWithPassword'
+      protSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect((host.querySelector('#ssis-deploy-password') as HTMLInputElement).value).toBe('')
+
+    // Dropping all connections mid-load must reset phase cleanly (not stuck in 'catalog')
+    renderDeploy([])
+    expect(host.textContent).not.toContain('Reading SSISDB catalog')
+  })
+
+  it('ImportSsisdbModal cancels previous catalog load on connection switch and ignores stale responses', async () => {
+    const resolvers: Array<(value: SsisDiffDeployView) => void> = []
+    const onListCatalog = vi.fn(() => new Promise<SsisDiffDeployView>(resolve => { resolvers.push(resolve) }))
+    const onCancelRequest = vi.fn().mockResolvedValue(undefined)
+
+    const host = mount(createElement(ImportSsisdbModal, {
+      connections: [sqlAuthConnection, winAuthConnection],
+      onListCatalog,
+      onPickIspacFile: vi.fn(),
+      onPickFolder: vi.fn(),
+      onImport: vi.fn(),
+      onCancelRequest,
+      onClose: vi.fn()
+    }))
+
+    expect(onListCatalog).toHaveBeenCalledTimes(1)
+    const firstReqId = (onListCatalog.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId
+
+    const connSelect = host.querySelector('#ssis-import-conn') as HTMLSelectElement
+    act(() => {
+      connSelect.value = winAuthConnection.id
+      connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(onCancelRequest).toHaveBeenCalledWith(firstReqId)
+    expect(onListCatalog).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolvers[0]!({
+        catalogAvailable: true,
+        authMode: 'sql',
+        engineEdition: 3,
+        windowsAuthBlocked: true,
+        folders: [{ folderId: 1, name: 'OldFolder', projects: [{ projectId: 1, name: 'StaleProj', objectVersionLsn: 1, packageCount: 1 }] }],
+        diff: null,
+        warnings: []
+      })
+      await Promise.resolve()
+    })
+    expect(host.textContent).not.toContain('StaleProj')
+
+    await act(async () => {
+      resolvers[1]!({
+        catalogAvailable: true,
+        authMode: 'integrated',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        folders: [{ folderId: 2, name: 'LiveFolder', projects: [{ projectId: 2, name: 'FreshProj', objectVersionLsn: 5, packageCount: 2 }] }],
+        diff: null,
+        warnings: []
+      })
+      await Promise.resolve()
+    })
+    expect(host.textContent).toContain('/SSISDB/LiveFolder/FreshProj')
+  })
 })

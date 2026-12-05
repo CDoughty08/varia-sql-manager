@@ -118,16 +118,17 @@ internal sealed class SsisDeployService
                 ExportDirectory: exported.ExportDirectory,
                 DtsConfigPath: exported.DtsConfigPath,
                 MsdbManifestPath: exported.MsdbManifestPath,
-                SizeBytes: 0,
+                SizeBytes: exported.SizeBytes,
                 Sha256Hex: null,
                 ProtectionLevel: exported.ProtectionLevel.ToString(),
-                TargetServerVersion: SsisTargetServerVersion.SqlServer2022.ToDtprojString(),
+                TargetServerVersion: exported.TargetServerVersion.ToDtprojString(),
                 PackageNames: exported.ExportedPackagePaths.Select(p => Path.GetFileName(p)).ToList(),
-                ConnectionManagerNames: [],
-                ProjectParameterCount: 0,
+                ConnectionManagerNames: exported.ConnectionManagerNames.ToList(),
+                ProjectParameterCount: exported.ProjectParameterCount,
                 InjectedScriptCount: exported.InjectedScriptCount,
-                TierBScripts: [],
-                HasProxyPathParameter: false,
+                TierBScripts: exported.TierBScripts.Select(s => new SsisStudioTierBDiagnosticDto(
+                    s.PackageName, s.ScriptName, s.SourcePath, s.TargetFramework, s.DeliveryMode, s.ProxyPathParameter)).ToList(),
+                HasProxyPathParameter: exported.HasProxyPathParameter,
                 Warnings: exported.Warnings.ToList()));
         }
 
@@ -287,25 +288,22 @@ internal sealed class SsisDeployService
             sessionPassword = unlocked;
         }
 
-        string localIspacPath;
-        string? tempLocalIspac = null;
+        Stream? localStream = null;
+        string? tempRemoteIspac = null;
         var warnings = new List<string>();
-        if (!string.IsNullOrWhiteSpace(args.IspacPath))
+        try
         {
-            localIspacPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.IspacPath);
-            if (!File.Exists(localIspacPath))
-                throw new RequestException("NOT_FOUND", "Built .ispac archive was not found.");
-        }
-        else if (!string.IsNullOrWhiteSpace(args.ProjectPath))
-        {
-            var resolvedProject = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
-            var projectDir = Path.GetDirectoryName(resolvedProject)
-                ?? throw new RequestException(SsisErrorCodes.PathViolation, "Could not resolve project directory.");
-            var binDir = SsisPathGuard.ResolveContainedPath(projectDir, "bin");
-            Directory.CreateDirectory(binDir);
-            tempLocalIspac = SsisPathGuard.ResolveContainedPath(binDir, $".diff-local-{Guid.NewGuid():N}.ispac");
-            await using (var fs = new FileStream(tempLocalIspac, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            if (!string.IsNullOrWhiteSpace(args.IspacPath))
             {
+                var localIspacPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.IspacPath);
+                if (!File.Exists(localIspacPath))
+                    throw new RequestException("NOT_FOUND", "Built .ispac archive was not found.");
+                localStream = new FileStream(localIspacPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            else if (!string.IsNullOrWhiteSpace(args.ProjectPath))
+            {
+                // Stage read-only Pre-Deploy Diff strictly in memory so Diff never mutates the workspace (including in Restricted Mode).
+                var mem = new MemoryStream();
                 var buildWarnings = IspacBuilder.BuildToStream(
                     new IspacBuildRequest(
                         SolutionRoot: canonicalRoot,
@@ -314,37 +312,34 @@ internal sealed class SsisDeployService
                         Password: sessionPassword,
                         SourcePassword: sessionPassword,
                         CleanGitStripDesignTime: true),
-                    fs,
+                    mem,
                     state.PasswordCrypto);
                 warnings.AddRange(buildWarnings);
+                mem.Position = 0;
+                localStream = mem;
             }
-            localIspacPath = tempLocalIspac;
-        }
-        else
-        {
-            throw new RequestException("INVALID_PARAMS", "Either ispacPath or projectPath is required for Pre-Deploy Diff.");
-        }
+            else
+            {
+                throw new RequestException("INVALID_PARAMS", "Either ispacPath or projectPath is required for Pre-Deploy Diff.");
+            }
 
-        string? tempRemoteIspac = null;
-        try
-        {
             var revision = await ReadProjectRevisionAsync(connection, args.FolderName.Trim(), args.ProjectName.Trim(), token);
             IspacDiffResult diff;
             if (revision is null)
             {
-                diff = IspacDiffEngine.CompareFiles(localIspacPath, null, sessionPassword, sessionPassword, null, null, state.PasswordCrypto);
+                diff = IspacDiffEngine.CompareArchives(localStream, null, sessionPassword, sessionPassword, null, null, state.PasswordCrypto);
             }
             else if (!windowsAuthBlocked)
             {
-                // Stream remote .ispac archive via catalog.get_project for deep archive comparison.
-                var binTempDir = Path.GetDirectoryName(localIspacPath) ?? canonicalRoot;
-                tempRemoteIspac = SsisPathGuard.ResolveContainedPath(binTempDir, $".diff-remote-{Guid.NewGuid():N}.ispac");
+                // Stream remote .ispac archive via catalog.get_project into an isolated OS temp file outside the workspace.
+                tempRemoteIspac = Path.Combine(Path.GetTempPath(), $"varia-ssis-diff-{Guid.NewGuid():N}.ispac");
                 var downloaded = await TryDownloadProjectArchiveAsync(connection, args.FolderName.Trim(), args.ProjectName.Trim(), tempRemoteIspac, token);
                 if (downloaded)
                 {
-                    diff = IspacDiffEngine.CompareFiles(
-                        localIspacPath,
-                        tempRemoteIspac,
+                    await using var remoteStream = new FileStream(tempRemoteIspac, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    diff = IspacDiffEngine.CompareArchives(
+                        localStream,
+                        remoteStream,
                         sessionPassword,
                         sessionPassword,
                         revision.Value.VersionLsn,
@@ -354,7 +349,6 @@ internal sealed class SsisDeployService
                 else
                 {
                     var (remotePkgs, remoteParams) = await ReadProjectSummaryListsAsync(connection, args.FolderName.Trim(), args.ProjectName.Trim(), token);
-                    await using var localStream = new FileStream(localIspacPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     diff = IspacDiffEngine.CompareAgainstCatalogSummary(
                         localStream,
                         remotePkgs,
@@ -369,7 +363,6 @@ internal sealed class SsisDeployService
             {
                 // SQL-Auth box server: catalog.get_project would raise Error 27123; compare via read-only views instead.
                 var (remotePkgs, remoteParams) = await ReadProjectSummaryListsAsync(connection, args.FolderName.Trim(), args.ProjectName.Trim(), token);
-                await using var localStream = new FileStream(localIspacPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 diff = IspacDiffEngine.CompareAgainstCatalogSummary(
                     localStream,
                     remotePkgs,
@@ -394,8 +387,11 @@ internal sealed class SsisDeployService
         }
         finally
         {
+            if (localStream is not null)
+            {
+                await localStream.DisposeAsync();
+            }
             TryDeleteFile(tempRemoteIspac);
-            TryDeleteFile(tempLocalIspac);
         }
     }
 
@@ -564,8 +560,8 @@ internal sealed class SsisDeployService
         if (args.Password is not null)
             SsisStudioLimits.RequireBounded(args.Password, "password", SsisDeployLimits.MaxPasswordChars, allowEmpty: true);
 
-        Directory.CreateDirectory(args.DestinationRoot);
-        var canonicalDest = SsisPathGuard.CanonicalizeRoot(args.DestinationRoot);
+        // Validate destination root BEFORE creating any directory on disk or touching SQL Server.
+        var validatedDest = IspacExtractor.ValidateDestinationRootBeforeCreate(args.DestinationRoot);
         string sourceIspacPath;
         string? tempDownloadedIspac = null;
 
@@ -608,7 +604,8 @@ internal sealed class SsisDeployService
                     throw new RequestException(mapped.Code, mapped.Message);
                 }
 
-                tempDownloadedIspac = SsisPathGuard.ResolveContainedPath(canonicalDest, $".ssisdb-import-{Guid.NewGuid():N}.ispac");
+                // Stream archive into an isolated OS temp file so failed downloads never create DestinationRoot.
+                tempDownloadedIspac = Path.Combine(Path.GetTempPath(), $"varia-ssis-import-{Guid.NewGuid():N}.ispac");
                 try
                 {
                     await StreamProjectFromSsisdbAsync(connection, args.FolderName!.Trim(), args.ProjectName!.Trim(), tempDownloadedIspac, token);
@@ -657,7 +654,7 @@ internal sealed class SsisDeployService
             var imported = IspacExtractor.ImportToWorkspace(
                 new IspacImportRequest(
                     IspacPath: sourceIspacPath,
-                    DestinationRoot: canonicalDest,
+                    DestinationRoot: validatedDest,
                     ProjectNameOverride: string.IsNullOrWhiteSpace(args.ProjectNameOverride)
                         ? (args.Source.Equals("ssisdb", StringComparison.OrdinalIgnoreCase) ? args.ProjectName?.Trim() : null)
                         : args.ProjectNameOverride.Trim(),

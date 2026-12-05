@@ -56,6 +56,7 @@ internal static class SsisDeployChecks
             TestConstantSqlLintAndManifestParity(check);
             TestProvidersSqlServerOnlyParity(check);
             await TestBackendTrustAnd27123PreflightAsync(check, tempRoot, json);
+            await TestRound1SecurityAndEdgeRegressionsAsync(check, tempRoot, json);
         }
         finally
         {
@@ -548,18 +549,19 @@ internal static class SsisDeployChecks
         check(!deployRes.Ok && deployRes.ErrorCode == "WINDOWS_AUTH_REQUIRED",
             "ssisStudio.deployProject refuses SQL-Auth box SQL Server before connecting with WINDOWS_AUTH_REQUIRED (Error 27123)");
 
+        var import27123Dest = Path.Combine(root, "imp-27123-must-not-create");
         var import27123Blocked = false;
         try
         {
             await dispatcher.DispatchAsync("ssisStudio.importProject", JsonSerializer.SerializeToElement(
-                new SsisStudioImportProjectArgs("ssisdb", Path.Combine(root, "imp-27123"), ConnectionId: Guid.NewGuid().ToString(), FolderName: "Folder", ProjectName: "PreflightProj"), json), json, CancellationToken.None);
+                new SsisStudioImportProjectArgs("ssisdb", import27123Dest, ConnectionId: Guid.NewGuid().ToString(), FolderName: "Folder", ProjectName: "PreflightProj"), json), json, CancellationToken.None);
         }
         catch (RequestException ex) when (ex.Code == "WINDOWS_AUTH_REQUIRED")
         {
             import27123Blocked = true;
         }
-        check(import27123Blocked,
-            "ssisStudio.importProject (ssisdb) refuses SQL-Auth box SQL Server before connecting with WINDOWS_AUTH_REQUIRED (Error 27123)");
+        check(import27123Blocked && !Directory.Exists(import27123Dest),
+            "ssisStudio.importProject (ssisdb) refuses SQL-Auth box SQL Server with WINDOWS_AUTH_REQUIRED without creating DestinationRoot");
 
         // 3. Azure SQL DB (EngineEdition 5) & Managed Instance (8) & Windows Auth are NOT blocked by Error 27123 preflight
         var azureService = new SsisDeployService(state, new StubSsisHost("sql", engineEdition: 5));
@@ -567,6 +569,154 @@ internal static class SsisDeployChecks
         check(!azureService.IsWindowsAuthBlockedOnBox(new ServerProfile(16, null, 5, null, false, false, false, 16), "sql")
             && !winAuthService.IsWindowsAuthBlockedOnBox(new ServerProfile(16, null, 3, null, false, false, false, 16), "integrated"),
             "Error 27123 preflight allows Windows Auth on box servers and SQL Auth on Azure SQL DB / Managed Instance");
+    }
+
+    private static async Task TestRound1SecurityAndEdgeRegressionsAsync(Action<bool, string> check, string root, JsonSerializerOptions json)
+    {
+        // Regression #1: UserKey protection levels ALWAYS fail closed unconditionally (never emitting plaintext secrets).
+        var (projDir, dtproj, _) = ScaffoldSampleProject(root, "RegressionProj");
+        check(ExpectError(() => IspacBuilder.Build(new IspacBuildRequest(root, dtproj, ProtectionLevelOverride: SsisProtectionLevel.EncryptSensitiveWithUserKey)), SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            && ExpectError(() => IspacBuilder.Build(new IspacBuildRequest(root, dtproj, ProtectionLevelOverride: SsisProtectionLevel.EncryptAllWithUserKey)), SsisCryptoErrorCodes.UnsupportedProtectionLevel),
+            "UserKey protection levels fail closed unconditionally in cross-platform IspacBuilder");
+
+        // Regression #2: ImportToWorkspace with CleanGitMode: false on password-protected .ispac re-encrypts XML (zero plaintext secrets on disk).
+        var pwdIspac = IspacBuilder.Build(new IspacBuildRequest(
+            root, dtproj, Configuration: "PwdExport",
+            ProtectionLevelOverride: SsisProtectionLevel.EncryptSensitiveWithPassword,
+            Password: "Vault-Strong-Password!99"));
+        var nonCleanDest = Path.Combine(root, "ImportedNonCleanEncrypted");
+        var importedEncrypted = IspacExtractor.ImportToWorkspace(new IspacImportRequest(
+            pwdIspac.IspacPath, nonCleanDest, Password: "Vault-Strong-Password!99", CleanGitMode: false, ExtractScripts: false, CreateSolution: true));
+        var importedProjDir = Path.GetDirectoryName(importedEncrypted.ProjectFilePath)!;
+        var importedParamsRaw = File.ReadAllText(Path.Combine(importedProjDir, "Project.params"));
+        var importedConmgrRaw = File.ReadAllText(Path.Combine(importedProjDir, "WarehouseSql.conmgr"));
+        var importedPkgRaw = File.ReadAllText(Path.Combine(importedProjDir, "DailyLoad.dtsx"));
+        check(importedEncrypted.ProtectionLevel == SsisProtectionLevel.EncryptSensitiveWithPassword
+            && !importedParamsRaw.Contains("SUPER_SECRET_TOKEN_98765", StringComparison.Ordinal)
+            && !importedConmgrRaw.Contains("TOP_SECRET_CONN_PW_123!", StringComparison.Ordinal)
+            && !importedPkgRaw.Contains("SUPER_SECRET_TOKEN_98765", StringComparison.Ordinal)
+            && IspacBuilder.LooksPasswordEncrypted(importedParamsRaw)
+            && IspacBuilder.LooksPasswordEncrypted(importedConmgrRaw),
+            "CleanGitMode=false on password-protected archive re-encrypts Project.params and .conmgr with zero plaintext secrets on disk");
+
+        // Regression #3: XML-parsed DPAPI detection vs Password detection & SQL text false-positive immunity.
+        const string dpapiEncryptedDataXml = """
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="1" DTS:ObjectName="Pkg">
+              <EncryptedData Type="http://www.w3.org/2001/04/xmlenc#Element"><CipherData><CipherValue>AQAAANCMnd8=</CipherValue></CipherData></EncryptedData>
+            </DTS:Executable>
+            """;
+        const string legacyDpapiSensitiveXml = """
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts">
+              <DTS:Property DTS:Name="ProtectionLevel">1</DTS:Property>
+              <DTS:Property DTS:Name="Password" DTS:Sensitive="1">AQAAANCMnd8BFdERjHoAwE/</DTS:Property>
+            </DTS:Executable>
+            """;
+        const string sqlMentioningKeywordsXml = """
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="0" DTS:ObjectName="SqlPkg">
+              <DTS:Property DTS:Name="Description">SELECT 'EncryptedData', 'EncryptSensitiveWithUserKey', 'Salt='</DTS:Property>
+            </DTS:Executable>
+            """;
+        check(!IspacBuilder.LooksPasswordEncrypted(dpapiEncryptedDataXml)
+            && ExpectError(() => IspacBuilder.EnsureNoDpapiPayload(dpapiEncryptedDataXml, ".dtsx"), SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            && !IspacBuilder.LooksPasswordEncrypted(legacyDpapiSensitiveXml)
+            && ExpectError(() => IspacBuilder.EnsureNoDpapiPayload(legacyDpapiSensitiveXml, ".dtsx"), SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            && !IspacBuilder.LooksPasswordEncrypted(sqlMentioningKeywordsXml),
+            "XML-parsed LooksPasswordEncrypted/EnsureNoDpapiPayload distinguishes DPAPI EncryptedData & legacy Sensitive=1 without SQL text false positives");
+        IspacBuilder.EnsureNoDpapiPayload(sqlMentioningKeywordsXml, ".dtsx");
+
+        // Regression #4: Bounded file reader rejects source files exceeding 128 MiB single-entry cap without reading into memory.
+        var bigPkgDir = Path.Combine(root, "OversizedProj");
+        Directory.CreateDirectory(bigPkgDir);
+        var bigPkgPath = Path.Combine(bigPkgDir, "Huge.dtsx");
+        var bigDtprojPath = Path.Combine(bigPkgDir, "OversizedProj.dtproj");
+        var bigProj = new SsisProject
+        {
+            Name = "OversizedProj",
+            ProjectGuid = "{77777777-7777-7777-7777-777777777777}",
+            Packages = { new SsisProjectPackageEntry { Name = "Huge.dtsx", RelativePath = "Huge.dtsx", DtsId = "{88888888-8888-8888-8888-888888888888}", EntryPoint = true } },
+        };
+        File.WriteAllText(bigDtprojPath, SsisProjectSerializer.Write(bigProj), new UTF8Encoding(false));
+        try
+        {
+            using (var sparse = new FileStream(bigPkgPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                sparse.SetLength(IspacLimits.MaxSingleEntryBytes + 1024);
+            }
+            check(ExpectError(() => IspacBuilder.Build(new IspacBuildRequest(root, bigDtprojPath)), IspacLimits.ArchiveTooLargeErrorCode),
+                "IspacBuilder bounded file reader refuses source files exceeding 128 MiB single-entry cap");
+        }
+        finally
+        {
+            try { File.Delete(bigPkgPath); } catch { }
+        }
+
+        // Regression #5: Invalid DestinationRoot paths create ZERO directories on disk before refusal.
+        var traversalTarget = Path.Combine(root, "should-not-exist-traversal", "..", "escaped-dir");
+        var gitTarget = Path.Combine(root, "should-not-exist-git", ".git", "hooks");
+        var adsTarget = Path.Combine(root, "should-not-exist-ads:stream");
+        var uncTarget = @"\\evil-server\share\imported";
+        var reservedTarget = Path.Combine(root, "should-not-exist-reserved", "CON");
+        check(ExpectError(() => IspacExtractor.ImportToWorkspace(new IspacImportRequest(pwdIspac.IspacPath, traversalTarget, Password: "Vault-Strong-Password!99")), SsisErrorCodes.PathViolation)
+            && ExpectError(() => IspacExtractor.ImportToWorkspace(new IspacImportRequest(pwdIspac.IspacPath, gitTarget, Password: "Vault-Strong-Password!99")), SsisErrorCodes.PathViolation)
+            && ExpectError(() => IspacExtractor.ImportToWorkspace(new IspacImportRequest(pwdIspac.IspacPath, adsTarget, Password: "Vault-Strong-Password!99")), SsisErrorCodes.PathViolation)
+            && ExpectError(() => IspacExtractor.ImportToWorkspace(new IspacImportRequest(pwdIspac.IspacPath, uncTarget, Password: "Vault-Strong-Password!99")), SsisErrorCodes.PathViolation)
+            && ExpectError(() => IspacExtractor.ImportToWorkspace(new IspacImportRequest(pwdIspac.IspacPath, reservedTarget, Password: "Vault-Strong-Password!99")), SsisErrorCodes.PathViolation)
+            && !Directory.Exists(Path.Combine(root, "should-not-exist-traversal"))
+            && !Directory.Exists(Path.Combine(root, "should-not-exist-git"))
+            && !Directory.Exists(Path.Combine(root, "should-not-exist-reserved")),
+            "IspacExtractor validates DestinationRoot (traversal/.git/ADS/UNC/reserved) before creating any directories on disk");
+
+        // Regression #6: Read-only BuildToStream into MemoryStream never creates bin/ inside the workspace.
+        var (roDir, roDtproj, _) = ScaffoldSampleProject(root, "ReadOnlyDiffProj");
+        using (var ms = new MemoryStream())
+        {
+            _ = IspacBuilder.BuildToStream(new IspacBuildRequest(root, roDtproj), ms);
+            check(ms.Length > 0 && !Directory.Exists(Path.Combine(roDir, "bin")),
+                "Read-only BuildToStream into MemoryStream stages .ispac without creating workspace bin/");
+        }
+
+        // Regression #9: packageDeployment via SsisDeployService preserves SizeBytes, TargetServerVersion, Connections, Params, and Tier B metadata.
+        var state = new SsisStudioWorkspaceState();
+        var deployService = new SsisDeployService(state, new StubSsisHost("integrated", engineEdition: 3));
+        var pkgDeployRes = await deployService.BuildAsync(
+            new SsisStudioBuildIspacArgs(root, dtproj, Trusted: true, Mode: "packageDeployment", Configuration: "Release"),
+            CancellationToken.None);
+        check(pkgDeployRes.Mode == "packageDeployment"
+            && pkgDeployRes.SizeBytes > 0
+            && pkgDeployRes.TargetServerVersion == SsisTargetServerVersion.SqlServer2022.ToDtprojString()
+            && pkgDeployRes.ConnectionManagerNames.Contains("WarehouseSql.conmgr")
+            && pkgDeployRes.ProjectParameterCount == 2,
+            "packageDeployment BuildAsync preserves SizeBytes, TargetServerVersion, ConnectionManagerNames, and ProjectParameterCount");
+
+        // Regression #10: SanitizeFileStem guards Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+        var reservedInputs = new[] { "CON", "prn", "AUX", "Nul", "COM1", "com9", "LPT1", "lpt9", "CON.config" };
+        check(reservedInputs.All(r => !IspacBuilder.IsReservedWindowsDeviceName(IspacBuilder.SanitizeFileStem(r))
+                && IspacBuilder.SanitizeFileStem(r).StartsWith('_')),
+            "SanitizeFileStem guards all Windows reserved device names (CON/PRN/AUX/NUL/COM1-9/LPT1-9)");
+
+        // Regression #11: Re-injecting a Tier B worker binary replaces existing entry (case-insensitive) without duplicates.
+        var (tierBDir, tierBDtproj, tierBPkgPath) = ScaffoldSampleProject(root, "TierBDedupProj", includeScriptTask: true, includeTierBManifest: true);
+        var workerV1 = new byte[] { 0x4D, 0x5A, 0x01 };
+        var workerV2 = new byte[] { 0x4D, 0x5A, 0x02, 0x03 };
+        var scriptTaskPkg = DtsxSerializer.Parse(File.ReadAllText(tierBPkgPath));
+        var scriptExec = scriptTaskPkg.Executables[0];
+        var initialSt = ScriptTaskProjectCodec.Read(scriptExec);
+        initialSt.BinaryItems.Add(new SsisScriptBinaryItem("bin/VARIAProxyWorker.dll", workerV1));
+        ScriptTaskProjectCodec.Write(scriptExec, initialSt, includeBinaries: true);
+        File.WriteAllText(tierBPkgPath, DtsxSerializer.Write(scriptTaskPkg, DtsxSaveMode.MixedTeam), new UTF8Encoding(false));
+
+        var dedupBuilt = IspacBuilder.Build(new IspacBuildRequest(
+            root, tierBDtproj, Configuration: "Release",
+            CompiledScripts: [new IspacCompiledScriptInput("DailyLoad.dtsx", "ST_0123456789abcdef0123456789abcdef", "tierB", [0x4D, 0x5A, 0x90], "ST_0123456789abcdef0123456789abcdef", TierBWorkerBytes: workerV2, TierBWorkerFileName: "bin/VariaProxyWorker.dll")]));
+        var stagedDedupXml = File.ReadAllText(Path.Combine(dedupBuilt.StagedBinDirectory, "staged-packages", "DailyLoad.dtsx"));
+        var stagedDedupExec = DtsxSerializer.Parse(stagedDedupXml).Executables[0];
+        var dedupWorkers = ScriptTaskProjectCodec.Read(stagedDedupExec).BinaryItems
+            .Where(b => b.Name.Equals("bin/VariaProxyWorker.dll", StringComparison.OrdinalIgnoreCase)).ToList();
+        check(dedupWorkers.Count == 1 && dedupWorkers[0].Bytes.SequenceEqual(workerV2),
+            "Re-injecting a Tier B worker binary replaces existing case-insensitive BinaryItems entry without duplicates");
+        _ = projDir;
+        _ = tierBDir;
+        _ = json;
     }
 
     private static string CreateRawZip(string root, string name, (string EntryName, string Content)[] entries)

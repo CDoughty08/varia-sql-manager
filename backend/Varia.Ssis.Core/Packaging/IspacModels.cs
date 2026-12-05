@@ -89,8 +89,7 @@ public sealed record IspacBuildRequest(
     SsisCipherAlgorithm CipherAlgorithm = SsisCipherAlgorithm.Aes256Cbc,
     string? OutputDirectory = null,
     IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null,
-    bool CleanGitStripDesignTime = true,
-    Func<byte[], byte[]>? DpapiProtect = null);
+    bool CleanGitStripDesignTime = true);
 
 public sealed record IspacTierBDiagnostic(
     string PackageName,
@@ -126,8 +125,7 @@ public sealed record PackageDeploymentExportRequest(
     SsisCipherAlgorithm CipherAlgorithm = SsisCipherAlgorithm.Aes256Cbc,
     string? OutputDirectory = null,
     string? MsdbFolderPath = null,
-    IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null,
-    Func<byte[], byte[]>? DpapiProtect = null);
+    IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null);
 
 public sealed record PackageDeploymentExportResult(
     string ProjectName,
@@ -135,8 +133,14 @@ public sealed record PackageDeploymentExportResult(
     IReadOnlyList<string> ExportedPackagePaths,
     string DtsConfigPath,
     string MsdbManifestPath,
+    long SizeBytes,
     SsisProtectionLevel ProtectionLevel,
+    SsisTargetServerVersion TargetServerVersion,
+    IReadOnlyList<string> ConnectionManagerNames,
+    int ProjectParameterCount,
     int InjectedScriptCount,
+    IReadOnlyList<IspacTierBDiagnostic> TierBScripts,
+    bool HasProxyPathParameter,
     IReadOnlyList<string> Warnings);
 
 public enum IspacDiffChangeKind

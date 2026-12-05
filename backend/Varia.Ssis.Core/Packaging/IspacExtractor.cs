@@ -31,10 +31,107 @@ public static class IspacExtractor
         SsisTargetServerVersion TargetServerVersion,
         string ProjectName);
 
+    /// <summary>
+    /// Validates a destination root path BEFORE creating any directory on disk: rejects UNC/device/ADS/NUL/
+    /// traversal/<c>.git</c>/reserved-device paths and canonicalizes the nearest existing ancestor via
+    /// <see cref="SsisPathGuard"/> so invalid or refused imports never create stray folders.
+    /// </summary>
+    public static string ValidateDestinationRootBeforeCreate(string destinationRoot)
+    {
+        if (string.IsNullOrWhiteSpace(destinationRoot))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path is required.");
+        }
+
+        var trimmed = destinationRoot.Trim();
+        if (trimmed.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path contains NUL characters.");
+        }
+
+        // Reject UNC (\\server\share, //server/share) and Windows device paths (\\?\, \\.\).
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "UNC and device destination paths are refused.");
+        }
+
+        if (!Path.IsPathFullyQualified(trimmed))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path must be fully qualified.");
+        }
+
+        // Reject Alternate Data Streams (':' anywhere after the Windows drive prefix like C:\).
+        var colonCheckStart = trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':' ? 2 : 0;
+        if (trimmed.IndexOf(':', colonCheckStart) >= 0)
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path contains an alternate data stream or invalid colon.");
+        }
+
+        // Inspect raw segments BEFORE Path.GetFullPath collapses traversal segments like '..'.
+        var rawSegments = trimmed.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < rawSegments.Length; i++)
+        {
+            var seg = rawSegments[i];
+            if (i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')
+            {
+                continue;
+            }
+            if (seg == ".." || seg == ".")
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path must not contain relative traversal segments.");
+            }
+            if (seg.Equals(".git", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder path must not target a .git directory.");
+            }
+            if (IspacBuilder.IsReservedWindowsDeviceName(seg))
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, $"Destination folder path contains reserved Windows device name '{seg}'.");
+            }
+        }
+
+        var normalized = Path.GetFullPath(trimmed).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetPathRoot(normalized)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(normalized) || string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination folder cannot be a filesystem root directory.");
+        }
+
+        // Walk up to the nearest existing ancestor and validate it through SsisPathGuard (rejects symlinks/reparse points).
+        var pendingSegments = new Stack<string>();
+        var probe = normalized;
+        while (!Directory.Exists(probe))
+        {
+            if (File.Exists(probe))
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, $"Destination path '{probe}' points to an existing file.");
+            }
+            var parent = Path.GetDirectoryName(probe);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SsisCoreException(SsisErrorCodes.PathViolation, "Destination parent directory does not exist.");
+            }
+            pendingSegments.Push(Path.GetFileName(probe));
+            probe = parent;
+        }
+
+        var canonicalAncestor = SsisPathGuard.CanonicalizeRoot(probe);
+        if (pendingSegments.Count == 0)
+        {
+            return canonicalAncestor;
+        }
+
+        var relSubpath = Path.Combine(pendingSegments.ToArray());
+        return SsisPathGuard.ResolveContainedPath(canonicalAncestor, relSubpath);
+    }
+
     public static IspacImportResult ImportToWorkspace(IspacImportRequest request, ISsisPasswordCrypto? crypto = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var passwordCrypto = crypto ?? SsisPasswordCrypto.Default;
+
+        // Validate destination root BEFORE touching the filesystem or creating any directories.
+        var validatedDest = ValidateDestinationRootBeforeCreate(request.DestinationRoot);
 
         if (string.IsNullOrWhiteSpace(request.IspacPath) || !File.Exists(request.IspacPath))
         {
@@ -49,9 +146,6 @@ public static class IspacExtractor
                 $"The .ispac archive exceeds the maximum size limit of {IspacLimits.MaxArchiveFileBytes / (1024 * 1024)} MiB.");
         }
 
-        Directory.CreateDirectory(request.DestinationRoot);
-        var canonicalDest = SsisPathGuard.CanonicalizeRoot(request.DestinationRoot);
-
         ExtractedArchiveContents archive;
         using (var fs = new FileStream(request.IspacPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
@@ -62,6 +156,19 @@ public static class IspacExtractor
                 request.MaxUncompressedBytes,
                 request.MaxEntries);
         }
+
+        var preservePasswordEncryption = !request.CleanGitMode
+            && archive.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword;
+        if (preservePasswordEncryption && string.IsNullOrEmpty(request.Password))
+        {
+            throw new SsisCoreException(
+                IspacLimits.LockedProjectErrorCode,
+                "Password-protected archive requires its password to preserve encryption when Clean-Git mode is disabled.");
+        }
+
+        // Only create destination directories AFTER both path validation AND archive validation succeed!
+        Directory.CreateDirectory(validatedDest);
+        var canonicalDest = SsisPathGuard.CanonicalizeRoot(validatedDest);
 
         var projectName = !string.IsNullOrWhiteSpace(request.ProjectNameOverride)
             ? IspacBuilder.SanitizeFileStem(request.ProjectNameOverride)
@@ -77,31 +184,42 @@ public static class IspacExtractor
         var importedConnections = new List<string>();
         var extractedScriptCount = 0;
 
+        var effectiveLevel = request.CleanGitMode ? SsisProtectionLevel.DontSaveSensitive : archive.ProtectionLevel;
+        var provider = passwordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
+
         var ssisProject = new SsisProject
         {
             Name = projectName,
             ProjectGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
             DeploymentModel = SsisDeploymentModel.Project,
             TargetServerVersion = archive.TargetServerVersion,
-            ProtectionLevel = request.CleanGitMode ? SsisProtectionLevel.DontSaveSensitive : archive.ProtectionLevel,
+            ProtectionLevel = effectiveLevel,
         };
 
-        // 1. Write Project.params
+        // 1. Write Project.params (re-encrypting when CleanGitMode == false on password-protected archives so zero plaintext secrets touch disk).
         var paramCount = 0;
         if (!string.IsNullOrWhiteSpace(archive.ProjectParamsXml))
         {
             var paramsDoc = ProjectParamsSerializer.Parse(archive.ProjectParamsXml);
             paramCount = paramsDoc.Parameters.Count;
             var outParamsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: request.CleanGitMode);
+            if (preservePasswordEncryption)
+            {
+                outParamsXml = provider.EncryptProjectParamsXml(outParamsXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
+            }
             var paramsPath = SsisPathGuard.ResolveContainedPath(projectFolder, IspacLimits.ProjectParamsEntryName);
             IspacBuilder.WriteUtf8Atomic(paramsPath, outParamsXml);
         }
 
-        // 2. Write *.conmgr
+        // 2. Write *.conmgr (re-encrypting when CleanGitMode == false on password-protected archives).
         foreach (var (connName, connXml) in archive.ConnectionManagers.OrderBy(kvp => kvp.Key, StringComparer.Ordinal))
         {
             var connDoc = ConnectionManagerSerializer.Parse(connXml);
             var outConnXml = ConnectionManagerSerializer.Write(connDoc, stripSensitive: request.CleanGitMode);
+            if (preservePasswordEncryption)
+            {
+                outConnXml = provider.EncryptConnectionManagerXml(outConnXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
+            }
             var connPath = SsisPathGuard.ResolveContainedPath(projectFolder, connName);
             IspacBuilder.WriteUtf8Atomic(connPath, outConnXml);
             importedConnections.Add(connName);
@@ -120,6 +238,10 @@ public static class IspacExtractor
             if (request.CleanGitMode)
             {
                 pkg.ProtectionLevel = SsisProtectionLevel.DontSaveSensitive;
+            }
+            else if (preservePasswordEncryption)
+            {
+                pkg.ProtectionLevel = effectiveLevel;
             }
 
             var pkgPath = SsisPathGuard.ResolveContainedPath(projectFolder, pkgName);
@@ -154,6 +276,10 @@ public static class IspacExtractor
 
             var saveMode = request.CleanGitMode ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
             var outPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: request.CleanGitMode);
+            if (preservePasswordEncryption)
+            {
+                outPkgXml = passwordCrypto.EncryptPackageXml(outPkgXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
+            }
             IspacBuilder.WriteUtf8Atomic(pkgPath, outPkgXml);
             importedPackages.Add(pkgName);
             ssisProject.Packages.Add(new SsisProjectPackageEntry

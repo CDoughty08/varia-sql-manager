@@ -165,20 +165,28 @@ export default function DeployModal({
 
   const onListCatalogRef = useRef(onListCatalog)
   onListCatalogRef.current = onListCatalog
+  const onCancelRequestRef = useRef(onCancelRequest)
+  onCancelRequestRef.current = onCancelRequest
 
   // Load SSISDB folders & auth preflight whenever target SQL connection changes.
   useEffect(() => {
+    setCatalogState(null)
     if (!selectedConnection) {
-      setCatalogState(null)
+      setPhase(current => (current === 'catalog' ? 'idle' : current))
+      setActiveRequestId(null)
+      setStatusMessage('')
       return
     }
     const reqId = crypto.randomUUID()
     let cancelled = false
+    let settled = false
+    setActiveRequestId(reqId)
     setPhase('catalog')
     setStatusMessage(`Reading SSISDB catalog on ${selectedConnection.displayName || selectedConnection.server}...`)
     setError('')
     void onListCatalogRef.current({ connectionId: selectedConnection.id, requestId: reqId })
       .then(result => {
+        settled = true
         if (cancelled || !aliveRef.current) return
         setCatalogState(result)
         setFolderName(current => (
@@ -186,16 +194,24 @@ export default function DeployModal({
             ? result.folders[0]!.name
             : current
         ))
+        setActiveRequestId(current => (current === reqId ? null : current))
         setPhase('idle')
         setStatusMessage('')
       })
       .catch(err => {
+        settled = true
         if (cancelled || !aliveRef.current) return
+        setActiveRequestId(current => (current === reqId ? null : current))
         setPhase('idle')
         setStatusMessage('')
         setError(err instanceof Error ? err.message : 'Could not inspect SSISDB catalog.')
       })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (!settled) {
+        void onCancelRequestRef.current(reqId).catch(() => {})
+      }
+    }
   }, [selectedConnection?.id])
 
   const busy = phase !== 'idle'
@@ -499,7 +515,7 @@ export default function DeployModal({
             <select
               id="ssis-deploy-conn"
               value={selectedConnection?.id ?? ''}
-              disabled={busy || sqlConnections.length === 0}
+              disabled={(busy && phase !== 'catalog') || sqlConnections.length === 0}
               onChange={event => { setConnectionId(event.target.value); setError('') }}
             >
               {sqlConnections.length === 0 && <option value="">Connect to SQL Server in SQL Workbench first</option>}
@@ -543,7 +559,18 @@ export default function DeployModal({
               id="ssis-deploy-protection"
               value={protectionLevel}
               disabled={busy}
-              onChange={event => { setProtectionLevel(event.target.value as SsisProtectionLevel); setError('') }}
+              onChange={event => {
+                const nextLevel = event.target.value as SsisProtectionLevel
+                setProtectionLevel(nextLevel)
+                if (!isPasswordLevel(nextLevel)) {
+                  setPassword('')
+                  setShowPassword(false)
+                }
+                setBuildResult(null)
+                setExportResult(null)
+                setDeployResult(null)
+                setError('')
+              }}
             >
               {ssisProtectionLevels.map(level => <option key={level} value={level}>{protectionLabels[level]}</option>)}
             </select>
@@ -555,7 +582,12 @@ export default function DeployModal({
               id="ssis-deploy-config"
               value={configuration}
               disabled={busy}
-              onChange={event => setConfiguration(event.target.value)}
+              onChange={event => {
+                setConfiguration(event.target.value)
+                setBuildResult(null)
+                setExportResult(null)
+                setDeployResult(null)
+              }}
             >
               <option value="Development">Development</option>
               <option value="Release">Release</option>
@@ -572,7 +604,13 @@ export default function DeployModal({
                 disabled={busy}
                 autoComplete="new-password"
                 placeholder="Required for password-encrypted .ispac"
-                onChange={event => { setPassword(event.target.value); setError('') }}
+                onChange={event => {
+                  setPassword(event.target.value)
+                  setBuildResult(null)
+                  setExportResult(null)
+                  setDeployResult(null)
+                  setError('')
+                }}
               />
               <button
                 type="button"
