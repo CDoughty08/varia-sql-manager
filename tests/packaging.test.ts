@@ -227,4 +227,41 @@ describe('Packaging (issue #163)', () => {
     await writeFile(join(langHostDir, 'coreclr.dll'), 'MISMATCHED-NATIVE-CORECLR')
     expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost file collision[\s\S]*coreclr\.dll/)
   })
+  it('isolates Tier B Varia.Ssis.ScriptSdk (net8.0, zero NuGet deps) and Varia.Ssis.ScriptProxyShim (net472, zero SSIS refs) and wires offline resources/ssis-sdk packaging', async () => {
+    const sdkCsproj = await readFile('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj', 'utf8')
+    const shimCsproj = await readFile('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    const hostSlnx = await readFile('Varia.SsisHost.slnx', 'utf8')
+
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj')
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj')
+    expect(hostSlnx).toContain('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj')
+
+    const sdkStripped = sdkCsproj.replace(/<!--[\s\S]*?-->/g, '')
+    expect(sdkStripped).toContain('<TargetFramework>net8.0</TargetFramework>')
+    expect(sdkStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(sdkStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(sdkStripped).not.toContain('<PackageReference')
+
+    const shimStripped = shimCsproj.replace(/<!--[\s\S]*?-->/g, '')
+    expect(shimStripped).toContain('<TargetFramework>net472</TargetFramework>')
+    expect(shimStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(shimStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(shimStripped).toContain('Microsoft.NETFramework.ReferenceAssemblies.net472')
+    expect(shimStripped).not.toMatch(/Microsoft\.SqlServer/i)
+
+    const builder = await readFile('electron-builder.yml', 'utf8')
+    expect(builder).toContain('from: artifacts/ssis-sdk')
+    expect(builder).toContain('to: ssis-sdk')
+    expect(builder).toContain('Varia.Ssis.ScriptSdk.nupkg')
+    expect(builder).toContain('Varia.Ssis.ScriptProxyShim.dll')
+
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain("resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg')")
+    expect(smoke).toContain("resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll')")
+
+    const appimage = await readFile('scripts/appimage-check.mjs', 'utf8')
+    expect(appimage).toContain('resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg')
+    expect(appimage).toContain('resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll')
+  })
 })

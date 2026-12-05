@@ -9,6 +9,9 @@ export type SsisScriptKind = typeof ssisScriptKinds[number]
 export const ssisScriptTiers = ['tierA', 'tierB'] as const
 export type SsisScriptTier = typeof ssisScriptTiers[number]
 
+export const ssisProxyDeliveryModes = ['proxyPath', 'verifiedCache'] as const
+export type SsisProxyDeliveryMode = typeof ssisProxyDeliveryModes[number]
+
 export const ssisScriptBuildLimits = {
   maxBuildTimeoutMs: 600_000,
   defaultBuildTimeoutMs: 120_000,
@@ -156,6 +159,57 @@ export interface SsisStudioScriptMainMethods {
       readonly writtenPackagePath?: string
     }
   }
+  'ssisStudio.scripts.stageTierB': {
+    params: {
+      readonly rootPath: string
+      readonly stagingRoot: string
+      readonly sourcePath: string
+      readonly bundledSdkDir: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly packagePath?: string
+      readonly targetId?: string
+      readonly configuredRefDir?: string
+      readonly localRefCacheRoot?: string
+      readonly nuGetPackageSources?: readonly string[]
+      readonly targetFramework?: string
+      readonly proxyDeliveryMode?: SsisProxyDeliveryMode
+      readonly batchSize?: number
+    }
+    result: {
+      readonly stagingDir: string
+      readonly workerProjectFilePath: string
+      readonly shimProjectFilePath: string
+      readonly nuGetConfigPath: string
+      readonly workerOutputDir: string
+      readonly shimOutputDir: string
+      readonly vstaProjectName: string
+      readonly workerTargetFramework: string
+      readonly deliveryMode: SsisProxyDeliveryMode
+      readonly batchSize: number
+      readonly targetBand: string
+      readonly referenceSourceKind: string
+      readonly missingReferences: readonly string[]
+      readonly sharedLibraries: readonly SsisSharedLibraryStagedInfo[]
+      readonly warnings: readonly string[]
+    }
+  }
+  'ssisStudio.scripts.finalizeTierB': {
+    params: {
+      readonly stagingRoot: string
+      readonly workerOutputDir: string
+      readonly vstaProjectName: string
+      readonly shimOutputDir?: string
+    }
+    result: {
+      readonly workerAssemblyName: string
+      readonly workerAssemblyByteLength: number
+      readonly workerSha256Hex: string
+      readonly companionFileCount: number
+      readonly shimCompiled: boolean
+      readonly shimAssemblyByteLength: number
+      readonly warnings: readonly SsisScriptBuildWarning[]
+    }
+  }
   'ssisStudio.scripts.discoverRefs': {
     params: {
       readonly targetServerVersion?: SsisTargetServerVersion
@@ -186,3 +240,19 @@ export const ssisScriptBuildRequestSchema = z.object({
 }).strict()
 
 export type SsisScriptBuildRequest = z.infer<typeof ssisScriptBuildRequestSchema>
+
+export const ssisScriptTierBBuildRequestSchema = z.object({
+  buildId: z.uuid(),
+  workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  workerProjectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  shimProjectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars).optional(),
+  nuGetConfigPath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  timeoutMs: z.number().int().min(100).max(ssisScriptBuildLimits.maxBuildTimeoutMs).optional(),
+  skipRestore: z.boolean().optional(),
+  allowCustomTargets: z.boolean().optional(),
+  buildShim: z.boolean().optional(),
+  targetServerVersion: z.enum(ssisTargetVersions).optional()
+}).strict()
+
+export type SsisScriptTierBBuildRequest = z.infer<typeof ssisScriptTierBBuildRequestSchema>

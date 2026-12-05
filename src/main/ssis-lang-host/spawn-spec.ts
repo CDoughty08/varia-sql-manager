@@ -36,7 +36,14 @@ export function scriptLangSpawnSpec(options: {
   smokeTest: boolean
   env?: NodeJS.ProcessEnv
 }): ScriptLangSpawnSpec {
-  const env = scrubLangHostEnv(options.env)
+  const scrubbed = scrubLangHostEnv(options.env)
+  const sdkDir = options.packaged
+    ? join(options.resourcesPath, 'ssis-sdk')
+    : join(options.root, 'artifacts', 'ssis-sdk')
+  const env: NodeJS.ProcessEnv = {
+    ...(scrubbed ?? {}),
+    ...(scrubbed?.VARIA_SSIS_SDK_DIR ? {} : { VARIA_SSIS_SDK_DIR: sdkDir })
+  }
   if (options.packaged) {
     const command = join(options.resourcesPath, 'backend', options.platform === 'win32' ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost')
     return { command, args: [], cwd: options.resourcesPath, env, packaged: true, requires: command }

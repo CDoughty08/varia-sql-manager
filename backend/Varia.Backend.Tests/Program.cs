@@ -260,6 +260,12 @@ if (args is [SsisLineageChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS lineage & Data Flow checks.");
     return;
 }
+if (args is [SsisScriptProxyProtocolChecks.Argument])
+{
+    await SsisScriptProxyProtocolChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS script proxy protocol checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -827,6 +833,7 @@ if (liveGroup is null)
         ("SsisExpression", () => SsisExpressionChecks.RunAsync(Check, json)),
         ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),
         ("SsisLineage", () => SsisLineageChecks.RunAsync(Check, json)),
+        ("SsisScriptProxy", () => SsisScriptProxyProtocolChecks.RunAsync(Check)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

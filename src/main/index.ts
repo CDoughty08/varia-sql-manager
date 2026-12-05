@@ -1240,6 +1240,7 @@ app.whenReady().then(async () => {
     registry: ssisRegistry,
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
+    bundledSdkDir: app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk'),
     backend: {
       request: (method, params) => backend.request(method, params)
     }

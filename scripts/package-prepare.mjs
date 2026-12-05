@@ -18,7 +18,8 @@ export function packagePrepareSteps({ rid, updater = false, ssisHost = false }) 
   const steps = [
     { name: 'Build application', command: 'npx electron-vite build' },
     { name: 'Publish self-contained backend', command: `dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}` },
-    { name: 'Publish self-contained script language host', command: `dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}` }
+    { name: 'Publish self-contained script language host', command: `dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}` },
+    { name: 'Build bundled Tier B SSIS SDK', command: 'node scripts/build-ssis-sdk.mjs --configuration Release --locked-mode --output artifacts/ssis-sdk' }
   ]
   if (updater) {
     steps.push({ name: 'Publish update helper', command: `dotnet publish backend/Varia.Updater/Varia.Updater.csproj -c Release -r ${rid} -o artifacts/updater` })

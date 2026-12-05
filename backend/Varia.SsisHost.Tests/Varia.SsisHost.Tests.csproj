@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
+    <ProjectReference Include="../Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
     <ProjectReference Include="../Varia.SsisHost/Varia.SsisHost.csproj" />
   </ItemGroup>
 </Project>

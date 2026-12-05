@@ -3,5 +3,7 @@
   <Project Path="backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj" />
   <Project Path="backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
   <Project Path="backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
+  <Project Path="backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
+  <Project Path="backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
   <Project Path="backend/Varia.Updater/Varia.Updater.csproj" />
 </Solution>

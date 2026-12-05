@@ -6315,6 +6315,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-script-title { font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-script-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-pill.error { background: var(--varia-banner-errorBackground, var(--varia-statusPill-warningBackground)); color: var(--varia-errorForeground); }
+.ssis-tier-switch { display: inline-flex; align-items: center; padding: 2px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-editor-background); gap: 2px; }
+.ssis-tier-btn { border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; padding: 2px 7px; line-height: 18px; cursor: pointer; white-space: nowrap; }
+.ssis-tier-btn:hover:not(:disabled) { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
+.ssis-tier-btn.is-active { background: var(--varia-button-background); color: var(--varia-button-foreground); font-weight: 600; }
+.ssis-tier-btn:disabled { opacity: 0.6; cursor: default; }
+.ssis-delivery-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); font-weight: 500; padding: 2px 8px; line-height: 18px; cursor: pointer; white-space: nowrap; }
+.ssis-delivery-pill:hover:not(:disabled) { border-color: var(--varia-focusBorder); color: var(--varia-foreground); }
+.ssis-delivery-pill:disabled { opacity: 0.6; cursor: default; }
 
 .ssis-script-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
 .ssis-script-files { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); overflow: auto; }

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Build-only .NET Framework 4.7.2 reference assemblies (MIT) so ScriptProxyShim builds cleanly on Linux, macOS, and Windows CI. -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- ZERO compile-time Microsoft.SqlServer.* references. TierBProjectStager generates the thin
+       ScriptMain.g.cs / ComponentProxy.g.cs glue bridging Dts/PipelineBuffer to ScriptProxyShim.dll. -->
+</Project>

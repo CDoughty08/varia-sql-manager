@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <PackageId>Varia.Ssis.ScriptSdk</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Varia SQL Manager</Authors>
+    <Description>Varia SSIS Studio Tier B (.NET 8+) Script Task and Script Component SDK with deterministic binary batch IPC codec.</Description>
+    <PackageTags>ssis;varia;script-task;script-component;etl</PackageTags>
+  </PropertyGroup>
+  <!-- ZERO third-party NuGet dependencies so no net11.0 transitive pin leaks into the .nupkg nuspec;
+       consumable by .NET 8 LTS, .NET 10 LTS, and .NET 11 user scripts. -->
+</Project>

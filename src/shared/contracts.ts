@@ -96,6 +96,7 @@ import type {
 import type {
   ScriptLangState,
   SsisScriptBuildTierAInput,
+  SsisScriptBuildTierBInput,
   SsisScriptCloseInput,
   SsisScriptCompleteResult,
   SsisScriptDefinitionResult,
@@ -106,6 +107,7 @@ import type {
   SsisScriptOpenInput,
   SsisScriptPositionInput,
   SsisScriptSaveFileInput,
+  SsisScriptSetTierInput,
   SsisScriptTierABuildOutcome,
   SsisScriptUpdateInput
 } from './ssis-studio/script-lang.ts'
@@ -1595,6 +1597,8 @@ export interface SsisStudioApi {
   scriptDefinition?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptDefinitionResult>>
   closeScriptSession?(input: SsisScriptCloseInput): Promise<ApiResult<{ sessionId: string; closed: boolean }>>
   buildScriptTierA?(input: SsisScriptBuildTierAInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
+  buildScriptTierB?(input: SsisScriptBuildTierBInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
+  setScriptTier?(input: SsisScriptSetTierInput): Promise<ApiResult<SsisScriptEditorSession>>
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

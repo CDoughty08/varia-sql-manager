@@ -230,6 +230,11 @@
     "license": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
   },
   {
+    "id": "Microsoft.NETFramework.ReferenceAssemblies.net472",
+    "version": "1.0.3",
+    "license": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
+  },
+  {
     "id": "Microsoft.NETFramework.ReferenceAssemblies.net48",
     "version": "1.0.3",
     "license": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"

@@ -46,6 +46,12 @@ if (!appImage) {
   const langHostDll = resolve(resources, 'backend', 'Varia.Ssis.ScriptLangHost.dll')
   if (!existsSync(langHostDll)) throw new Error('Packaged application is missing resources/backend/Varia.Ssis.ScriptLangHost.dll.')
   if (isReadyToRun(langHostDll)) throw new Error('Packaged Varia.Ssis.ScriptLangHost.dll must remain IL-only (PublishReadyToRun=false).')
+  if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'))) {
+    throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg.')
+  }
+  if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'))) {
+    throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll.')
+  }
   if (existsSync(resolve(resources, 'sqltools-service'))) throw new Error('Packaged application must not bundle retired resources/sqltools-service files.')
   if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe'))) {
     throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.')

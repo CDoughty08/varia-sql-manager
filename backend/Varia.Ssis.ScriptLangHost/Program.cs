@@ -9,7 +9,11 @@ Console.SetIn(TextReader.Null);
 var host = new ScriptLangProtocolHost(
     input,
     output,
-    () => new ScriptLangDispatcher(new ScriptLangWorkspaceEngine(new DefaultScriptReferenceProvider())));
+    () => new ScriptLangDispatcher(
+        new ScriptLangWorkspaceEngine(
+            new CompositeScriptReferenceProvider(
+                new DefaultScriptReferenceProvider(),
+                new SdkRefsProvider()))));
 
 AppDomain.CurrentDomain.UnhandledException += (_, args) => host.Crash(args.ExceptionObject);
 return host.Run();

@@ -48,7 +48,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.setSecret",
         "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
-        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.discoverRefs",
+        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.stageTierB", "ssisStudio.scripts.finalizeTierB",
+        "ssisStudio.scripts.discoverRefs",
         "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
         "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
         "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
@@ -566,7 +567,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
             or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
             or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
-            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.discoverRefs"
+            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.stageTierB" or "ssisStudio.scripts.finalizeTierB"
+            or "ssisStudio.scripts.discoverRefs"
             or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
             or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
             or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"

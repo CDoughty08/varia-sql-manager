@@ -1227,18 +1227,63 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 MaxCharactersInDocument = 64 * 1024,
             });
             var doc = XDocument.Load(reader);
-            var summary = doc.Descendants("summary").FirstOrDefault()?.Value;
-            if (string.IsNullOrWhiteSpace(summary))
+            var summaryEl = doc.Descendants("summary").FirstOrDefault();
+            if (summaryEl is null)
             {
                 return null;
             }
-            var collapsed = string.Join(' ', summary.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            var rendered = RenderXmlDocNodes(summaryEl);
+            if (string.IsNullOrWhiteSpace(rendered))
+            {
+                return null;
+            }
+            var collapsed = string.Join(' ', rendered.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             return collapsed.Length > 1024 ? collapsed[..1024] + "..." : collapsed;
         }
         catch (Exception error) when (error is XmlException or InvalidOperationException)
         {
             return null;
         }
+    }
+
+    private static string RenderXmlDocNodes(XElement element)
+    {
+        var sb = new StringBuilder();
+        foreach (var node in element.Nodes())
+        {
+            if (node is XText text)
+            {
+                sb.Append(text.Value);
+            }
+            else if (node is XElement child)
+            {
+                var local = child.Name.LocalName;
+                if (local is "see" or "seealso")
+                {
+                    var label = child.Value;
+                    if (string.IsNullOrWhiteSpace(label))
+                    {
+                        var cref = child.Attribute("cref")?.Value ?? child.Attribute("langword")?.Value ?? string.Empty;
+                        if (cref.Length > 2 && cref[1] == ':') cref = cref[2..];
+                        var paren = cref.IndexOf('(');
+                        var head = paren >= 0 ? cref[..paren] : cref;
+                        var lastDot = head.LastIndexOf('.');
+                        var shortName = lastDot >= 0 ? head[(lastDot + 1)..] : head;
+                        label = paren >= 0 ? shortName + "()" : shortName;
+                    }
+                    sb.Append(label);
+                }
+                else if (local is "paramref" or "typeparamref")
+                {
+                    sb.Append(child.Attribute("name")?.Value ?? string.Empty);
+                }
+                else
+                {
+                    sb.Append(RenderXmlDocNodes(child));
+                }
+            }
+        }
+        return sb.ToString();
     }
 
     private SessionState GetSession(string? sessionId)
