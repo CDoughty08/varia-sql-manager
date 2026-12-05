@@ -16,7 +16,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
-import { useWorkbench } from '../../core/WorkbenchContext'
+import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import {
@@ -120,10 +120,12 @@ export default function PackageDesignerTab({
   projectId,
   initialSubTab = 'controlFlow'
 }: PackageDesignerTabProps) {
-  const { ssisStudio } = useWorkbench()
+  const { platform, ssisStudio } = useWorkbench()
+  const studioState = useServiceSnapshot(ssisStudio)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [winFormsNotice, setWinFormsNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const [layoutSaving, setLayoutSaving] = useState(false)
   const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(null)
@@ -173,6 +175,29 @@ export default function PackageDesignerTab({
   }, [packageId, ssisStudio])
 
   // Load package graph from backend via SsisStudioService
+  const reloadPackageGraph = useCallback(async () => {
+    const loaded = await ssisStudio.loadPackageGraph(packageId)
+    if (!mountedRef.current) return
+    const nextModel: PackageDesignerModel = {
+      executables: loaded.executables,
+      precedenceConstraints: loaded.precedenceConstraints,
+      eventHandlers: loaded.eventHandlers,
+      layout: loaded.layout
+    }
+    historyRef.current = new ControlFlowHistory(nextModel)
+    setGraphMeta({
+      packageName: loaded.packageName,
+      relativePath: loaded.relativePath,
+      dtsId: loaded.dtsId,
+      refId: loaded.refId,
+      protectionLevel: loaded.protectionLevel
+    })
+    setModel(nextModel)
+    const dfTasks = collectDataFlowTasks(loaded.executables)
+    setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
+    setRevisionTick(t => t + 1)
+  }, [packageId, ssisStudio])
+
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -718,6 +743,82 @@ export default function PackageDesignerTab({
     setRenamingNodeId(null)
   }, [renamingNodeId, renameDraft, commitScopeMutation])
 
+  const ownerProject = useMemo(
+    () => (projectId ? studioState.workspace.projects.find(p => p.id === projectId) : undefined),
+    [projectId, studioState.workspace.projects]
+  )
+  const projectTrusted = ownerProject ? ownerProject.trusted : studioState.workspace.trusted
+  const winFormsSupported = platform === 'win32' && studioState.workspace.hostState.supported
+  const winFormsDisabledReason = !winFormsSupported
+    ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
+    : !projectTrusted
+      ? 'This workspace is in Restricted Mode. Trust the folder before opening native Windows SSIS editors.'
+      : studioState.winFormsSession
+        ? 'Another native Windows SSIS editor dialog is currently open.'
+        : undefined
+
+  const handleOpenWinFormsEditor = useCallback(async (nodeId?: string) => {
+    const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id || !activeScope) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec || exec.isContainer) return
+
+    setWinFormsNotice('')
+    setSaveError('')
+
+    if (!winFormsSupported) {
+      setWinFormsNotice('Native Windows SSIS editors (WinForms IDtsTaskUI) are available on Windows only.')
+      return
+    }
+    if (!projectTrusted) {
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening native Windows WinForms editors.')
+      return
+    }
+
+    if (historyRef.current?.isLogicalDirty) {
+      const saved = await saveLogicalPackage()
+      if (!saved || !mountedRef.current) return
+    }
+
+    try {
+      const result = await ssisStudio.openWinFormsEditor({
+        packageId,
+        targetKind: 'task',
+        ...(exec.dtsId ? { taskId: exec.dtsId } : {}),
+        ...(exec.refId ? { taskRefId: exec.refId } : {}),
+        taskName: exec.objectName,
+        targetTypeLabel: toolboxItemForKind(exec.kind).label,
+        cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+      })
+      if (!mountedRef.current) return
+      if (!result.supported) {
+        setWinFormsNotice(result.message)
+        return
+      }
+      if (result.forced) {
+        setWinFormsNotice('Windows SSIS host was force-closed. Package XML was left unchanged.')
+        return
+      }
+      if (result.changed) {
+        await reloadPackageGraph()
+        if (!mountedRef.current) return
+        setWinFormsNotice(`Applied native WinForms changes for "${exec.objectName}" and saved canonical .dtsx XML.`)
+      }
+    } catch (error) {
+      if (!mountedRef.current) return
+      setSaveError(error instanceof Error ? error.message : 'Could not open native Windows SSIS editor.')
+    }
+  }, [
+    selectedNodes,
+    activeScope,
+    winFormsSupported,
+    projectTrusted,
+    saveLogicalPackage,
+    ssisStudio,
+    packageId,
+    reloadPackageGraph
+  ])
+
   // Register active canvas controller for Varia's KeybindingService & MenuService commands
   useEffect(() => {
     return registerSsisCanvasController({
@@ -751,6 +852,9 @@ export default function PackageDesignerTab({
         setSubTab('eventHandlers')
         if (targetNodeId) setEhTargetId(targetNodeId)
         setEhEventName('OnError')
+      },
+      openWinFormsEditor: targetNodeId => {
+        void handleOpenWinFormsEditor(targetNodeId)
       }
     })
   }, [
@@ -765,6 +869,7 @@ export default function PackageDesignerTab({
     handleToggleDisable,
     handleToggleContainerCollapse,
     handleUpdateConstraint,
+    handleOpenWinFormsEditor,
     selectedNodes,
     selectedConstraints,
     activeScope
@@ -962,6 +1067,14 @@ export default function PackageDesignerTab({
       </button>
     </div>}
 
+    {winFormsNotice && <div className="ssis-start-notice" role="status">
+      <Icon name="info" />
+      <span>{winFormsNotice}</span>
+      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss WinForms notice" onClick={() => setWinFormsNotice('')}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
     {/* Quick Calm Pro Selection Inspector Strip (rename, disable, precedence constraint Value/EvalOp/fx/AND-OR) */}
     {subTab !== 'dataFlow' && (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected item properties">
       {selectedSingleExec && <>
@@ -1011,6 +1124,17 @@ export default function PackageDesignerTab({
         >
           <Icon name="ssis-dataflow" />
           <span>Open Data Flow</span>
+        </button>}
+        {!selectedSingleExec.isContainer && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!winFormsSupported || !projectTrusted || !!studioState.winFormsSession}
+          title={winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost'}
+          onClick={() => { void handleOpenWinFormsEditor(selectedSingleExec.id) }}
+        >
+          <Icon name="ssis-host" />
+          <span>Open Native SSIS Editor (WinForms)…</span>
         </button>}
       </>}
 

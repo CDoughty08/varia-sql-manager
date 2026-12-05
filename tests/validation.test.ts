@@ -602,7 +602,7 @@ describe('IPC validation', () => {
       })
       .sort()
     expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
-    expect(ssisHostSensitiveResponseMethods).toEqual(['ssisHost.dpapi.unprotect'])
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
   })
   it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
     const ssisStudioMethods = [
@@ -632,7 +632,9 @@ describe('IPC validation', () => {
       'ssisStudio.testConnection',
       'ssisStudio.loadPackageGraph',
       'ssisStudio.savePackageGraph',
-      'ssisStudio.savePackageLayout'
+      'ssisStudio.savePackageLayout',
+      'ssisStudio.readPackageXml',
+      'ssisStudio.applyPackageXml'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -654,5 +656,7 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.readPackageXml'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
   })
 })

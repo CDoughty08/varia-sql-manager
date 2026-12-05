@@ -46,6 +46,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new LoadPackageGraphHandler(State));
         Register(new SavePackageGraphHandler(State));
         Register(new SavePackageLayoutHandler());
+        Register(new ReadPackageXmlHandler(State));
+        Register(new ApplyPackageXmlHandler(State));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

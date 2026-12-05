@@ -2059,6 +2059,12 @@ export const commandCatalog = {
     title: 'Switch Constraint to Logical AND', category: 'Integration Services', icon: 'arrow-swap', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr" }]
+  },
+  'ssisCanvas.openWinFormsEditor': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

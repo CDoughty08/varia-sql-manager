@@ -52,7 +52,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
         "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
         "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
-        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout"
+        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
+        "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml"
     ];
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
@@ -566,7 +567,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
             or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
             or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection"
-            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout" => RequestLane.SsisStudio,
+            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
+            or "ssisStudio.readPackageXml" or "ssisStudio.applyPackageXml" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
@@ -584,7 +586,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The result memory budget: global, and the most one query may use.</summary>

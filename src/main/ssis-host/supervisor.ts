@@ -99,6 +99,21 @@ const connectionTestResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
+const winFormsOpenResultSchema = z.object({
+  changed: z.boolean(),
+  cancelled: z.boolean(),
+  dialogResult: z.string().min(1).max(64),
+  updatedXml: z.string().max(16 * 1024 * 1024).optional(),
+  warnings: z.array(z.string().max(2048)).max(128).optional(),
+  errors: z.array(z.string().max(2048)).max(128).optional()
+}).strict()
+
+const winFormsBringToFrontResultSchema = z.object({
+  focused: z.boolean(),
+  active: z.boolean(),
+  hasWindow: z.boolean()
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -269,6 +284,24 @@ export class SsisHostSupervisor {
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']> {
     if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
     return this.request('ssisHost.connection.test', params, { targetBand: params.targetBand })
+  }
+
+  /** Opens a native Windows WinForms IDtsTaskUI or IDtsComponentUI editor strictly in memory on Varia.SsisHost's STA pump. */
+  async openWinForms(
+    params: SsisHostMethods['ssisHost.winforms.open']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.open', params, { targetBand: params.targetBand, ...options })
+  }
+
+  /** Brings the active native WinForms modal dialog to the foreground on Windows (non-STA, always responsive). */
+  async bringWinFormsToFront(
+    params: SsisHostMethods['ssisHost.winforms.bringToFront']['params'] = {},
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.bringToFront']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.bringToFront', params, options)
   }
 
   async request<M extends SsisHostMethod>(
@@ -458,7 +491,9 @@ export class SsisHostSupervisor {
             : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
               : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
                 : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
-                  : connectionTestResultSchema
+                  : method === 'ssisHost.connection.test' ? connectionTestResultSchema
+                    : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
+                      : winFormsBringToFrontResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data

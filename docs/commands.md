@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (558)
+## Commands (559)
 
 ### File
 
@@ -515,6 +515,7 @@ keys it uses are listed below.
 | Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
+| Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
 
 ### Tools
 
@@ -1330,6 +1331,7 @@ Right-click a task, container, precedence constraint, or empty background on an 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_editor` | Open Native SSIS Editor (**W**inForms)… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected` |
 | `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint'` |
 | `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint'` |
 | `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint'` |

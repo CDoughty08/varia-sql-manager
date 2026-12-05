@@ -20,3 +20,10 @@ export {
   type SsisResolvedConnectionProject
 } from './connections'
 export { loadSsisPackageGraph, registerSsisStudioGraphIpc, saveSsisPackageGraph, saveSsisPackageLayout, type SsisStudioGraphIpcDeps } from './graph'
+export {
+  SsisUntrustedWorkspaceError,
+  SsisWinFormsService,
+  registerSsisStudioWinFormsIpc,
+  type SsisStudioWinFormsIpcDeps,
+  type SsisWinFormsServiceDeps
+} from './winforms'

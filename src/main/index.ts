@@ -7,12 +7,12 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostSupervisor, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { ScriptBuildRunner, SsisConnectionsService, SsisStudioSessionService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
+import { ScriptBuildRunner, SsisConnectionsService, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -131,6 +131,7 @@ let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
 let ssisStudioSession: SsisStudioSessionService | undefined
+let ssisWinForms: SsisWinFormsService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
@@ -490,6 +491,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   if (!hotExitAvailable) connectionOpen?.retainTargets([])
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
+  void ssisWinForms?.reset()
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
   void ssisScriptBuildRunner?.killAll(!relaunch)
   ssisStudioSession?.reset()
@@ -1199,7 +1201,17 @@ app.whenReady().then(async () => {
     savedPasswords,
     providerOfConnection: id => backend.providerOf(id)
   })
-  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections })
+  const winFormsCoordinator = new WinFormsModalCoordinator({
+    host: ssisHost,
+    onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
+  })
+  ssisWinForms = new SsisWinFormsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    coordinator: winFormsCoordinator,
+    hostSupported: () => ssisHost?.supported ?? false
+  })
+  registerSsisStudioIpc({ ipcMain, trusted, getWindow: () => mainWindow, session: ssisStudioSession, connections: ssisConnections, winforms: ssisWinForms })
   // The saved Search Objects index: its key is OS-protected ciphertext in a file of its own, read only here, and each
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false

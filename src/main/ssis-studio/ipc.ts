@@ -24,6 +24,7 @@ import type { ExternalProjectAuthorizationRequest } from '../ssis-workspace-regi
 import type { SsisStudioSessionService } from './session'
 import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
 import { registerSsisStudioGraphIpc } from './graph'
+import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -31,6 +32,7 @@ export interface SsisStudioIpcDeps {
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
   readonly connections?: SsisConnectionsService
+  readonly winforms?: SsisWinFormsService
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
 }
@@ -234,4 +236,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     registerSsisConnectionsIpc({ register, connections: deps.connections })
   }
   registerSsisStudioGraphIpc(deps)
+  if (deps.winforms) {
+    registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
+  }
 }
