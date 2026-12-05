@@ -684,8 +684,12 @@ static class SsisScriptCodecChecks
             check(!TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\tools\%COMSPEC%\ILRepack.exe")
                 && !TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\tools\ILRepack^x.exe")
                 && !TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\Windows\System32\cmd.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath(@"\\attacker\share\ILRepack.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath(@"\\?\C:\tools\ILRepack.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath("C:\\tools\\bad\tdir\\ILRepack.exe")
+                && !TierAProjectStager.IsSafeILRepackExecutablePath(@"C:\tools\ILRepack.exe:stream")
                 && TierAProjectStager.IsSafeILRepackExecutablePath(OperatingSystem.IsWindows() ? @"C:\tools\ILRepack.exe" : "/usr/local/bin/ilrepack"),
-                "IsSafeILRepackExecutablePath blocks cmd.exe metacharacters and non-ILRepack executables");
+                "IsSafeILRepackExecutablePath blocks UNC/device paths, ADS, control chars, cmd metacharacters, and non-ILRepack executables");
 
             check(ThrowsCoreCode(() => TierAProjectStager.ValidateNuGetSource("file:///etc/passwd"), SsisErrorCodes.PathViolation)
                 && ThrowsCoreCode(() => TierAProjectStager.ValidateNuGetSource("https://example.com/$(Secret)"), SsisErrorCodes.ScriptFormatError),

@@ -965,8 +965,31 @@ public static class TierAProjectStager
         {
             return false;
         }
+        // Refuse UNC shares and Win32/NT device prefixes before any OS/File.Exists call (prevents outbound SMB/NTLM leaks).
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)
+            || path.StartsWith("//", StringComparison.Ordinal)
+            || path.StartsWith(@"\??\", StringComparison.Ordinal)
+            || path.StartsWith("/??/", StringComparison.Ordinal)
+            || path.StartsWith(@"\/", StringComparison.Ordinal)
+            || path.StartsWith(@"/\", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        foreach (var ch in path)
+        {
+            if (ch < 0x20 || ch == 0x7F)
+            {
+                return false;
+            }
+        }
+        // Refuse colons past optional Windows drive prefix (NTFS Alternate Data Streams).
+        var colonStart = (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/') ? 3 : 0;
+        if (path.IndexOf(':', colonStart) >= 0)
+        {
+            return false;
+        }
         // Block POSIX shell, MSBuild, and Windows cmd.exe metacharacters (% ^ ! ( ) etc.).
-        if (path.IndexOfAny(['"', '\'', '&', '|', ';', '$', '`', '<', '>', '%', '^', '!', '(', ')', '@', '\r', '\n', '\0']) >= 0)
+        if (path.IndexOfAny(['"', '\'', '&', '|', ';', '$', '`', '<', '>', '%', '^', '!', '(', ')', '@']) >= 0)
         {
             return false;
         }
