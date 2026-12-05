@@ -93,7 +93,7 @@ jobs:
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $full = $env:FULL_RELEASE -eq '1'
           $expected = switch ('${{ inputs.rid }}') {
-            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
+            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
             'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage") }
             'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip") } else { @("${{ inputs.executable }}") } }
           }

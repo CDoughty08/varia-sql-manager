@@ -8,7 +8,7 @@ function hostRid(platform, arch) {
   return `${os}-${arch}`
 }
 
-// Build-time only: verify the published backend, update helper and Windows SSIS host, and prepare Electron for the target architecture.
+// Build-time only: verify the dual-apphost backend (Varia.Backend + Varia.Ssis.ScriptLangHost), update helper and Windows SSIS host, and prepare Electron for the target architecture.
 module.exports = async function beforePack(context) {
   const problem = updaterProblem(context.electronPlatformName, context.packager.projectDir)
   if (problem) throw new Error(problem)

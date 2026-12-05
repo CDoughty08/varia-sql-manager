@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
+import { scriptLangSpawnSpec } from '../src/main/ssis-lang-host/spawn-spec'
 import { ssisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
@@ -36,7 +37,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Packages.props', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -89,12 +90,13 @@ describe('Release builds', () => {
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeGreaterThan(-1)
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeLessThan(pack.indexOf('- name: Package application'))
     expect(pack).toContain("node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host' || '' }}")
-    expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o artifacts/release-backend')
+    expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
+    expect(prepareScript).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
     expect(prepareScript).toContain('dotnet publish backend/Varia.Updater/Varia.Updater.csproj -c Release -r ${rid} -o artifacts/updater')
     expect(prepareScript).toContain('node scripts/build-ssis-host.mjs --configuration Release --locked-mode --output artifacts/ssis-host')
     expect(prepareScript).not.toContain('sqltools')
     expect(readFileSync('electron-builder.yml', 'utf8')).not.toContain('sqltools')
-    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
     const windows = release.slice(release.indexOf('rid: win-x64'), release.indexOf('- runner: ubuntu'))
     expect(windows).toMatch(/target: --win nsis portable zip --x64\n/)
     expect(windows).toMatch(/asset: \|\n {14}dist\/\*\.exe\n {14}dist\/\*\.zip\n/)
@@ -138,13 +140,31 @@ describe('Release builds', () => {
       bytes.writeUInt32LE(16, 36)
       return bytes
     }
-    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed') => {
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', langHost: { include?: boolean; signed?: boolean; backendSigned?: boolean; pkgVersion?: string } = {}) => {
+      const includeLangHost = langHost.include ?? true
+      const langHostSigned = langHost.signed ?? true
+      const backendSigned = langHost.backendSigned ?? true
+      const langPkgVersion = langHost.pkgVersion ?? '1.0.0'
+      const targetKey = `.NETCoreApp,Version=v${version}/${rid}`
       rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
-      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), '')
+      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), machO(backendSigned))
       if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
-      writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({ runtimeTarget: { name: `.NETCoreApp,Version=v${version}/${rid}` } }))
+      writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({
+        runtimeTarget: { name: targetKey },
+        targets: { [targetKey]: { 'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } } } },
+        libraries: { 'Shared.Pkg/1.0.0': { type: 'package' } }
+      }))
       writeFileSync(join(published, 'Varia.Backend.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
+      if (includeLangHost) {
+        writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost'), machO(langHostSigned))
+        writeFileSync(join(published, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify({
+          runtimeTarget: { name: targetKey },
+          targets: { [targetKey]: { [`Shared.Pkg/${langPkgVersion}`]: { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: `${langPkgVersion}.0`, fileVersion: `${langPkgVersion}.0` } } } } },
+          libraries: { [`Shared.Pkg/${langPkgVersion}`]: { type: 'package' } }
+        }))
+        writeFileSync(join(published, 'Varia.Ssis.ScriptLangHost.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
+      }
     }
     try {
       expect(backendProblem('osx-arm64', project)).toMatch(/not published \(artifacts\/release-backend\/Varia\.Backend\)\. Publish it for osx-arm64 first .*: node scripts\/package-prepare\.mjs --rid osx-arm64$/)
@@ -173,6 +193,14 @@ describe('Release builds', () => {
       }
       publish('osx-arm64', true, '11.0', 'unsigned')
       expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
+      publish('osx-arm64', true, '11.0', 'signed', { include: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/C# script language host is not published/)
+      publish('osx-arm64', true, '11.0', 'signed', { backendSigned: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Backend.*carries no code signature/)
+      publish('osx-arm64', true, '11.0', 'signed', { signed: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Ssis\.ScriptLangHost.*carries no code signature/)
+      publish('osx-arm64', true, '11.0', 'signed', { pkgVersion: '2.0.0' })
+      expect(backendProblem('osx-arm64', project)).toMatch(/incompatible dependency versions.*Shared\.Pkg/)
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
       // The Linux native may need glibc up to the documented floor, never past it.
       expect(glibcFloor).toBe('2.34')
@@ -203,8 +231,9 @@ describe('Release builds', () => {
     const to = /\n {2}- from: artifacts\/release-backend\n {4}to: (\S+)\n/.exec(builder)?.[1]
     expect(to).toBeDefined()
     const resourcesPath = join('opt', 'varia', 'resources')
-    for (const [platform, exe] of [['win32', 'Varia.Backend.exe'], ['linux', 'Varia.Backend'], ['darwin', 'Varia.Backend']] as const) {
+    for (const [platform, exe, langExe] of [['win32', 'Varia.Backend.exe', 'Varia.Ssis.ScriptLangHost.exe'], ['linux', 'Varia.Backend', 'Varia.Ssis.ScriptLangHost'], ['darwin', 'Varia.Backend', 'Varia.Ssis.ScriptLangHost']] as const) {
       expect(backendSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, exe))
+      expect(scriptLangSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, langExe))
     }
     const ssisTo = /\n {4}- from: artifacts\/ssis-host\n {6}to: (\S+)\n/.exec(builder)?.[1]
     expect(ssisTo).toBe('ssis-host')

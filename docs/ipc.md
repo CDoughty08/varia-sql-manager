@@ -57,6 +57,7 @@ SSMS display formats, and benchmarks. The code is the reference implementation; 
 - [Display formats](#display-formats)
 - [Security](#security)
 - [Windows SSIS host sidecar](#windows-ssis-host-sidecar)
+- [C# script language host sidecar](#c-script-language-host-sidecar)
 - [Testing](#testing)
 - [Benchmarks](#benchmarks)
 
@@ -2880,6 +2881,25 @@ and reports that block skipped.
 | `ssisHost.dpapi.protect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) protect (≤ 1 MiB plaintext, ≤ 1 KiB optional entropy); transient buffers zeroed |
 | `ssisHost.dpapi.unprotect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) unprotect (≤ 2 MiB ciphertext, ≤ 1 KiB optional entropy); request and response frames zeroed |
 | `ssisHost.connection.test` | 45 s | yes | Windows non-SQL SSIS connection manager tester (OLE DB, Flat File, Excel, HTTP, SMTP, File, custom via `OleDbConnection` / runtime `ManagedDTS` reflection); request frame zeroed and all diagnostics credential-scrubbed |
+
+## C# script language host sidecar
+
+`Varia.Ssis.ScriptLangHost` (`backend/Varia.Ssis.ScriptLangHost/`, `.NET 11` IL-only) is an isolated, lazy-spawned Protocol v2 sidecar supervised by `ScriptLangSupervisor` (`src/main/ssis-lang-host/`). It stays completely isolated from `Varia.Backend`:
+
+- **Dedicated method table (`src/shared/ssis-lang-host/methods.ts`).** `scriptLang.*` methods never appear in `Varia.Backend`'s `src/shared/ipc/methods.ts`, `requestSchemas`, or `portRequestSchema` (`tests/validation.test.ts` enforces this).
+- **Zero shared `<ProjectReference>`s & staged dual-apphost packaging.** `Varia.Ssis.ScriptLangHost` source-links only `Frames.cs`, `MsgPack.cs`, `JsonBridge.cs`, and `Outbound.cs` as `internal` (no `InternalsVisibleTo("Varia.Backend.Tests")`), sets `PublishReadyToRun=false` and `<SatelliteResourceLanguages>en</SatelliteResourceLanguages>`, and publishes into its own staging folder before `scripts/package-prepare.mjs` deterministically merges it beside `Varia.Backend` into `artifacts/release-backend` (failing loudly on any dependency version mismatch or unverified binary collision).
+- **Bounded Roslyn `AdhocWorkspace` & zero secrets.** Lazy-spawned on first C# script edit (`0 MB` idle standby), crash-isolated recovery, unconditional `will-quit` and `resetRendererState` teardown, max 16 sessions / 128 files / 1M chars per file / 8M total chars, per-request cancellation deadlines, allowlisted metadata references only via pluggable `IScriptReferenceProvider`, `#r`/`#load` scripting directives refused, `AnalyzerReferences` disabled, and secondary in-workspace `ProjectReference`s for solution-local shared C# class libraries.
+
+| Method | Deadline | Notes |
+| --- | --- | --- |
+| `scriptLang.health` | 10 s | Reports runtime, Roslyn version, active/max sessions, and `analyzersEnabled: false` |
+| `scriptLang.openSession` | 15 s | Creates a bounded `AdhocWorkspace` with primary script files, optional solution-local shared C# libraries, and allowlisted metadata refs |
+| `scriptLang.updateDocument` | 10 s | Updates an editable document's text inside the primary project or a referenced shared C# library |
+| `scriptLang.diagnostics` | 15 s | Returns bounded Roslyn diagnostics (`≤ 256`) across script and shared library files |
+| `scriptLang.complete` | 10 s | Returns bounded IntelliSense completions (`≤ 200`) including cross-project shared library symbols |
+| `scriptLang.hover` | 10 s | Returns C# symbol signature, kind, containing symbol, and XML doc summary |
+| `scriptLang.definition` | 10 s | Resolves source definition across primary script files and referenced solution-local shared C# libraries |
+| `scriptLang.closeSession` | 10 s | Disposes the `AdhocWorkspace` session cleanly |
 
 ## Testing
 

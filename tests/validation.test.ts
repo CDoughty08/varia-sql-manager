@@ -11,6 +11,7 @@ import { actionCancelSchema, type ActionDescribeRequest } from '../src/shared/ac
 import { defaultScriptingOptions } from '../src/shared/scripting/options'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import { ssisHostMethods, ssisHostSensitiveMethods, ssisHostSensitiveResponseMethods } from '../src/shared/ssis-host/methods'
+import { scriptLangMethods } from '../src/shared/ssis-lang-host/methods'
 import { readdirSync } from 'node:fs'
 
 describe('IPC validation', () => {
@@ -654,5 +655,16 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
+  })
+  it('keeps Varia.Ssis.ScriptLangHost sidecar methods isolated from Varia.Backend schemas and matching C# ScriptLangMethodNames', () => {
+    expect(scriptLangMethods.length).toBeGreaterThan(0)
+    for (const method of scriptLangMethods) {
+      expect(Object.hasOwn(requestSchemas, method), `requestSchemas.${method}`).toBe(false)
+      expect(Object.hasOwn(methodPolicies, method), `methodPolicies.${method}`).toBe(false)
+      expect(portRequestSchema.safeParse({ t: method, rid: 1 }).success, `portRequestSchema.${method}`).toBe(false)
+    }
+    const contractsSource = readFileSync('backend/Varia.Ssis.ScriptLangHost/ScriptLangContracts.cs', 'utf8')
+    const csharpMethods = [...contractsSource.matchAll(/public const string \w+ = "(scriptLang\.[^"]+)"/g)].map(m => m[1]).sort()
+    expect([...scriptLangMethods].sort()).toEqual(csharpMethods)
   })
 })

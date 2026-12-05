@@ -335,7 +335,17 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, items: readonly SsisRecentView[]) => callback(items)
       ipcRenderer.on('varia:ssis-studio-recent-changed', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-recent-changed', listener) }
-    }
+    },
+    scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
+    openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),
+    updateScriptDocument: input => ipcRenderer.invoke('varia:ssis-studio-script-update', input),
+    saveScriptFile: input => ipcRenderer.invoke('varia:ssis-studio-script-save', input),
+    scriptDiagnostics: input => ipcRenderer.invoke('varia:ssis-studio-script-diagnostics', input),
+    scriptComplete: input => ipcRenderer.invoke('varia:ssis-studio-script-complete', input),
+    scriptHover: input => ipcRenderer.invoke('varia:ssis-studio-script-hover', input),
+    scriptDefinition: input => ipcRenderer.invoke('varia:ssis-studio-script-definition', input),
+    closeScriptSession: input => ipcRenderer.invoke('varia:ssis-studio-script-close', input),
+    buildScriptTierA: input => ipcRenderer.invoke('varia:ssis-studio-script-build-tiera', input)
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

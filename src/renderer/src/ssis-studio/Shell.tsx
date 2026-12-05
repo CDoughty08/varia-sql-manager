@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from 'dockview-react'
-import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -13,6 +13,7 @@ import ExpressionEditorModal from './ExpressionEditorModal'
 import NewProjectModal from './NewProjectModal'
 import ProjectParamsTab from './ProjectParamsTab'
 import PackageDesignerTab from './canvas/PackageDesignerTab'
+import ScriptEditorTab from './ScriptEditorTab'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
 import TrustBanner from './TrustBanner'
@@ -59,6 +60,8 @@ interface SsisShellState {
   readonly openProjectParams: (projectId: string) => void
   readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
   readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
+  readonly openScript: (projectId: string, script: SsisScriptNode) => void
+  readonly closeScript: () => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -89,7 +92,19 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     busy={state.busy}
     error={state.error}
     onFilterChange={value => ssisStudio.setFilter(value)}
-    onSelectNode={key => ssisStudio.selectNode(key)}
+    onSelectNode={key => {
+      ssisStudio.selectNode(key)
+      if (key.startsWith('script:') && key === state.selectedNodeKey) {
+        const rest = key.slice('script:'.length)
+        const sep = rest.indexOf(':')
+        if (sep > 0) {
+          const projectId = rest.slice(0, sep)
+          const scriptId = rest.slice(sep + 1)
+          const script = state.workspace.projects.find(p => p.id === projectId)?.externalScripts.find(s => s.id === scriptId)
+          if (script) shell.openScript(projectId, script)
+        }
+      }
+    }}
     onOpenSolution={shell.openSolution}
     onNewProject={shell.newProject}
     onImportSsisdb={shell.importSsisdb}
@@ -102,6 +117,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onManageVault={shell.manageVault}
     onDismissError={() => ssisStudio.clearError()}
     onOpenPackage={shell.openPackage}
+    onOpenScript={shell.openScript}
   />
 }
 
@@ -548,16 +564,60 @@ function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly pa
   </div>
 }
 
+function SsisScriptPanel(_props: IDockviewPanelProps) {
+  const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  if (!state.activeScriptSession) return null
+  return <ScriptEditorTab
+    key={state.activeScriptSession.sessionId}
+    session={state.activeScriptSession}
+    initialDiagnostics={state.activeScriptDiagnostics}
+    initialBuildOutcome={state.activeScriptBuildOutcome}
+    onTrustWorkspace={() => shell.trustWorkspace(state.activeScriptSession!.projectId)}
+    onClose={shell.closeScript}
+  />
+}
+
+function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
+  const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const state = useServiceSnapshot(ssisStudio)
+  const session = state.activeScriptSession
+  const prefix = session ? `ssis-script:${session.sessionId}:` : ''
+  const dirty = !!prefix && state.dirtyDocuments.some(doc => doc.id.startsWith(prefix))
+  const title = api.title ?? session?.scriptName ?? 'Script'
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{title}</span>
+    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved C# script changes" aria-label="Unsaved changes" />}
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${title}`}
+      title={`Close ${title}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        shell.closeScript()
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
+}
+
 const components = {
   ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
   ssisProjectParams: SsisProjectParamsPanel,
   ssisVariables: SsisVariablesPanel,
-  ssisPackage: SsisPackagePanel
+  ssisPackage: SsisPackagePanel,
+  ssisScript: SsisScriptPanel
 }
 
 const tabComponents = {
-  ssisPackageTab: SsisPackageTab
+  ssisPackageTab: SsisPackageTab,
+  ssisScriptTab: SsisScriptTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
@@ -590,6 +650,7 @@ export default function SsisStudioShell({
   const liveConnectionCount = useServiceSnapshot(connections).filter(isLiveConnection).length
   const studioState = useServiceSnapshot(ssisStudio)
   const [localNotice, setLocalNotice] = useState('')
+  const [dockReady, setDockReady] = useState(false)
   const [exprModalState, setExprModalState] = useState<{
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
@@ -746,17 +807,36 @@ export default function SsisStudioShell({
         ssisStudio.openPackage({ id: rest, name: ws.standalonePackage.name })
         openPackageVariables(undefined, rest, ws.standalonePackage.name)
       }
+    } else if (key.startsWith('script:')) {
+      const rest = key.slice('script:'.length)
+      const sep = rest.indexOf(':')
+      if (sep > 0) {
+        const projectId = rest.slice(0, sep)
+        const scriptId = rest.slice(sep + 1)
+        const project = ws.projects.find(p => p.id === projectId)
+        const script = project?.externalScripts.find(s => s.id === scriptId)
+        if (script) {
+          void ssisStudio.openScript({
+            projectId,
+            sourcePath: script.relativePath,
+            scriptName: script.taskName || script.name,
+            packageName: script.packageName
+          }).then(opened => {
+            if (opened) dockApiRef.current?.getPanel('ssis-script')?.api.setActive()
+          })
+        }
+      }
     }
   }, [openPackageVariables, openProjectParams, ssisStudio, studioState.selectedNodeKey])
 
-  // Remove stale project params & variables panels when the solution closes.
+  // Remove stale project params, variables & script panels when the solution closes.
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
     if (studioState.workspace.kind === 'none') {
       lastHandledNodeKeyRef.current = null
       for (const panel of [...api.panels]) {
-        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock') {
+        if (panel.id.startsWith('ssis-params-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-script') {
           api.removePanel(panel)
         }
       }
@@ -788,7 +868,18 @@ export default function SsisStudioShell({
     manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
     openProjectParams,
     openPackageVariables,
-    openPackage: pkg => { ssisStudio.openPackage(pkg) }
+    openPackage: pkg => { ssisStudio.openPackage(pkg) },
+    openScript: (projectId, script) => {
+      void ssisStudio.openScript({
+        projectId,
+        sourcePath: script.relativePath,
+        scriptName: script.taskName || script.name,
+        packageName: script.packageName
+      }).then(opened => {
+        if (opened) dockApiRef.current?.getPanel('ssis-script')?.api.setActive()
+      })
+    },
+    closeScript: () => { void ssisStudio.closeScript() }
   }), [
     platform,
     studioState.workspace,
@@ -838,7 +929,34 @@ export default function SsisStudioShell({
       api.getPanel(`ssis-pkg-${studioState.activePackageId}`)?.api.setActive()
     }
     syncSinglePanelHeaders(api)
-  }, [studioState.openPackages, studioState.activePackageId])
+  }, [dockReady, studioState.openPackages, studioState.activePackageId])
+
+  useEffect(() => {
+    const api = dockApiRef.current
+    if (!api) return
+    const session = studioState.activeScriptSession
+    const existing = api.getPanel('ssis-script')
+    if (!session) {
+      if (existing) existing.api.close()
+      syncSinglePanelHeaders(api)
+      return
+    }
+    if (existing) {
+      existing.api.setTitle(session.scriptName)
+      existing.api.setActive()
+    } else {
+      const ref = api.getPanel('ssis-start')
+      api.addPanel({
+        id: 'ssis-script',
+        title: session.scriptName,
+        component: 'ssisScript',
+        tabComponent: 'ssisScriptTab',
+        renderer: 'always',
+        ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+      })
+    }
+    syncSinglePanelHeaders(api)
+  }, [dockReady, studioState.activeScriptSession])
 
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
@@ -861,6 +979,8 @@ export default function SsisStudioShell({
     const removed = api.onDidRemovePanel(panel => {
       if (panel.id.startsWith('ssis-pkg-')) {
         ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
+      } else if (panel.id === 'ssis-script' && ssisStudio.getSnapshot().activeScriptSession) {
+        void ssisStudio.closeScript()
       }
     })
     const layout = api.onDidLayoutChange(() => {
@@ -869,6 +989,7 @@ export default function SsisStudioShell({
       onLayoutRef.current?.()
     })
     subscriptionRef.current = { dispose: () => { removed.dispose(); layout.dispose() } }
+    setDockReady(true)
   }, [ssisStudio])
 
   const unlockProject = studioState.unlockModalProjectId
