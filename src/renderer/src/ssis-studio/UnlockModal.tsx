@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface UnlockModalProps {
@@ -40,6 +42,8 @@ export default function UnlockModal({
   const [tryOtherLocked, setTryOtherLocked] = useState(otherLockedCount > 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -97,14 +101,14 @@ export default function UnlockModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
       event.preventDefault()
       event.stopPropagation()
       close()
     }
   }
 
-  return <div className="modal-backdrop">
+  return <DialogWindow kind="ssisUnlock" title="Unlock Encrypted SSIS Project" onClose={() => { if (!busy) close() }}>
     <form
       ref={formRef}
       className="connection-modal ssis-modal"
@@ -116,15 +120,14 @@ export default function UnlockModal({
       onSubmit={event => { event.preventDefault(); void submit() }}
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="lock" /></span>
-          <h2 id="ssis-unlock-title">Unlock Encrypted SSIS Project</h2>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Unlock Project" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-unlock-title"
+        title="Unlock Encrypted SSIS Project"
+        icon="lock"
+        closeLabel="Close Unlock Project"
+        disabled={busy}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-unlock-desc">
@@ -198,5 +201,5 @@ export default function UnlockModal({
         </>}
       />
     </form>
-  </div>
+  </DialogWindow>
 }

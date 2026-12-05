@@ -1,12 +1,14 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
-// Positioned at z-index 800 so PR 2B's ExpressionEditorModal (z-index 900) and Varia MenuService (30000) layer cleanly above it.
+// Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
+// below ExpressionEditorModal 900 and MenuService 30000).
 import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
 import ConditionalSplitEditor from './ConditionalSplitEditor'
 import ConstraintEditor from './ConstraintEditor'
@@ -66,6 +68,8 @@ export default function SsisEditorModal({
   onOpenWinForms,
   winFormsDisabledReason
 }: SsisEditorModalProps) {
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const [showPropertyGrid, setShowPropertyGrid] = useState(
     (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
@@ -97,10 +101,14 @@ export default function SsisEditorModal({
     ? (route.editor === 'derivedColumn' || route.editor === 'lookup' || route.editor === 'conditionalSplit' || route.editor === 'oleDbSource' || route.editor === 'oleDbDestination')
     : route.editor === 'executeSql'
 
-  const modal = <div
-    className="modal-backdrop ssis-editor-backdrop"
-    role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget) close() }}
+  const headingTitle = showPropertyGrid ? `${route.subtitle} — Properties` : route.title
+
+  return <DialogWindow
+    kind="ssisEditor"
+    title={headingTitle}
+    backdropClassName="ssis-editor-backdrop"
+    onBackdropMouseDown={close}
+    onClose={close}
   >
     <div
       ref={dialogRef}
@@ -110,38 +118,35 @@ export default function SsisEditorModal({
       aria-labelledby="ssis-editor-modal-title"
       onKeyDown={event => {
         trapFocus(event)
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' || closesDialogWindow(event, platform)) {
           event.preventDefault()
           event.stopPropagation()
           close()
         }
       }}
     >
-      <div className="connection-heading ssis-editor-header">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true">
-            <Icon name={route.icon} />
-          </span>
-          <h2 id="ssis-editor-modal-title">{showPropertyGrid ? `${route.subtitle} — Properties` : route.title}</h2>
+      <DialogHeading
+        id="ssis-editor-modal-title"
+        className="ssis-editor-header"
+        title={headingTitle}
+        icon={route.icon}
+        badges={<>
           <span className="ssis-pill neutral">{route.subtitle}</span>
           {route.isNativeEditor && !showPropertyGrid && <span className="ssis-pill accent">Native Editor</span>}
-        </div>
-        <div className="ssis-editor-header-actions">
-          {canToggleGeneric && <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
-            onClick={() => setShowPropertyGrid(v => !v)}
-          >
-            <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
-            <span>{showPropertyGrid ? 'Native View' : 'Properties Grid'}</span>
-          </button>}
-          <button type="button" className="icon-button" aria-label="Close Editor" onClick={close}>
-            <Icon name="close" />
-          </button>
-        </div>
-      </div>
+        </>}
+        actions={canToggleGeneric ? <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
+          onClick={() => setShowPropertyGrid(v => !v)}
+        >
+          <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
+          <span>{showPropertyGrid ? 'Native View' : 'Properties Grid'}</span>
+        </button> : undefined}
+        closeLabel="Close Editor"
+        onClose={close}
+      />
 
       {target.kind === 'constraint' && <ConstraintEditor
         constraint={target.constraint}
@@ -225,9 +230,5 @@ export default function SsisEditorModal({
         onCancel={close}
       />)}
     </div>
-  </div>
-
-  if (typeof document === 'undefined') return modal
-  const host = document.querySelector('.ssis-studio-shell') ?? document.body
-  return createPortal(modal, host)
+  </DialogWindow>
 }

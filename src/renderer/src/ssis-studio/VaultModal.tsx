@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { SsisVaultListResult } from '../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface VaultModalProps {
@@ -24,6 +26,8 @@ function formatSavedAt(iso: string): string {
  * ciphertexts never leave the main process.
  */
 export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose }: VaultModalProps) {
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const [localError, setLocalError] = useState('')
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -49,14 +53,14 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape' && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
       event.preventDefault()
       event.stopPropagation()
       close()
     }
   }
 
-  return <div className="modal-backdrop">
+  return <DialogWindow kind="ssisVault" title="Saved SSIS Project Passwords" onClose={() => { if (!busy) close() }}>
     <div
       ref={dialogRef}
       className="connection-modal ssis-modal ssis-vault-modal"
@@ -66,15 +70,14 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
       aria-describedby="ssis-vault-desc"
       onKeyDown={onKeyDown}
     >
-      <div className="connection-heading">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="key" /></span>
-          <h2 id="ssis-vault-title">Saved SSIS Project Passwords</h2>
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Saved SSIS Project Passwords" disabled={busy} onClick={close}>
-          <Icon name="close" />
-        </button>
-      </div>
+      <DialogHeading
+        id="ssis-vault-title"
+        title="Saved SSIS Project Passwords"
+        icon="key"
+        closeLabel="Close Saved SSIS Project Passwords"
+        disabled={busy}
+        onClose={close}
+      />
 
       <div className="connection-scroll ssis-modal-body">
         <p className="field-note" id="ssis-vault-desc">
@@ -136,5 +139,5 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
         trailing={<button ref={closeBtnRef} className="primary" type="button" disabled={busy} onClick={close}>Close</button>}
       />
     </div>
-  </div>
+  </DialogWindow>
 }

@@ -258,6 +258,98 @@ describe('DialogWindow', () => {
       expect(openModal()).toBe(other)
     } finally { other.remove() }
   })
+  it('renders maximize/restore controls and titlebar double-click for maximizable SSIS dialog kinds, and preserves normal bounds', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const fake = fakeChild()
+    const attachWindow = vi.fn(() => ({ dispose: vi.fn() }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+    const toggleDialogMaximize = vi.fn(async () => ({ ok: true as const, value: { maximized: true } }))
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    ;(window as unknown as { varia?: unknown }).varia = { toggleDialogMaximize }
+    const workbench = { platform: 'win32', attachWindow, dialogWindows: true } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia?: unknown }).varia = previousVaria
+    })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, {
+          kind: 'ssisEditor',
+          title: 'Execute SQL Task',
+          onClose: vi.fn(),
+          children: createElement('div', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ssis-t' },
+            createElement(DialogHeading, { id: 'ssis-t', title: 'Execute SQL Task', icon: 'database', closeLabel: 'Close Editor', onClose: vi.fn() })
+          )
+        })
+      }))
+    })
+
+    const [, winName, features] = open.mock.calls[0] as [string, string, string]
+    expect(winName).toMatch(/^varia-dialog-ssisEditor-/)
+    const expectedSize = dialogWindowSize('ssisEditor', { width: window.screen.availWidth, height: window.screen.availHeight }, null)
+    expect(features).toMatch(new RegExp(`width=${expectedSize.width},height=${expectedSize.height}$`))
+    const doc = fake.child.document
+    expect(doc.title).toBe('Execute SQL Task')
+
+    const maxBtn = doc.querySelector<HTMLButtonElement>('.dialog-titlebar [aria-label="Maximize window"]')
+    expect(maxBtn).not.toBeNull()
+    await act(async () => { maxBtn!.click() })
+    expect(toggleDialogMaximize).toHaveBeenCalledWith(winName)
+    expect(doc.querySelector('.dialog-titlebar [aria-label="Restore window"]')).not.toBeNull()
+
+    // Resizing while maximized does not overwrite saved normal bounds.
+    rememberDialogWindowBounds('ssisEditor', { x: 120, y: 80, width: 1060, height: 760 })
+    fake.child.innerWidth = 1920
+    fake.child.innerHeight = 1040
+    await act(async () => { fake.emit('blur') })
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.ssisEditor') ?? '{}')).toEqual({ x: 120, y: 80, width: 1060, height: 760 })
+
+    // Titlebar double-click toggles restore.
+    toggleDialogMaximize.mockResolvedValueOnce({ ok: true as const, value: { maximized: false } })
+    const titlebar = doc.querySelector<HTMLDivElement>('.dialog-titlebar')!
+    await act(async () => { titlebar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(toggleDialogMaximize).toHaveBeenCalledTimes(2)
+    expect(doc.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+  })
+  it('supports fallback maximize/restore toggle and renders synchronously without WorkbenchProvider', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(DialogWindow, {
+        kind: 'ssisExpression',
+        onClose: vi.fn(),
+        children: createElement('div', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'expr-t' },
+          createElement(DialogHeading, { id: 'expr-t', title: 'SSIS Expression Editor', closeLabel: 'Close Expression Editor', onClose: vi.fn() })
+        )
+      }))
+    })
+
+    const backdrop = host.querySelector<HTMLDivElement>('.modal-backdrop')
+    expect(backdrop).not.toBeNull()
+    expect(backdrop?.dataset.maximized).toBeUndefined()
+    const maxBtn = host.querySelector<HTMLButtonElement>('[aria-label="Maximize dialog"]')
+    expect(maxBtn).not.toBeNull()
+    act(() => { maxBtn!.click() })
+    expect(backdrop?.dataset.maximized).toBe('true')
+    expect(host.querySelector('[aria-label="Restore dialog"]')).not.toBeNull()
+  })
+  it('returns focus to a parent dialog window when a nested child dialog closes', async () => {
+    const parentDialog = { closed: false, focus: vi.fn() } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(parentDialog)
+    const mainFocus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    const view = await mount()
+    await view.hide()
+    expect(parentDialog.focus).toHaveBeenCalledTimes(1)
+    expect(mainFocus).not.toHaveBeenCalled()
+  })
 })
 
 describe('preparePopoutDocument', () => {

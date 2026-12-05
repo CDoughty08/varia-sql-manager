@@ -9,7 +9,9 @@ import {
   type SsisExpressionDiagnosticView,
   type SsisExpressionOverrideInput
 } from '../../../shared/ssis-studio/expressions'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface ExpressionEditorModalProps {
@@ -31,6 +33,8 @@ export default function ExpressionEditorModal({
   onApply,
   onCancel
 }: ExpressionEditorModalProps) {
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
   const [expression, setExpression] = useState(request.initialExpression)
   const [overrides, setOverrides] = useState<Readonly<Record<string, LocalOverrideState>>>({})
   const [result, setResult] = useState<SsisEvaluateExpressionResult | null>(null)
@@ -113,7 +117,8 @@ export default function ExpressionEditorModal({
     const cursorOffset = parenIdx >= 0 && (snippet[parenIdx + 1] === ')' || snippet[parenIdx + 1] === ',')
       ? parenIdx + 1
       : snippet.length
-    window.requestAnimationFrame(() => {
+    const raf = el?.ownerDocument.defaultView?.requestAnimationFrame ?? window.requestAnimationFrame
+    raf(() => {
       if (!textareaRef.current) return
       textareaRef.current.focus()
       const pos = start + cursorOffset
@@ -200,7 +205,17 @@ export default function ExpressionEditorModal({
     return { tone: 'ok', text: `Valid · ${result.resultType}` }
   }, [errorCount, evalTransportError, evaluating, expression, result, warningCount])
 
-  return <div className="modal-backdrop ssis-expr-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onCancel() }}>
+  const windowTitle = request.propertyName
+    ? `SSIS Expression Editor — ${request.targetLabel} (${request.propertyName})`
+    : `SSIS Expression Editor — ${request.targetLabel}`
+
+  return <DialogWindow
+    kind="ssisExpression"
+    title={windowTitle}
+    backdropClassName="ssis-expr-backdrop"
+    onBackdropMouseDown={onCancel}
+    onClose={onCancel}
+  >
     <div
       className="connection-modal ssis-expr-modal"
       role="dialog"
@@ -208,7 +223,7 @@ export default function ExpressionEditorModal({
       aria-labelledby="ssis-expr-modal-title"
       onKeyDown={event => {
         trapFocus(event)
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' || closesDialogWindow(event, platform)) {
           event.preventDefault()
           event.stopPropagation()
           onCancel()
@@ -219,17 +234,18 @@ export default function ExpressionEditorModal({
         }
       }}
     >
-      <div className="connection-heading ssis-expr-header">
-        <div className="ssis-modal-heading-group">
-          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-expression" /></span>
-          <h2 id="ssis-expr-modal-title">SSIS Expression Editor</h2>
+      <DialogHeading
+        id="ssis-expr-modal-title"
+        className="ssis-expr-header"
+        title="SSIS Expression Editor"
+        icon="ssis-expression"
+        badges={<>
           <span className="ssis-pill accent">{request.targetLabel}</span>
           {request.propertyName && <span className="ssis-pill neutral">Target: {request.propertyName}</span>}
-        </div>
-        <button type="button" className="icon-button" aria-label="Close Expression Editor" onClick={onCancel}>
-          <Icon name="close" />
-        </button>
-      </div>
+        </>}
+        closeLabel="Close Expression Editor"
+        onClose={onCancel}
+      />
 
       <div className="connection-scroll ssis-expr-body">
         {/* Single overlaid syntax-highlighted expression editor (transparent textarea over pure-React token layer) */}
@@ -478,5 +494,5 @@ export default function ExpressionEditorModal({
         </button>
       </footer>
     </div>
-  </div>
+  </DialogWindow>
 }

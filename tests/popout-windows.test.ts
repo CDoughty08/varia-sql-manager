@@ -423,6 +423,71 @@ describe('dialog windows', () => {
     expect(source).toContain('parent: () => mainWindow ?? undefined')
     expect(source).not.toContain('popouts.chrome(')
     expect(source).toContain('nativeTheme: settledNativeTheme(nativeTheme, popouts)')
+    expect(source).toContain("handle('varia:dialog-toggle-maximize'")
+    expect(source).toContain("dialogWindowName.test(text)")
+  })
+  it('support SSIS Studio dialog kinds with per-kind maximizable flags, bounds checks, and unchanged security preferences', () => {
+    const maximizableKinds = ['ssisEditor', 'ssisExpression', 'ssisConnection', 'ssisDeploy', 'ssisImport'] as const
+    const nonMaximizableKinds = ['options', 'about', 'connect', 'ssisNewProject', 'ssisVault', 'ssisUnlock'] as const
+
+    for (const kind of maximizableKinds) {
+      const limits = dialogWindowKinds[kind]
+      const frameName = dialogName(kind)
+      expect(dialogWindowName.test(frameName), kind).toBe(true)
+      expect(dialogWindowKind(frameName), kind).toBe(kind)
+      // Sub-minimum bounds are refused.
+      expect(dialogRequest(dialog({ frameName, features: `left=100,top=80,width=${limits.minWidth - 1},height=${limits.minHeight}` }))).toBeUndefined()
+      const opts = allowed(registry().popouts.open(dialog({ frameName, features: `left=100,top=80,width=${limits.width},height=${limits.height}` }), base))
+      expect(opts).toMatchObject({
+        title: limits.title,
+        resizable: true,
+        minimizable: false,
+        maximizable: true,
+        fullscreenable: false,
+        frame: false
+      })
+      expect(opts.webPreferences).toEqual({ preload: undefined, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, additionalArguments: [], devTools: true })
+    }
+
+    for (const kind of nonMaximizableKinds) {
+      const limits = dialogWindowKinds[kind]
+      const frameName = dialogName(kind)
+      const opts = allowed(registry().popouts.open(dialog({ frameName, features: `left=100,top=80,width=${limits.width},height=${limits.height}` }), base))
+      expect(opts).toMatchObject({
+        title: limits.title,
+        resizable: limits.resizable,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false
+      })
+    }
+
+    // toggleDialogMaximize toggles maximize/unmaximize only on maximizable dialog windows.
+    const { popouts } = registry()
+    const ssisDlg = fakeWindow(90)
+    let isMax = false
+    const maximize = vi.fn(() => { isMax = true })
+    const unmaximize = vi.fn(() => { isMax = false })
+    Object.assign(ssisDlg.window, { isMaximized: () => isMax, maximize, unmaximize })
+    const ssisName = dialogName('ssisEditor')
+    popouts.adopt(ssisDlg.window, ssisName)
+
+    expect(popouts.toggleDialogMaximize(ssisName)).toEqual({ maximized: true })
+    expect(maximize).toHaveBeenCalledTimes(1)
+    expect(popouts.toggleDialogMaximize(ssisName)).toEqual({ maximized: false })
+    expect(unmaximize).toHaveBeenCalledTimes(1)
+
+    // Non-maximizable dialogs and panel popouts are refused.
+    const optionsDlg = fakeWindow(91), optionsName = dialogName('options')
+    popouts.adopt(optionsDlg.window, optionsName)
+    expect(popouts.toggleDialogMaximize(optionsName)).toBeUndefined()
+    const panel = fakeWindow(92)
+    popouts.adopt(panel.window, name)
+    expect(popouts.toggleDialogMaximize(name)).toBeUndefined()
+
+    // Destroyed dialog returns undefined.
+    ssisDlg.window.destroy()
+    expect(popouts.toggleDialogMaximize(ssisName)).toBeUndefined()
   })
 })
 

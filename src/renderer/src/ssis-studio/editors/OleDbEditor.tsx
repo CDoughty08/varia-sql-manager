@@ -1,7 +1,7 @@
 // Calm Pro native OLE DB Source & OLE DB Destination Editor (PR 3C-1).
 // Source: Connection Manager, Access Mode (OpenRowset/OpenRowsetFromVariable/SqlCommand/SqlCommandFromVariable), Monaco T-SQL, Output Columns preview.
 // Destination: Connection Manager, Access Mode (OpenRowset/FastLoad), Fast Load flags, Input -> External Column Mapping grid.
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
@@ -42,6 +42,17 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
+
+  const matchedConnection = useMemo(() => {
+    const ref = config.connectionManagerRef.trim().toLowerCase()
+    const id = (config.connectionManagerId ?? '').trim().toLowerCase()
+    if (!ref && !id) return undefined
+    return connections.find(c => {
+      const fullRef = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase()
+      return (ref && (fullRef === ref || c.name.toLowerCase() === ref || c.dtsId.toLowerCase() === ref))
+        || (id && (formatDfConnectionManagerId(c).toLowerCase() === id || c.dtsId.toLowerCase() === id))
+    })
+  }, [config.connectionManagerRef, config.connectionManagerId, connections])
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Source sections">
@@ -151,12 +162,13 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
           />
         </label>}
 
-        {config.accessMode === 'SqlCommand' && <div className="ssis-ed-field">
+        {config.accessMode === 'SqlCommand' && <div className="ssis-ed-field ssis-ed-sql-field">
           <span className="ssis-ed-label">SQL Command (T-SQL)</span>
           <MonacoSqlField
             ariaLabel="OLE DB Source SQL Command"
             value={config.sqlCommand}
-            height={180}
+            connection={matchedConnection}
+            connectionName={matchedConnection?.name || config.connectionManagerRef || undefined}
             onChange={sql => setConfig(prev => ({ ...prev, sqlCommand: sql }))}
           />
         </div>}

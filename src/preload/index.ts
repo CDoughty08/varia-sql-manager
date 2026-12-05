@@ -238,6 +238,7 @@ const api: VariaApi = {
   clipboardWrites: () => clipboardWrites,
   raisePopout: name => ipcRenderer.invoke('varia:popout-raise', name),
   closePopout: name => ipcRenderer.invoke('varia:popout-close', name),
+  toggleDialogMaximize: name => ipcRenderer.invoke('varia:dialog-toggle-maximize', name),
   windowRects: () => ipcRenderer.invoke('varia:window-rects'),
   zoomFactor: () => webFrame.getZoomFactor(),
   confirmClose: name => ipcRenderer.invoke('varia:confirm-close', name),

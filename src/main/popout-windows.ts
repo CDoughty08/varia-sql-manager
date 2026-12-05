@@ -81,6 +81,8 @@ export interface PopoutWindow<W = unknown> {
   isFocused(): boolean
   isMinimized(): boolean
   isMaximized?(): boolean
+  maximize?(): void
+  unmaximize?(): void
   isVisible?(): boolean
   getBounds?(): Bounds
   getContentBounds?(): Bounds
@@ -219,7 +221,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     this.dialogPending.push({ at: now, kind })
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: limits.minWidth, minHeight: limits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
-      title: limits.title, resizable: limits.resizable, minimizable: false, maximizable: false, fullscreenable: false, autoHideMenuBar: false,
+      title: limits.title, resizable: limits.resizable, minimizable: false, maximizable: Boolean(limits.maximizable), fullscreenable: false, autoHideMenuBar: false,
       ...this.options.platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: controls.trafficLights } : { frame: false },
       webPreferences: childPreferences
     } }
@@ -400,6 +402,15 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (!item || item.kind === 'dialog') return false
     item.window.destroy()
     return true
+  }
+  /** Toggles maximize/restore on a maximizable dialog window tracked by its `varia-dialog-<kind>-<uuid>` name. */
+  toggleDialogMaximize(name: string): { readonly maximized: boolean } | undefined {
+    const item = [...this.windows.values()].find(value => value.name === name && !value.window.isDestroyed())
+    if (!item || item.kind !== 'dialog' || !item.dialog || !dialogWindowKinds[item.dialog].maximizable) return undefined
+    const wasMaximized = Boolean(item.window.isMaximized?.())
+    if (wasMaximized) item.window.unmaximize?.()
+    else item.window.maximize?.()
+    return { maximized: !wasMaximized }
   }
   /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking. */
   closeAll(): void {
