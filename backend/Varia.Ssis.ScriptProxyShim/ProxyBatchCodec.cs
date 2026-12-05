@@ -506,6 +506,14 @@ namespace Varia.Ssis.ScriptProxyShim
                     throw new InvalidDataException($"Expected BatchOutput reply from Tier B script source proxy, received {replyKind}.");
                 }
                 DecodeBatch(replyPayload, out var outSchema, out var outRows, out var endOfRowset);
+                if (outSchema.Length > output.Schema.Count)
+                {
+                    throw new InvalidDataException($"Tier B script source batch column count ({outSchema.Length}) exceeds output buffer schema count ({output.Schema.Count}).");
+                }
+                if (outRows.Count == 0 && !endOfRowset)
+                {
+                    throw new InvalidDataException("Tier B script source proxy sent an empty BatchOutput frame without endOfRowset.");
+                }
                 for (var r = 0; r < outRows.Count; r++)
                 {
                     var outRow = outRows[r];
@@ -551,14 +559,20 @@ namespace Varia.Ssis.ScriptProxyShim
             }
 
             DecodeBatch(replyPayload, out var outSchema, out var outRows, out _);
-            var applyCount = Math.Min(rowIndexes.Count, outRows.Count);
-            var savedRow = applyCount > 0 ? rowIndexes[applyCount - 1] : -1;
-            for (var r = 0; r < applyCount; r++)
+            if (outRows.Count != rowIndexes.Count)
+            {
+                throw new InvalidDataException($"Synchronous transform batch row count mismatch: sent {rowIndexes.Count} row(s), received {outRows.Count}.");
+            }
+            if (outSchema.Length > schema.Count)
+            {
+                throw new InvalidDataException($"Synchronous transform batch column count ({outSchema.Length}) exceeds buffer schema count ({schema.Count}).");
+            }
+            var savedRow = rowIndexes.Count > 0 ? rowIndexes[rowIndexes.Count - 1] : -1;
+            for (var r = 0; r < rowIndexes.Count; r++)
             {
                 buffer.CurrentRow = rowIndexes[r];
                 var outRow = outRows[r];
-                var colCount = Math.Min(schema.Count, outSchema.Length);
-                for (var c = 0; c < colCount; c++)
+                for (var c = 0; c < outSchema.Length; c++)
                 {
                     if (schema[c].IsReadOnly) continue;
                     if (outRow.Nulls[c]) buffer.SetNull(c);

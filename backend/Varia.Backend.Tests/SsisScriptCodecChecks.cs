@@ -262,6 +262,7 @@ static class SsisScriptCodecChecks
                     {
                         new DtsxPipelineColumn { Name = "NormalizedName", DataType = "wstr", LineageId = "201" },
                         new DtsxPipelineColumn { Name = "ProcessedAt", DataType = "dbTimeStamp2", LineageId = "202" },
+                        new DtsxPipelineColumn { Name = "PayloadBlob", DataType = "image", LineageId = "203" },
                     }
                 },
                 new DtsxComponentOutput
@@ -304,6 +305,8 @@ static class SsisScriptCodecChecks
             && bufFile.Content.Contains("Buffer.SetString(BufferColumnIndexes[1], value)", StringComparison.Ordinal)
             && bufFile.Content.Contains("public string NormalizedName", StringComparison.Ordinal)
             && bufFile.Content.Contains("public DateTime ProcessedAt", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public byte[] PayloadBlob", StringComparison.Ordinal)
+            && bufFile.Content.Contains("if (rawLen > int.MaxValue) throw new OverflowException(", StringComparison.Ordinal)
             && bufFile.Content.Contains("DirectRowToError_Output()", StringComparison.Ordinal)
             && bufFile.Content.Contains("DirectRow(\"Error Output\");", StringComparison.Ordinal)
             && bufFile.Content.Contains("public new bool NextRow()", StringComparison.Ordinal)

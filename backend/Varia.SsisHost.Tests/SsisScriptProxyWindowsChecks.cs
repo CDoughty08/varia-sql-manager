@@ -551,6 +551,103 @@ internal static class SsisScriptProxyWindowsChecks
                 && (string)outAdapter.Rows[1].Values[1]! == "SRC-20",
                 "ProxyBatchCodec.PullSourceBatches streams multi-batch SourcePull output until endOfRowset");
         }
+
+        // 4. ProxyJsonCodec bounds & strict syntax validation (oversized frame, trailing tokens, whitespace in \uXXXX, MaxCollectionItems)
+        var oversizedJson = new byte[ProxyBatchCodec.MaxFramePayloadBytes + 1];
+        var threwOversizedTask = false;
+        try { _ = ProxyJsonCodec.DecodeTaskResult(oversizedJson); } catch (InvalidDataException) { threwOversizedTask = true; }
+        var threwOversizedAck = false;
+        try { _ = ProxyJsonCodec.DecodeComponentAck(oversizedJson); } catch (InvalidDataException) { threwOversizedAck = true; }
+        check(threwOversizedTask && threwOversizedAck,
+            "ProxyJsonCodec enforces ProxyBatchCodec.MaxFramePayloadBytes on DecodeTaskResult and DecodeComponentAck");
+
+        var threwTrailing = false;
+        try { _ = ProxyJsonCodec.DecodeTaskResult(Encoding.UTF8.GetBytes("{\"result\":0} trailing")); } catch (FormatException) { threwTrailing = true; }
+        check(threwTrailing, "ProxyJsonCodec rejects trailing non-whitespace tokens after root object");
+
+        var threwBadUnicode = false;
+        try { _ = ProxyJsonCodec.DecodeTaskResult(Encoding.UTF8.GetBytes("{\"modifiedVariables\":{\"a\":\"\\u  41\"}}")); } catch (FormatException) { threwBadUnicode = true; }
+        check(threwBadUnicode, "ProxyJsonCodec rejects whitespace inside \\uXXXX escape sequences");
+
+        var validUnicode = ProxyJsonCodec.DecodeTaskResult(Encoding.UTF8.GetBytes("{\"modifiedVariables\":{\"a\":\"\\u0041\"}}"));
+        check(validUnicode.ModifiedVariables["a"]?.ToString() == "A", "ProxyJsonCodec decodes valid 4-hex \\u0041 escape");
+
+        var hugeArraySb = new StringBuilder(ProxyJsonCodec.MaxCollectionItems * 2 + 32);
+        hugeArraySb.Append("{\"events\":[");
+        for (var i = 0; i <= ProxyJsonCodec.MaxCollectionItems; i++)
+        {
+            if (i > 0) hugeArraySb.Append(',');
+            hugeArraySb.Append('0');
+        }
+        hugeArraySb.Append("]}");
+        var threwCollectionLimit = false;
+        try { _ = ProxyJsonCodec.DecodeTaskResult(Encoding.UTF8.GetBytes(hugeArraySb.ToString())); } catch (InvalidDataException) { threwCollectionLimit = true; }
+        check(threwCollectionLimit, "ProxyJsonCodec enforces MaxCollectionItems bound on JSON arrays");
+
+        // 5. PullSourceBatches rejects schema column overflow and empty non-terminal BatchOutput frames (no infinite loop)
+        using (var server = SecuredProxyPipeServer.Create())
+        {
+            var wideSchema = new[]
+            {
+                new ShimColumnSchema(0, "Id", 1, ShimDataType.DT_I4),
+                new ShimColumnSchema(1, "Tag", 2, ShimDataType.DT_WSTR, length: 64),
+                new ShimColumnSchema(2, "Extra", 3, ShimDataType.DT_I4),
+            };
+            var serverTask = Task.Run(() =>
+            {
+                server.Stream.WaitForConnection();
+                if (ProxyBatchCodec.TryReadFrame(server.Stream, out _, out _, out _))
+                {
+                    var row = new ShimRow(3); row.SetValue(0, 1); row.SetValue(1, "X"); row.SetValue(2, 99);
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(wideSchema, new[] { row }, endOfRowset: true));
+                }
+            });
+            using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            client.Connect(5000);
+            var threwColOverflow = false;
+            try { _ = ProxyBatchCodec.PullSourceBatches(client, new SyncMemoryBufferAdapter(syncSchema, 0)); } catch (InvalidDataException) { threwColOverflow = true; }
+            serverTask.GetAwaiter().GetResult();
+            check(threwColOverflow, "ProxyBatchCodec.PullSourceBatches rejects outSchema.Length > output.Schema.Count");
+        }
+
+        using (var server = SecuredProxyPipeServer.Create())
+        {
+            var serverTask = Task.Run(() =>
+            {
+                server.Stream.WaitForConnection();
+                if (ProxyBatchCodec.TryReadFrame(server.Stream, out _, out _, out _))
+                {
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(syncSchema, Array.Empty<ShimRow>(), endOfRowset: false));
+                }
+            });
+            using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            client.Connect(5000);
+            var threwEmptyNonTerminal = false;
+            try { _ = ProxyBatchCodec.PullSourceBatches(client, new SyncMemoryBufferAdapter(syncSchema, 0)); } catch (InvalidDataException) { threwEmptyNonTerminal = true; }
+            serverTask.GetAwaiter().GetResult();
+            check(threwEmptyNonTerminal, "ProxyBatchCodec.PullSourceBatches rejects empty non-terminal BatchOutput frame");
+        }
+
+        // 6. PumpSynchronousBatches throws InvalidDataException when worker returns mismatched row count
+        using (var server = SecuredProxyPipeServer.Create())
+        {
+            var serverTask = Task.Run(() =>
+            {
+                server.Stream.WaitForConnection();
+                if (ProxyBatchCodec.TryReadFrame(server.Stream, out var kind, out _, out var payload) && kind == ShimMessageKind.BatchInput)
+                {
+                    ProxyBatchCodec.DecodeBatch(payload, out var s, out var rows, out var eor);
+                    // Drop last row intentionally to simulate faulty worker.
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(s, new[] { rows[0] }, eor));
+                }
+            });
+            using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            client.Connect(5000);
+            var threwRowMismatch = false;
+            try { _ = ProxyBatchCodec.PumpSynchronousBatches(client, new SyncMemoryBufferAdapter(syncSchema, 3), batchSize: 10); } catch (InvalidDataException) { threwRowMismatch = true; }
+            serverTask.GetAwaiter().GetResult();
+            check(threwRowMismatch, "ProxyBatchCodec.PumpSynchronousBatches throws InvalidDataException on mismatched row count");
+        }
     }
 
     private sealed class SyncMemoryBufferAdapter : ISsisSynchronousBufferAdapter

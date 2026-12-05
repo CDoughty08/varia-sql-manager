@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace Varia.Ssis.ScriptProxyShim
@@ -40,6 +41,7 @@ namespace Varia.Ssis.ScriptProxyShim
     public static class ProxyJsonCodec
     {
         private const int MaxParseDepth = 32;
+        public const int MaxCollectionItems = 65_536;
 
         public static byte[] EncodeTaskExecuteRequest(
             string taskName,
@@ -98,9 +100,13 @@ namespace Varia.Ssis.ScriptProxyShim
             {
                 return response;
             }
+            if (utf8Bytes.Length > ProxyBatchCodec.MaxFramePayloadBytes)
+            {
+                throw new InvalidDataException($"JSON control frame ({utf8Bytes.Length} bytes) exceeds maximum ({ProxyBatchCodec.MaxFramePayloadBytes}).");
+            }
             var text = Encoding.UTF8.GetString(utf8Bytes);
             var parser = new JsonParser(text);
-            if (!(parser.ParseValue(0) is Dictionary<string, object?> root))
+            if (!(parser.ParseRoot() is Dictionary<string, object?> root))
             {
                 return response;
             }
@@ -120,9 +126,13 @@ namespace Varia.Ssis.ScriptProxyShim
             {
                 return response;
             }
+            if (utf8Bytes.Length > ProxyBatchCodec.MaxFramePayloadBytes)
+            {
+                throw new InvalidDataException($"JSON control frame ({utf8Bytes.Length} bytes) exceeds maximum ({ProxyBatchCodec.MaxFramePayloadBytes}).");
+            }
             var text = Encoding.UTF8.GetString(utf8Bytes);
             var parser = new JsonParser(text);
-            if (!(parser.ParseValue(0) is Dictionary<string, object?> root))
+            if (!(parser.ParseRoot() is Dictionary<string, object?> root))
             {
                 return response;
             }
@@ -160,18 +170,7 @@ namespace Varia.Ssis.ScriptProxyShim
         }
 
         private static bool TryGet(Dictionary<string, object?> map, string key, out object? value)
-        {
-            foreach (var kv in map)
-            {
-                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = kv.Value;
-                    return true;
-                }
-            }
-            value = null;
-            return false;
-        }
+            => map.TryGetValue(key, out value);
 
         private static void WriteColumns(StringBuilder sb, IReadOnlyList<ShimColumnSchema>? cols)
         {
@@ -338,6 +337,17 @@ namespace Varia.Ssis.ScriptProxyShim
                 _text = text;
             }
 
+            public object? ParseRoot()
+            {
+                var value = ParseValue(0);
+                SkipWs();
+                if (_pos < _text.Length)
+                {
+                    throw new FormatException($"Unexpected trailing JSON token '{_text[_pos]}' at position {_pos}.");
+                }
+                return value;
+            }
+
             public object? ParseValue(int depth)
             {
                 if (depth > MaxParseDepth) throw new InvalidOperationException("JSON nesting exceeds maximum depth.");
@@ -357,15 +367,20 @@ namespace Varia.Ssis.ScriptProxyShim
             private Dictionary<string, object?> ParseObject(int depth)
             {
                 _pos++; // '{'
-                var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+                var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
                 SkipWs();
                 if (_pos < _text.Length && _text[_pos] == '}')
                 {
                     _pos++;
                     return dict;
                 }
+                var itemCount = 0;
                 while (_pos < _text.Length)
                 {
+                    if (++itemCount > MaxCollectionItems)
+                    {
+                        throw new InvalidDataException($"JSON object exceeds maximum of {MaxCollectionItems} properties.");
+                    }
                     SkipWs();
                     var key = ParseString();
                     SkipWs();
@@ -401,6 +416,10 @@ namespace Varia.Ssis.ScriptProxyShim
                 }
                 while (_pos < _text.Length)
                 {
+                    if (list.Count >= MaxCollectionItems)
+                    {
+                        throw new InvalidDataException($"JSON array exceeds maximum of {MaxCollectionItems} elements.");
+                    }
                     list.Add(ParseValue(depth));
                     SkipWs();
                     if (_pos < _text.Length && _text[_pos] == ',')
@@ -446,7 +465,7 @@ namespace Varia.Ssis.ScriptProxyShim
                         case 't': sb.Append('\t'); break;
                         case 'u':
                             if (_pos + 4 > _text.Length) throw new FormatException("Truncated \\u escape.");
-                            var code = ushort.Parse(_text.Substring(_pos, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                            var code = ParseHex4(_text, _pos);
                             _pos += 4;
                             sb.Append((char)code);
                             break;
@@ -493,6 +512,22 @@ namespace Varia.Ssis.ScriptProxyShim
                 }
                 _pos += literal.Length;
                 return true;
+            }
+
+            private static ushort ParseHex4(string text, int start)
+            {
+                int value = 0;
+                for (var i = 0; i < 4; i++)
+                {
+                    var ch = text[start + i];
+                    int nibble;
+                    if (ch >= '0' && ch <= '9') nibble = ch - '0';
+                    else if (ch >= 'a' && ch <= 'f') nibble = ch - 'a' + 10;
+                    else if (ch >= 'A' && ch <= 'F') nibble = ch - 'A' + 10;
+                    else throw new FormatException($"Invalid hex digit '{ch}' in \\u escape.");
+                    value = (value << 4) | nibble;
+                }
+                return (ushort)value;
             }
 
             private void SkipWs()

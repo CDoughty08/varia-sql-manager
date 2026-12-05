@@ -656,29 +656,40 @@ public static class TierBProjectStager
                             WaitForDebugger = waitForDebugger,
                         });
 
-                        ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.Hello, Array.Empty<byte>());
-                        if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var kind, out _, out _) || kind != ShimMessageKind.HelloAck)
+                        try
                         {
-                            throw new InvalidOperationException("Tier B component proxy handshake failed.");
-                        }
+                            ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.Hello, Array.Empty<byte>());
+                            if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var kind, out _, out _) || kind != ShimMessageKind.HelloAck)
+                            {
+                                throw new InvalidOperationException("Tier B component proxy handshake failed.");
+                            }
 
-                        var payload = preExecutePayload ?? Encoding.UTF8.GetBytes("{}");
-                        ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.ComponentPreExecute, payload);
-                        if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var preKind, out _, out var preReply))
-                        {
-                            throw new InvalidOperationException("Tier B component proxy closed during ComponentPreExecute.");
+                            var payload = preExecutePayload ?? Encoding.UTF8.GetBytes("{}");
+                            ProxyBatchCodec.WriteFrame(_host.PipeStream, ShimMessageKind.ComponentPreExecute, payload);
+                            if (!ProxyBatchCodec.TryReadFrame(_host.PipeStream, out var preKind, out _, out var preReply))
+                            {
+                                throw new InvalidOperationException("Tier B component proxy closed during ComponentPreExecute.");
+                            }
+                            if (preKind == ShimMessageKind.Error)
+                            {
+                                throw new InvalidOperationException(Encoding.UTF8.GetString(preReply));
+                            }
+                            if (preKind != ShimMessageKind.Ack)
+                            {
+                                throw new InvalidOperationException("Tier B component proxy returned unexpected reply to ComponentPreExecute: " + preKind);
+                            }
+                            _preExecuted = true;
+                            _postExecuted = false;
+                            return ProxyJsonCodec.DecodeComponentAck(preReply);
                         }
-                        if (preKind == ShimMessageKind.Error)
+                        catch
                         {
-                            throw new InvalidOperationException(Encoding.UTF8.GetString(preReply));
+                            _preExecuted = false;
+                            _postExecuted = false;
+                            try { _host.Dispose(); } catch { }
+                            _host = null;
+                            throw;
                         }
-                        if (preKind != ShimMessageKind.Ack)
-                        {
-                            throw new InvalidOperationException("Tier B component proxy returned unexpected reply to ComponentPreExecute: " + preKind);
-                        }
-                        _preExecuted = true;
-                        _postExecuted = false;
-                        return ProxyJsonCodec.DecodeComponentAck(preReply);
                     }
 
                     public long ProcessPipelineBuffer(ISsisPipelineBufferAdapter input, ISsisPipelineBufferAdapter output)
@@ -775,8 +786,17 @@ public static class TierBProjectStager
                             ComponentProxyBridge.BatchSize);
 
                         _bridge = new ComponentProxyBridge();
-                        var ack = _bridge.StartWithBytes(ResolveProxyDirectory(), prePayload);
-                        ReplayEvents(ack.Events);
+                        try
+                        {
+                            var ack = _bridge.StartWithBytes(ResolveProxyDirectory(), prePayload);
+                            ReplayEvents(ack.Events);
+                        }
+                        catch
+                        {
+                            try { _bridge.Dispose(); } catch { }
+                            _bridge = null;
+                            throw;
+                        }
                     }
 
                     public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers, OutputNameMap OutputMap)
@@ -833,12 +853,15 @@ public static class TierBProjectStager
                                 var ack = _bridge.PostExecuteWithAck();
                                 ReplayEvents(ack.Events);
                                 ApplyModifiedVariables(ack.ModifiedVariables);
-                                _bridge.Dispose();
-                                _bridge = null;
                             }
                         }
                         finally
                         {
+                            if (_bridge != null)
+                            {
+                                try { _bridge.Dispose(); } catch { }
+                                _bridge = null;
+                            }
                             base.PostExecute();
                         }
                     }
@@ -988,6 +1011,17 @@ public static class TierBProjectStager
                         }
                         try
                         {
+                            if (ReadWriteVariables != null && ReadWriteVariables.Contains(name))
+                            {
+                                target[name] = ReadWriteVariables[name].Value;
+                                return;
+                            }
+                        }
+                        catch
+                        {
+                        }
+                        try
+                        {
                             if (VariableDispenser != null)
                             {
                                 IDTSVariables100 vars = null;
@@ -1007,16 +1041,94 @@ public static class TierBProjectStager
                         }
                     }
 
+                    private static bool VariableNameMatches(string declared, string candidate)
+                    {
+                        if (string.Equals(declared, candidate, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                        if (declared.StartsWith("User::", StringComparison.OrdinalIgnoreCase) && candidate.IndexOf("::", StringComparison.Ordinal) < 0)
+                        {
+                            return string.Equals(declared.Substring(6), candidate, StringComparison.OrdinalIgnoreCase);
+                        }
+                        if (candidate.StartsWith("User::", StringComparison.OrdinalIgnoreCase) && declared.IndexOf("::", StringComparison.Ordinal) < 0)
+                        {
+                            return string.Equals(declared, candidate.Substring(6), StringComparison.OrdinalIgnoreCase);
+                        }
+                        return false;
+                    }
+
+                    private static bool IsDeclaredReadWrite(string key)
+                    {
+                        if (string.IsNullOrWhiteSpace(key) || DeclaredReadWriteVariables.Length == 0)
+                        {
+                            return false;
+                        }
+                        for (var i = 0; i < DeclaredReadOnlyVariables.Length; i++)
+                        {
+                            if (VariableNameMatches(DeclaredReadOnlyVariables[i], key))
+                            {
+                                return false;
+                            }
+                        }
+                        for (var i = 0; i < DeclaredReadWriteVariables.Length; i++)
+                        {
+                            if (VariableNameMatches(DeclaredReadWriteVariables[i], key))
+                            {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+
+                    private static object CoerceComVariableValue(int varEnumDataType, object value)
+                    {
+                        if (value == null) return value;
+                        try
+                        {
+                            switch (varEnumDataType)
+                            {
+                                case 11: return Convert.ToBoolean(value, CultureInfo.InvariantCulture); // VT_BOOL
+                                case 16: return Convert.ToSByte(value, CultureInfo.InvariantCulture); // VT_I1
+                                case 17: return Convert.ToByte(value, CultureInfo.InvariantCulture); // VT_UI1
+                                case 2: return Convert.ToInt16(value, CultureInfo.InvariantCulture); // VT_I2
+                                case 18: return Convert.ToUInt16(value, CultureInfo.InvariantCulture); // VT_UI2
+                                case 3: // VT_I4
+                                case 22: return Convert.ToInt32(value, CultureInfo.InvariantCulture); // VT_INT
+                                case 19: // VT_UI4
+                                case 23: return Convert.ToUInt32(value, CultureInfo.InvariantCulture); // VT_UINT
+                                case 20: return Convert.ToInt64(value, CultureInfo.InvariantCulture); // VT_I8
+                                case 21: return Convert.ToUInt64(value, CultureInfo.InvariantCulture); // VT_UI8
+                                case 4: return Convert.ToSingle(value, CultureInfo.InvariantCulture); // VT_R4
+                                case 5: return Convert.ToDouble(value, CultureInfo.InvariantCulture); // VT_R8
+                                case 6: // VT_CY
+                                case 14: return Convert.ToDecimal(value, CultureInfo.InvariantCulture); // VT_DECIMAL
+                                case 7: return Convert.ToDateTime(value, CultureInfo.InvariantCulture); // VT_DATE
+                                case 8: return Convert.ToString(value, CultureInfo.InvariantCulture); // VT_BSTR
+                                default: return value;
+                            }
+                        }
+                        catch
+                        {
+                            return value;
+                        }
+                    }
+
                     private void ApplyModifiedVariables(Dictionary<string, object> modified)
                     {
-                        if (modified == null || modified.Count == 0) return;
+                        if (modified == null || modified.Count == 0 || DeclaredReadWriteVariables.Length == 0) return;
                         foreach (var kv in modified)
                         {
+                            if (!IsDeclaredReadWrite(kv.Key)) continue;
                             try
                             {
                                 if (ReadWriteVariables != null && ReadWriteVariables.Contains(kv.Key))
                                 {
-                                    ReadWriteVariables[kv.Key].Value = kv.Value;
+                                    var target = ReadWriteVariables[kv.Key];
+                                    if (!target.ReadOnly)
+                                    {
+                                        target.Value = CoerceComVariableValue(target.DataType, kv.Value);
+                                    }
                                     continue;
                                 }
                             }
@@ -1031,7 +1143,11 @@ public static class TierBProjectStager
                                     VariableDispenser.LockOneForWrite(kv.Key, ref vars);
                                     try
                                     {
-                                        vars[kv.Key].Value = kv.Value;
+                                        var target = vars[kv.Key];
+                                        if (!target.ReadOnly)
+                                        {
+                                            target.Value = CoerceComVariableValue(target.DataType, kv.Value);
+                                        }
                                     }
                                     finally
                                     {
@@ -1187,8 +1303,12 @@ public static class TierBProjectStager
                                 case ShimDataType.DT_IMAGE:
                                 case ShimDataType.DT_TEXT:
                                 case ShimDataType.DT_NTEXT:
-                                    var len = (int)_buffer.GetBlobLength(bufCol);
-                                    return len > 0 ? _buffer.GetBlobData(bufCol, 0, len) : Array.Empty<byte>();
+                                    var rawLen = _buffer.GetBlobLength(bufCol);
+                                    if (rawLen > (uint)ProxyBatchCodec.MaxFramePayloadBytes)
+                                    {
+                                        throw new System.IO.InvalidDataException("BLOB column length (" + rawLen.ToString(CultureInfo.InvariantCulture) + " bytes) exceeds maximum proxy frame size.");
+                                    }
+                                    return rawLen > 0 ? _buffer.GetBlobData(bufCol, 0, (int)rawLen) : Array.Empty<byte>();
                                 default: return _buffer[bufCol];
                             }
                         }

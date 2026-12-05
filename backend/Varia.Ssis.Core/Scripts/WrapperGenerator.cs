@@ -252,7 +252,7 @@ public static class WrapperGenerator
             if (mapping.IsBlob)
             {
                 sb.Append("            get { var idx = BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture))
-                    .Append("]; var len = (int)Buffer.GetBlobLength(idx); return len > 0 ? Buffer.GetBlobData(idx, 0, len) : Array.Empty<byte>(); }\n");
+                    .Append("]; var rawLen = Buffer.GetBlobLength(idx); if (rawLen > int.MaxValue) throw new OverflowException(\"BLOB column length exceeds 2 GiB.\"); return rawLen > 0 ? Buffer.GetBlobData(idx, 0, (int)rawLen) : Array.Empty<byte>(); }\n");
                 if (writable)
                 {
                     sb.Append("            set { var idx = BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture))

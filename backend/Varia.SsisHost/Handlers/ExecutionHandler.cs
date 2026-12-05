@@ -490,9 +490,18 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 var pt = parameters[i].ParameterType;
                 if (pt.IsEnum)
                 {
-                    // Project.AccessMode.Read is 0 (ReadWrite is 1). Resolve by name first, defaulting to 0.
-                    args[i] = Enum.IsDefined(pt, "Read")
-                        ? Enum.Parse(pt, "Read", ignoreCase: true)
+                    // Project.AccessMode.Read is 0 (ReadWrite is 1). Resolve case-insensitively by name first, defaulting to 0.
+                    string? readEnumName = null;
+                    foreach (var enumName in Enum.GetNames(pt))
+                    {
+                        if (string.Equals(enumName, "Read", StringComparison.OrdinalIgnoreCase))
+                        {
+                            readEnumName = enumName;
+                            break;
+                        }
+                    }
+                    args[i] = readEnumName is not null
+                        ? Enum.Parse(pt, readEnumName, ignoreCase: false)
                         : Enum.ToObject(pt, 0);
                 }
                 else if (pt == typeof(string))

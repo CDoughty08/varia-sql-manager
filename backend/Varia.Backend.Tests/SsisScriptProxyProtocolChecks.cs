@@ -519,6 +519,14 @@ static class SsisScriptProxyProtocolChecks
                 && shimGlue.Contains("ShimMessageKind.ComponentPostExecute")
                 && shimGlue.Contains("BatchSize = 10000"),
                 "Generated ComponentProxy.g.cs emits real SSIS ScriptComponent entry point, pumps 10k-row sync/async/source batches, and calls ComponentPostExecute before Shutdown");
+            check(shimGlue.Contains("IsDeclaredReadWrite(")
+                && shimGlue.Contains("CoerceComVariableValue(")
+                && shimGlue.Contains("ReadWriteVariables != null && ReadWriteVariables.Contains(name)")
+                && shimGlue.Contains("if (!target.ReadOnly)")
+                && shimGlue.Contains("rawLen > (uint)ProxyBatchCodec.MaxFramePayloadBytes")
+                && shimGlue.Contains("try { _host.Dispose(); }")
+                && shimGlue.Contains("try { _bridge.Dispose(); }"),
+                "Generated ComponentProxy.g.cs enforces ReadWrite-only writes, COM VarEnum coercion, ReadWriteVariables read path, BLOB bounds, and deterministic worker disposal");
             check(File.Exists(shimBootstrapper)
                 && shimCsproj.Contains("VariaAssemblyResolveBootstrapper.g.cs")
                 && shimCsproj.Contains("VariaEmbedManagedDependencies"),
