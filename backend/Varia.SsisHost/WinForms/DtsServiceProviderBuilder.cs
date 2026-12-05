@@ -59,7 +59,10 @@ internal sealed class DtsDesignServiceProvider : IServiceProvider
         if (serviceType is null) return null;
 
         lock (diagGate)
-            probedServiceNames.Add(serviceType.FullName ?? serviceType.Name);
+        {
+            if (probedServiceNames.Count < 256)
+                probedServiceNames.Add(serviceType.FullName ?? serviceType.Name);
+        }
 
         if (serviceType == typeof(IServiceProvider))
             return this;

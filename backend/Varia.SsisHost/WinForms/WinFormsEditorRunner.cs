@@ -175,6 +175,7 @@ internal sealed class WinFormsEditorRunner
         var eventsProxy = CreateDtsEventsProxy(managedDts, eventWarnings, eventErrors);
 
         var package = LoadPackageFromXmlInMemory(app, request.PackageXml, eventsProxy);
+        using var packageLifetime = package as IDisposable;
         var serviceProvider = new DtsDesignServiceProvider(adapterEmitter, package);
 
         bool accepted;
@@ -191,8 +192,8 @@ internal sealed class WinFormsEditorRunner
             if (string.IsNullOrWhiteSpace(uiTypeName))
                 throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, managedDts, designAssembly);
-            (accepted, dialogResultName) = RunComponentUiOnSta(request.SessionId, uiInstance, component, package, serviceProvider);
+            var uiInstance = InstantiateUi(uiTypeName!, "component", managedDts, designAssembly);
+            (accepted, dialogResultName) = RunComponentUiOnSta(request.SessionId, uiInstance, component, package, serviceProvider, cancellationToken);
         }
         else
         {
@@ -203,8 +204,8 @@ internal sealed class WinFormsEditorRunner
             if (string.IsNullOrWhiteSpace(uiTypeName))
                 throw new RequestException("NOT_FOUND", "This task does not declare a native WinForms IDtsTaskUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, managedDts, designAssembly);
-            (accepted, dialogResultName) = RunTaskUiOnSta(request.SessionId, uiInstance, taskHost, serviceProvider);
+            var uiInstance = InstantiateUi(uiTypeName!, "task", managedDts, designAssembly);
+            (accepted, dialogResultName) = RunTaskUiOnSta(request.SessionId, uiInstance, taskHost, serviceProvider, cancellationToken);
         }
 
         var allWarnings = new List<string>(eventWarnings);
@@ -237,8 +238,10 @@ internal sealed class WinFormsEditorRunner
         string sessionId,
         object uiInstance,
         object taskHost,
-        IServiceProvider serviceProvider)
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         InvokeInitialize(uiInstance, taskHost, serviceProvider);
 
         var getView = uiInstance.GetType().GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
@@ -275,12 +278,21 @@ internal sealed class WinFormsEditorRunner
         EventHandler onHandleCreated = (_, _) =>
         {
             if (dialogForm.IsHandleCreated)
+            {
                 modalTracker.UpdateHandle(sessionId, dialogForm.Handle);
+                if (cancellationToken.IsCancellationRequested)
+                    windowFocus.RequestClose(dialogForm.Handle);
+            }
         };
         EventHandler onShown = (_, _) =>
         {
             if (dialogForm.IsHandleCreated)
                 modalTracker.UpdateHandle(sessionId, dialogForm.Handle);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                dialogForm.DialogResult = DialogResult.Cancel;
+                dialogForm.Close();
+            }
         };
 
         dialogForm.HandleCreated += onHandleCreated;
@@ -290,6 +302,7 @@ internal sealed class WinFormsEditorRunner
             if (dialogForm.IsHandleCreated)
                 modalTracker.UpdateHandle(sessionId, dialogForm.Handle);
 
+            cancellationToken.ThrowIfCancellationRequested();
             var result = dialogForm.ShowDialog();
             return (result == DialogResult.OK, result.ToString());
         }
@@ -311,8 +324,10 @@ internal sealed class WinFormsEditorRunner
         object uiInstance,
         object componentMetaData,
         object package,
-        IServiceProvider serviceProvider)
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         InvokeInitialize(uiInstance, componentMetaData, serviceProvider);
 
         var editMethod = FindEditMethod(uiInstance.GetType())
@@ -330,7 +345,7 @@ internal sealed class WinFormsEditorRunner
         };
         _ = ownerHost.Handle;
 
-        // Track whichever modal WinForms dialog the 3rd-party IDtsComponentUI.Edit opens so Bring to Front can focus it.
+        // Track whichever modal WinForms dialog the 3rd-party IDtsComponentUI.Edit opens so Bring to Front / Cancel can reach it.
         using var handleWatcher = new System.Windows.Forms.Timer { Interval = 50 };
         handleWatcher.Tick += (_, _) =>
         {
@@ -340,6 +355,8 @@ internal sealed class WinFormsEditorRunner
                 if (open is not null && !ReferenceEquals(open, ownerHost) && !open.IsDisposed && open.IsHandleCreated)
                 {
                     modalTracker.UpdateHandle(sessionId, open.Handle);
+                    if (cancellationToken.IsCancellationRequested)
+                        windowFocus.RequestClose(open.Handle);
                     return;
                 }
             }
@@ -348,6 +365,7 @@ internal sealed class WinFormsEditorRunner
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var variables = ReadProperty(package, "Variables");
             var connections = ReadProperty(package, "Connections");
             var editParams = editMethod.GetParameters();
@@ -370,22 +388,22 @@ internal sealed class WinFormsEditorRunner
         }
     }
 
-    private static void InvokeInitialize(object uiInstance, object target, IServiceProvider serviceProvider)
+    private static MethodInfo? FindInitializeMethod(Type uiType)
     {
-        var methods = uiInstance.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance);
-        MethodInfo? initMethod = null;
-        foreach (var candidate in methods)
+        foreach (var candidate in uiType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
         {
             if (!string.Equals(candidate.Name, "Initialize", StringComparison.Ordinal)) continue;
             var p = candidate.GetParameters();
             if (p.Length == 2 && p[1].ParameterType.IsAssignableFrom(typeof(IServiceProvider)))
-            {
-                initMethod = candidate;
-                break;
-            }
+                return candidate;
         }
-        if (initMethod is null)
-            throw new RequestException("BACKEND_ERROR", $"UI type '{uiInstance.GetType().Name}' does not expose Initialize(target, IServiceProvider).");
+        return null;
+    }
+
+    private static void InvokeInitialize(object uiInstance, object target, IServiceProvider serviceProvider)
+    {
+        var initMethod = FindInitializeMethod(uiInstance.GetType())
+            ?? throw new RequestException("BACKEND_ERROR", $"UI type '{uiInstance.GetType().Name}' does not expose Initialize(target, IServiceProvider).");
 
         initMethod.Invoke(uiInstance, new[] { target, (object)serviceProvider });
     }
@@ -501,11 +519,37 @@ internal sealed class WinFormsEditorRunner
 
     private static object? FindExecutable(object container, string? targetId, string? targetRefId, string? targetName)
     {
+        // Strict priority passes across the entire tree so duplicate task names across containers/event handlers
+        // can NEVER match a task with a different DTSID or RefId!
         var normalizedTargetId = NormalizeGuid(targetId);
-        return SearchExecutables(container, normalizedTargetId, targetRefId, targetName, depth: 0);
+        if (!string.IsNullOrEmpty(normalizedTargetId))
+        {
+            var byId = SearchExecutables(container, exec =>
+                string.Equals(NormalizeGuid(ReadStringProperty(exec, "ID") ?? ReadStringProperty(exec, "DtsId")), normalizedTargetId, StringComparison.OrdinalIgnoreCase),
+                depth: 0);
+            if (byId is not null) return byId;
+        }
+
+        if (!string.IsNullOrEmpty(targetRefId))
+        {
+            var byRef = SearchExecutables(container, exec =>
+                string.Equals(ReadStringProperty(exec, "RefId") ?? ReadStringProperty(exec, "PackagePath"), targetRefId, StringComparison.OrdinalIgnoreCase),
+                depth: 0);
+            if (byRef is not null) return byRef;
+        }
+
+        // Only fall back to Name when neither ID nor RefId was supplied.
+        if (string.IsNullOrEmpty(normalizedTargetId) && string.IsNullOrEmpty(targetRefId) && !string.IsNullOrEmpty(targetName))
+        {
+            return SearchExecutables(container, exec =>
+                string.Equals(ReadStringProperty(exec, "Name") ?? ReadStringProperty(exec, "ObjectName"), targetName, StringComparison.OrdinalIgnoreCase),
+                depth: 0);
+        }
+
+        return null;
     }
 
-    private static object? SearchExecutables(object container, string? normalizedTargetId, string? targetRefId, string? targetName, int depth)
+    private static object? SearchExecutables(object container, Func<object, bool> predicate, int depth)
     {
         if (depth > 32) return null;
 
@@ -514,10 +558,10 @@ internal sealed class WinFormsEditorRunner
             foreach (var exec in executables)
             {
                 if (exec is null) continue;
-                if (MatchesExecutable(exec, normalizedTargetId, targetRefId, targetName))
+                if (predicate(exec))
                     return exec;
 
-                var nested = SearchExecutables(exec, normalizedTargetId, targetRefId, targetName, depth + 1);
+                var nested = SearchExecutables(exec, predicate, depth + 1);
                 if (nested is not null) return nested;
             }
         }
@@ -527,35 +571,12 @@ internal sealed class WinFormsEditorRunner
             foreach (var handler in handlers)
             {
                 if (handler is null) continue;
-                var inHandler = SearchExecutables(handler, normalizedTargetId, targetRefId, targetName, depth + 1);
+                var inHandler = SearchExecutables(handler, predicate, depth + 1);
                 if (inHandler is not null) return inHandler;
             }
         }
 
         return null;
-    }
-
-    private static bool MatchesExecutable(object exec, string? normalizedTargetId, string? targetRefId, string? targetName)
-    {
-        if (!string.IsNullOrEmpty(normalizedTargetId))
-        {
-            var id = NormalizeGuid(ReadStringProperty(exec, "ID") ?? ReadStringProperty(exec, "DtsId"));
-            if (string.Equals(id, normalizedTargetId, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        if (!string.IsNullOrEmpty(targetRefId))
-        {
-            var refId = ReadStringProperty(exec, "RefId") ?? ReadStringProperty(exec, "PackagePath");
-            if (string.Equals(refId, targetRefId, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        if (!string.IsNullOrEmpty(targetName))
-        {
-            var name = ReadStringProperty(exec, "Name") ?? ReadStringProperty(exec, "ObjectName");
-            if (string.Equals(name, targetName, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
     }
 
     private static object? FindPipelineComponent(object dataFlowHost, string? componentId, string? componentName)
@@ -564,19 +585,32 @@ internal sealed class WinFormsEditorRunner
         var components = ReadProperty(inner, "ComponentMetaDataCollection") as IEnumerable;
         if (components is null) return null;
 
+        var list = new List<object>();
         foreach (var comp in components)
         {
-            if (comp is null) continue;
-            if (!string.IsNullOrEmpty(componentId))
+            if (comp is not null) list.Add(comp);
+        }
+
+        // Strict priority: if componentId was specified, match ONLY by ID / IdentificationString (never silently fall back to Name).
+        if (!string.IsNullOrEmpty(componentId))
+        {
+            for (var i = 0; i < list.Count; i++)
             {
+                var comp = list[i];
                 var idVal = ReadProperty(comp, "ID")?.ToString();
                 var identVal = ReadStringProperty(comp, "IdentificationString");
                 if (string.Equals(idVal, componentId, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(identVal, componentId, StringComparison.OrdinalIgnoreCase))
                     return comp;
             }
-            if (!string.IsNullOrEmpty(componentName))
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(componentName))
+        {
+            for (var i = 0; i < list.Count; i++)
             {
+                var comp = list[i];
                 var name = ReadStringProperty(comp, "Name");
                 if (string.Equals(name, componentName, StringComparison.OrdinalIgnoreCase))
                     return comp;
@@ -644,7 +678,7 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
-    private static object InstantiateUi(string uiTypeName, Assembly managedDts, Assembly? designAssembly)
+    private static object InstantiateUi(string uiTypeName, string targetKind, Assembly managedDts, Assembly? designAssembly)
     {
         var uiType = Type.GetType(uiTypeName, throwOnError: false);
         if (uiType is null)
@@ -664,10 +698,35 @@ internal sealed class WinFormsEditorRunner
         if (uiType is null)
             throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.");
 
+        // Validate the SSIS UI contract strictly BEFORE invoking any constructor so a crafted UITypeName
+        // in a .dtsx cannot execute arbitrary .NET type constructors.
+        ValidateUiContract(uiType, targetKind);
+
         var instance = Activator.CreateInstance(uiType);
         if (instance is null)
             throw new RequestException("BACKEND_ERROR", $"Could not instantiate native WinForms editor UI type '{uiType.FullName}'.");
         return instance;
+    }
+
+    private static void ValidateUiContract(Type uiType, string targetKind)
+    {
+        if (!uiType.IsClass || uiType.IsAbstract || uiType.IsGenericTypeDefinition || uiType.GetConstructor(Type.EmptyTypes) is null)
+            throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' is not an instantiable SSIS WinForms editor.");
+
+        if (FindInitializeMethod(uiType) is null)
+            throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' does not implement SSIS Initialize(target, IServiceProvider).");
+
+        if (string.Equals(targetKind, "component", StringComparison.Ordinal))
+        {
+            if (FindEditMethod(uiType) is null)
+                throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' does not implement IDtsComponentUI.Edit(...).");
+        }
+        else
+        {
+            var getView = uiType.GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            if (getView is null || (!typeof(Control).IsAssignableFrom(getView.ReturnType) && getView.ReturnType != typeof(object)))
+                throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' does not implement IDtsTaskUI.GetView().");
+        }
     }
 
     private static Assembly? TryLoadDesignAssembly(string band)

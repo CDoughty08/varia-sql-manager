@@ -55,8 +55,10 @@ export default function WinFormsOverlay({
     return () => { aliveRef.current = false }
   }, [session.sessionId])
 
+  const busy = forcing || session.state === 'closing' || session.state === 'saving'
+
   const handleBringToFront = async () => {
-    if (bringing || forcing) return
+    if (bringing || busy) return
     setBringing(true)
     setFeedback(null)
     try {
@@ -78,7 +80,7 @@ export default function WinFormsOverlay({
   }
 
   const handleForceClose = async () => {
-    if (forcing) return
+    if (busy) return
     setForcing(true)
     setFeedback({ tone: 'warn', text: 'Terminating Varia.SsisHost and resetting the overlay…' })
     try {
@@ -95,11 +97,11 @@ export default function WinFormsOverlay({
   }
 
   const pill = statusPillFor(session.state)
-  const busy = forcing || session.state === 'closing' || session.state === 'saving'
 
   return <div
     className="ssis-winforms-backdrop"
     data-ssis-winforms-overlay="true"
+    onPointerDown={event => { event.stopPropagation() }}
     onMouseDown={event => { event.stopPropagation() }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
   >
@@ -167,7 +169,7 @@ export default function WinFormsOverlay({
         <button
           type="button"
           className="ui-button ssis-winforms-danger"
-          disabled={forcing}
+          disabled={busy}
           onClick={() => { void handleForceClose() }}
         >
           <Icon name="circle-slash" />

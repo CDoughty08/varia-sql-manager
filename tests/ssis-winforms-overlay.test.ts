@@ -132,4 +132,37 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
     expect(forced).toEqual({ closed: true, hadActiveSession: true })
     expect(service.getSnapshot().winFormsSession).toBeNull()
   })
+
+  it('disables Force-Close during saving/closing and stops pointerdown propagation on backdrop', async () => {
+    const onBringToFront = vi.fn(async () => ({ focused: true, active: true, hasWindow: true }))
+    const onForceClose = vi.fn(async () => ({ closed: true, hadActiveSession: true }))
+    const parentPointerDown = vi.fn()
+
+    for (const state of ['saving', 'closing'] as const) {
+      const host = mount(createElement(
+        'div',
+        { onPointerDown: parentPointerDown },
+        createElement(WinFormsOverlay, {
+          session: { ...sampleTaskSession, state },
+          onBringToFront,
+          onForceClose
+        })
+      ))
+
+      const buttons = [...host.querySelectorAll('button')]
+      const forceBtn = buttons.find(b => b.textContent?.includes('Force-Close WinForms Host'))
+      const bringBtn = buttons.find(b => b.textContent?.includes('Bring Dialog to Front'))
+      expect(forceBtn?.disabled).toBe(true)
+      expect(bringBtn?.disabled).toBe(true)
+
+      await act(async () => { forceBtn!.click() })
+      expect(onForceClose).not.toHaveBeenCalled()
+
+      const backdrop = host.querySelector('.ssis-winforms-backdrop')!
+      act(() => {
+        backdrop.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      })
+      expect(parentPointerDown).not.toHaveBeenCalled()
+    }
+  })
 })

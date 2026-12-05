@@ -1320,6 +1320,19 @@ internal static class SsisStudioChecks
             check(reEncrypted.Saved && reEncrypted.ProtectionLevel == "EncryptAllWithPassword", "applyPackageXml refuses silent encryption downgrade and preserves EncryptAllWithPassword");
             var diskPwdXml = File.ReadAllText(pwdPath);
             check(diskPwdXml.Contains("EncryptedData", StringComparison.Ordinal), "Saved password-protected package remains encrypted on disk");
+
+            // 4. Sensitive response wire-frame zeroing for ssisStudio.readPackageXml on Varia.Backend.
+            using var sql = new SqlService();
+            check(sql.SensitiveResponse("ssisStudio.readPackageXml"), "SqlService marks ssisStudio.readPackageXml as SensitiveResponse");
+            check(!sql.SensitiveResponse("ssisStudio.loadPackageGraph"), "Non-sensitive ssisStudio reads are not marked SensitiveResponse");
+            using var sink = new MemoryStream();
+            var outbound = new Varia.Backend.Protocol.Outbound(sink, () => { });
+            outbound.Start();
+            var secretFrame = System.Text.Encoding.UTF8.GetBytes("DECRYPTED_SSIS_SECRET_XML_PAYLOAD");
+            check(outbound.Control(secretFrame, droppable: false, sensitive: true), "Outbound queues sensitive response frame");
+            outbound.Complete(TimeSpan.FromSeconds(5));
+            check(secretFrame.All(b => b == 0), "Outbound zeroes sensitive response frame bytes after writing");
+            check(System.Text.Encoding.UTF8.GetString(sink.ToArray()) == "DECRYPTED_SSIS_SECRET_XML_PAYLOAD", "Outbound wrote full payload before zeroing buffer");
         }
         finally
         {

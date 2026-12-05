@@ -115,15 +115,17 @@ export class SsisWinFormsService {
       packageXml: readRes.packageXml,
       applyUpdatedXml: async updatedXml => {
         const xmlBytes = Buffer.from(updatedXml, 'utf8')
+        let gzBytes: Buffer | undefined
         try {
           const useGzip = xmlBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
+          gzBytes = useGzip ? gzipSync(xmlBytes) : undefined
           const applyRes = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
             ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
             ...(target.projectKey ? { projectKey: target.projectKey } : {}),
             rootPath: target.canonicalRoot,
             packagePath: target.canonicalPath,
-            ...(useGzip
-              ? { packageXmlGzipBase64: gzipSync(xmlBytes).toString('base64') }
+            ...(gzBytes
+              ? { packageXmlGzipBase64: gzBytes.toString('base64') }
               : { packageXml: updatedXml }),
             cleanGitMode: effectiveCleanGit
           })
@@ -132,6 +134,7 @@ export class SsisWinFormsService {
           })
           return { executableCount: applyRes.executableCount }
         } finally {
+          gzBytes?.fill(0)
           xmlBytes.fill(0)
         }
       }

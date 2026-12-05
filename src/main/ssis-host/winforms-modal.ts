@@ -86,6 +86,7 @@ const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
 export class WinFormsModalCoordinator {
   private readonly inlineThresholdBytes: number
   private pending: PendingModalHandle | null = null
+  private opening = false
 
   constructor(private readonly deps: WinFormsModalCoordinatorDeps = {}) {
     this.inlineThresholdBytes = deps.inlineThresholdBytes ?? DEFAULT_INLINE_THRESHOLD_BYTES
@@ -105,66 +106,76 @@ export class WinFormsModalCoordinator {
       }
     }
 
-    if (this.pending) {
+    if (this.pending || this.opening) {
       throw new Error('Another native Windows SSIS editor dialog is already open. Close or force-close it first.')
     }
 
-    // Probe installed ManagedDTS bands cleanly before launching the modal overlay.
+    // Reserve the slot synchronously before the async probe() so concurrent open() calls cannot race past the guard.
+    this.opening = true
     let effectiveBand: SsisHostTargetBand = params.targetBand
-    let probeResult: SsisHostProbeResult
+    let sessionId: string
+    let forcedPromise: Promise<SsisWinFormsOpenResult>
+    let initialSession: SsisWinFormsActiveSession
+    let handle: PendingModalHandle
     try {
-      probeResult = await host.probe(params.targetBand)
-    } catch (error) {
-      const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
-      return {
-        supported: false,
-        reason: 'host-unavailable',
-        message: detail
+      // Probe installed ManagedDTS bands cleanly before launching the modal overlay.
+      let probeResult: SsisHostProbeResult
+      try {
+        probeResult = await host.probe(params.targetBand)
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
+        return {
+          supported: false,
+          reason: 'host-unavailable',
+          message: detail
+        }
       }
-    }
 
-    if (!probeResult.supported) {
-      return {
-        supported: false,
-        reason: 'windows-only',
-        message: 'Native Windows SSIS editors require Windows.'
+      if (!probeResult.supported) {
+        return {
+          supported: false,
+          reason: 'windows-only',
+          message: 'Native Windows SSIS editors require Windows.'
+        }
       }
-    }
 
-    const installedBands = probeResult.bands.filter(b => b.installed)
-    if (installedBands.length === 0) {
-      return {
-        supported: false,
-        reason: 'runtime-missing',
-        message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to open native WinForms task/component editors.'
+      const installedBands = probeResult.bands.filter(b => b.installed)
+      if (installedBands.length === 0) {
+        return {
+          supported: false,
+          reason: 'runtime-missing',
+          message: 'No local SQL Server Integration Services runtime (15.0 / 16.0 / 17.0) was detected on this machine. Install SSIS to open native WinForms task/component editors.'
+        }
       }
-    }
-    if (!installedBands.some(b => b.band === effectiveBand)) {
-      effectiveBand = installedBands[installedBands.length - 1]!.band
-    }
+      if (!installedBands.some(b => b.band === effectiveBand)) {
+        effectiveBand = installedBands[installedBands.length - 1]!.band
+      }
 
-    const sessionId = randomUUID()
-    let resolveForced!: (result: SsisWinFormsOpenResult) => void
-    const forcedPromise = new Promise<SsisWinFormsOpenResult>(resolve => { resolveForced = resolve })
+      sessionId = randomUUID()
+      let resolveForced!: (result: SsisWinFormsOpenResult) => void
+      forcedPromise = new Promise<SsisWinFormsOpenResult>(resolve => { resolveForced = resolve })
 
-    const initialSession: SsisWinFormsActiveSession = {
-      sessionId,
-      packageId: params.packageId,
-      packageName: params.packageName,
-      targetKind: params.targetKind,
-      targetName: params.targetName,
-      targetTypeLabel: params.targetTypeLabel,
-      targetBand: effectiveBand,
-      startedAt: new Date().toISOString(),
-      state: 'opening'
-    }
+      initialSession = {
+        sessionId,
+        packageId: params.packageId,
+        packageName: params.packageName,
+        targetKind: params.targetKind,
+        targetName: params.targetName,
+        targetTypeLabel: params.targetTypeLabel,
+        targetBand: effectiveBand,
+        startedAt: new Date().toISOString(),
+        state: 'opening'
+      }
 
-    const handle: PendingModalHandle = {
-      session: initialSession,
-      forced: false,
-      resolveForced
+      handle = {
+        session: initialSession,
+        forced: false,
+        resolveForced
+      }
+      this.pending = handle
+    } finally {
+      this.opening = false
     }
-    this.pending = handle
     this.emitSession(initialSession)
 
     const xmlBytes = Buffer.from(params.packageXml, 'utf8')

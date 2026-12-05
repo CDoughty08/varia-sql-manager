@@ -31,6 +31,8 @@ export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly backstopMs?: (params: BackendMethods[M]['params']) => number
   /** The request carries a password: its frame is zeroed once written. */
   readonly sensitive?: boolean
+  /** The response carries sensitive data (e.g. decrypted package XML): its wire frame is zeroed after writing/decoding. */
+  readonly sensitiveResponse?: boolean
   /** While such a request is pending, how long a generation main closes may run after its stdin ends before main kills it, in ms
    *  (at least the usual stop grace): the backend first finishes work that must not end half done. */
   readonly drainMs?: (params: BackendMethods[M]['params']) => number
@@ -265,7 +267,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.loadPackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.savePackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.savePackageLayout': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
-  'ssisStudio.readPackageXml': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.readPackageXml': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
   'ssisStudio.applyPackageXml': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }

@@ -41,7 +41,7 @@ internal sealed class Win32WindowFocus : IWin32WindowFocus
 
             BringWindowToTop(hwnd);
             var focused = SetForegroundWindow(hwnd);
-            return focused || IsWindow(hwnd);
+            return focused || GetForegroundWindow() == hwnd;
         }
         finally
         {

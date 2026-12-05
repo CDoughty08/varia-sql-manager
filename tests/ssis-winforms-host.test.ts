@@ -1,8 +1,10 @@
+import { gunzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FrameKind, FrameParser } from '../src/shared/ipc/wire/frames'
 import { ssisOpenWinFormsSchema, type SsisWinFormsActiveSession } from '../src/shared/ssis-studio/winforms'
+import { BackendConnection } from '../src/main/backend/connection'
 import { SsisHostSupervisor, WinFormsModalCoordinator, type SsisHostSpawnSpec } from '../src/main/ssis-host'
 import { SsisUntrustedWorkspaceError, SsisWinFormsService } from '../src/main/ssis-studio/winforms'
 
@@ -385,5 +387,138 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
       filePath: 'C:\\evil.dtsx'
     }).success).toBe(false)
     expect(new SsisUntrustedWorkspaceError().code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+  })
+
+  it('prevents concurrent open() TOCTOU race while host.probe() is in flight', async () => {
+    let resolveProbe!: (value: Awaited<ReturnType<SsisHostSupervisor['probe']>>) => void
+    const probePromise = new Promise<Awaited<ReturnType<SsisHostSupervisor['probe']>>>(resolve => {
+      resolveProbe = resolve
+    })
+    const probeSpy = vi.fn(() => probePromise)
+    const openSpy = vi.fn(async () => ({ changed: false, cancelled: true, dialogResult: 'Cancel' }))
+
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        probe: probeSpy,
+        stageSnapshot: vi.fn(),
+        openWinForms: openSpy,
+        bringWinFormsToFront: vi.fn(),
+        stop: vi.fn()
+      }
+    })
+
+    const baseParams = {
+      packageId: 'pkg-race',
+      packageName: 'Race.dtsx',
+      targetKind: 'task' as const,
+      targetName: 'Execute SQL Task',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '16.0' as const,
+      taskName: 'Execute SQL Task',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: async () => ({})
+    }
+
+    const firstOpen = coordinator.open(baseParams)
+    // Second open() starts immediately while firstOpen is still awaiting host.probe()!
+    await expect(coordinator.open(baseParams)).rejects.toThrow('Another native Windows SSIS editor dialog is already open')
+    expect(probeSpy).toHaveBeenCalledTimes(1)
+
+    resolveProbe({
+      supported: true,
+      arch: 'x64',
+      runtime: 'mock',
+      dpapiAvailable: true,
+      staReady: true,
+      bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+    })
+    const firstOutcome = await firstOpen
+    expect(firstOutcome).toMatchObject({ supported: true, changed: false, cancelled: true, dialogResult: 'Cancel' })
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(coordinator.activeSession).toBeNull()
+  })
+
+  it('zeroes BackendConnection response frames for ssisStudio.readPackageXml and compresses >1.5 MiB applyPackageXml payloads via gzip', async () => {
+    const conn = new BackendConnection(
+      { command: process.execPath, args: ['--disable-warning=ExperimentalWarning', resolve('tests/fixtures/backend.mjs'), 'echo'], cwd: process.cwd(), packaged: false },
+      1
+    )
+    const capturedBodies: Uint8Array[] = []
+    const origPush = FrameParser.prototype.push
+    const pushSpy = vi.spyOn(FrameParser.prototype, 'push').mockImplementation(function (this: FrameParser, chunk: Uint8Array) {
+      const frames = origPush.call(this, chunk)
+      for (const frame of frames) {
+        if (!frame.oversize && frame.kind === FrameKind.RESPONSE) capturedBodies.push(frame.body)
+      }
+      return frames
+    })
+    try {
+      await conn.ready
+      const reply = await conn.send('ssisStudio.readPackageXml', { rootPath: 'C:\\repo', packagePath: 'C:\\repo\\Secret.dtsx' }, { deadlineMs: 10_000 }).done
+      expect(reply).toBeTruthy()
+      expect(capturedBodies.length).toBe(1)
+      expect(capturedBodies[0]!.every(b => b === 0)).toBe(true)
+    } finally {
+      pushSpy.mockRestore()
+      await conn.close(500)
+    }
+
+    // Exercise > 1.5 MiB XML gzip transport path in SsisWinFormsService.applyUpdatedXml.
+    const largeXml = `<DTS:Executable>${'A'.repeat(1_600_000)}</DTS:Executable>`
+    let receivedApplyParams: Record<string, unknown> | undefined
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: 'mock',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+        }),
+        stageSnapshot: vi.fn(async () => ({ stageId: 'stage-large', generation: 1, bytes: largeXml.length, sha256: 'abc' })),
+        openWinForms: async () => ({ changed: true, cancelled: false, dialogResult: 'OK', updatedXml: largeXml }),
+        bringWinFormsToFront: vi.fn(),
+        stop: vi.fn()
+      }
+    })
+    const service = new SsisWinFormsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-large',
+          canonicalRoot: 'C:\\trusted',
+          canonicalPath: 'C:\\trusted\\Large.dtsx',
+          relativePath: 'Large.dtsx'
+        }),
+        invokeBackend: (async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            return { packageName: 'Large', protectionLevel: 'DontSaveSensitive', cleanGitMode: true, packageXml: largeXml }
+          }
+          if (method === 'ssisStudio.applyPackageXml') {
+            receivedApplyParams = params
+            return { saved: true, executableCount: 1, protectionLevel: 'DontSaveSensitive' }
+          }
+          throw new Error(`Unexpected method ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      coordinator,
+      hostSupported: () => true
+    })
+
+    const res = await service.open({
+      packageId: 'pkg-large',
+      targetKind: 'task',
+      taskName: 'Big Task',
+      targetTypeLabel: 'Execute SQL Task'
+    })
+    expect(res).toMatchObject({ supported: true, changed: true, cancelled: false, executableCount: 1 })
+    expect(receivedApplyParams?.packageXml).toBeUndefined()
+    expect(typeof receivedApplyParams?.packageXmlGzipBase64).toBe('string')
+    const inflated = gunzipSync(Buffer.from(String(receivedApplyParams!.packageXmlGzipBase64), 'base64')).toString('utf8')
+    expect(inflated).toBe(largeXml)
   })
 })

@@ -589,6 +589,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
+    /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
+    /// sensitiveResponse entries (tests/validation.test.ts compares the two lists), zeroed here after writing as main
+    /// zeroes its copy after decoding.</summary>
+    internal static readonly string[] SensitiveResponseMethods = ["ssisStudio.readPackageXml"];
+    public bool SensitiveResponse(string method) => Array.IndexOf(SensitiveResponseMethods, method) >= 0;
+
     /// <summary>The result memory budget: global, and the most one query may use.</summary>
     public (long GlobalBytes, long QueryBytes) ResultBudget => (store.GlobalBytes, store.QueryBytes);
 
