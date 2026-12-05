@@ -128,12 +128,14 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
       <DialogFooter
         leading={<button
           type="button"
+          className="ui-button"
+          data-control-variant="secondary"
           disabled={busy || vault.entries.length === 0}
           onClick={() => void runAction(onForgetAll)}
         >
           Forget All
         </button>}
-        trailing={<button ref={closeBtnRef} className="primary" type="button" disabled={busy} onClick={close}>Close</button>}
+        trailing={<button ref={closeBtnRef} className="ui-button primary" type="button" disabled={busy} onClick={close}>Close</button>}
       />
     </div>
   </div>

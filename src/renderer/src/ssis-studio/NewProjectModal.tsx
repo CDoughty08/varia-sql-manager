@@ -316,24 +316,26 @@ export default function NewProjectModal({
           </div>}
         </div>
 
-        <label className="ssis-checkbox-row">
-          <input
-            type="checkbox"
-            checked={cleanGitMode}
-            disabled={busy}
-            onChange={event => setCleanGitMode(event.target.checked)}
-          />
-          <span>
-            Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
-          </span>
-        </label>
+        <div className="ssis-ed-options-strip" role="group" aria-label="Project defaults">
+          <label className="ssis-checkbox-row">
+            <input
+              type="checkbox"
+              checked={cleanGitMode}
+              disabled={busy}
+              onChange={event => setCleanGitMode(event.target.checked)}
+            />
+            <span>
+              Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
+            </span>
+          </label>
+        </div>
 
         {error && <p className="connect-error" role="alert">{error}</p>}
       </div>
 
       <DialogFooter trailing={<>
-        <button type="button" disabled={busy} onClick={close}>Cancel</button>
-        <button className="primary" type="submit" disabled={busy}>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
+        <button className="ui-button primary" type="submit" disabled={busy}>
           {busy ? 'Creating…' : 'Create Project'}
         </button>
       </>} />

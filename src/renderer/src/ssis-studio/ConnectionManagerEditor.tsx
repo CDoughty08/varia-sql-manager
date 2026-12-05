@@ -410,7 +410,7 @@ export default function ConnectionManagerEditor({
             </select>
           </div>
 
-          <div className="ssis-form-field">
+          <div className={`ssis-form-field${scope === 'project' ? ' ssis-form-span' : ''}`}>
             <label htmlFor="ssis-cm-scope">Scope</label>
             <select
               id="ssis-cm-scope"
@@ -707,7 +707,7 @@ export default function ConnectionManagerEditor({
               </button>}
             </div>
             <p className="field-note">
-              Existing passwords are never sent back to the UI. New passwords travel exclusively over Varia&apos;s write-only secret slot (`ssisStudio.setSecret`).
+              Existing passwords are never sent back to the UI. New passwords travel exclusively over Varia&apos;s write-only secret slot (<code>ssisStudio.setSecret</code>).
             </p>
           </div>
         </div>}
@@ -854,8 +854,8 @@ export default function ConnectionManagerEditor({
           <span>{testing ? 'Testing…' : 'Test Connection'}</span>
         </button>}
         trailing={<>
-          <button type="button" disabled={saving} onClick={close}>Cancel</button>
-          <button className="primary" type="submit" disabled={saving || !name.trim()}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={close}>Cancel</button>
+          <button className="ui-button primary" type="submit" disabled={saving || !name.trim()}>
             {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
           </button>
         </>}

@@ -316,7 +316,7 @@ export default function ExecuteSqlEditor({
           </button>
         </div>
 
-        <div className="ssis-ed-grid-4">
+        <div className="ssis-ed-grid-3">
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">SQL Source Type</span>
             <select
@@ -367,36 +367,37 @@ export default function ExecuteSqlEditor({
               }}
             />
           </label>
-
-          <div className="ssis-ed-checks-col">
-            <label className="ssis-ed-check">
-              <input
-                type="checkbox"
-                checked={config.bypassPrepare}
-                onChange={event => setConfig(prev => ({ ...prev, bypassPrepare: event.target.checked }))}
-              />
-              <span>BypassPrepare</span>
-            </label>
-            <label className="ssis-ed-check">
-              <input
-                type="checkbox"
-                checked={delayValidation}
-                onChange={event => setDelayValidation(event.target.checked)}
-              />
-              <span>DelayValidation</span>
-            </label>
-            <label className="ssis-ed-check">
-              <input
-                type="checkbox"
-                checked={disabled}
-                onChange={event => setDisabled(event.target.checked)}
-              />
-              <span>Disabled</span>
-            </label>
-          </div>
         </div>
 
-        <div className="ssis-ed-field">
+        <div className="ssis-ed-options-strip" role="group" aria-label="Execution options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={config.bypassPrepare}
+              onChange={event => setConfig(prev => ({ ...prev, bypassPrepare: event.target.checked }))}
+            />
+            <span>BypassPrepare</span>
+          </label>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={delayValidation}
+              onChange={event => setDelayValidation(event.target.checked)}
+            />
+            <span>DelayValidation</span>
+          </label>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={disabled}
+              onChange={event => setDisabled(event.target.checked)}
+            />
+            <span>Disabled</span>
+          </label>
+        </div>
+
+        <div className={`ssis-ed-field${config.sqlSourceType === 'DirectInput' ? ' ssis-ed-field-grow' : ''}`}>
           <div className="ssis-ed-label-row">
             <span className="ssis-ed-label">
               {config.sqlSourceType === 'DirectInput'
@@ -471,7 +472,7 @@ export default function ExecuteSqlEditor({
                 </td>
                 <td>
                   <select
-                    className="ui-field"
+                    className="ui-field ssis-ed-dir-select"
                     aria-label="Parameter direction"
                     value={row.direction}
                     onChange={event => updateParameterRow(row.id, { direction: event.target.value as SqlParameterDirection })}
@@ -481,7 +482,7 @@ export default function ExecuteSqlEditor({
                 </td>
                 <td>
                   <select
-                    className="ui-field"
+                    className="ui-field ssis-ed-type-select"
                     aria-label="Parameter data type"
                     value={row.dataType}
                     onChange={event => updateParameterRow(row.id, { dataType: event.target.value })}
@@ -508,7 +509,7 @@ export default function ExecuteSqlEditor({
                     onChange={event => updateParameterRow(row.id, { parameterSize: event.target.value })}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button
                     type="button"
                     className="ui-button icon-button"
@@ -575,7 +576,7 @@ export default function ExecuteSqlEditor({
                     onChange={event => updateResultRow(row.id, { variableName: event.target.value })}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button
                     type="button"
                     className="ui-button icon-button"
@@ -628,18 +629,20 @@ export default function ExecuteSqlEditor({
               </tr> : propertyExpressions.map(pe => <tr key={pe.name}>
                 <td className="ssis-ed-mono">{pe.name}</td>
                 <td className="ssis-ed-mono">{pe.expression}</td>
-                <td className="ssis-ed-row-actions">
-                  <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
-                    <Icon name="ssis-expression" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ui-button icon-button"
-                    aria-label={`Remove ${pe.name} expression`}
-                    onClick={() => setExprFor(pe.name, '')}
-                  >
-                    <Icon name="trash" />
-                  </button>
+                <td className="ssis-ed-actions-cell">
+                  <div className="ssis-ed-row-actions">
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
+                      <Icon name="ssis-expression" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Remove ${pe.name} expression`}
+                      onClick={() => setExprFor(pe.name, '')}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
                 </td>
               </tr>)}
             </tbody>

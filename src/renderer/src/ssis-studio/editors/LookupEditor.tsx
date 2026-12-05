@@ -203,7 +203,8 @@ export default function LookupEditor({
           </select>
         </label>
 
-        <div className="ssis-ed-radio-row" role="radiogroup" aria-label="Lookup reference dataset source">
+        <div className="ssis-ed-options-strip" role="radiogroup" aria-label="Lookup reference dataset source">
+          <span className="ssis-ed-options-label">Dataset</span>
           <label className="ssis-ed-radio">
             <input
               type="radio"
@@ -234,7 +235,7 @@ export default function LookupEditor({
             value={config.tableName}
             onChange={event => setConfig(prev => ({ ...prev, tableName: event.target.value }))}
           />
-        </label> : <div className="ssis-ed-field">
+        </label> : <div className="ssis-ed-field ssis-ed-field-grow">
           <span className="ssis-ed-label">Lookup SQL Query (T-SQL)</span>
           <MonacoSqlField
             ariaLabel="Lookup SQL Query"
@@ -257,7 +258,7 @@ export default function LookupEditor({
           </button>
         </div>
 
-        <div className="ssis-ed-table-wrap">
+        <div className="ssis-ed-table-wrap is-split">
           <table className="ssis-ed-table">
             <thead>
               <tr>
@@ -311,7 +312,7 @@ export default function LookupEditor({
                     onChange={event => updateJoin(j.id, { lookupColumnName: event.target.value })}
                   />
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove join key" onClick={() => removeJoin(j.id)}>
                     <Icon name="trash" />
                   </button>
@@ -332,7 +333,7 @@ export default function LookupEditor({
           </button>
         </div>
 
-        <div className="ssis-ed-table-wrap">
+        <div className="ssis-ed-table-wrap is-split">
           <table className="ssis-ed-table">
             <thead>
               <tr>
@@ -358,7 +359,7 @@ export default function LookupEditor({
                 </td>
                 <td>
                   <select
-                    className="ui-field"
+                    className="ui-field ssis-ed-action-select"
                     aria-label="Lookup output operation"
                     value={o.mode}
                     onChange={event => {
@@ -414,7 +415,7 @@ export default function LookupEditor({
                 </td>
                 <td>
                   <select
-                    className="ui-field"
+                    className="ui-field ssis-ed-type-select"
                     aria-label="Lookup output data type"
                     value={o.dataType}
                     onChange={event => updateOutput(o.id, { dataType: event.target.value })}
@@ -422,7 +423,7 @@ export default function LookupEditor({
                     {ssisDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
                   </select>
                 </td>
-                <td>
+                <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove lookup output column" onClick={() => removeOutput(o.id)}>
                     <Icon name="trash" />
                   </button>
