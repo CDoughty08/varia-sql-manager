@@ -1729,6 +1729,111 @@ internal static class MultiQuerySqlChecks
             check(batchErrCalls == 0 && batchErrRes.ResultSets.Count == 2
                 && (batchErrRes.CombineWarnings?.Any(w => w.Contains("raised an error", StringComparison.OrdinalIgnoreCase) && w.Contains("S2", StringComparison.Ordinal)) ?? false),
                 $"Per-batch target error skips auto-combine with warning naming the target (calls={batchErrCalls}, warnings={string.Join(" | ", batchErrRes.CombineWarnings ?? [])})");
+
+            // (g) CancelReason.Shutdown cancels Stage 3b CommitAsync promptly (classifying as cancelled, not timedOut),
+            // CancelReason.Expired classifies as timedOut/TIMEOUT, and commit-phase timeout preserves its message.
+            var sdCommitStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sdCommitCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sdRunner = new FakeRunner(Providers.SqlServer, (ctx, _) =>
+            {
+                var phase2 = new FakePhase2Handle(
+                    onCommit: async tok =>
+                    {
+                        sdCommitStarted.TrySetResult();
+                        try { await Task.Delay(Timeout.Infinite, tok); }
+                        catch (OperationCanceledException)
+                        {
+                            sdCommitCancelled.TrySetResult();
+                            return new MultiCommitResult(MultiCommitOutcome.CancelledBeforeSend, new MultiTargetError("CANCELLED", "shutdown"));
+                        }
+                        return new MultiCommitResult(MultiCommitOutcome.Committed);
+                    },
+                    onRollback: _ => Task.FromResult(true));
+                return Task.FromResult(new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []),
+                    [], NeedsCommit: true), phase2));
+            });
+            var sdCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = sdRunner });
+            using var sdCtx = new RequestContext(103, "query.executeMulti", RequestLane.Query, 0);
+            var sdTask = sdCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
+                [T("sd1", c1, "S1")], 1000, 30, Sql: "UPDATE dbo.T SET x = 1;"), sdCtx);
+            await sdCommitStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            sdCtx.Cancel(CancelReason.Shutdown);
+            await sdCommitCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var sdRes = await sdTask;
+            check(sdRes.Status == "cancelled" && sdRes.Targets[0].Status == "cancelled" && sdRes.Targets[0].Error?.Code == "CANCELLED"
+                && (sdRes.Targets[0].Error?.Message.Contains("shutdown", StringComparison.OrdinalIgnoreCase) ?? false),
+                $"CancelReason.Shutdown cancels Stage 3b CommitAsync promptly and classifies as cancelled ({sdRes.Status}/{sdRes.Targets[0].Status}/{sdRes.Targets[0].Error?.Code})");
+
+            var expStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var expRunner = new FakeRunner(Providers.SqlServer, async (_, tok) =>
+            {
+                expStarted.TrySetResult();
+                await Task.Delay(Timeout.Infinite, tok);
+                throw new InvalidOperationException("unreachable");
+            });
+            var expCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = expRunner });
+            using var expCtx = new RequestContext(104, "query.executeMulti", RequestLane.Query, 0);
+            var expTask = expCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [T("ex1", c1, "S1")], 1000, 30, Sql: "SELECT 1;"), expCtx);
+            await expStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            expCtx.Cancel(CancelReason.Expired);
+            var expRes = await expTask;
+            check(expRes.Status == "timedOut" && expRes.Targets[0].Status == "timedOut" && expRes.Targets[0].Error?.Code == "TIMEOUT",
+                $"CancelReason.Expired classifies as timedOut/TIMEOUT rather than cancelled ({expRes.Status}/{expRes.Targets[0].Error?.Code})");
+
+            const string commitPhaseMsg = "The commit phase timed out before commit was sent to SQL Server.";
+            var cpToRunner = new FakeRunner(Providers.SqlServer, (ctx, _) =>
+            {
+                var phase2 = new FakePhase2Handle(
+                    onCommit: _ => Task.FromResult(new MultiCommitResult(MultiCommitOutcome.CancelledBeforeSend, new MultiTargetError("TIMEOUT", commitPhaseMsg))),
+                    onRollback: _ => Task.FromResult(true));
+                return Task.FromResult(new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []),
+                    [], NeedsCommit: true), phase2));
+            });
+            var cpToCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = cpToRunner });
+            var cpToRes = await cpToCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
+                [T("cp1", c1, "S1")], 1000, 30, Sql: "UPDATE dbo.T SET x = 1;"), context: null);
+            check(cpToRes.Targets[0].Status == "timedOut" && cpToRes.Targets[0].Error?.Message == commitPhaseMsg,
+                $"Commit-phase timeout preserves CommitAsync error message instead of execution timeout text ({cpToRes.Targets[0].Error?.Message})");
+
+            // (h) SqlServerPhase2Handle.PrepareCommitAsync & EvaluatePrepareProbe offline unit checks.
+            using var prepTestConn = new Microsoft.Data.SqlClient.SqlConnection();
+            var prepBudget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+            using var prepEvents = new QueryEventSink(null);
+            var prepMessages = new QueryMessages(prepEvents.Message);
+            var prepTargetCtx = new MultiTargetContext(
+                Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction", false,
+                T("ph1", c1, "S1"), Providers.SqlServer, "UPDATE dbo.T SET x = 1;", 1, 1, 1000, 10, 30, false, false,
+                null, null, null, null, new MultiQueryQuota(10, 1 << 20), () => false, prepBudget, prepMessages, prepEvents);
+            var sqlPhase2 = SqlServerMultiRunner.CreatePhase2HandleForChecks(service, prepTestConn, [], prepTargetCtx, supportsTxId: true, startTxId: 42);
+            using var preCancelledPrep = new CancellationTokenSource();
+            preCancelledPrep.Cancel();
+            var cancelledPrepRes = await sqlPhase2.PrepareCommitAsync(preCancelledPrep.Token);
+            var closedPrepRes = await sqlPhase2.PrepareCommitAsync(CancellationToken.None);
+            await sqlPhase2.DisposeAsync();
+            var disposedPrepRes = await sqlPhase2.PrepareCommitAsync(CancellationToken.None);
+            check(!cancelledPrepRes.Ready && cancelledPrepRes.Error is null
+                && !closedPrepRes.Ready && closedPrepRes.Error?.Code == "SESSION_LOST"
+                && !disposedPrepRes.Ready && disposedPrepRes.Error?.Code == "SESSION_LOST",
+                $"SqlServerPhase2Handle.PrepareCommitAsync rejects pre-cancelled, closed-connection, and disposed states (cancel={cancelledPrepRes.Ready}/{cancelledPrepRes.Error?.Code}, closed={closedPrepRes.Error?.Code}, disposed={disposedPrepRes.Error?.Code})");
+
+            var pValid = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, 1, 1, 42), supportsTxId: true, startTxId: 42);
+            var pInvalid = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(false, FailureReason: "bad probe"), supportsTxId: true, startTxId: 42);
+            var pXactZero = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, 0, 1, 42), supportsTxId: true, startTxId: 42);
+            var pXactDoomed = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, -1, 1, 42), supportsTxId: true, startTxId: 42);
+            var pTranZero = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, 1, 0, 42), supportsTxId: true, startTxId: 42);
+            var pWrongTxId = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, 1, 1, 99), supportsTxId: true, startTxId: 42);
+            var pLegacyValid = SqlServerMultiRunner.EvaluatePrepareProbe(new TransactionProbeResult(true, 1, 1, null), supportsTxId: false, startTxId: null);
+            check(pValid.Ready && pValid.Error is null
+                && !pInvalid.Ready && pInvalid.Error?.Code == "SQL_ERROR"
+                && !pXactZero.Ready && pXactZero.Error?.Code == "SQL_ERROR"
+                && !pXactDoomed.Ready && pXactDoomed.Error?.Code == "SQL_ERROR"
+                && !pTranZero.Ready && pTranZero.Error?.Code == "SQL_ERROR"
+                && !pWrongTxId.Ready && pWrongTxId.Error?.Code == "SQL_ERROR"
+                && pLegacyValid.Ready && pLegacyValid.Error is null,
+                "EvaluatePrepareProbe accepts only valid open matching transactions (with and without CURRENT_TRANSACTION_ID)");
         }
     }
 

@@ -686,6 +686,23 @@ internal static class MultiQueryBigQueryChecks
                 && alignErrRes.ResultSets.Count == 2
                 && (alignErrRes.CombineWarnings?.Any(w => w.Contains("raised an error", StringComparison.OrdinalIgnoreCase) && w.Contains("BQ-B", StringComparison.Ordinal)) ?? false),
                 $"BigQuery script child error skips auto-combine with warning naming affected target (sets={alignErrRes.ResultSets.Count}, warnings={string.Join(" | ", alignErrRes.CombineWarnings ?? [])})");
+
+            // 5e. Phase 1 failing BigQuery transaction emits UnconfirmedBigQueryRollbackWarning when session abort fails.
+            {
+                bq.AbortError = new JsonObject { ["reason"] = "backendError", ["message"] = "Transient abort error on phase 1 failure" };
+                bq.Failures["INSERT INTO sales.orders VALUES (1)"] = new JsonObject { ["reason"] = "invalidQuery", ["message"] = "Simulated Phase 1 failure" };
+                var p1FailBudget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+                using var p1FailEvents = new QueryEventSink(null);
+                var p1FailMessages = new QueryMessages(p1FailEvents.Message);
+                var p1FailCtx = MakeContext("bq-p1-fail-abort", connId, "transaction", "INSERT INTO sales.orders VALUES (1)", p1FailBudget, p1FailMessages, p1FailEvents);
+                var p1FailRes = await runner.ExecutePhase1Async(p1FailCtx, CancellationToken.None);
+                bq.Failures.Remove("INSERT INTO sales.orders VALUES (1)");
+                bq.AbortError = null;
+                var p1Msgs = p1FailMessages.Snapshot();
+                check(p1FailRes.Result.Outcome.Status == "failed"
+                    && p1Msgs.Any(m => m.TargetKey == "bq-p1-fail-abort" && m.Text == MultiQueryCoordinator.UnconfirmedBigQueryRollbackWarning),
+                    $"Phase 1 failed BigQuery transaction emits UnconfirmedBigQueryRollbackWarning when session abort fails (status={p1FailRes.Result.Outcome.Status}, msgs={p1Msgs.Count})");
+            }
         }
     }
 

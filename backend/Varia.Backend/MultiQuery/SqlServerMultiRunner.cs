@@ -561,6 +561,7 @@ internal sealed class SqlServerMultiRunner(
                 {
                     batchNumber = b + 1;
                     iteration = 0;
+                    ordinalInBatch = 0;
                     var batch = batches[b];
                     if (batch.Markers is { Count: > 0 } && await ResultNamePlan.BuildAsync(batch, startLine, token).ConfigureAwait(false) is { } namePlan)
                     {
@@ -572,8 +573,8 @@ internal sealed class SqlServerMultiRunner(
 
                     for (iteration = 1; iteration <= batch.RepeatCount && failure is null; iteration++)
                     {
-                        token.ThrowIfCancellationRequested();
                         ordinalInBatch = 0;
+                        token.ThrowIfCancellationRequested();
                         Volatile.Write(ref sawTriggerTranEnd, 0);
                         raisedBefore = Raised();
                         var names = namePlans[b] is { Slots.Count: > 0 } placed ? new ResultNameBinder(placed) : null;
@@ -936,7 +937,11 @@ internal sealed class SqlServerMultiRunner(
                             targetKey, "running", completed, totalBatches, rowsAffected, sets.Count, watch.ElapsedMilliseconds));
                     }
                     iteration = 0;
+                    ordinalInBatch = 0;
                 }
+                batchNumber = 0;
+                iteration = 0;
+                ordinalInBatch = 0;
 
                 if (!isTransaction && failure is null && firstError is { } firstErr)
                 {
@@ -1584,6 +1589,28 @@ internal sealed class SqlServerMultiRunner(
             ErrorMessage: clamped is null ? null : MultiQueryCoordinator.ClampText(clamped.Message, 2000)));
     }
 
+    internal static MultiPrepareResult EvaluatePrepareProbe(TransactionProbeResult probe, bool supportsTxId, long? startTxId)
+    {
+        if (!probe.Valid)
+            return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR", probe.FailureReason ?? "The coordinated transaction state could not be verified before commit."));
+        if (probe.XactState != 1 || probe.TranCount <= 0 || (supportsTxId && probe.TransactionId != startTxId))
+            return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR",
+                "The coordinated transaction is no longer open and committable before commit (XACT_STATE = "
+                + probe.XactState.ToString(CultureInfo.InvariantCulture) + ", @@TRANCOUNT = "
+                + probe.TranCount.ToString(CultureInfo.InvariantCulture) + ")."));
+        return new MultiPrepareResult(Ready: true);
+    }
+
+    internal static IMultiTargetPhase2Handle CreatePhase2HandleForChecks(
+        SqlService service,
+        SqlConnection connection,
+        IReadOnlyList<ResultSetBuffer> sets,
+        MultiTargetContext target,
+        bool supportsTxId = true,
+        long? startTxId = 1,
+        Action? releaseEphemeralSlot = null) =>
+        new SqlServerPhase2Handle(service, connection, (_, _) => { }, sets, target, null, null, supportsTxId, startTxId, releaseEphemeralSlot ?? (() => { }));
+
     private sealed class SqlServerPhase2Handle(
         SqlService service,
         SqlConnection connection,
@@ -1636,15 +1663,7 @@ internal sealed class SqlServerMultiRunner(
                     probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, token).ConfigureAwait(false);
                 }
 
-                if (!probe.Valid)
-                    return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR", probe.FailureReason ?? "The coordinated transaction state could not be verified before commit."));
-                if (probe.XactState != 1 || probe.TranCount <= 0 || (supportsTxId && probe.TransactionId != startTxId))
-                    return new MultiPrepareResult(false, new MultiTargetError("SQL_ERROR",
-                        "The coordinated transaction is no longer open and committable before commit (XACT_STATE = "
-                        + probe.XactState.ToString(CultureInfo.InvariantCulture) + ", @@TRANCOUNT = "
-                        + probe.TranCount.ToString(CultureInfo.InvariantCulture) + ")."));
-
-                return new MultiPrepareResult(Ready: true);
+                return EvaluatePrepareProbe(probe, supportsTxId, startTxId);
             }
             catch (OperationCanceledException)
             {
@@ -1673,9 +1692,13 @@ internal sealed class SqlServerMultiRunner(
             {
                 MarkRolledBackPreview(sets, target.Events);
                 await DisposeAsync().ConfigureAwait(false);
+                var shutdown = target.IsAbandoned();
                 return new MultiCommitResult(
                     MultiCommitOutcome.CancelledBeforeSend,
-                    new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
+                    new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
+                        shutdown
+                            ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                            : "The commit phase timed out before commit was sent to SQL Server."));
             }
 
             var commitSent = false;
@@ -1703,16 +1726,23 @@ internal sealed class SqlServerMultiRunner(
             }
             catch (OperationCanceledException)
             {
+                var shutdown = target.IsAbandoned();
                 if (!commitSent)
                 {
                     MarkRolledBackPreview(sets, target.Events);
                     return new MultiCommitResult(
                         MultiCommitOutcome.CancelledBeforeSend,
-                        new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
+                        new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
+                            shutdown
+                                ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                                : "The commit phase timed out before commit was sent to SQL Server."));
                 }
                 return new MultiCommitResult(
                     MultiCommitOutcome.InDoubt,
-                    new MultiTargetError("TIMEOUT", "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
+                    new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
+                        shutdown
+                            ? "Commit was interrupted during shutdown before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."
+                            : "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
             }
             catch (SqlException error)
             {
@@ -1721,9 +1751,13 @@ internal sealed class SqlServerMultiRunner(
                     MarkRolledBackPreview(sets, target.Events);
                     if (token.IsCancellationRequested)
                     {
+                        var shutdownPre = target.IsAbandoned();
                         return new MultiCommitResult(
                             MultiCommitOutcome.CancelledBeforeSend,
-                            new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent to SQL Server."));
+                            new MultiTargetError(shutdownPre ? "CANCELLED" : "TIMEOUT",
+                                shutdownPre
+                                    ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                                    : "The commit phase timed out before commit was sent to SQL Server."));
                     }
                     return new MultiCommitResult(
                         MultiCommitOutcome.Refused,
@@ -1731,9 +1765,13 @@ internal sealed class SqlServerMultiRunner(
                 }
                 if (token.IsCancellationRequested)
                 {
+                    var shutdown = target.IsAbandoned();
                     return new MultiCommitResult(
                         MultiCommitOutcome.InDoubt,
-                        new MultiTargetError("TIMEOUT", "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
+                        new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
+                            shutdown
+                                ? "Commit was interrupted during shutdown before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."
+                                : "Commit timed out before SQL Server confirmed completion; outcome is in doubt. Check the data before retrying."));
                 }
                 var details = string.Join(Environment.NewLine, error.Errors.Cast<SqlError>()
                     .Where(item => item.Class > 10)

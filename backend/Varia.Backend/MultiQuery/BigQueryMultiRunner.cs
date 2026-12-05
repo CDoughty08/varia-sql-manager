@@ -356,10 +356,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             if (isExpression) return;
             if (statement == "SELECT")
             {
-                var ordinal = ordinalInBatch++;
-                var slot = statementSlot++;
                 if (target.DiscardResults)
                 {
+                    ordinalInBatch++;
+                    statementSlot++;
                     var discardedName = nameBinder?.TakeChild(child, incompleteListing);
                     discarded++;
                     target.Quota.RecordDiscarded();
@@ -375,6 +375,8 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     first.Dispose();
                     return;
                 }
+                var ordinal = ordinalInBatch++;
+                var slot = statementSlot++;
                 if (childPlan.TruncatedColumns)
                     target.Messages.Add("The result has " + childPlan.SchemaColumns.ToString("N0", CultureInfo.InvariantCulture) + " columns; the first " + PageBuilder.MaxColumns.ToString("N0", CultureInfo.InvariantCulture) + " are shown.",
                         MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
@@ -1042,7 +1044,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 targetError = new(mapped.Code, MultiQueryCoordinator.ClampText(text, 16385), Line: line);
             }
 
-            if (phase1AbortUnconfirmed && status == "rolledBack")
+            if (phase1AbortUnconfirmed && status != "commitInDoubt")
                 target.Messages.Add(MultiQueryCoordinator.UnconfirmedBigQueryRollbackWarning, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
 
             if (isTransaction && status != "commitInDoubt" && sets.Count > 0)

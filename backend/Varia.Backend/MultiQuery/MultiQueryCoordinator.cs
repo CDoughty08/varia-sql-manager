@@ -54,8 +54,10 @@ internal sealed class MultiQueryCoordinator(
         QueryBudget? budget = null;
         CancellationTokenSource? userCancelCts = null;
         CancellationTokenSource? timeoutCts = null;
+        CancellationTokenSource? shutdownCts = null;
         CancellationTokenSource? cancellation = null;
         CancellationTokenRegistration contextReg = default;
+        CancellationTokenRegistration abandonReg = default;
         var watch = Stopwatch.StartNew();
 
         try
@@ -91,13 +93,24 @@ internal sealed class MultiQueryCoordinator(
             timeoutCts = effectiveTimeoutSeconds > 0
                 ? new CancellationTokenSource(TimeSpan.FromSeconds(effectiveTimeoutSeconds))
                 : new CancellationTokenSource();
-            cancellation = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, timeoutCts.Token);
+            shutdownCts = new CancellationTokenSource();
+            cancellation = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, timeoutCts.Token, shutdownCts.Token);
 
             running = new SqlService.RunningQuery(connectionIds, args.SessionId, userCancelCts)
             {
                 Detachable = false,
                 AbandonBigQueryOnShutdown = hasBigQuery
             };
+
+            // If BeginShutdown() marks running.Abandoned before CancelAll() cancels userCancelCts, propagate to shutdownCts.
+            {
+                var localRunning = running;
+                var localShutdownCts = shutdownCts;
+                abandonReg = userCancelCts.Token.Register(() =>
+                {
+                    if (localRunning.Abandoned) TryCancel(localShutdownCts);
+                });
+            }
 
             if (!service.Register(args.QueryId, running))
                 throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
@@ -115,10 +128,23 @@ internal sealed class MultiQueryCoordinator(
             {
                 var localRunning = running;
                 var localTimeoutCts = timeoutCts;
+                var localShutdownCts = shutdownCts;
                 contextReg = context.Token.Register(() =>
                 {
-                    if (context.Reason == CancelReason.Deadline) TryCancel(localTimeoutCts);
-                    else localRunning.Cancel();
+                    switch (context.Reason)
+                    {
+                        case CancelReason.Deadline:
+                        case CancelReason.Expired:
+                            TryCancel(localTimeoutCts);
+                            break;
+                        case CancelReason.Shutdown:
+                        case CancelReason.ConsumerGone:
+                            TryCancel(localShutdownCts);
+                            break;
+                        default:
+                            localRunning.Cancel();
+                            break;
+                    }
                 });
             }
 
@@ -131,14 +157,15 @@ internal sealed class MultiQueryCoordinator(
             var messages = new QueryMessages(events.Message);
             var token = cancellation.Token;
 
-            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, usedDefaultTransactionTimeout, quota, running, cancellation, budget, messages, events);
+            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, usedDefaultTransactionTimeout, quota, running, timeoutCts, shutdownCts, budget, messages, events);
 
-            // Handle early cancellation (e.g., query.cancel arrived before registration).
+            // Handle early cancellation (e.g., query.cancel or shutdown arrived before registration).
             if (token.IsCancellationRequested)
             {
-                var cancelStatus = running.UserCancelled ? "cancelled" : "timedOut";
-                var cancelCode = running.UserCancelled ? "CANCELLED" : "TIMEOUT";
-                var cancelMessage = running.UserCancelled ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout);
+                var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested;
+                var cancelStatus = isCancelled ? "cancelled" : "timedOut";
+                var cancelCode = isCancelled ? "CANCELLED" : "TIMEOUT";
+                var cancelMessage = isCancelled ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout);
                 var earlyOutcomes = new List<MultiTargetOutcome>(contexts.Length);
                 foreach (var ctx in contexts)
                 {
@@ -154,7 +181,7 @@ internal sealed class MultiQueryCoordinator(
             foreach (var ctx in contexts)
                 events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, "preflight", 0, 0, 0, 0, watch.ElapsedMilliseconds));
 
-            var preflightFailure = await RunPreflightAsync(args, contexts, running, usedDefaultTransactionTimeout, messages, events, watch, token).ConfigureAwait(false);
+            var preflightFailure = await RunPreflightAsync(args, contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch, token).ConfigureAwait(false);
             if (preflightFailure is not null)
             {
                 return FinalizeResult(args.Mode, preflightFailure.Status, preflightFailure.Outcomes, [], quota, budget, messages, watch, combineWarnings: null);
@@ -176,7 +203,7 @@ internal sealed class MultiQueryCoordinator(
                     if (stopped || phase1Cts.IsCancellationRequested)
                     {
                         var skipStatus = phase1Cts.IsCancellationRequested
-                            ? (running.UserCancelled ? "cancelled" : "timedOut")
+                            ? (running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested ? "cancelled" : "timedOut")
                             : "skipped";
                         MultiTargetError? skipErr = skipStatus == "skipped"
                             ? null
@@ -226,9 +253,9 @@ internal sealed class MultiQueryCoordinator(
                             }
                             catch (OperationCanceledException)
                             {
-                                var unstartedStatus = running.UserCancelled
+                                var unstartedStatus = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned
                                     ? "cancelled"
-                                    : cancellation.IsCancellationRequested
+                                    : timeoutCts.IsCancellationRequested
                                         ? "timedOut"
                                         : "skipped";
                                 MultiTargetError? unstartedError = unstartedStatus switch
@@ -292,18 +319,19 @@ internal sealed class MultiQueryCoordinator(
                     }
                 }
 
-                var timedOutAtBarrier = allTargetsSucceeded && token.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
-                var allPassed = allTargetsSucceeded && !token.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
+                var timedOutAtBarrier = allTargetsSucceeded && timeoutCts.IsCancellationRequested && !running.UserCancelled && !shutdownCts.IsCancellationRequested && !running.Abandoned;
+                var allPassed = allTargetsSucceeded && !token.IsCancellationRequested && !running.UserCancelled && !shutdownCts.IsCancellationRequested && !running.Abandoned;
 
                 var prepareFailures = new MultiTargetError?[contexts.Length];
                 var prepareCancelledByUser = false;
+                var prepareShutdown = false;
                 var prepareTimedOut = false;
 
-                // Stage 3a: Prepare commit across all parked targets in parallel under userCancelCts + bounded prepare timeout.
-                // If any target fails liveness/prepare or Stop/timeout arrives during prepare, zero COMMITs are sent and all peers roll back.
+                // Stage 3a: Prepare commit across all parked targets in parallel under userCancelCts + shutdownCts + bounded prepare timeout.
+                // If any target fails liveness/prepare or Stop/shutdown/timeout arrives during prepare, zero COMMITs are sent and all peers roll back.
                 if (allPassed)
                 {
-                    using var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token);
+                    using var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, shutdownCts.Token);
                     prepareCts.CancelAfter(TimeSpan.FromSeconds(CommitTimeoutSeconds));
                     var prepareToken = prepareCts.Token;
                     var prepareResults = new MultiPrepareResult[contexts.Length];
@@ -336,9 +364,15 @@ internal sealed class MultiQueryCoordinator(
 
                     await Task.WhenAll(prepareTasks).ConfigureAwait(false);
 
-                    var allPrepared = !userCancelCts.IsCancellationRequested && !running.UserCancelled && !running.Abandoned;
-                    if (!allPrepared)
+                    var allPrepared = true;
+                    if (shutdownCts.IsCancellationRequested || running.Abandoned)
                     {
+                        allPrepared = false;
+                        prepareShutdown = true;
+                    }
+                    else if (userCancelCts.IsCancellationRequested || running.UserCancelled)
+                    {
+                        allPrepared = false;
                         prepareCancelledByUser = true;
                     }
                     else
@@ -364,7 +398,9 @@ internal sealed class MultiQueryCoordinator(
                     if (!allPrepared)
                     {
                         allPassed = false;
-                        if (prepareCancelledByUser)
+                        if (prepareShutdown)
+                            messages.Add("The transaction commit was cancelled during shutdown; all targets were rolled back.", MessageKind.Error);
+                        else if (prepareCancelledByUser)
                             messages.Add("The transaction commit was cancelled during preparation; all targets were rolled back.", MessageKind.Error);
                         else if (prepareTimedOut)
                             messages.Add("Commit preparation timed out before commit was sent; all targets were rolled back.", MessageKind.Error);
@@ -378,10 +414,12 @@ internal sealed class MultiQueryCoordinator(
                 if (allPassed)
                 {
                     // Stage 3b: Irrevocable Commit — every target passed PrepareCommitAsync, so run COMMIT under a fresh
-                    // bounded CommitTimeoutSeconds NOT linked to userCancelCts. A post-decision Stop cannot abort slower peers
-                    // after faster peers already committed.
+                    // bounded CommitTimeoutSeconds linked ONLY to shutdownCts (never userCancelCts). A post-decision user Stop
+                    // cannot abort slower peers after faster peers already committed, while backend shutdown still stops promptly.
                     enteredPhase2Commit = true;
-                    using var commitCts = new CancellationTokenSource(TimeSpan.FromSeconds(CommitTimeoutSeconds));
+                    if (running.Abandoned) TryCancel(shutdownCts);
+                    using var commitCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownCts.Token);
+                    commitCts.CancelAfter(TimeSpan.FromSeconds(CommitTimeoutSeconds));
                     var commitToken = commitCts.Token;
                     var commitTasks = new Task[contexts.Length];
                     for (var i = 0; i < contexts.Length; i++)
@@ -414,7 +452,9 @@ internal sealed class MultiQueryCoordinator(
                             if (commitResult.Outcome is MultiCommitOutcome.Refused or MultiCommitOutcome.CancelledBeforeSend)
                                 SqlServerMultiRunner.MarkRolledBackPreview(targetResultSets[index], events);
 
+                            var shutDown = shutdownCts.IsCancellationRequested || running.Abandoned;
                             var timedOutBeforeSend = commitResult.Outcome == MultiCommitOutcome.CancelledBeforeSend
+                                && !shutDown
                                 && (string.Equals(commitResult.Error?.Code, "TIMEOUT", StringComparison.Ordinal) || !running.UserCancelled);
                             var committedStatus = commitResult.Outcome switch
                             {
@@ -426,8 +466,14 @@ internal sealed class MultiQueryCoordinator(
                             MultiTargetError? committedError = commitResult.Outcome switch
                             {
                                 MultiCommitOutcome.Committed => null,
-                                MultiCommitOutcome.CancelledBeforeSend when timedOutBeforeSend => new MultiTargetError("TIMEOUT", "The query exceeded its execution timeout before commit was sent."),
-                                MultiCommitOutcome.CancelledBeforeSend => new MultiTargetError("CANCELLED", commitResult.Error?.Message ?? "The transaction commit was cancelled before it was sent."),
+                                MultiCommitOutcome.CancelledBeforeSend when timedOutBeforeSend => ClampError(
+                                    commitResult.Error is { Message.Length: > 0 } err
+                                        ? err with { Code = "TIMEOUT" }
+                                        : new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent.")),
+                                MultiCommitOutcome.CancelledBeforeSend => new MultiTargetError("CANCELLED",
+                                    shutDown
+                                        ? "The transaction commit was cancelled during shutdown before it was sent."
+                                        : commitResult.Error?.Message ?? "The transaction commit was cancelled before it was sent."),
                                 _ => commitResult.Error is { } err ? ClampError(err) : null
                             };
                             if (committedError is not null)
@@ -553,8 +599,11 @@ internal sealed class MultiQueryCoordinator(
             // Once Phase 2 Commit was entered, decouple autoCombine from the Phase 1 timeout timer so an expiring
             // Phase 1 timer during commit cannot silently suppress autoCombine on a completed run.
             List<string>? combineWarnings = null;
-            var combineToken = enteredPhase2Commit ? userCancelCts.Token : token;
-            if (args.AutoCombine != false && combiner is not null && !combineToken.IsCancellationRequested && !running.UserCancelled)
+            using var postCommitCombineCts = enteredPhase2Commit
+                ? CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, shutdownCts.Token)
+                : null;
+            var combineToken = postCommitCombineCts?.Token ?? token;
+            if (args.AutoCombine != false && combiner is not null && !combineToken.IsCancellationRequested && !running.UserCancelled && !running.Abandoned)
             {
                 var commitInDoubtKeys = new HashSet<string>(
                     finalOutcomes.Where(o => o.Status == "commitInDoubt").Select(o => o.TargetKey),
@@ -577,9 +626,11 @@ internal sealed class MultiQueryCoordinator(
             watch.Stop();
             if (budget is not null) budget.Executing = false;
             contextReg.Dispose();
+            abandonReg.Dispose();
             if (queryRegistered && running is not null)
                 service.UnregisterQuery(args.QueryId, running);
             cancellation?.Dispose();
+            shutdownCts?.Dispose();
             timeoutCts?.Dispose();
             userCancelCts?.Dispose();
             if (sessionEntered) service.EndSessionRun(args.SessionId, args.QueryId);
@@ -596,7 +647,8 @@ internal sealed class MultiQueryCoordinator(
         bool usedDefaultTransactionTimeout,
         IMultiQueryQuota quota,
         SqlService.RunningQuery running,
-        CancellationTokenSource outerCancellation,
+        CancellationTokenSource timeoutCts,
+        CancellationTokenSource shutdownCts,
         QueryBudget budget,
         QueryMessages messages,
         QueryEventSink events)
@@ -607,9 +659,9 @@ internal sealed class MultiQueryCoordinator(
         var stopOnError = args.StopOnError ?? false;
         var discardResults = args.DiscardResults ?? false;
         var preflightDryRun = args.PreflightDryRun ?? false;
-        Func<bool> isAbandoned = () => running.Abandoned;
+        Func<bool> isAbandoned = () => running.Abandoned || shutdownCts.IsCancellationRequested;
         Func<bool> isUserCancelled = () => running.UserCancelled;
-        Func<bool> isTimedOut = () => !running.UserCancelled && outerCancellation.IsCancellationRequested;
+        Func<bool> isTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested && timeoutCts.IsCancellationRequested;
 
         for (var i = 0; i < args.Targets.Length; i++)
         {
@@ -677,6 +729,8 @@ internal sealed class MultiQueryCoordinator(
         QueryMultiArgs args,
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
+        CancellationTokenSource timeoutCts,
+        CancellationTokenSource shutdownCts,
         bool usedDefaultTransactionTimeout,
         QueryMessages messages,
         QueryEventSink events,
@@ -695,7 +749,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             if (violations.Count > 0)
@@ -731,7 +785,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             foreach (var item in crossOutcomes)
@@ -755,7 +809,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
             catch (RequestException error)
             {
@@ -810,13 +864,16 @@ internal sealed class MultiQueryCoordinator(
     private static PreflightFailure BuildCancelledPreflight(
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
+        CancellationTokenSource timeoutCts,
+        CancellationTokenSource shutdownCts,
         bool usedDefaultTransactionTimeout,
         QueryMessages messages,
         QueryEventSink events,
         Stopwatch watch)
     {
-        var status = running.UserCancelled ? "cancelled" : "timedOut";
-        var err = running.UserCancelled
+        var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested;
+        var status = isCancelled ? "cancelled" : "timedOut";
+        var err = isCancelled
             ? new MultiTargetError("CANCELLED", "The query was cancelled during pre-flight.")
             : new MultiTargetError("TIMEOUT", usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : "The query exceeded its execution timeout during pre-flight.");
         messages.Add(err.Message, MessageKind.Error);
