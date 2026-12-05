@@ -51,8 +51,13 @@ internal static class SsisScriptMatrixHostChecks
         }
 
         var manifestPath = Environment.GetEnvironmentVariable(ManifestEnvVar);
-        if (!string.IsNullOrWhiteSpace(manifestPath) && File.Exists(manifestPath))
+        if (!string.IsNullOrWhiteSpace(manifestPath))
         {
+            check(File.Exists(manifestPath), $"{ManifestEnvVar} points to an existing manifest file ({manifestPath})");
+            if (!File.Exists(manifestPath))
+            {
+                return;
+            }
             RunLiveManifestCells(check, locator, manifestPath!);
         }
         else
@@ -82,8 +87,9 @@ internal static class SsisScriptMatrixHostChecks
             var alphaBytes = Encoding.UTF8.GetBytes(BuildSyntheticPackageXml("AlphaPkg"));
             var betaBytes = Encoding.UTF8.GetBytes(BuildSyntheticPackageXml("BetaPkg"));
 
-            var alphaStageId = StageBytes(begin, chunk, commit, alphaBytes, "17.0", 1);
-            var betaStageId = StageBytes(begin, chunk, commit, betaBytes, "17.0", 2);
+            uint nextReqId = 1;
+            var alphaStageId = StageBytes(begin, chunk, commit, alphaBytes, "17.0", ref nextReqId);
+            var betaStageId = StageBytes(begin, chunk, commit, betaBytes, "17.0", ref nextReqId);
 
             alphaBuffer = store.PeekAssembledForTest(alphaStageId);
             betaBuffer = store.PeekAssembledForTest(betaStageId);
@@ -133,6 +139,13 @@ internal static class SsisScriptMatrixHostChecks
         var root = doc.DocumentElement!;
         var targetBand = root.GetAttribute("targetBand");
         var outputDir = root.GetAttribute("outputDir");
+        if (Directory.Exists(outputDir))
+        {
+            foreach (var staleFile in Directory.EnumerateFiles(outputDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                File.Delete(staleFile);
+            }
+        }
         Directory.CreateDirectory(outputDir);
 
         var ispacByProject = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -172,7 +185,7 @@ internal static class SsisScriptMatrixHostChecks
                 var pkgName = cellEl.GetAttribute("packageName");
                 var pkgBase = Path.GetFileNameWithoutExtension(pkgName);
 
-                var stageId = StageBytes(begin, chunk, commit, ispacBytesByProject[projName], targetBand, reqSeq++);
+                var stageId = StageBytes(begin, chunk, commit, ispacBytesByProject[projName], targetBand, ref reqSeq);
                 var buf = store.PeekAssembledForTest(stageId);
                 if (buf is not null) stagedBuffers.Add(buf);
 
@@ -273,7 +286,7 @@ internal static class SsisScriptMatrixHostChecks
         {
             var pkgName = projName + "Pkg.dtsx";
             var ispacBytes = BuildMinimalIspacBytes(projName, pkgName, numericBand);
-            var stageId = StageBytes(begin, chunk, commit, ispacBytes, targetBand, reqSeq++);
+            var stageId = StageBytes(begin, chunk, commit, ispacBytes, targetBand, ref reqSeq);
             using var ctx = new RequestContext(reqSeq++, ExecutionRunHandler.MethodName, 60_000);
             var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -296,7 +309,7 @@ internal static class SsisScriptMatrixHostChecks
         StageCommitHandler commit,
         byte[] payload,
         string targetBand,
-        uint reqIdBase)
+        ref uint nextReqId)
     {
         const int chunkSize = 1024 * 1024;
         var chunkCount = Math.Max(1, (payload.Length + chunkSize - 1) / chunkSize);
@@ -306,7 +319,7 @@ internal static class SsisScriptMatrixHostChecks
             sha256 = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", string.Empty).ToLowerInvariant();
         }
 
-        using var beginCtx = new RequestContext(reqIdBase * 10, StageBeginHandler.MethodName, 30_000);
+        using var beginCtx = new RequestContext(nextReqId++, StageBeginHandler.MethodName, 30_000);
         var beginRes = (Dictionary<string, object?>)begin.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["kind"] = "project",
@@ -320,7 +333,7 @@ internal static class SsisScriptMatrixHostChecks
         {
             var offset = i * chunkSize;
             var len = Math.Min(chunkSize, payload.Length - offset);
-            using var chunkCtx = new RequestContext(reqIdBase * 10 + 1 + (uint)i, StageChunkHandler.MethodName, 30_000);
+            using var chunkCtx = new RequestContext(nextReqId++, StageChunkHandler.MethodName, 30_000);
             chunk.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["stageId"] = stageId,
@@ -329,7 +342,7 @@ internal static class SsisScriptMatrixHostChecks
             }, chunkCtx).GetAwaiter().GetResult();
         }
 
-        using var commitCtx = new RequestContext(reqIdBase * 10 + 9, StageCommitHandler.MethodName, 30_000);
+        using var commitCtx = new RequestContext(nextReqId++, StageCommitHandler.MethodName, 30_000);
         commit.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["stageId"] = stageId,

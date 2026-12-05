@@ -534,16 +534,23 @@ internal static class SsisScriptMatrixLiveChecks
                 }
             }
 
-            // Assert zero leftover scratch SSISDB folder.
+            // Assert zero leftover scratch SSISDB folder (never swallow Check failures inside try/catch!).
+            SqlRun? verifyClean = null;
+            Exception? verifyCleanError = null;
             try
             {
-                var verifyClean = await Sql($"SELECT COUNT(*) FROM [catalog].[folders] WHERE [name] = N'{EscapeSqlLiteral(ssisdbFolder)}';", "SSISDB");
-                check(verifyClean.Status == "completed" && verifyClean.Sets.Count > 0 && verifyClean.Sets[0][0][0] == "0",
-                    $"scratch SSISDB folder '{ssisdbFolder}' cleanly removed with zero leftovers");
+                verifyClean = await Sql($"SELECT COUNT(*) FROM [catalog].[folders] WHERE [name] = N'{EscapeSqlLiteral(ssisdbFolder)}';", "SSISDB");
             }
-            catch
+            catch (Exception ex)
             {
-                // Best-effort check if SSISDB wasn't reachable.
+                verifyCleanError = ex;
+            }
+            if (folderCreated || verifyClean is not null)
+            {
+                check(verifyCleanError is null
+                    && verifyClean is { Status: "completed", Sets.Count: > 0 }
+                    && verifyClean.Sets[0][0][0] == "0",
+                    $"scratch SSISDB folder '{ssisdbFolder}' cleanly removed with zero leftovers (err={verifyCleanError?.Message ?? verifyClean?.Error ?? "none"})");
             }
 
             // Clean up temporary workspace unconditionally.
@@ -1451,159 +1458,171 @@ internal static class SsisScriptMatrixLiveChecks
                 CreateNoWindow = true,
             },
         };
-        var priorEnc = Console.InputEncoding;
-        try
-        {
-            Console.InputEncoding = Utf8NoBom;
-            check(proc.Start(), "started Varia.SsisHost.exe for Protocol v2 live matrix verification");
-        }
-        finally
-        {
-            Console.InputEncoding = priorEnc;
-        }
+        check(proc.Start(), "started Varia.SsisHost.exe for Protocol v2 live matrix verification");
 
         var stderrTask = proc.StandardError.ReadToEndAsync();
         var stdin = proc.StandardInput.BaseStream;
         var stdout = proc.StandardOutput.BaseStream;
         var reader = new FrameReader(stdout, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
 
-        uint nextId = 1;
-
-        void SendFrame(FrameKind kind, uint id, uint arg, object? payload)
+        try
         {
-            var body = payload is null ? Array.Empty<byte>() : JsonBridge.Encode(payload, json);
-            var bytes = Frames.Encode(kind, id, arg, body);
-            stdin.Write(bytes, 0, bytes.Length);
-            stdin.Flush();
-        }
+            uint nextId = 1;
 
-        (JsonElement Result, List<string> Logs) CallRpc(string method, object parameters, uint deadlineMs = 120_000)
-        {
-            var reqId = nextId++;
-            SendFrame(FrameKind.Request, reqId, deadlineMs, new Dictionary<string, object?>
+            void SendFrame(FrameKind kind, uint id, uint arg, object? payload)
             {
-                ["method"] = method,
-                ["params"] = parameters,
-            });
-            var logs = new List<string>();
-            while (true)
+                var body = payload is null ? Array.Empty<byte>() : JsonBridge.Encode(payload, json);
+                var bytes = Frames.Encode(kind, id, arg, body);
+                stdin.Write(bytes, 0, bytes.Length);
+                stdin.Flush();
+            }
+
+            (JsonElement Result, List<string> Logs) CallRpc(string method, object parameters, uint deadlineMs = 120_000)
             {
-                var frame = reader.Read() ?? throw new InvalidOperationException($"Varia.SsisHost.exe closed stdout while awaiting {method}.");
-                if (frame.Header.Kind == FrameKind.Event && frame.Header.Id == reqId)
+                var reqId = nextId++;
+                SendFrame(FrameKind.Request, reqId, deadlineMs, new Dictionary<string, object?>
                 {
-                    var ev = JsonBridge.ParseControl(frame.Body);
-                    if (ev.ValueKind == JsonValueKind.Object
-                        && ev.TryGetProperty("type", out var typeProp)
-                        && typeProp.GetString() == "execution.log"
-                        && ev.TryGetProperty("entries", out var entries)
-                        && entries.ValueKind == JsonValueKind.Array)
+                    ["method"] = method,
+                    ["params"] = parameters,
+                });
+                var logs = new List<string>();
+                while (true)
+                {
+                    var frame = reader.Read() ?? throw new InvalidOperationException($"Varia.SsisHost.exe closed stdout while awaiting {method}.");
+                    if (frame.Header.Kind == FrameKind.Event && frame.Header.Id == reqId)
                     {
-                        foreach (var entry in entries.EnumerateArray())
+                        var ev = JsonBridge.ParseControl(frame.Body);
+                        if (ev.ValueKind == JsonValueKind.Object
+                            && ev.TryGetProperty("type", out var typeProp)
+                            && typeProp.GetString() == "execution.log"
+                            && ev.TryGetProperty("entries", out var entries)
+                            && entries.ValueKind == JsonValueKind.Array)
                         {
-                            if (entry.TryGetProperty("message", out var msg))
+                            foreach (var entry in entries.EnumerateArray())
                             {
-                                logs.Add(msg.GetString() ?? string.Empty);
+                                if (entry.TryGetProperty("message", out var msg))
+                                {
+                                    logs.Add(msg.GetString() ?? string.Empty);
+                                }
                             }
                         }
+                        continue;
                     }
-                    continue;
-                }
-                if (frame.Header.Kind == FrameKind.Response && frame.Header.Id == reqId)
-                {
-                    var resp = JsonBridge.ParseControl(frame.Body);
-                    if (resp.TryGetProperty("error", out var err))
+                    if (frame.Header.Kind == FrameKind.Response && frame.Header.Id == reqId)
                     {
-                        throw new InvalidOperationException($"Varia.SsisHost RPC '{method}' failed: {err.GetRawText()}");
+                        var resp = JsonBridge.ParseControl(frame.Body);
+                        if (resp.TryGetProperty("error", out var err))
+                        {
+                            throw new InvalidOperationException($"Varia.SsisHost RPC '{method}' failed: {err.GetRawText()}");
+                        }
+                        return (resp.GetProperty("result"), logs);
                     }
-                    return (resp.GetProperty("result"), logs);
                 }
             }
-        }
 
-        // HELLO handshake
-        SendFrame(FrameKind.Hello, 0, 0, new Dictionary<string, object?>
-        {
-            ["versions"] = new[] { 2, 2 },
-            ["generation"] = 1,
-            ["maxFrameBytes"] = ProtocolLimits.ResponseBody,
-            ["app"] = "varia-matrix-live",
-        });
-        var hello = reader.Read();
-        check(hello is { Header.Kind: FrameKind.Hello }, "Varia.SsisHost.exe answered Protocol v2 HELLO");
-
-        // Pre-read both .ispac archives in memory; ExecutionRunHandler consumes & zeroes each stageId per run.
-        var ispacBytesByProject = new Dictionary<string, (byte[] Bytes, string Sha256)>(StringComparer.Ordinal);
-        foreach (var (projName, ispacPath) in ispacPaths)
-        {
-            var bytes = File.ReadAllBytes(ispacPath);
-            var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            ispacBytesByProject[projName] = (bytes, sha256);
-        }
-
-        string StageIspac(string projName)
-        {
-            var (bytes, sha256) = ispacBytesByProject[projName];
-            const int chunkSize = 1024 * 1024;
-            var chunkCount = Math.Max(1, (bytes.Length + chunkSize - 1) / chunkSize);
-
-            var (beginRes, _) = CallRpc("ssisHost.stage.begin", new Dictionary<string, object?>
+            // HELLO handshake
+            SendFrame(FrameKind.Hello, 0, 0, new Dictionary<string, object?>
             {
-                ["kind"] = "project",
-                ["totalBytes"] = bytes.Length,
-                ["expectedChunks"] = chunkCount,
-                ["targetBand"] = targetBand,
+                ["versions"] = new[] { 2, 2 },
+                ["generation"] = 1,
+                ["maxFrameBytes"] = ProtocolLimits.ResponseBody,
+                ["app"] = "varia-matrix-live",
             });
-            var stageId = beginRes.GetProperty("stageId").GetString()!;
+            var hello = reader.Read();
+            check(hello is { Header.Kind: FrameKind.Hello }, "Varia.SsisHost.exe answered Protocol v2 HELLO");
 
-            for (var i = 0; i < chunkCount; i++)
+            // Pre-read both .ispac archives in memory; ExecutionRunHandler consumes & zeroes each stageId per run.
+            var ispacBytesByProject = new Dictionary<string, (byte[] Bytes, string Sha256)>(StringComparer.Ordinal);
+            foreach (var (projName, ispacPath) in ispacPaths)
             {
-                var offset = i * chunkSize;
-                var len = Math.Min(chunkSize, bytes.Length - offset);
-                CallRpc("ssisHost.stage.chunk", new Dictionary<string, object?>
+                var bytes = File.ReadAllBytes(ispacPath);
+                var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                ispacBytesByProject[projName] = (bytes, sha256);
+            }
+
+            string StageIspac(string projName)
+            {
+                var (bytes, sha256) = ispacBytesByProject[projName];
+                const int chunkSize = 1024 * 1024;
+                var chunkCount = Math.Max(1, (bytes.Length + chunkSize - 1) / chunkSize);
+
+                var (beginRes, _) = CallRpc("ssisHost.stage.begin", new Dictionary<string, object?>
+                {
+                    ["kind"] = "project",
+                    ["totalBytes"] = bytes.Length,
+                    ["expectedChunks"] = chunkCount,
+                    ["targetBand"] = targetBand,
+                });
+                var stageId = beginRes.GetProperty("stageId").GetString()!;
+
+                for (var i = 0; i < chunkCount; i++)
+                {
+                    var offset = i * chunkSize;
+                    var len = Math.Min(chunkSize, bytes.Length - offset);
+                    CallRpc("ssisHost.stage.chunk", new Dictionary<string, object?>
+                    {
+                        ["stageId"] = stageId,
+                        ["index"] = i,
+                        ["dataBase64"] = Convert.ToBase64String(bytes, offset, len),
+                    });
+                }
+
+                CallRpc("ssisHost.stage.commit", new Dictionary<string, object?>
                 {
                     ["stageId"] = stageId,
-                    ["index"] = i,
-                    ["dataBase64"] = Convert.ToBase64String(bytes, offset, len),
+                    ["sha256"] = sha256,
                 });
+                return stageId;
             }
 
-            CallRpc("ssisHost.stage.commit", new Dictionary<string, object?>
+            // Execute all 12 packages through ExecutionRunHandler (`kind: "project"`).
+            foreach (var cell in cells)
             {
-                ["stageId"] = stageId,
-                ["sha256"] = sha256,
-            });
-            return stageId;
-        }
+                var key = $"{cell.Project.Name}/{cell.PackageName}";
+                var stageId = StageIspac(cell.Project.Name);
+                var (execRes, logs) = CallRpc("ssisHost.exec.run", new Dictionary<string, object?>
+                {
+                    ["trusted"] = true,
+                    ["runId"] = "matrix-" + Guid.NewGuid().ToString("N")[..12],
+                    ["kind"] = "project",
+                    ["scope"] = "package",
+                    ["stageId"] = stageId,
+                    ["packageEntryName"] = cell.PackageName,
+                    ["targetBand"] = targetBand,
+                });
 
-        // Execute all 12 packages through ExecutionRunHandler (`kind: "project"`).
-        foreach (var cell in cells)
+                var status = execRes.TryGetProperty("status", out var st) ? st.GetString() : null;
+                var okProp = execRes.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+                var msg = execRes.TryGetProperty("message", out var msgEl) ? msgEl.GetString() : null;
+                var combinedLogs = string.Join("\n", logs);
+                var (verified, summary) = VerifyCellOutputs(cell, hostOutDir, combinedLogs);
+                var ok = okProp && status == "succeeded" && verified;
+                check(ok, $"Varia.SsisHost {key} ({cell.TierLabel} {cell.Kind}) status={status} output=({summary}) msg={msg} logs={TrimForDiagnostic(combinedLogs)}");
+                hostPassMap[key] = (ok, summary);
+            }
+
+            stdin.Close();
+            var exited = proc.WaitForExit(10_000);
+            if (!exited)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                proc.WaitForExit(5_000);
+            }
+            var exitCode = exited ? proc.ExitCode : -1;
+            var stderrCompleted = await Task.WhenAny(stderrTask, Task.Delay(5_000)) == stderrTask;
+            var stderrText = stderrCompleted ? await stderrTask : "<stderr read timed out>";
+            check(exited && exitCode == 0,
+                $"Varia.SsisHost.exe exited cleanly after 12/12 runs (exited={exited}, exit={exitCode}, stderr={TrimForDiagnostic(stderrText)})");
+        }
+        finally
         {
-            var key = $"{cell.Project.Name}/{cell.PackageName}";
-            var stageId = StageIspac(cell.Project.Name);
-            var (execRes, logs) = CallRpc("ssisHost.exec.run", new Dictionary<string, object?>
+            try { stdin.Close(); } catch { }
+            if (!proc.HasExited)
             {
-                ["trusted"] = true,
-                ["runId"] = "matrix-" + Guid.NewGuid().ToString("N")[..12],
-                ["kind"] = "project",
-                ["scope"] = "package",
-                ["stageId"] = stageId,
-                ["packageEntryName"] = cell.PackageName,
-                ["targetBand"] = targetBand,
-            });
-
-            var status = execRes.TryGetProperty("status", out var st) ? st.GetString() : null;
-            var okProp = execRes.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
-            var msg = execRes.TryGetProperty("message", out var msgEl) ? msgEl.GetString() : null;
-            var combinedLogs = string.Join("\n", logs);
-            var (verified, summary) = VerifyCellOutputs(cell, hostOutDir, combinedLogs);
-            var ok = okProp && status == "succeeded" && verified;
-            check(ok, $"Varia.SsisHost {key} ({cell.TierLabel} {cell.Kind}) status={status} output=({summary}) msg={msg} logs={TrimForDiagnostic(combinedLogs)}");
-            hostPassMap[key] = (ok, summary);
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                try { proc.WaitForExit(5_000); } catch { }
+            }
         }
-
-        stdin.Close();
-        check(proc.WaitForExit(10_000) && proc.ExitCode == 0,
-            $"Varia.SsisHost.exe exited cleanly after 12/12 runs (exit={proc.ExitCode}, stderr={TrimForDiagnostic(await stderrTask)})");
     }
 
     private static async Task<(int Status, long ExecutionId, string EventText)> ExecuteSsisDbPackageAsync(
