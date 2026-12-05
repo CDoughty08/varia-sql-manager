@@ -163,7 +163,10 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     return session.createProject(input)
   }, 'Could not create SSIS project.')
 
-  register('varia:ssis-studio-close-solution', () => session.closeSolution(), 'Could not close SSIS solution.')
+  register('varia:ssis-studio-close-solution', () => {
+    deps.execution?.scrubDataViewers()
+    return session.closeSolution()
+  }, 'Could not close SSIS solution.')
 
   register('varia:ssis-studio-load-project', async arg => {
     const { projectId, requestId } = ssisProjectIdSchema.parse(arg)

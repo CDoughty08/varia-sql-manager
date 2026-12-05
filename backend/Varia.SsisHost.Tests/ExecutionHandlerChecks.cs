@@ -604,7 +604,17 @@ internal static class ExecutionHandlerChecks
         using var registry = new ExecutionRegistry();
         var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
 
-        var bytes = Encoding.UTF8.GetBytes(SamplePackageXml);
+        using var zipMs = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(zipMs, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var manifestEntry = zip.CreateEntry("@Project.manifest");
+            using (var sw = new StreamWriter(manifestEntry.Open(), new UTF8Encoding(false)))
+                sw.Write("<SSIS:Project xmlns:SSIS=\"www.microsoft.com/SqlServer/SSIS\" SSIS:ProtectionLevel=\"0\"><SSIS:Properties><SSIS:Property SSIS:Name=\"Name\">DemoProj</SSIS:Property></SSIS:Properties></SSIS:Project>");
+            var pkgEntry = zip.CreateEntry("DailyWarehouseLoad.dtsx");
+            using (var sw = new StreamWriter(pkgEntry.Open(), new UTF8Encoding(false)))
+                sw.Write(SamplePackageXml);
+        }
+        var bytes = zipMs.ToArray();
         var stageId = store.Begin("project", bytes.Length, 1, "16.0");
         store.AddChunk(stageId, 0, bytes);
         store.Commit(stageId, null);
@@ -886,10 +896,18 @@ public static class SyntheticDtsRuntimeCore
     {
         if (accessMode != 0 && !stream.CanWrite)
             throw new IOException("Cannot open package because FileMode or FileAccess value is not valid for the stream.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
-        var xml = reader.ReadToEnd();
-        var pkg = LoadPackageFromXml(packageType, xml);
-        var items = new List<SyntheticPackageItem> { new SyntheticPackageItem("DailyWarehouseLoad.dtsx", pkg) };
+        var items = new List<SyntheticPackageItem>();
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Read, leaveOpen: true))
+        {
+            foreach (var entry in archive.Entries)
+            {
+                if (!entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase)) continue;
+                using var reader = new StreamReader(entry.Open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                var xml = reader.ReadToEnd();
+                var pkg = LoadPackageFromXml(packageType, xml);
+                items.Add(new SyntheticPackageItem(entry.FullName, pkg));
+            }
+        }
         return Activator.CreateInstance(projectType, items)!;
     }
 

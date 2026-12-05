@@ -1,7 +1,7 @@
 import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import { ssisCanvasOf, ssisExplorerOf } from '../menus/targets'
-import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
+import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
@@ -253,6 +253,18 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.detachScriptToLocalCopy?.(target?.nodeId)
+      }
+    }),
+    // SSIS Studio Interactive Live Data Viewers commands (PR 7B)
+    commands.register('ssisCanvas.attachDataViewer', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.attachDataViewer?.(target?.constraintId)
+      }
+    }),
+    commands.register('ssisDataViewer.find', {
+      run: () => {
+        triggerSsisDataViewerFind()
       }
     })
   ]

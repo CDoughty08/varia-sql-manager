@@ -2114,6 +2114,23 @@ export const commandCatalog = {
     title: 'Detach Linked Script to Local Copy', category: 'Integration Services', icon: 'debug-disconnect', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 3, title: 'Detach to Local Copy', mnemonic: 'l', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
+  },
+  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
+  'ssisCanvas.attachDataViewer': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
+    keywords: ['ssis', 'viewer', 'tap', 'inspect', 'rows', 'dataflow', 'path'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS Data Flow and select a path to attach a live Data Viewer.',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Attach Data Viewer', mnemonic: 'v', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow" }]
+  },
+  'ssisDataViewer.find': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find in Live Data Viewer', category: 'Integration Services', icon: 'search',
+    keywords: ['ssis', 'viewer', 'find', 'search', 'grid', 'rows'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
+    keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

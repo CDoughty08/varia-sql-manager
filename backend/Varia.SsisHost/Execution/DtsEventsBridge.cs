@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -29,6 +30,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private readonly ConcurrentDictionary<string, long> startTicks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> failedNodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, long> cumulativePipelineRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> suppressedTapComponents = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> suppressedUpstreamPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, InjectedTapRecord> downstreamPathAliases = new(StringComparer.OrdinalIgnoreCase);
     private int errorCount;
     private int warningCount;
 
@@ -40,6 +44,31 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         this.batcher = batcher ?? throw new ArgumentNullException(nameof(batcher));
         this.isCancelled = isCancelled ?? throw new ArgumentNullException(nameof(isCancelled));
         this.onScriptProxyPid = onScriptProxyPid;
+    }
+
+    /// <summary>
+    /// Registers tap-path aliases for spliced VariaTap_N components so OnPipelineRowsSent remaps
+    /// Tap -&gt; Dest back to the original Source -&gt; Dest path and suppresses the duplicate Source -&gt; Tap hop.
+    /// </summary>
+    public void RegisterTapPathAliases(IReadOnlyList<InjectedTapRecord>? taps)
+    {
+        if (taps is null || taps.Count == 0) return;
+        foreach (var tap in taps)
+        {
+            if (!string.IsNullOrWhiteSpace(tap.TapComponentName))
+                suppressedTapComponents.Add(tap.TapComponentName.Trim());
+            if (!string.IsNullOrWhiteSpace(tap.UpstreamPathId))
+                suppressedUpstreamPaths.Add(tap.UpstreamPathId.Trim());
+            if (!string.IsNullOrWhiteSpace(tap.UpstreamPathName))
+                suppressedUpstreamPaths.Add(tap.UpstreamPathName.Trim());
+
+            if (!string.IsNullOrWhiteSpace(tap.DownstreamPathId))
+                downstreamPathAliases[tap.DownstreamPathId.Trim()] = tap;
+            if (!string.IsNullOrWhiteSpace(tap.DownstreamPathName))
+                downstreamPathAliases[tap.DownstreamPathName.Trim()] = tap;
+            if (!string.IsNullOrWhiteSpace(tap.TapComponentName))
+                downstreamPathAliases["src:" + tap.TapComponentName.Trim()] = tap;
+        }
     }
 
     public int ErrorCount => Volatile.Read(ref errorCount);
@@ -244,8 +273,11 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             var rawRows = rowMatch.Groups["rows"].Value.Replace(",", string.Empty);
             if (long.TryParse(rawRows, NumberStyles.Integer, CultureInfo.InvariantCulture, out var rows))
             {
-                parsedRows = rows;
                 var comp = rowMatch.Groups["comp"].Value.Trim();
+                // Suppress synthetic VariaTap_N component row-count info messages so canvas badges stay clean.
+                if (suppressedTapComponents.Contains(comp))
+                    return;
+                parsedRows = rows;
                 batcher.EnqueueRowCount(
                     pathId: null,
                     pathName: comp,
@@ -300,6 +332,33 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             var srcName = eventArgs.Length > 3 ? eventArgs[3]?.ToString() : null;
             var dstName = eventArgs.Length > 5 ? eventArgs[5]?.ToString() : null;
             var bufferRows = Math.Max(0L, TryToInt64(eventArgs[eventArgs.Length - 1]) ?? 0L);
+
+            // Suppress duplicate upstream Source -> VariaTap_N hop.
+            if ((!string.IsNullOrWhiteSpace(dstName) && suppressedTapComponents.Contains(dstName!.Trim()))
+                || (!string.IsNullOrWhiteSpace(pathId) && suppressedUpstreamPaths.Contains(pathId!.Trim()))
+                || (!string.IsNullOrWhiteSpace(pathName) && suppressedUpstreamPaths.Contains(pathName!.Trim())))
+            {
+                return;
+            }
+
+            // Remap downstream VariaTap_N -> Dest hop back to the original Source -> Dest path identity.
+            InjectedTapRecord? alias = null;
+            if (!string.IsNullOrWhiteSpace(srcName) && downstreamPathAliases.TryGetValue("src:" + srcName!.Trim(), out var bySrc))
+                alias = bySrc;
+            else if (!string.IsNullOrWhiteSpace(pathId) && downstreamPathAliases.TryGetValue(pathId!.Trim(), out var byId))
+                alias = byId;
+            else if (!string.IsNullOrWhiteSpace(pathName) && downstreamPathAliases.TryGetValue(pathName!.Trim(), out var byName))
+                alias = byName;
+
+            if (alias is not null)
+            {
+                pathId = alias.OriginalPathId;
+                pathName = alias.OriginalPathName;
+                if (!string.IsNullOrWhiteSpace(alias.SourceComponentName))
+                    srcName = alias.SourceComponentName;
+                if (!string.IsNullOrWhiteSpace(alias.DestComponentName))
+                    dstName = alias.DestComponentName;
+            }
 
             var pathKey = !string.IsNullOrWhiteSpace(pathId)
                 ? pathId!.Trim()

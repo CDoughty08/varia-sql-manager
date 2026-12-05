@@ -1228,13 +1228,17 @@ app.whenReady().then(async () => {
   const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
   const ssisHostExecution = new SsisHostExecutionClient({
     host: ssisHost,
-    onEvent: event => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event) }
+    onEvent: event => {
+      ssisExecution?.recordExecutionEvent(event)
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event)
+    }
   })
   ssisExecution = new SsisExecutionService({
     session: ssisStudioSession,
     trust: ssisTrust,
     client: ssisHostExecution,
-    hostSupported: () => ssisHost?.supported ?? false
+    hostSupported: () => ssisHost?.supported ?? false,
+    getWindow: () => mainWindow
   })
   const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
   const ssisExtensions = new SsisExtensionsService({

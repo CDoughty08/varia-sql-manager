@@ -84,8 +84,8 @@ internal static class SsisScriptMatrixHostChecks
             var commit = new StageCommitHandler(store);
             var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
 
-            var alphaBytes = Encoding.UTF8.GetBytes(BuildSyntheticPackageXml("AlphaPkg"));
-            var betaBytes = Encoding.UTF8.GetBytes(BuildSyntheticPackageXml("BetaPkg"));
+            var alphaBytes = BuildMinimalIspacBytes("ProjectAlpha", "DailyWarehouseLoad.dtsx", "170");
+            var betaBytes = BuildMinimalIspacBytes("ProjectBeta", "DailyWarehouseLoad.dtsx", "170");
 
             uint nextReqId = 1;
             var alphaStageId = StageBytes(begin, chunk, commit, alphaBytes, "17.0", ref nextReqId);

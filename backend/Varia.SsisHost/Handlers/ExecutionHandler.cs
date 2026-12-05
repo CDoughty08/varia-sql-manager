@@ -70,7 +70,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             "targetBand",
             "targetExecutableId",
             "selectedExecutableIds",
-            "pauseAtStart");
+            "pauseAtStart",
+            "dataViewers");
         context.Token.ThrowIfCancellationRequested();
 
         // Defense-in-depth Workspace Trust check inside Varia.SsisHost.
@@ -100,6 +101,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
         var targetExecutableId = ParamValidation.OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
         var selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
+        var dataViewers = ParseDataViewers(parameters);
         var pauseAtStart = parameters.TryGetValue("pauseAtStart", out var pauseObj) && pauseObj is bool p && p;
 
         if (parameters.TryGetValue("pauseAtStart", out var rawPause) && rawPause is not null && rawPause is not bool)
@@ -120,9 +122,12 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         var sw = Stopwatch.StartNew();
         var hostPid = Process.GetCurrentProcess().Id;
         var session = registry.Register(runId, context.Token);
+        using var cancelUnblockReg = session.Token.Register(() => DataViewerSessionRegistry.UnblockRun(runId));
         byte[]? ownedBytes = null;
+        byte[]? patchedBytes = null;
         string? effectiveXml = null;
         IReadOnlyList<string> skippedIds = Array.Empty<string>();
+        IReadOnlyList<InjectedTapRecord> injectedTaps = Array.Empty<InjectedTapRecord>();
         var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : new[] { packagePassword! };
 
         using var batcher = new ExecutionEventBatcher(
@@ -175,6 +180,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     effectiveXml = packageXml;
                 }
             }
+            else
+            {
+                // Defense-in-depth: reuse PR 7G's fail-closed DPAPI UserKey (1/4) validation on .ispac entries.
+                ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+            }
 
             // 2. Load ManagedDTS runtime assembly for targetBand (zero compile-time Microsoft.SqlServer.* refs).
             Assembly managedDts;
@@ -211,6 +221,49 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     skippedIds: skippedIds,
                     message: "ManagedDTS assembly architecture mismatch: " + ex.Message,
                     code: "SSIS_RUNTIME_MISSING");
+            }
+
+            // 2b. If live Data Viewers are attached, emit dynamic PipelineComponent tap, register sessions,
+            //     and splice tap XML strictly in memory BEFORE LoadFromXml / Project.OpenProject.
+            var effectiveBytes = ownedBytes;
+            var effectiveLength = ownedLength;
+            if (dataViewers.Count > 0)
+            {
+                var tapBinding = DataViewerTapRuntime.EnsureTapComponentType(managedDts, targetBand);
+                DataViewerSessionRegistry.RegisterRun(
+                    runId,
+                    dataViewers,
+                    session.Token,
+                    (payload, droppable, sensitive) => context.SendEvent(payload, droppable, sensitive));
+
+                Func<string, string?>? decryptEncryptAll = !string.IsNullOrEmpty(packagePassword)
+                    ? rawXml => TryDecryptEncryptAllInMemory(managedDts, rawXml, packagePassword!)
+                    : null;
+
+                if (kind == "package")
+                {
+                    var tapResult = DataViewerTapInjector.InjectIntoPackageXml(
+                        effectiveXml!,
+                        dataViewers,
+                        tapBinding.UserComponentTypeName,
+                        decryptEncryptAll);
+                    effectiveXml = tapResult.PatchedXml;
+                    injectedTaps = tapResult.Taps;
+                }
+                else
+                {
+                    var (patched, tapResult) = DataViewerTapInjector.InjectIntoProjectArchive(
+                        ownedBytes,
+                        ownedLength,
+                        packageEntryName!,
+                        dataViewers,
+                        tapBinding.UserComponentTypeName,
+                        decryptEncryptAll);
+                    patchedBytes = patched;
+                    effectiveBytes = patched;
+                    effectiveLength = patched.Length;
+                    injectedTaps = tapResult.Taps;
+                }
             }
 
             // 3. Emit execution.started event (and skipped node statuses for subset runs).
@@ -304,6 +357,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     }
                 });
 
+            if (injectedTaps.Count > 0)
+            {
+                bridge.RegisterTapPathAliases(injectedTaps);
+            }
+
             var eventsInterface = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", throwOnError: false, ignoreCase: false)
                 ?? managedDts.GetType("MockDts.IDTSEvents", throwOnError: false, ignoreCase: false);
             var eventsProxy = eventsInterface is not null && eventsInterface.IsInterface
@@ -315,8 +373,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 kind,
                 scope,
                 effectiveXml,
-                ownedBytes,
-                ownedLength,
+                effectiveBytes,
+                effectiveLength,
                 packageEntryName,
                 packagePassword,
                 targetExecutableId,
@@ -347,6 +405,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
         finally
         {
+            DataViewerSessionRegistry.UnregisterRun(runId);
+            if (patchedBytes is not null) SecureBuffer.Zero(patchedBytes);
             if (ownedBytes is not null) SecureBuffer.Zero(ownedBytes);
             if (hasStage) stageStore.Abort(stageId!);
             registry.Unregister(runId);
@@ -667,6 +727,89 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         return result;
     }
 
+    private static IReadOnlyList<DataViewerTapSpec> ParseDataViewers(IReadOnlyDictionary<string, object?> parameters)
+    {
+        if (!parameters.TryGetValue("dataViewers", out var raw) || raw is null)
+            return Array.Empty<DataViewerTapSpec>();
+        if (raw is not IList list)
+            throw new RequestException("INVALID_PARAMS", "Parameter 'dataViewers' must be an array.");
+        if (list.Count > DataViewerSession.MaxViewersPerRun)
+            throw new RequestException("INVALID_PARAMS", $"At most {DataViewerSession.MaxViewersPerRun} Data Viewers may be attached per run.");
+
+        var specs = new List<DataViewerTapSpec>(list.Count);
+        var seenViewerIds = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i] is not IReadOnlyDictionary<string, object?> map)
+                throw new RequestException("INVALID_PARAMS", "Each entry in 'dataViewers' must be an object.");
+
+            ParamValidation.EnsureOnlyKeys(map, "viewerId", "taskId", "pathId", "pathName", "startId", "endId", "startPaused");
+            var viewerId = ParamValidation.RequireString(map, "viewerId", 1, 64).Trim();
+            if (!seenViewerIds.Add(viewerId))
+                throw new RequestException("INVALID_PARAMS", $"Duplicate Data Viewer id '{viewerId}'.");
+            var taskId = ParamValidation.RequireString(map, "taskId", 1, MaxIdChars).Trim();
+            var pathId = ParamValidation.RequireString(map, "pathId", 1, MaxIdChars).Trim();
+            var pathName = ParamValidation.OptionalString(map, "pathName", 1, 260)?.Trim() ?? pathId;
+            var startId = ParamValidation.OptionalString(map, "startId", 1, MaxIdChars)?.Trim();
+            var endId = ParamValidation.OptionalString(map, "endId", 1, MaxIdChars)?.Trim();
+            var startPaused = false;
+            if (map.TryGetValue("startPaused", out var pausedObj) && pausedObj is not null)
+            {
+                if (pausedObj is not bool pb)
+                    throw new RequestException("INVALID_PARAMS", "Parameter 'dataViewers[].startPaused' must be a boolean.");
+                startPaused = pb;
+            }
+            specs.Add(new DataViewerTapSpec(viewerId, taskId, pathId, pathName, startId, endId, startPaused));
+        }
+
+        return specs;
+    }
+
+    private string? TryDecryptEncryptAllInMemory(Assembly managedDts, string encryptedXml, string packagePassword)
+    {
+        object? pkg = null;
+        try
+        {
+            var appType = runtimeLoader.ResolveRequiredType(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
+            var app = Activator.CreateInstance(appType);
+            if (app is null) return null;
+
+            pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, encryptedXml, packagePassword, eventsProxy: null);
+            if (pkg is null) return null;
+
+            var pkgType = pkg.GetType();
+            var protProp = pkgType.GetProperty("ProtectionLevel", BindingFlags.Public | BindingFlags.Instance);
+            if (protProp is not null && protProp.CanWrite && protProp.PropertyType.IsEnum)
+            {
+                // Switch in-memory copy from EncryptAllWithPassword (3) to EncryptSensitiveWithPassword (2)
+                // so <pipeline> XML is readable for tap splicing while sensitive properties stay encrypted.
+                var encSens = Enum.Parse(protProp.PropertyType, "EncryptSensitiveWithPassword", ignoreCase: true);
+                protProp.SetValue(pkg, encSens);
+            }
+
+            foreach (var m in pkgType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(m.Name, "SaveToXML", StringComparison.OrdinalIgnoreCase)) continue;
+                var ps = m.GetParameters();
+                if (ps.Length == 2 && ps[0].ParameterType == typeof(string).MakeByRefType())
+                {
+                    var args = new object?[] { null, null };
+                    m.Invoke(pkg, args);
+                    return args[0] as string;
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (pkg is IDisposable disp) { try { disp.Dispose(); } catch { } }
+        }
+    }
+
     private static void EmitPausedEvent(
         RequestContext context,
         string runId,
@@ -777,6 +920,7 @@ internal sealed class ExecutionStopHandler : ISsisHostHandler
         ParamValidation.EnsureOnlyKeys(parameters, "runId");
         context.Token.ThrowIfCancellationRequested();
         var runId = ParamValidation.RequireString(parameters, "runId", 1, 64).Trim();
+        DataViewerSessionRegistry.UnblockRun(runId);
         var (stopped, found) = registry.Stop(runId);
 
         return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -784,6 +928,39 @@ internal sealed class ExecutionStopHandler : ISsisHostHandler
             ["runId"] = runId,
             ["stopped"] = stopped,
             ["found"] = found
+        });
+    }
+}
+
+/// <summary>Controls an attached live Data Viewer session (pause | resume | stepBuffer | detach) without deadlocking.</summary>
+internal sealed class ExecutionViewerControlHandler : ISsisHostHandler
+{
+    public const string MethodName = "ssisHost.exec.viewerControl";
+
+    public string Method => MethodName;
+    public bool IsSensitiveRequest => false;
+    public bool IsSensitiveResponse => false;
+
+    public Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
+    {
+        ParamValidation.EnsureOnlyKeys(parameters, "runId", "viewerId", "action");
+        context.Token.ThrowIfCancellationRequested();
+
+        var runId = ParamValidation.RequireString(parameters, "runId", 1, 64).Trim();
+        var viewerId = ParamValidation.RequireString(parameters, "viewerId", 1, 64).Trim();
+        var action = ParamValidation.RequireString(parameters, "action", 1, 32).Trim();
+        if (action != "pause" && action != "resume" && action != "stepBuffer" && action != "detach")
+            throw new RequestException("INVALID_PARAMS", "Parameter 'action' must be 'pause', 'resume', 'stepBuffer', or 'detach'.");
+
+        var (applied, found, state) = DataViewerSessionRegistry.Control(runId, viewerId, action);
+        return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["runId"] = runId,
+            ["viewerId"] = viewerId,
+            ["action"] = action,
+            ["applied"] = applied,
+            ["found"] = found,
+            ["state"] = state
         });
     }
 }

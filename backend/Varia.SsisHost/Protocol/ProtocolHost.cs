@@ -362,14 +362,29 @@ internal sealed class ProtocolHost
         outbound.Control(frame, droppable: false, sensitive: sensitive);
     }
 
-    private void SendEvent(RequestContext context, object value, bool droppable)
+    private void SendEvent(RequestContext context, object value, bool droppable, bool sensitive)
     {
         if (!Volatile.Read(ref helloSent) || Volatile.Read(ref exitCode) >= 0) return;
         byte[] body;
-        try { body = MsgPackWriter.EncodeControl(value); }
-        catch (InvalidOperationException) { return; }
-        if (body.Length > (droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody)) return;
-        outbound.Control(Frames.Encode(FrameKind.Event, context.Id, 0, body), droppable: droppable);
+        try
+        {
+            using var writer = new MsgPackWriter(256, sensitive);
+            writer.WriteValue(value, depth: 0);
+            body = writer.ToArray();
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+        var maxBody = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
+        if (body.Length > maxBody)
+        {
+            if (sensitive) SecureBuffer.Zero(body);
+            return;
+        }
+        var frame = Frames.Encode(FrameKind.Event, context.Id, 0, body);
+        if (sensitive) SecureBuffer.Zero(body);
+        outbound.Control(frame, droppable: droppable, sensitive: sensitive);
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)

@@ -101,6 +101,7 @@ interface Pending {
   readonly id: number
   readonly method: SsisHostMethod
   readonly sensitiveResponse: boolean
+  readonly sensitiveEvents: boolean
   readonly resolve: (value: unknown) => void
   readonly reject: (error: SsisHostError) => void
   readonly onEvent?: (event: unknown, bytes: number) => boolean | void
@@ -123,6 +124,7 @@ export class SsisHostConnection {
   private readonly pending = new Map<number, Pending>()
   private readonly abandoned = new Set<number>()
   private readonly sensitiveResponseIds = new Set<number>()
+  private readonly sensitiveEventIds = new Set<number>()
   private readonly lossListeners: ((loss: SsisHostLoss) => void)[] = []
   private readonly queue: { frame: Uint8Array; sensitive: boolean; id?: number }[] = []
   private readonly exited: Promise<void>
@@ -231,9 +233,18 @@ export class SsisHostConnection {
     let resolve!: (value: unknown) => void
     let reject!: (error: SsisHostError) => void
     const done = new Promise<unknown>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
-    const pending: Pending = { id, method, sensitiveResponse: policy.sensitiveResponse === true, resolve, reject, onEvent: o.onEvent }
+    const pending: Pending = {
+      id,
+      method,
+      sensitiveResponse: policy.sensitiveResponse === true,
+      sensitiveEvents: policy.sensitiveEvents === true,
+      resolve,
+      reject,
+      onEvent: o.onEvent
+    }
     this.pending.set(id, pending)
     if (pending.sensitiveResponse) this.sensitiveResponseIds.add(id)
+    if (pending.sensitiveEvents) this.sensitiveEventIds.add(id)
     const backstopMs = o.backstopMs ?? 0
     if (backstopMs > 0) pending.timer = this.clock.setTimeout(() => this.backstop(pending, backstopMs), backstopMs)
     this.write(frame, sensitive, id)
@@ -282,7 +293,11 @@ export class SsisHostConnection {
   private route(frame: ParsedFrame): void {
     const id = frame.id
     const pending = this.pending.get(id)
-    const zeroSensitive = !frame.oversize && (pending?.sensitiveResponse === true || this.sensitiveResponseIds.has(id))
+    const zeroSensitive = !frame.oversize && (
+      pending?.sensitiveResponse === true
+      || this.sensitiveResponseIds.has(id)
+      || (frame.kind === FrameKind.EVENT && (pending?.sensitiveEvents === true || this.sensitiveEventIds.has(id)))
+    )
     try {
       if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
       if (this.abandoned.has(id)) { this.lateFrames++; return }
@@ -301,6 +316,7 @@ export class SsisHostConnection {
       if (keys[0] === 'result') {
         this.settle(pending)
         this.sensitiveResponseIds.delete(id)
+        this.sensitiveEventIds.delete(id)
         pending.resolve((value as { result: unknown }).result)
         return
       }
@@ -308,6 +324,7 @@ export class SsisHostConnection {
       if (!error?.success) return this.contained(pending)
       this.settle(pending)
       this.sensitiveResponseIds.delete(id)
+      this.sensitiveEventIds.delete(id)
       pending.reject(new SsisHostError(knownCodes.has(error.data.code) ? error.data.code as SsisHostErrorCode : 'BACKEND_ERROR', error.data.message))
     } finally {
       if (zeroSensitive) frame.body.fill(0)
@@ -378,6 +395,7 @@ export class SsisHostConnection {
       const oldest = this.abandoned.values().next().value!
       this.abandoned.delete(oldest)
       this.sensitiveResponseIds.delete(oldest)
+      this.sensitiveEventIds.delete(oldest)
     }
   }
 
@@ -431,6 +449,7 @@ export class SsisHostConnection {
     const pending = [...this.pending.values()]
     this.pending.clear()
     this.sensitiveResponseIds.clear()
+    this.sensitiveEventIds.clear()
     const unavailable = ssisHostFailureMessage(cause, this.packaged)
     for (const request of pending) {
       this.clock.clearTimeout(request.timer)

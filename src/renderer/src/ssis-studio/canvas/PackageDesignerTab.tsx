@@ -66,6 +66,7 @@ import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
+import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
 import {
@@ -181,6 +182,7 @@ export default function PackageDesignerTab({
   const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(null)
   const [pauseAtStart, setPauseAtStart] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
+  const [dataViewerOpen, setDataViewerOpen] = useState(false)
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
@@ -977,7 +979,26 @@ export default function PackageDesignerTab({
 
   const execState = studioState.executionsByPackage[packageId]
   const execStatus = execState?.status ?? 'idle'
+  const attachedViewers = studioState.attachedViewersByPackage[packageId] ?? []
+  const liveViewers = studioState.liveViewersByPackage[packageId] ?? {}
+  const liveViewerCount = Object.keys(liveViewers).length
+  const totalViewerCount = Math.max(attachedViewers.length, liveViewerCount)
   const diagState = studioState.diagnosticsByPackage[packageId]
+
+  // Automatically surface the Data Viewer panel as soon as live viewer batches stream in.
+  const prevLiveViewerCountRef = useRef(0)
+  useEffect(() => {
+    if (liveViewerCount > 0 && prevLiveViewerCountRef.current === 0) {
+      setDataViewerOpen(true)
+    }
+    prevLiveViewerCountRef.current = liveViewerCount
+  }, [liveViewerCount])
+
+  const handleCloseDataViewers = useCallback(() => {
+    setDataViewerOpen(false)
+    ssisStudio.detachActiveDataViewers(packageId)
+    ssisStudio.scrubDataViewers(packageId)
+  }, [ssisStudio, packageId])
   const linterDiagnostics = diagState?.linterDiagnostics ?? []
   const validationDiagnostics = diagState?.validationDiagnostics ?? []
   const problemSummary = useMemo(() => {
@@ -1672,6 +1693,22 @@ export default function PackageDesignerTab({
 
       <div className="ssis-bar-spacer" />
 
+      <button
+        type="button"
+        className={`ui-button${dataViewerOpen ? ' is-pressed' : ''}`}
+        data-control-variant="secondary"
+        aria-pressed={dataViewerOpen}
+        title="Toggle Live Data Viewers panel (GridView)"
+        onClick={() => {
+          if (dataViewerOpen) handleCloseDataViewers()
+          else setDataViewerOpen(true)
+        }}
+      >
+        <Icon name="eye" />
+        <span>Data Viewers</span>
+        {totalViewerCount > 0 && <span className="ssis-sub-tab-count">{totalViewerCount}</span>}
+      </button>
+
       <span className="ssis-clean-git-status" title={isLogicalDirty ? 'Unsaved logical changes to .dtsx XML' : layoutSaving ? 'Saving geometry to .varia.json…' : 'Clean Git: layout lives in .varia.json without dirtying .dtsx'}>
         {isLogicalDirty ? <span className="ssis-pill warn">Unsaved .dtsx</span>
           : layoutSaving ? <span className="ssis-pill neutral">Saving .varia.json…</span>
@@ -2040,6 +2077,21 @@ export default function PackageDesignerTab({
         </div>)}
       </div>
     </div>
+
+    <DataViewerPanel
+      open={dataViewerOpen}
+      packageName={graphMeta.packageName || packageName}
+      runId={execState?.runId}
+      executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}
+      attachedSpecs={attachedViewers}
+      liveViewers={liveViewers}
+      onControl={async (runId, viewerId, action) => {
+        await ssisStudio.controlDataViewer({ runId, viewerId, action })
+      }}
+      onExport={async opts => ssisStudio.exportDataViewer(opts)}
+      onDetachAttachedSpec={pathId => ssisStudio.detachAttachedDataViewer(packageId, pathId)}
+      onClose={handleCloseDataViewers}
+    />
 
     <ExecutionOutputDock
       open={outputOpen}

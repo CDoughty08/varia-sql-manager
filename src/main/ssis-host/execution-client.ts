@@ -8,11 +8,15 @@ import {
   type SsisHostTargetBand
 } from '../../shared/ssis-host/methods'
 import {
+  ssisDataViewerLimits,
   ssisExecutionLimits,
   ssisExecutionLogLevels,
   ssisExecutionScopes,
   ssisNodeExecutionStatuses,
   type SsisActiveExecutionSnapshot,
+  type SsisDataViewerAttachSpec,
+  type SsisDataViewerControlInput,
+  type SsisDataViewerControlResult,
   type SsisExecutionEvent,
   type SsisExecutionScope,
   type SsisResumeExecutionResult,
@@ -45,6 +49,10 @@ export interface SsisHostExecutionTransport {
     params: SsisHostMethods['ssisHost.exec.stop']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.stop']['result']>
+  controlDataViewer?(
+    params: SsisHostMethods['ssisHost.exec.viewerControl']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.exec.viewerControl']['result']>
   cancel(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
   stop(): Promise<void>
@@ -54,13 +62,17 @@ export interface HostExecutionStartParams {
   readonly trusted: boolean
   readonly packageId: string
   readonly packageName: string
+  readonly kind?: 'package' | 'project'
   readonly scope: SsisExecutionScope
   readonly targetBand: SsisHostTargetBand
-  readonly packageXml: string
+  readonly packageXml?: string
+  readonly ispacBytes?: Uint8Array
+  readonly packageEntryName?: string
   readonly packagePassword?: string
   readonly targetExecutableId?: string
   readonly selectedExecutableIds?: readonly string[]
   readonly pauseAtStart?: boolean
+  readonly dataViewers?: readonly SsisDataViewerAttachSpec[]
 }
 
 export interface SsisHostExecutionClientDeps {
@@ -72,6 +84,14 @@ export interface SsisHostExecutionClientDeps {
   readonly stopGraceMs?: number
 }
 
+interface PendingWideRow {
+  readonly rowIndex: number
+  readonly totalCols: number
+  readonly cells: (string | null)[]
+  readonly received: Uint8Array
+  receivedCount: number
+}
+
 interface ActiveRunEntry {
   snapshot: SsisActiveExecutionSnapshot
   generation?: number
@@ -79,6 +99,7 @@ interface ActiveRunEntry {
   stopping: boolean
   settled: boolean
   done: Promise<void>
+  readonly pendingWideRows: Map<string, PendingWideRow>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
@@ -156,6 +177,63 @@ const hostLogEventSchema = z.object({
   droppedCount: z.number().int().min(0).optional()
 }).strict()
 
+const hostViewerMetaEventSchema = z.object({
+  type: z.literal('execution.viewerMeta'),
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  taskId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  pathId: z.string().min(1).max(ssisExecutionLimits.maxIdChars),
+  pathName: z.string().max(ssisExecutionLimits.maxSourceChars),
+  iterationIndex: z.number().int().min(1),
+  columns: z.array(z.object({
+    name: z.string().max(ssisDataViewerLimits.maxColumnNameChars),
+    lineageId: z.string().max(512),
+    dataType: z.string().max(64),
+    length: z.number().int().min(0).optional(),
+    precision: z.number().int().min(0).optional(),
+    scale: z.number().int().min(0).optional()
+  }).strict()).max(ssisDataViewerLimits.maxColumns),
+  optimizedOutCount: z.number().int().min(0),
+  columnsTruncated: z.boolean(),
+  paused: z.boolean()
+}).strict()
+
+const hostWideRowSchema = z.object({
+  rowIndex: z.number().int().min(0),
+  colOffset: z.number().int().min(0).max(ssisDataViewerLimits.maxColumns),
+  totalCols: z.number().int().min(1).max(ssisDataViewerLimits.maxColumns),
+  cells: z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns),
+  done: z.boolean()
+}).strict()
+
+const hostViewerBatchEventSchema = z.object({
+  type: z.literal('execution.viewerBatch'),
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  seq: z.number().int().min(1),
+  iterationIndex: z.number().int().min(1),
+  bufferIndex: z.number().int().min(1),
+  rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns)).max(4096),
+  wideRow: hostWideRowSchema.optional(),
+  totalRowsSeen: z.number().int().min(0),
+  rowsSampled: z.number().int().min(0),
+  truncatedCells: z.number().int().min(0),
+  rowsCapped: z.boolean(),
+  bytesCapped: z.boolean(),
+  paused: z.boolean(),
+  endOfRowset: z.boolean()
+}).strict()
+
+const hostViewerStatusEventSchema = z.object({
+  type: z.literal('execution.viewerStatus'),
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  state: z.string().min(1).max(32),
+  iterationIndex: z.number().int().min(0),
+  totalRowsSeen: z.number().int().min(0),
+  rowsSampled: z.number().int().min(0)
+}).strict()
+
 const hostEventSchema = z.discriminatedUnion('type', [
   hostStartedEventSchema,
   hostPausedEventSchema,
@@ -163,7 +241,10 @@ const hostEventSchema = z.discriminatedUnion('type', [
   hostScriptProxyEventSchema,
   hostNodeStatusEventSchema,
   hostRowCountsEventSchema,
-  hostLogEventSchema
+  hostLogEventSchema,
+  hostViewerMetaEventSchema,
+  hostViewerBatchEventSchema,
+  hostViewerStatusEventSchema
 ])
 
 /**
@@ -273,7 +354,8 @@ export class SsisHostExecutionClient {
         },
         stopping: false,
         settled: false,
-        done
+        done,
+        pendingWideRows: new Map()
       }
 
       this.activeByRunId.set(runId, entry)
@@ -350,6 +432,18 @@ export class SsisHostExecutionClient {
     return { runId, stopped: true, found: true }
   }
 
+  async controlDataViewer(input: SsisDataViewerControlInput): Promise<SsisDataViewerControlResult> {
+    const entry = this.activeByRunId.get(input.runId)
+    const host = this.deps.host
+    if (!entry || !host || !host.supported || !host.controlDataViewer) {
+      return { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: false, found: false, state: 'not_found' }
+    }
+    return host.controlDataViewer(
+      { runId: input.runId, viewerId: input.viewerId, action: input.action },
+      entry.generation !== undefined ? { generation: entry.generation } : {}
+    )
+  }
+
   async reset(): Promise<void> {
     const runIds = [...this.activeByRunId.keys()]
     for (const runId of runIds) {
@@ -365,14 +459,18 @@ export class SsisHostExecutionClient {
     pauseAtStart: boolean,
     resolveDone: () => void
   ): Promise<void> {
-    const xmlBytes = Buffer.from(params.packageXml, 'utf8')
+    const isProject = params.kind === 'project'
+    const payloadBytes = isProject
+      ? (params.ispacBytes ? Buffer.from(params.ispacBytes) : Buffer.alloc(0))
+      : Buffer.from(params.packageXml ?? '', 'utf8')
     const startedMs = Date.now()
+    const viewerParams = params.dataViewers && params.dataViewers.length > 0 ? params.dataViewers : undefined
     try {
       let runParams: SsisHostMethods['ssisHost.exec.run']['params']
       let pinnedGeneration: number | undefined
 
-      if (xmlBytes.byteLength > this.inlineThresholdBytes) {
-        const staged = await host.stageSnapshot(xmlBytes, { kind: 'package', targetBand: effectiveBand })
+      if (isProject || payloadBytes.byteLength > this.inlineThresholdBytes) {
+        const staged = await host.stageSnapshot(payloadBytes, { kind: isProject ? 'project' : 'package', targetBand: effectiveBand })
         pinnedGeneration = staged.generation
         entry.generation = staged.generation
         // If stop() was invoked while chunked staging was in flight, abort the stage and exit without launching execution.
@@ -394,14 +492,16 @@ export class SsisHostExecutionClient {
         runParams = {
           trusted: true,
           runId: entry.snapshot.runId,
-          kind: 'package',
+          kind: isProject ? 'project' : 'package',
           scope: params.scope,
           stageId: staged.stageId,
+          ...(isProject && params.packageEntryName ? { packageEntryName: params.packageEntryName } : {}),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
           targetBand: effectiveBand,
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
-          pauseAtStart
+          pauseAtStart,
+          ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       } else {
         if (entry.stopping) {
@@ -423,12 +523,13 @@ export class SsisHostExecutionClient {
           runId: entry.snapshot.runId,
           kind: 'package',
           scope: params.scope,
-          packageXmlBase64: xmlBytes.toString('base64'),
+          packageXmlBase64: payloadBytes.toString('base64'),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
           targetBand: effectiveBand,
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
-          pauseAtStart
+          pauseAtStart,
+          ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       }
 
@@ -493,7 +594,8 @@ export class SsisHostExecutionClient {
         ...(code ? { code } : {})
       })
     } finally {
-      xmlBytes.fill(0)
+      payloadBytes.fill(0)
+      entry.pendingWideRows.clear()
       entry.settled = true
       if (this.activeByRunId.get(entry.snapshot.runId) === entry) {
         this.activeByRunId.delete(entry.snapshot.runId)
@@ -606,6 +708,93 @@ export class SsisHostExecutionClient {
           packageId,
           entries: ev.entries,
           ...(ev.droppedCount !== undefined ? { droppedCount: ev.droppedCount } : {})
+        })
+        return true
+
+      case 'execution.viewerMeta':
+        this.emit({
+          type: 'viewerMeta',
+          runId: ev.runId,
+          packageId,
+          viewerId: ev.viewerId,
+          taskId: ev.taskId,
+          pathId: ev.pathId,
+          pathName: ev.pathName,
+          iterationIndex: ev.iterationIndex,
+          columns: ev.columns,
+          optimizedOutCount: ev.optimizedOutCount,
+          columnsTruncated: ev.columnsTruncated,
+          paused: ev.paused
+        })
+        return true
+
+      case 'execution.viewerBatch': {
+        let rows: (readonly (string | null)[])[] = ev.rows as (readonly (string | null)[])[]
+        if (ev.wideRow) {
+          let acc = entry.pendingWideRows.get(ev.viewerId)
+          if (!acc || acc.rowIndex !== ev.wideRow.rowIndex || acc.totalCols !== ev.wideRow.totalCols) {
+            acc = {
+              rowIndex: ev.wideRow.rowIndex,
+              totalCols: ev.wideRow.totalCols,
+              cells: new Array<string | null>(ev.wideRow.totalCols).fill(null),
+              received: new Uint8Array(ev.wideRow.totalCols),
+              receivedCount: 0
+            }
+            entry.pendingWideRows.set(ev.viewerId, acc)
+          }
+          for (let i = 0; i < ev.wideRow.cells.length; i++) {
+            const targetCol = ev.wideRow.colOffset + i
+            if (targetCol >= 0 && targetCol < acc.totalCols) {
+              acc.cells[targetCol] = ev.wideRow.cells[i] ?? null
+              if (acc.received[targetCol] === 0) {
+                acc.received[targetCol] = 1
+                acc.receivedCount++
+              }
+            }
+          }
+          if (!ev.wideRow.done) {
+            return true
+          }
+          entry.pendingWideRows.delete(ev.viewerId)
+          // Only emit a wide row when every column [0..totalCols) was actually received;
+          // discard incomplete rows rather than emitting bogus NULLs.
+          if (acc.receivedCount === acc.totalCols) {
+            rows = [...rows, acc.cells]
+          }
+        } else {
+          // A non-wide batch supersedes any stale incomplete wide-row buffer for this viewer.
+          entry.pendingWideRows.delete(ev.viewerId)
+        }
+        this.emit({
+          type: 'viewerBatch',
+          runId: ev.runId,
+          packageId,
+          viewerId: ev.viewerId,
+          seq: ev.seq,
+          iterationIndex: ev.iterationIndex,
+          bufferIndex: ev.bufferIndex,
+          rows,
+          totalRowsSeen: ev.totalRowsSeen,
+          rowsSampled: ev.rowsSampled,
+          truncatedCells: ev.truncatedCells,
+          rowsCapped: ev.rowsCapped,
+          bytesCapped: ev.bytesCapped,
+          paused: ev.paused,
+          endOfRowset: ev.endOfRowset
+        })
+        return true
+      }
+
+      case 'execution.viewerStatus':
+        this.emit({
+          type: 'viewerStatus',
+          runId: ev.runId,
+          packageId,
+          viewerId: ev.viewerId,
+          state: ev.state,
+          iterationIndex: ev.iterationIndex,
+          totalRowsSeen: ev.totalRowsSeen,
+          rowsSampled: ev.rowsSampled
         })
         return true
     }

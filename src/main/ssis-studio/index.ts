@@ -39,11 +39,13 @@ export {
 } from './winforms'
 export { loadSsisDataFlow, refreshSsisMetadata, registerSsisStudioDataFlowIpc, saveSsisDataFlow, type SsisStudioDataFlowIpcDeps } from './dataflow'
 export {
+  SsisDataViewerBufferStore,
   SsisExecutionUntrustedError,
   SsisExecutionService,
   registerSsisStudioExecutionIpc,
   type SsisExecutionServiceDeps,
-  type SsisStudioExecutionIpcDeps
+  type SsisStudioExecutionIpcDeps,
+  type SsisViewerExportTarget
 } from './execution'
 export { SsisDeployCoordinator, registerSsisStudioDeployIpc, type SsisStudioDeployIpcDeps } from './deploy-handlers'
 export {

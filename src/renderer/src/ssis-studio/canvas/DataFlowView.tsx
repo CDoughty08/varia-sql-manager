@@ -14,6 +14,7 @@ import {
   type SsisSchemaColumnSnapshotDto,
   type SsisSchemaPropagationPlanDto
 } from '../../../../shared/ssis-studio/dataflow'
+import { buildDataViewerId } from '../../../../shared/ssis-studio/execution'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
 import {
   buildExtensionIconIndex,
@@ -164,6 +165,7 @@ export default function DataFlowView({
 
   const workspaceTrusted = studioState.workspace.trusted
   const pathRowCounts = studioState.executionsByPackage[packageGraph.packageId]?.pathRowCounts
+  const attachedViewers = studioState.attachedViewersByPackage[packageGraph.packageId] ?? []
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -171,6 +173,15 @@ export default function DataFlowView({
   const [saving, setSaving] = useState(false)
   const [layoutSaving, setLayoutSaving] = useState(false)
   const [taskMeta, setTaskMeta] = useState<{ readonly taskId: string; readonly taskName: string; readonly taskRefId: string } | null>(null)
+  const attachedViewerPathIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const v of attachedViewers) {
+      if (!resolvedTaskId || v.taskId === resolvedTaskId || v.taskId === taskMeta?.taskRefId || v.taskId === taskMeta?.taskName) {
+        ids.add(v.pathId)
+      }
+    }
+    return ids
+  }, [attachedViewers, resolvedTaskId, taskMeta?.taskRefId, taskMeta?.taskName])
   const [tracesByLineageId, setTracesByLineageId] = useState<Readonly<Record<string, SsisColumnTraceDto>>>({})
   const [diagnostics, setDiagnostics] = useState<readonly SsisDataFlowDiagnosticDto[]>([])
 
@@ -716,6 +727,24 @@ export default function DataFlowView({
     setRenamingCompId(null)
   }, [renamingCompId, renameDraft, commitMutation])
 
+  const handleAttachDataViewer = useCallback((targetPathId?: string) => {
+    if (!model || !taskMeta) return
+    const pathId = targetPathId ?? (selectedPaths.size === 1 ? [...selectedPaths][0] : undefined)
+    if (!pathId) return
+    const path = model.paths.find(p => p.id === pathId || p.refId === pathId)
+    if (!path) return
+    const canonicalPathId = path.refId || path.id
+    const viewerId = buildDataViewerId(taskMeta.taskId, canonicalPathId)
+    ssisStudio.toggleAttachedDataViewer(packageGraph.packageId, {
+      viewerId,
+      taskId: taskMeta.taskId,
+      pathId: canonicalPathId,
+      pathName: path.name || canonicalPathId,
+      ...(path.startId ? { startId: path.startId } : {}),
+      ...(path.endId ? { endId: path.endId } : {})
+    })
+  }, [model, taskMeta, selectedPaths, ssisStudio, packageGraph.packageId])
+
   const openComponentEditor = useCallback((targetCompId?: string, forceGeneric = false) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     if (!id || !model) return
@@ -1212,7 +1241,8 @@ export default function DataFlowView({
       saveAsBlueprint: nodeId => handleOpenSaveBlueprint(nodeId),
       insertBlueprint: bpName => handleOpenInsertBlueprintByName(bpName),
       canDetachScript: nodeId => handleCanDetachScript(nodeId),
-      detachScriptToLocalCopy: nodeId => handleDetachScriptComp(nodeId)
+      detachScriptToLocalCopy: nodeId => handleDetachScriptComp(nodeId),
+      attachDataViewer: pathId => handleAttachDataViewer(pathId)
     })
   }, [
     controllerKey,
@@ -1227,7 +1257,8 @@ export default function DataFlowView({
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
     handleCanDetachScript,
-    handleDetachScriptComp
+    handleDetachScriptComp,
+    handleAttachDataViewer
   ])
 
   const latestRef = useRef({
@@ -1238,6 +1269,7 @@ export default function DataFlowView({
     activeTrace,
     activeLineageId,
     pathRowCounts,
+    attachedViewerPathIds,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1255,6 +1287,7 @@ export default function DataFlowView({
     activeTrace,
     activeLineageId,
     pathRowCounts,
+    attachedViewerPathIds,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1338,6 +1371,7 @@ export default function DataFlowView({
           activeLineage: cur.activeTrace,
           selectedLineageId: cur.activeLineageId,
           pathRowCounts: cur.pathRowCounts,
+          attachedViewerPathIds: cur.attachedViewerPathIds,
           resolveComponentIcon: cur.resolveComponentIcon,
           onSelectComponents: ids => {
             setSelectedComponents(ids)
@@ -1397,9 +1431,10 @@ export default function DataFlowView({
       activeLineageId,
       interactionMode,
       pathRowCounts,
-      resolveComponentIcon
+      resolveComponentIcon,
+      attachedViewerPathIds
     )
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -1775,6 +1810,20 @@ export default function DataFlowView({
         </span>
         <strong className="ssis-sel-title">{selectedSinglePath.name}</strong>
         <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
+        {(() => {
+          const isAttached = attachedViewerPathIds.has(selectedSinglePath.id)
+            || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
+          return <button
+            type="button"
+            className={`ui-button${isAttached ? ' primary' : ''}`}
+            data-control-variant={isAttached ? undefined : 'secondary'}
+            title={isAttached ? 'Remove live Data Viewer from this Data Flow path' : 'Attach a live Data Viewer tap to inspect rows on this path during Local Run'}
+            onClick={() => handleAttachDataViewer(selectedSinglePath.id)}
+          >
+            <Icon name={isAttached ? 'debug-disconnect' : 'eye'} />
+            <span>{isAttached ? 'Remove Data Viewer' : 'Attach Data Viewer'}</span>
+          </button>
+        })()}
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
           <Icon name="trash" />
           <span>Delete Path</span>

@@ -223,6 +223,15 @@ export interface SsisHostMethods {
       readonly targetExecutableId?: string
       readonly selectedExecutableIds?: readonly string[]
       readonly pauseAtStart?: boolean
+      readonly dataViewers?: readonly {
+        readonly viewerId: string
+        readonly taskId: string
+        readonly pathId: string
+        readonly pathName?: string
+        readonly startId?: string
+        readonly endId?: string
+        readonly startPaused?: boolean
+      }[]
     }
     result: {
       readonly ok: boolean
@@ -256,6 +265,21 @@ export interface SsisHostMethods {
       readonly runId: string
       readonly stopped: boolean
       readonly found: boolean
+    }
+  }
+  'ssisHost.exec.viewerControl': {
+    params: {
+      readonly runId: string
+      readonly viewerId: string
+      readonly action: 'pause' | 'resume' | 'stepBuffer' | 'detach'
+    }
+    result: {
+      readonly runId: string
+      readonly viewerId: string
+      readonly action: 'pause' | 'resume' | 'stepBuffer' | 'detach'
+      readonly applied: boolean
+      readonly found: boolean
+      readonly state: string
     }
   }
   'ssisHost.exec.validate': {
@@ -310,6 +334,8 @@ export interface SsisHostMethodPolicy {
   readonly sensitive?: boolean
   /** Response carries sensitive plaintext (e.g. DPAPI unprotect): response frame body is zeroed on both sides. */
   readonly sensitiveResponse?: boolean
+  /** Streamed EVENT frames for this request carry sensitive row data (e.g. Data Viewer batches): event frame bodies are zeroed on both sides. */
+  readonly sensitiveEvents?: boolean
 }
 
 const backstopGraceMs = 5000
@@ -326,9 +352,10 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.winforms.open': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveResponse: true },
   'ssisHost.winforms.bringToFront': { kind: 'unary', deadlineMs: 5_000 },
   'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
-  'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true },
+  'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveEvents: true },
   'ssisHost.exec.resume': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.exec.viewerControl': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.exec.validate': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
   'ssisHost.extensions.list': { kind: 'unary', deadlineMs: 30_000 }
 }

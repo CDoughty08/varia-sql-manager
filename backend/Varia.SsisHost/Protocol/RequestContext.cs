@@ -22,7 +22,7 @@ internal sealed class RequestContext : IDisposable
     private readonly CancellationTokenSource source = new();
     private readonly CancellationTokenRegistration registration;
     private readonly Action<RequestContext>? cancelled;
-    private readonly Action<RequestContext, object, bool>? sendEvent;
+    private readonly Action<RequestContext, object, bool, bool>? sendEvent;
     private readonly object eventGate = new();
     private int settled;
     private int reason;
@@ -34,6 +34,21 @@ internal sealed class RequestContext : IDisposable
         uint deadlineMs,
         Action<RequestContext>? cancelled = null,
         Action<RequestContext, object, bool>? sendEvent = null)
+        : this(
+            id,
+            method,
+            deadlineMs,
+            cancelled,
+            sendEvent is null ? (Action<RequestContext, object, bool, bool>?)null : (ctx, val, droppable, _) => sendEvent(ctx, val, droppable))
+    {
+    }
+
+    public RequestContext(
+        uint id,
+        string method,
+        uint deadlineMs,
+        Action<RequestContext>? cancelled,
+        Action<RequestContext, object, bool, bool>? sendEvent)
     {
         Id = id;
         Method = method;
@@ -73,11 +88,11 @@ internal sealed class RequestContext : IDisposable
         else CancelToken();
     }
 
-    public void SendEvent(object value, bool droppable)
+    public void SendEvent(object value, bool droppable, bool sensitive = false)
     {
         lock (eventGate)
         {
-            if (!IsSettled) sendEvent?.Invoke(this, value, droppable);
+            if (!IsSettled) sendEvent?.Invoke(this, value, droppable, sensitive);
         }
     }
 

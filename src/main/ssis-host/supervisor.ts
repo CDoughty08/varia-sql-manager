@@ -162,6 +162,15 @@ const execStopResultSchema = z.object({
   found: z.boolean()
 }).strict()
 
+const execViewerControlResultSchema = z.object({
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(64),
+  action: z.enum(['pause', 'resume', 'stepBuffer', 'detach']),
+  applied: z.boolean(),
+  found: z.boolean(),
+  state: z.string().min(1).max(32)
+}).strict()
+
 const validationDiagnosticSchema = z.object({
   code: z.string().min(1).max(64),
   severity: z.enum(['error', 'warning', 'info']),
@@ -459,6 +468,15 @@ export class SsisHostSupervisor {
     return this.request('ssisHost.exec.stop', params, options)
   }
 
+  /** Controls an attached live Data Viewer session (pause | resume | stepBuffer | detach). */
+  async controlDataViewer(
+    params: SsisHostMethods['ssisHost.exec.viewerControl']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.exec.viewerControl']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.exec.viewerControl', params, options)
+  }
+
   /** Runs explicit on-demand Executable.Validate(...) strictly in memory inside Varia.SsisHost without executing tasks. */
   async validatePackage(
     params: SsisHostMethods['ssisHost.exec.validate']['params'],
@@ -663,7 +681,8 @@ export class SsisHostSupervisor {
                             : method === 'ssisHost.exec.resume' ? execResumeResultSchema
                               : method === 'ssisHost.exec.validate' ? execValidateResultSchema
                                 : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
-                                  : execStopResultSchema
+                                  : method === 'ssisHost.exec.viewerControl' ? execViewerControlResultSchema
+                                    : execStopResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data
