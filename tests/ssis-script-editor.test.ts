@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { SsisScriptEditorSession, SsisScriptTierABuildOutcome } from '../src/shared/ssis-studio/script-lang'
+import { defaultTierBDisplayName, defaultTierBTargetFramework } from '../src/shared/ssis-studio/scripts'
 import { scriptLangLimits } from '../src/shared/ssis-lang-host/methods'
 import { SsisScriptEditorHost } from '../src/main/ssis-studio/script-lang-ipc'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -468,7 +469,7 @@ describe('ScriptEditorTab', () => {
     }
   })
 
-  it('switches between Tier A (net472) and Tier B (.NET 8+ Proxy), toggles delivery mode, and dispatches Tier B build', async () => {
+  it('switches between Tier A (net472) and Tier B (.NET 11 Proxy), toggles delivery mode, and dispatches Tier B build', async () => {
     const fake = createFakeMonaco()
     const workbench = {
       monaco: fake.monaco,
@@ -481,7 +482,7 @@ describe('ScriptEditorTab', () => {
       sessionId: `sess-tierb-${delivery}`,
       tier: 'tierB',
       proxyDeliveryMode: delivery,
-      targetFramework: 'net8.0',
+      targetFramework: defaultTierBTargetFramework,
       batchSize: 10_000,
       referenceNames: ['System.Private.CoreLib.dll', 'Varia.Ssis.ScriptSdk.dll']
     })
@@ -530,13 +531,14 @@ describe('ScriptEditorTab', () => {
       )
     })
 
-    // Click Tier B (.NET 8+ Proxy) selector button.
-    const tierBBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Tier B'))!
+    // Click Tier B (.NET 11 Proxy) selector button.
+    const tierBBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes(`Tier B · ${defaultTierBDisplayName} Proxy`))!
+    expect(tierBBtn).toBeDefined()
     await act(async () => { tierBBtn.click() })
     expect(api.setScriptTier).toHaveBeenCalledWith({ sessionId: 'sess-1', tier: 'tierB', proxyDeliveryMode: 'proxyPath' })
     expect(container.textContent).toContain('$Project::ProxyPath')
     expect(container.textContent).toContain('ScriptSdk')
-    expect(container.textContent).toContain('net8.0')
+    expect(container.textContent).toContain(`${defaultTierBTargetFramework} · 10k batch`)
 
     // Click Delivery Mode pill to toggle to Verified Cache (SHA-256).
     const deliveryBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('$Project::ProxyPath'))!

@@ -11,6 +11,7 @@ on:
       - backend/Varia.Backend/Agent/**
       - backend/Varia.Backend/Actions/AgentJobs.cs
       - backend/Varia.Backend/Actions/ActionService.cs
+      - backend/Directory.Build.props
       - backend/Directory.Packages.props
       - backend/Varia.Backend/Varia.Backend.csproj
       - backend/Varia.Backend/packages.lock.json

@@ -40,7 +40,15 @@ import {
   type SsisScriptTierABuildOutcome,
   type SsisScriptUpdateInput
 } from '../../shared/ssis-studio/script-lang.ts'
-import type { SsisProxyDeliveryMode, SsisScriptKind, SsisScriptTier, SsisStudioScriptMainMethods } from '../../shared/ssis-studio/scripts.ts'
+import {
+  defaultTierATargetFramework,
+  defaultTierBDisplayName,
+  defaultTierBTargetFramework,
+  type SsisProxyDeliveryMode,
+  type SsisScriptKind,
+  type SsisScriptTier,
+  type SsisStudioScriptMainMethods
+} from '../../shared/ssis-studio/scripts.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
@@ -225,7 +233,7 @@ export class SsisScriptEditorHost {
     const kind: SsisScriptKind = input.kind ?? (manifest.kind === 'scriptComponent' ? 'scriptComponent' : 'scriptTask')
     const tier: SsisScriptTier = manifest.tier === 'tierB' ? 'tierB' : 'tierA'
     const proxyDeliveryMode: SsisProxyDeliveryMode = manifest.proxyDeliveryMode === 'verifiedCache' ? 'verifiedCache' : 'proxyPath'
-    const targetFramework = tier === 'tierB' ? (manifest.targetFramework || 'net8.0') : 'net472'
+    const targetFramework = tier === 'tierB' ? (manifest.targetFramework || defaultTierBTargetFramework) : defaultTierATargetFramework
     const batchSize = typeof manifest.batchSize === 'number' && manifest.batchSize >= 1 && manifest.batchSize <= 100_000
       ? Math.trunc(manifest.batchSize)
       : 10_000
@@ -663,7 +671,7 @@ export class SsisScriptEditorHost {
   }
 
   /**
-   * Switches a script session between Tier A (`net472`) and Tier B (`.NET 8+ Proxy`) and/or updates
+   * Switches a script session between Tier A (`net472`) and Tier B (modern `.NET` Proxy) and/or updates
    * its enterprise delivery mode (`$Project::ProxyPath` vs. SHA-256 verified cache), persisting `varia.script.json`
    * atomically and reopening the Roslyn `AdhocWorkspace` session so `Varia.Ssis.ScriptSdk` references resolve live.
    */
@@ -695,14 +703,14 @@ export class SsisScriptEditorHost {
     const nextDelivery: SsisProxyDeliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
     rawManifest.tier = input.tier
     if (input.tier === 'tierB') {
-      rawManifest.targetFramework = 'net8.0'
+      rawManifest.targetFramework = defaultTierBTargetFramework
       rawManifest.proxyDeliveryMode = nextDelivery
       rawManifest.proxyPathParameter = typeof rawManifest.proxyPathParameter === 'string' && rawManifest.proxyPathParameter
         ? rawManifest.proxyPathParameter
         : '$Project::ProxyPath'
       rawManifest.batchSize = typeof rawManifest.batchSize === 'number' ? rawManifest.batchSize : 10_000
     } else {
-      rawManifest.targetFramework = 'net472'
+      rawManifest.targetFramework = defaultTierATargetFramework
       delete rawManifest.proxyDeliveryMode
     }
 
@@ -719,7 +727,7 @@ export class SsisScriptEditorHost {
   }
 
   /**
-   * Builds a Tier B (`.NET 8+` Script Proxy) script strictly through Main's Workspace-Trust-gated
+   * Builds a Tier B (modern `.NET` Script Proxy) script strictly through Main's Workspace-Trust-gated
    * `ScriptBuildRunner` against the bundled offline `resources/ssis-sdk` feed.
    */
   async buildTierB(rawInput: SsisScriptBuildTierBInput): Promise<SsisScriptTierABuildOutcome> {
@@ -902,6 +910,6 @@ export function registerSsisScriptLangIpc(deps: SsisScriptLangIpcDeps): void {
   register('varia:ssis-studio-script-definition', arg => host.definition(arg as SsisScriptPositionInput), 'Could not resolve C# definition.')
   register('varia:ssis-studio-script-close', arg => host.closeSession(arg as SsisScriptCloseInput), 'Could not close C# script session.')
   register('varia:ssis-studio-script-build-tiera', arg => host.buildTierA(arg as SsisScriptBuildTierAInput), 'Could not build Tier A C# script.')
-  register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), 'Could not build Tier B (.NET 8+ Proxy) C# script.')
+  register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), `Could not build Tier B (${defaultTierBDisplayName} Proxy) C# script.`)
   register('varia:ssis-studio-script-set-tier', arg => host.setScriptTier(arg as SsisScriptSetTierInput), 'Could not switch script execution tier.')
 }

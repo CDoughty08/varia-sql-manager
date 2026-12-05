@@ -362,10 +362,15 @@ static class SsisScriptProxyProtocolChecks
         var tempRoot = Path.Combine(Path.GetTempPath(), "varia-tierb-stager-" + Guid.NewGuid().ToString("N"));
         try
         {
+            var defaultTfm = TierBProjectStager.DefaultWorkerTargetFramework;
+            check(defaultTfm == "net11.0", $"TierBProjectStager.DefaultWorkerTargetFramework reads AssemblyMetadata VariaScriptSdkTfm ('{defaultTfm}')");
+            check(SdkRefsProvider.DefaultSdkTargetFramework == defaultTfm,
+                $"SdkRefsProvider.DefaultSdkTargetFramework matches TierBProjectStager ('{SdkRefsProvider.DefaultSdkTargetFramework}')");
+
             var solRoot = Path.Combine(tempRoot, "sol");
             var sdkDir = Path.Combine(tempRoot, "sdk");
             var stageRoot = Path.Combine(tempRoot, "stage");
-            var scriptDir = Path.Combine(solRoot, "scripts", "PkgA", "TransformNet8");
+            var scriptDir = Path.Combine(solRoot, "scripts", "PkgA", "TransformNet11");
             var sharedDir = Path.Combine(solRoot, "shared", "DomainRules");
             Directory.CreateDirectory(scriptDir);
             Directory.CreateDirectory(sharedDir);
@@ -375,21 +380,21 @@ static class SsisScriptProxyProtocolChecks
             File.WriteAllBytes(Path.Combine(sdkDir, TierBProjectStager.SdkPackageFileName), Encoding.UTF8.GetBytes("PK\x03\x04dummy-nupkg"));
             File.WriteAllBytes(Path.Combine(sdkDir, TierBProjectStager.ProxyShimFileName), Encoding.UTF8.GetBytes("MZdummy-shim"));
 
-            File.WriteAllText(Path.Combine(sharedDir, "DomainRules.csproj"), """
+            File.WriteAllText(Path.Combine(sharedDir, "DomainRules.csproj"), $"""
                 <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+                  <PropertyGroup><TargetFramework>{defaultTfm}</TargetFramework></PropertyGroup>
                   <Target Name="EvilBeforeBuild" BeforeTargets="Build"><Exec Command="whoami" /></Target>
                   <Import Project="evil.targets" />
                 </Project>
                 """);
             File.WriteAllText(Path.Combine(sharedDir, "Rules.cs"), "namespace DomainRules; public static class Rules { public static decimal Tax(decimal a) => a * 0.1m; }\n");
 
+            // Omit TargetFramework in varia.script.json so TierBProjectStager defaults automatically to VariaScriptSdkTfm (net11.0).
             var manifest = new SsisScriptManifest
             {
                 Kind = "scriptComponent",
-                VstaProjectName = "SC_TransformNet8",
+                VstaProjectName = "SC_TransformNet11",
                 Tier = "tierB",
-                TargetFramework = "net8.0",
                 ProxyDeliveryMode = "proxyPath",
                 BatchSize = 10_000,
             };
@@ -410,23 +415,56 @@ static class SsisScriptProxyProtocolChecks
             var staged = TierBProjectStager.Stage(new TierBStagingRequest(
                 SolutionRoot: solRoot,
                 StagingRoot: stageRoot,
-                SourcePath: "scripts/PkgA/TransformNet8",
+                SourcePath: "scripts/PkgA/TransformNet11",
                 TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
                 BundledSdkDir: sdkDir));
 
             check(File.Exists(staged.WorkerProjectFilePath), "TierBProjectStager emits worker .csproj");
             check(File.Exists(staged.ShimProjectFilePath), "TierBProjectStager emits thin net472 shim glue .csproj");
             check(File.Exists(staged.NuGetConfigPath), "TierBProjectStager emits explicit offline NuGet.config");
+            check(staged.WorkerTargetFramework == defaultTfm, $"TierBProjectStager defaults worker TFM to {defaultTfm}");
             check(staged.DeliveryMode == "proxyPath" && staged.BatchSize == 10_000, "TierBProjectStager preserves delivery mode and 10k batch size");
-            check(staged.SharedLibraries.Count == 1 && staged.SharedLibraries[0].TargetFramework == "net8.0", "TierBProjectStager stages net8.0 shared C# library");
+            check(staged.SharedLibraries.Count == 1 && staged.SharedLibraries[0].TargetFramework == defaultTfm, $"TierBProjectStager stages {defaultTfm} shared C# library");
             check(staged.Warnings.Any(w => w.Contains("<Target>") && w.Contains("<Import>")), "TierBProjectStager strips & warns on malicious MSBuild <Target>/<Import>");
 
             var workerProj = File.ReadAllText(staged.WorkerProjectFilePath);
-            check(workerProj.Contains("<TargetFramework>net8.0</TargetFramework>")
+            check(workerProj.Contains($"<TargetFramework>{defaultTfm}</TargetFramework>")
                 && workerProj.Contains("Include=\"Varia.Ssis.ScriptSdk\"")
                 && workerProj.Contains("<ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>")
                 && workerProj.Contains("<RunAnalyzers>false</RunAnalyzers>"),
-                "Staged Tier B worker .csproj targets net8.0, references Varia.Ssis.ScriptSdk, and enforces MSBuild hardening");
+                $"Staged Tier B worker .csproj targets {defaultTfm}, references Varia.Ssis.ScriptSdk, and enforces MSBuild hardening");
+
+            // Explicit modern TFM overrides (net10.0, net12.0) are accepted; EOL net8.0 and MSBuild expressions are refused.
+            var futureStaged = TierBProjectStager.Stage(new TierBStagingRequest(
+                SolutionRoot: solRoot,
+                StagingRoot: stageRoot,
+                SourcePath: "scripts/PkgA/TransformNet11",
+                TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                BundledSdkDir: sdkDir,
+                TargetFramework: "net12.0"));
+            check(futureStaged.WorkerTargetFramework == "net12.0"
+                && File.ReadAllText(futureStaged.WorkerProjectFilePath).Contains("<TargetFramework>net12.0</TargetFramework>"),
+                "TierBProjectStager accepts explicit future modern TFM override (net12.0)");
+
+            foreach (var badTfm in new[] { "net8.0", "net472", "$(EvilTfm)", "net11.0;net472" })
+            {
+                var rejected = false;
+                try
+                {
+                    _ = TierBProjectStager.Stage(new TierBStagingRequest(
+                        SolutionRoot: solRoot,
+                        StagingRoot: stageRoot,
+                        SourcePath: "scripts/PkgA/TransformNet11",
+                        TargetServerVersion: SsisTargetServerVersion.SqlServer2022,
+                        BundledSdkDir: sdkDir,
+                        TargetFramework: badTfm));
+                }
+                catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.ScriptUnsupportedTfm)
+                {
+                    rejected = true;
+                }
+                check(rejected, $"TierBProjectStager rejects unsupported/injected TFM '{badTfm}' with SSIS_SCRIPT_UNSUPPORTED_TFM");
+            }
 
             var nugetConfigText = File.ReadAllText(staged.NuGetConfigPath);
             var stagedVersionedNupkg = Path.Combine(staged.StagingDir, "sdk-feed", $"{TierBProjectStager.SdkPackageId}.{TierBProjectStager.SdkPackageVersion}.nupkg");
@@ -472,6 +510,7 @@ static class SsisScriptProxyProtocolChecks
 
     private static async Task CheckRoslynSdkRefsProviderFromDllAndNupkgAsync(Action<bool, string> check)
     {
+        var sdkTfm = SdkRefsProvider.DefaultSdkTargetFramework;
         var sdkDllPath = typeof(VariaScriptTask).Assembly.Location;
         var sdkDir = Path.GetDirectoryName(sdkDllPath)!;
 
@@ -483,7 +522,7 @@ static class SsisScriptProxyProtocolChecks
             var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 SessionId: "tierb-dll",
                 ProjectName: "TierBScript",
-                TargetFramework: "net8.0",
+                TargetFramework: sdkTfm,
                 Tier: "tierB",
                 TargetServerVersion: "SQLServer2022",
                 Files:
@@ -528,11 +567,11 @@ static class SsisScriptProxyProtocolChecks
             var nupkgPath = Path.Combine(tempNupkgDir, SdkRefsProvider.SdkNupkgFileName);
             using (var zip = ZipFile.Open(nupkgPath, ZipArchiveMode.Create))
             {
-                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.SdkNupkgLibEntry);
+                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.GetNupkgLibEntry(sdkTfm));
                 var xmlPath = Path.Combine(sdkDir, SdkRefsProvider.SdkXmlDocFileName);
                 if (File.Exists(xmlPath))
                 {
-                    zip.CreateEntryFromFile(xmlPath, SdkRefsProvider.SdkNupkgXmlEntry);
+                    zip.CreateEntryFromFile(xmlPath, SdkRefsProvider.GetNupkgXmlEntry(sdkTfm));
                 }
             }
 
@@ -543,7 +582,7 @@ static class SsisScriptProxyProtocolChecks
             var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 SessionId: "tierb-nupkg",
                 ProjectName: "TierBTask",
-                TargetFramework: "net8.0",
+                TargetFramework: sdkTfm,
                 Tier: "tierB",
                 TargetServerVersion: "SQLServer2022",
                 Files:
@@ -555,7 +594,7 @@ static class SsisScriptProxyProtocolChecks
                         {
                             public override ScriptTaskResult Execute(SsisTaskContext context)
                             {
-                                context.Events.FireInformation(0, "PartnerTask", "Running on .NET 8+");
+                                context.Events.FireInformation(0, "PartnerTask", "Running on .NET 11");
                                 return ScriptTaskResult.Success;
                             }
                         }
@@ -577,14 +616,49 @@ static class SsisScriptProxyProtocolChecks
             check(!string.IsNullOrWhiteSpace(hover.Documentation),
                 "Roslyn hover extracts XML docs in-memory from bundled .nupkg");
 
+            // 2b. Dynamic fallback discovers highest numeric net* TFM (net12.0 over net9.0) when active TFM isn't present.
+            var fallbackDir = Path.Combine(tempNupkgDir, "fallback");
+            Directory.CreateDirectory(fallbackDir);
+            var fallbackNupkgPath = Path.Combine(fallbackDir, SdkRefsProvider.SdkNupkgFileName);
+            using (var zip = ZipFile.Open(fallbackNupkgPath, ZipArchiveMode.Create))
+            {
+                // Intentionally place corrupt bytes in lib/net9.0 and valid DLL in lib/net12.0 so lexicographical sorting would fail!
+                var lowerEntry = zip.CreateEntry("lib/net9.0/Varia.Ssis.ScriptSdk.dll");
+                using (var s = lowerEntry.Open()) s.Write(Encoding.UTF8.GetBytes("NOT-A-VALID-PE"));
+                zip.CreateEntryFromFile(sdkDllPath, "lib/net12.0/Varia.Ssis.ScriptSdk.dll");
+                var xmlPath = Path.Combine(sdkDir, SdkRefsProvider.SdkXmlDocFileName);
+                if (File.Exists(xmlPath))
+                {
+                    zip.CreateEntryFromFile(xmlPath, "lib/net12.0/Varia.Ssis.ScriptSdk.xml");
+                }
+            }
+            using (var fallbackEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
+                new DefaultScriptReferenceProvider(),
+                new SdkRefsProvider(fallbackDir))))
+            {
+                var fbOpened = await fallbackEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                    SessionId: "tierb-fallback",
+                    ProjectName: "TierBFallback",
+                    TargetFramework: sdkTfm,
+                    Tier: "tierB",
+                    TargetServerVersion: "SQLServer2022",
+                    Files: [new ScriptLangFileInput("ScriptMain.cs", "using Varia.Ssis.ScriptSdk;\npublic sealed class FbTask : VariaScriptTask { public override ScriptTaskResult Execute(SsisTaskContext c) => ScriptTaskResult.Success; }", false)],
+                    SharedLibraries: null,
+                    AllowlistedReferencePaths: null));
+                var fbDiag = await fallbackEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest("tierb-fallback"));
+                check(fbOpened.ReferenceNames.Contains("Varia.Ssis.ScriptSdk.dll", StringComparer.OrdinalIgnoreCase)
+                    && fbDiag.Items.All(d => d.Severity != "error"),
+                    "SdkRefsProvider dynamically picks highest numeric net* TFM (net12.0 over net9.0) from .nupkg");
+            }
+
             // 3. Oversized zip entry in .nupkg must be refused with InvalidDataException (bounded zip read guard).
             var bombDir = Path.Combine(tempNupkgDir, "bomb");
             Directory.CreateDirectory(bombDir);
             var bombNupkgPath = Path.Combine(bombDir, SdkRefsProvider.SdkNupkgFileName);
             using (var zip = ZipFile.Open(bombNupkgPath, ZipArchiveMode.Create))
             {
-                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.SdkNupkgLibEntry);
-                var xmlEntry = zip.CreateEntry(SdkRefsProvider.SdkNupkgXmlEntry, CompressionLevel.SmallestSize);
+                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.GetNupkgLibEntry(sdkTfm));
+                var xmlEntry = zip.CreateEntry(SdkRefsProvider.GetNupkgXmlEntry(sdkTfm), CompressionLevel.SmallestSize);
                 using var s = xmlEntry.Open();
                 var chunk = new byte[64 * 1024];
                 Array.Fill(chunk, (byte)' ');
@@ -599,7 +673,7 @@ static class SsisScriptProxyProtocolChecks
             try
             {
                 _ = bombProvider.ResolveReferences(new ScriptReferenceRequest(
-                    TargetFramework: "net8.0",
+                    TargetFramework: sdkTfm,
                     Tier: "tierB",
                     TargetServerVersion: "SQLServer2022",
                     AllowlistedReferencePaths: []));
@@ -738,16 +812,17 @@ static class SsisScriptProxyProtocolChecks
             Directory.CreateDirectory(sdkDir);
             Directory.CreateDirectory(nugetPackagesDir);
 
-            // Build a genuine zero-dependency Varia.Ssis.ScriptSdk.nupkg (matching packaged resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg).
+            // Build a genuine zero-dependency Varia.Ssis.ScriptSdk.nupkg targeting the active SDK TFM (net11.0).
+            var sdkTfm = TierBProjectStager.DefaultWorkerTargetFramework;
             var sdkDllPath = typeof(VariaScriptTask).Assembly.Location;
             var bundledNupkgPath = Path.Combine(sdkDir, TierBProjectStager.SdkPackageFileName);
             using (var zip = ZipFile.Open(bundledNupkgPath, ZipArchiveMode.Create))
             {
-                zip.CreateEntryFromFile(sdkDllPath, "lib/net8.0/Varia.Ssis.ScriptSdk.dll");
+                zip.CreateEntryFromFile(sdkDllPath, SdkRefsProvider.GetNupkgLibEntry(sdkTfm));
                 var nuspecEntry = zip.CreateEntry("Varia.Ssis.ScriptSdk.nuspec");
                 using (var sw = new StreamWriter(nuspecEntry.Open(), new UTF8Encoding(false)))
                 {
-                    sw.Write("""
+                    sw.Write($"""
                         <?xml version="1.0" encoding="utf-8"?>
                         <package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
                           <metadata>
@@ -756,7 +831,7 @@ static class SsisScriptProxyProtocolChecks
                             <authors>Varia</authors>
                             <description>Offline test SDK package</description>
                             <dependencies>
-                              <group targetFramework="net8.0" />
+                              <group targetFramework="{sdkTfm}" />
                             </dependencies>
                           </metadata>
                         </package>
@@ -787,21 +862,14 @@ static class SsisScriptProxyProtocolChecks
             }
             File.WriteAllBytes(Path.Combine(sdkDir, TierBProjectStager.ProxyShimFileName), Encoding.UTF8.GetBytes("MZ-shim"));
 
-            // Use the locally installed host .NET SDK TFM (net8.0 / net10.0 / net11.0) so Microsoft.NETCore.App.Ref
-            // is satisfied from the local SDK packs directory with an empty NUGET_PACKAGES cache, proving that our
-            // zero-dependency net8.0 Varia.Ssis.ScriptSdk.nupkg restores and compiles 100% offline across .NET 8/10/11!
-            var hostWorkerTfm = Environment.Version.Major switch
-            {
-                8 => "net8.0",
-                10 => "net10.0",
-                _ => "net11.0",
-            };
+            // Target the active single-source SDK TFM (net11.0) with an empty NUGET_PACKAGES cache, proving that our
+            // zero-dependency net11.0 Varia.Ssis.ScriptSdk.nupkg restores and compiles 100% offline!
             var manifest = new SsisScriptManifest
             {
                 Kind = "scriptTask",
                 VstaProjectName = "ST_OfflineWorkerTask",
                 Tier = "tierB",
-                TargetFramework = hostWorkerTfm,
+                TargetFramework = sdkTfm,
                 ProxyDeliveryMode = "proxyPath",
             };
             File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(manifest));

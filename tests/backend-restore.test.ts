@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
+  parseDirectoryBuildProps: () => { netTfm: string }
+}
 
 // The backend and C# script language host list the release RIDs so packages.lock.json covers each RID-specific publish
 // (package.yml restores them locked). That list once made every plain restore (npm run check, npm run dev, each CI job)
@@ -38,7 +43,8 @@ describe('backend restore', () => {
 
     const backendLock = JSON.parse(readFileSync('backend/Varia.Backend/packages.lock.json', 'utf8')) as { dependencies: Record<string, unknown> }
     const langHostLock = JSON.parse(readFileSync('backend/Varia.Ssis.ScriptLangHost/packages.lock.json', 'utf8')) as { dependencies: Record<string, unknown> }
-    const expectedKeys = ['net11.0', ...backendRids!.map(rid => `net11.0/${rid}`)].sort()
+    const netTfm = parseDirectoryBuildProps().netTfm
+    const expectedKeys = [netTfm, ...backendRids!.map(rid => `${netTfm}/${rid}`)].sort()
     expect(Object.keys(backendLock.dependencies).sort()).toEqual(expectedKeys)
     expect(Object.keys(langHostLock.dependencies).sort()).toEqual(expectedKeys)
 

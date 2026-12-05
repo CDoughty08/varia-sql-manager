@@ -574,7 +574,7 @@ export class ScriptBuildRunner {
   }
 
   /**
-   * Executes a Workspace-Trust-gated Tier B (.NET 8+ Script Proxy) build for the staged worker `.csproj`
+   * Executes a Workspace-Trust-gated Tier B (modern .NET Script Proxy) build for the staged worker `.csproj`
    * (and optionally the thin `net472` shim glue `.csproj`) under the exact same scrubbed environment,
    * staging containment checks, MSBuild hardening flags, output cap, and process-tree kill guarantees as Tier A.
    */

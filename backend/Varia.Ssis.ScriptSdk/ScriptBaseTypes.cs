@@ -284,7 +284,7 @@ public sealed class SsisComponentContext
 }
 
 /// <summary>
-/// Base class for Tier B (.NET 8+) SSIS Control Flow Script Tasks executed out-of-process over a secured Named Pipe.
+/// Base class for Tier B (modern .NET) SSIS Control Flow Script Tasks executed out-of-process over a secured Named Pipe.
 /// </summary>
 public abstract class VariaScriptTask
 {
@@ -300,7 +300,7 @@ public abstract class VariaScriptTask
 }
 
 /// <summary>
-/// Base class for Tier B (.NET 8+) SSIS Data Flow Transformation Script Components.
+/// Base class for Tier B (modern .NET) SSIS Data Flow Transformation Script Components.
 /// Supports both synchronous in-place row mutation (with <see cref="SsisRow.DirectRow(int)"/> error outputs)
 /// and asynchronous row emission via <see cref="VariaOutputBuffer{TRow}.AddRow"/>.
 /// </summary>
@@ -341,7 +341,7 @@ public abstract class VariaTransformComponent<TRow> where TRow : SsisRow, new()
 }
 
 /// <summary>
-/// Base class for Tier B (.NET 8+) SSIS Data Flow Source Script Components that generate rows into
+/// Base class for Tier B (modern .NET) SSIS Data Flow Source Script Components that generate rows into
 /// <see cref="VariaOutputBuffer{TRow}"/> in 10,000-row IPC batches.
 /// </summary>
 /// <typeparam name="TRow">Row type derived from <see cref="SsisRow"/>.</typeparam>
@@ -362,7 +362,7 @@ public abstract class VariaSourceComponent<TRow> where TRow : SsisRow, new()
 }
 
 /// <summary>
-/// Base class for Tier B (.NET 8+) SSIS Data Flow Destination Script Components that consume rows in 10,000-row batches.
+/// Base class for Tier B (modern .NET) SSIS Data Flow Destination Script Components that consume rows in 10,000-row batches.
 /// </summary>
 /// <typeparam name="TRow">Row type derived from <see cref="SsisRow"/>.</typeparam>
 public abstract class VariaDestinationComponent<TRow> where TRow : SsisRow, new()

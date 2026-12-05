@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { SsisStudioApi } from '../../../shared/contracts'
-import type { SsisProxyDeliveryMode, SsisScriptTier } from '../../../shared/ssis-studio/scripts'
+import {
+  defaultTierATargetFramework,
+  defaultTierBDisplayName,
+  defaultTierBTargetFramework,
+  formatDotNetTfmLabel,
+  type SsisProxyDeliveryMode,
+  type SsisScriptTier
+} from '../../../shared/ssis-studio/scripts'
 import type {
   ScriptLangCompletionItem,
   ScriptLangDiagnosticItem,
@@ -387,6 +394,8 @@ export default function ScriptEditorTab({
   }, [saveFileByKey])
 
   const deliveryMode: SsisProxyDeliveryMode = session.proxyDeliveryMode ?? 'proxyPath'
+  const tierBTargetFramework = session.targetFramework ?? defaultTierBTargetFramework
+  const tierBDisplayName = formatDotNetTfmLabel(tierBTargetFramework)
   const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
 
   const handleSetTier = useCallback(async (nextTier: SsisScriptTier, nextDelivery?: SsisProxyDeliveryMode) => {
@@ -400,12 +409,12 @@ export default function ScriptEditorTab({
         ...session,
         tier: nextTier,
         proxyDeliveryMode: nextTier === 'tierB' ? resolvedDelivery : undefined,
-        targetFramework: nextTier === 'tierB' ? 'net8.0' : 'net472'
+        targetFramework: nextTier === 'tierB' ? defaultTierBTargetFramework : defaultTierATargetFramework
       }
       setSession(localNext)
       onSessionChange?.(localNext)
       setStatusMessage(nextTier === 'tierB'
-        ? `Switched to Tier B (.NET 8+ Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}).`
+        ? `Switched to Tier B (${defaultTierBDisplayName} Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}).`
         : 'Switched to Tier A (net472 native).')
       return
     }
@@ -429,8 +438,9 @@ export default function ScriptEditorTab({
       setSession(res.value)
       onSessionChange?.(res.value)
       workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      const activeTierBLabel = formatDotNetTfmLabel(res.value.targetFramework ?? defaultTierBTargetFramework)
       setStatusMessage(nextTier === 'tierB'
-        ? `Tier B (.NET 8+ Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}`
+        ? `Tier B (${activeTierBLabel} Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}`
         : 'Tier A (net472) active.')
     } finally {
       if (mountedRef.current) setSwitchingTier(false)
@@ -462,7 +472,7 @@ export default function ScriptEditorTab({
       if (!mountedRef.current) return
       if (res.ok) {
         setBuildOutcome(res.value)
-        const label = isTierB ? 'Tier B (.NET 8+ Proxy)' : 'Tier A (net472)'
+        const label = isTierB ? `Tier B (${tierBDisplayName} Proxy)` : 'Tier A (net472)'
         setStatusMessage(res.value.ok
           ? `${label} build succeeded (${res.value.assemblyName ?? session.scriptName}) in ${res.value.durationMs} ms.`
           : (res.value.error ?? `${label} build failed.`))
@@ -472,7 +482,7 @@ export default function ScriptEditorTab({
     } finally {
       if (mountedRef.current) setBuilding(false)
     }
-  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, deliveryMode, saveFileByKey])
+  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, deliveryMode, tierBDisplayName, saveFileByKey])
 
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
@@ -711,10 +721,10 @@ export default function ScriptEditorTab({
             className={`ssis-tier-btn${session.tier === 'tierB' ? ' is-active' : ''}`}
             aria-pressed={session.tier === 'tierB'}
             disabled={switchingTier || building}
-            title="Tier B: Out-of-process .NET 8+ Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)"
+            title={`Tier B: Out-of-process ${defaultTierBDisplayName} Script Proxy over CurrentUser-DACL Named Pipe (10k-row batching)`}
             onClick={() => { void handleSetTier('tierB', deliveryMode) }}
           >
-            Tier B · .NET 8+ Proxy
+            Tier B · {defaultTierBDisplayName} Proxy
           </button>
         </div>
         {session.tier === 'tierB' && <button
@@ -790,7 +800,7 @@ export default function ScriptEditorTab({
           disabled={building || switchingTier || !session.trusted}
           title={session.trusted
             ? (session.tier === 'tierB'
-              ? 'Build Tier B (.NET 8+ Proxy) worker & shim via Main ScriptBuildRunner'
+              ? `Build Tier B (${tierBDisplayName} Proxy) worker & shim via Main ScriptBuildRunner`
               : 'Build Tier A (net472) script assembly via Main ScriptBuildRunner')
             : 'Trust this workspace folder to build scripts'}
           onClick={() => { void handleBuildScript() }}
@@ -899,7 +909,7 @@ export default function ScriptEditorTab({
           </span>}
           <span className="ssis-script-crumb-spacer" />
           <span className="ssis-script-crumb-meta">
-            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? `${session.targetFramework ?? 'net8.0'} · 10k batch` : 'net472'}
+            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB' ? `${tierBTargetFramework} · 10k batch` : defaultTierATargetFramework}
           </span>
         </div>
 
@@ -959,7 +969,7 @@ export default function ScriptEditorTab({
               <Icon name="tools" />
               <span>{session.trusted
                 ? (session.tier === 'tierB'
-                  ? `Click Build Proxy to compile this Tier B (.NET 8+ Proxy · ${deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}) script via Main ScriptBuildRunner.`
+                  ? `Click Build Proxy to compile this Tier B (${tierBDisplayName} Proxy · ${deliveryMode === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}) script via Main ScriptBuildRunner.`
                   : 'Click Build Script to compile this Tier A (net472) script via Main ScriptBuildRunner.')
                 : 'Workspace is in Restricted Mode. Trust this workspace folder to run dotnet build.'}</span>
             </div> : <div className="ssis-script-build-details">

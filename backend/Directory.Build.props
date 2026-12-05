@@ -1,0 +1,18 @@
+<Project>
+  <!-- Single source of truth for Varia's modern .NET target framework across backend services, tests, updater,
+       and the Tier B SSIS Script SDK. Upgrading to .NET 12+ is a single-line edit here (+ lock-file restore).
+       .NET Framework projects (Varia.SsisHost, Varia.SsisHost.Tests, Varia.Ssis.ScriptProxyShim) declare their
+       own explicit net48 / net472 <TargetFramework> and <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>,
+       so TargetFramework is intentionally NOT set globally here. -->
+  <PropertyGroup>
+    <VariaNetTargetFramework>net11.0</VariaNetTargetFramework>
+    <VariaScriptSdkTargetFramework>$(VariaNetTargetFramework)</VariaScriptSdkTargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Varia.Ssis.Core' Or '$(MSBuildProjectName)' == 'Varia.Ssis.ScriptLangHost'">
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>VariaScriptSdkTfm</_Parameter1>
+      <_Parameter2>$(VariaScriptSdkTargetFramework)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

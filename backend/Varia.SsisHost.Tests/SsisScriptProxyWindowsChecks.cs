@@ -113,7 +113,7 @@ internal static class SsisScriptProxyWindowsChecks
             using var _ = ProxyProcessHost.StartAndConnect(new ProxyStartOptions
             {
                 HostExecutable = "cmd.exe",
-                CustomArguments = "/c echo missing-net8-runtime 1>&2 & exit /b 42",
+                CustomArguments = "/c echo missing-dotnet-runtime 1>&2 & exit /b 42",
                 ConnectTimeoutMs = 15_000,
             });
         }
@@ -125,7 +125,7 @@ internal static class SsisScriptProxyWindowsChecks
         check(exitError != null && exitError.Code == "PROXY_EXITED_BEFORE_CONNECT", "Immediate child exit wins race with PROXY_EXITED_BEFORE_CONNECT");
         check(exitError?.ExitCode == 42, $"Captured child exit code 42 (got {exitError?.ExitCode})");
         check(sw.ElapsedMilliseconds < 5000, $"Child exit race failed fast in {sw.ElapsedMilliseconds} ms (did not wait 15s timeout)");
-        check(exitError?.Stderr.Contains("missing-net8-runtime") == true, "Captured child stderr diagnostics on startup crash");
+        check(exitError?.Stderr.Contains("missing-dotnet-runtime") == true, "Captured child stderr diagnostics on startup crash");
 
         // 2. Hung child that never connects fails cleanly at bounded ConnectTimeoutMs with PROXY_CONNECT_TIMEOUT.
         ProxyStartupException? timeoutError = null;
@@ -191,7 +191,7 @@ internal static class SsisScriptProxyWindowsChecks
             var payloadFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
             {
                 ["MyTask.Worker.dll"] = workerBytes,
-                ["MyTask.Worker.runtimeconfig.json"] = Encoding.UTF8.GetBytes("{\"runtimeOptions\":{\"tfm\":\"net8.0\"}}"),
+                ["MyTask.Worker.runtimeconfig.json"] = Encoding.UTF8.GetBytes("{\"runtimeOptions\":{\"tfm\":\"net11.0\"}}"),
             };
 
             var extracted = ProxyDeliveryResolver.ExtractToVerifiedCache("MyTask.Worker.dll", payloadFiles, expectedSha, cacheRoot);

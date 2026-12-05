@@ -17,6 +17,7 @@ on:
       - build/**
       - package-lock.json
       - global.json
+      - backend/Directory.Build.props
       - backend/Directory.Packages.props
       - backend/Varia.Backend/Varia.Backend.csproj
       - backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj

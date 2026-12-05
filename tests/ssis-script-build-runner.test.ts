@@ -472,7 +472,7 @@ describe('ScriptBuildRunner', () => {
     expect(afterQuit.code).toBe('BUILD_CANCELLED')
   })
 
-  it('dispatches Tier B (.NET 8+ Proxy) worker & shim builds under Workspace Trust, staging containment, scrubbed env, and MSBuild hardening', async () => {
+  it('dispatches Tier B (.NET 11 Proxy) worker & shim builds under Workspace Trust, staging containment, scrubbed env, and MSBuild hardening', async () => {
     const { workspaceRoot, stagingDir, nuGetConfigPath } = makeTempStage()
     const workerProj = join(stagingDir, 'worker.csproj')
     const shimProj = join(stagingDir, 'shim.csproj')

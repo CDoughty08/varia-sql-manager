@@ -1,7 +1,7 @@
 import { chromium, expect } from '@playwright/test'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -14,6 +14,7 @@ import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { asarProblems, isReadyToRun, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
 
 const { fuseMismatches, fuseTarget } = createRequire(import.meta.url)('../build/fuses.cjs')
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs')
 const executablePath = process.env.VARIA_PACKAGED_EXECUTABLE
 if (!executablePath) throw new Error('VARIA_PACKAGED_EXECUTABLE must name the packaged application executable.')
 const executable = resolve(executablePath)
@@ -46,8 +47,13 @@ if (!appImage) {
   const langHostDll = resolve(resources, 'backend', 'Varia.Ssis.ScriptLangHost.dll')
   if (!existsSync(langHostDll)) throw new Error('Packaged application is missing resources/backend/Varia.Ssis.ScriptLangHost.dll.')
   if (isReadyToRun(langHostDll)) throw new Error('Packaged Varia.Ssis.ScriptLangHost.dll must remain IL-only (PublishReadyToRun=false).')
-  if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'))) {
+  const sdkNupkgPath = resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg')
+  if (!existsSync(sdkNupkgPath)) {
     throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg.')
+  }
+  const sdkTfms = parseDirectoryBuildProps()
+  if (sdkTfms && !readFileSync(sdkNupkgPath).toString('latin1').includes(sdkTfms.scriptSdkLibEntry)) {
+    throw new Error(`Packaged resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg does not contain ${sdkTfms.scriptSdkLibEntry}.`)
   }
   if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'))) {
     throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll.')

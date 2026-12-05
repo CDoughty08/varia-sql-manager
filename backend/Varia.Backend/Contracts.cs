@@ -1617,7 +1617,7 @@ internal sealed record SsisStudioScriptsDiscoverRefsResult(
     List<SsisStudioRefAssemblyDto> Resolved,
     List<string> Missing);
 
-// PR 4B: Tier B (.NET 8+ Script Proxy) staging & finalization
+// PR 4B: Tier B (.NET 11 Script Proxy) staging & finalization
 internal sealed record SsisStudioScriptsStageTierBArgs(
     string RootPath,
     string StagingRoot,

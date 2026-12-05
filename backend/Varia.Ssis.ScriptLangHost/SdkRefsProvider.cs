@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -11,17 +13,32 @@ namespace Varia.Ssis.ScriptLangHost;
 /// <summary>
 /// Pluggable <see cref="IScriptReferenceProvider"/> wired into <see cref="ScriptLangWorkspaceEngine"/>
 /// so Roslyn <see cref="AdhocWorkspace"/> resolves <c>Varia.Ssis.ScriptSdk</c> types and XML documentation
-/// comments for Tier B (<c>.NET 8+</c> Script Proxy) scripts without coupling <c>ScriptLangHost</c> to
+/// comments for Tier B (modern <c>.NET</c> Script Proxy) scripts without coupling <c>ScriptLangHost</c> to
 /// <c>Varia.Backend</c> or arbitrary repository binaries.
 /// </summary>
-public sealed class SdkRefsProvider : IScriptReferenceProvider
+public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 {
     public const string SdkDirEnvVar = "VARIA_SSIS_SDK_DIR";
     public const string SdkAssemblyFileName = "Varia.Ssis.ScriptSdk.dll";
     public const string SdkXmlDocFileName = "Varia.Ssis.ScriptSdk.xml";
     public const string SdkNupkgFileName = "Varia.Ssis.ScriptSdk.nupkg";
-    public const string SdkNupkgLibEntry = "lib/net8.0/Varia.Ssis.ScriptSdk.dll";
-    public const string SdkNupkgXmlEntry = "lib/net8.0/Varia.Ssis.ScriptSdk.xml";
+
+    [GeneratedRegex(@"^net(\d+)\.(\d+)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CreateNetTfmRegex();
+
+    private static readonly Regex NetTfmRegex = CreateNetTfmRegex();
+
+    /// <summary>
+    /// Active Tier B SDK TFM emitted from <c>backend/Directory.Build.props</c> via
+    /// <c>[AssemblyMetadata("VariaScriptSdkTfm", ...)]</c>.
+    /// </summary>
+    public static string DefaultSdkTargetFramework { get; } = ReadAssemblySdkTfm();
+
+    public static string GetNupkgLibEntry(string? tfm = null) =>
+        $"lib/{(string.IsNullOrWhiteSpace(tfm) ? DefaultSdkTargetFramework : tfm.Trim().ToLowerInvariant())}/{SdkAssemblyFileName}";
+
+    public static string GetNupkgXmlEntry(string? tfm = null) =>
+        $"lib/{(string.IsNullOrWhiteSpace(tfm) ? DefaultSdkTargetFramework : tfm.Trim().ToLowerInvariant())}/{SdkXmlDocFileName}";
 
     private readonly string? explicitSdkDir;
     private readonly ConcurrentDictionary<string, MetadataReference> cache = new(StringComparer.OrdinalIgnoreCase);
@@ -45,7 +62,7 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
             return new ScriptReferenceResolution([], []);
         }
 
-        var reference = ResolveSdkMetadataReference();
+        var reference = ResolveSdkMetadataReference(request.TargetFramework);
         if (reference is null)
         {
             return new ScriptReferenceResolution([], []);
@@ -54,8 +71,9 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
         return new ScriptReferenceResolution([reference], [SdkAssemblyFileName]);
     }
 
-    private MetadataReference? ResolveSdkMetadataReference()
+    private MetadataReference? ResolveSdkMetadataReference(string? requestedTfm)
     {
+        var preferredTfm = string.IsNullOrWhiteSpace(requestedTfm) ? DefaultSdkTargetFramework : requestedTfm.Trim().ToLowerInvariant();
         foreach (var candidateDir in EnumerateCandidateDirectories())
         {
             if (string.IsNullOrWhiteSpace(candidateDir) || !Directory.Exists(candidateDir))
@@ -76,8 +94,8 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
             var nupkgPath = Path.Combine(candidateDir, SdkNupkgFileName);
             if (File.Exists(nupkgPath))
             {
-                var cacheKey = "nupkg:" + Path.GetFullPath(nupkgPath);
-                return cache.GetOrAdd(cacheKey, _ => LoadFromNupkg(nupkgPath));
+                var cacheKey = $"nupkg:{Path.GetFullPath(nupkgPath)}:{preferredTfm}";
+                return cache.GetOrAdd(cacheKey, _ => LoadFromNupkg(nupkgPath, preferredTfm));
             }
         }
 
@@ -104,15 +122,29 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
             yield return Path.GetFullPath(Path.Combine(baseDir, "..", "ssis-sdk"));
             yield return Path.GetFullPath(Path.Combine(baseDir, "ssis-sdk"));
 
-            // Unpackaged dev/test layout: backend/Varia.Ssis.ScriptLangHost/bin/<cfg>/net11.0/ -> backend/Varia.Ssis.ScriptSdk/bin/<cfg>/net8.0/
+            // Unpackaged dev/test layout: backend/Varia.Ssis.ScriptLangHost/bin/<cfg>/<tfm>/ -> backend/Varia.Ssis.ScriptSdk/bin/<cfg>/<sdkTfm>/
             var repoRoot = TryFindRepoRoot(baseDir);
             if (!string.IsNullOrWhiteSpace(repoRoot))
             {
                 yield return Path.Combine(repoRoot!, "artifacts", "ssis-sdk");
-                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Release", "net8.0");
-                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Debug", "net8.0");
+                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Release", DefaultSdkTargetFramework);
+                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Debug", DefaultSdkTargetFramework);
             }
         }
+    }
+
+    private static string ReadAssemblySdkTfm()
+    {
+        foreach (var attr in typeof(SdkRefsProvider).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+        {
+            if (string.Equals(attr.Key, "VariaScriptSdkTfm", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(attr.Value)
+                && NetTfmRegex.IsMatch(attr.Value.Trim()))
+            {
+                return attr.Value.Trim().ToLowerInvariant();
+            }
+        }
+        return "net11.0";
     }
 
     private static string? TryFindRepoRoot(string startDir)
@@ -142,23 +174,72 @@ public sealed class SdkRefsProvider : IScriptReferenceProvider
     private const int MaxSdkDllBytes = 16 * 1024 * 1024;
     private const int MaxSdkXmlBytes = 4 * 1024 * 1024;
 
-    private static MetadataReference LoadFromNupkg(string nupkgPath)
+    private static MetadataReference LoadFromNupkg(string nupkgPath, string preferredTfm)
     {
         using var zip = ZipFile.OpenRead(nupkgPath);
-        var dllEntry = zip.GetEntry(SdkNupkgLibEntry)
-            ?? throw new InvalidDataException($"Bundled SDK package '{nupkgPath}' does not contain '{SdkNupkgLibEntry}'.");
+        var (chosenTfm, dllEntry) = SelectNupkgDllEntry(zip, preferredTfm);
+        if (dllEntry is null || chosenTfm is null)
+        {
+            throw new InvalidDataException($"Bundled SDK package '{nupkgPath}' does not contain 'lib/<tfm>/{SdkAssemblyFileName}'.");
+        }
 
-        var dllBytes = ReadEntryBounded(dllEntry, MaxSdkDllBytes, SdkNupkgLibEntry);
+        var dllBytes = ReadEntryBounded(dllEntry, MaxSdkDllBytes, dllEntry.FullName);
 
         DocumentationProvider? docProvider = null;
-        var xmlEntry = zip.GetEntry(SdkNupkgXmlEntry);
+        var expectedXmlPath = $"lib/{chosenTfm}/{SdkXmlDocFileName}";
+        var xmlEntry = zip.Entries.FirstOrDefault(e =>
+            string.Equals(e.FullName.Replace('\\', '/'), expectedXmlPath, StringComparison.OrdinalIgnoreCase));
         if (xmlEntry is not null)
         {
-            var xmlBytes = ReadEntryBounded(xmlEntry, MaxSdkXmlBytes, SdkNupkgXmlEntry);
+            var xmlBytes = ReadEntryBounded(xmlEntry, MaxSdkXmlBytes, xmlEntry.FullName);
             docProvider = new InMemoryXmlDocumentationProvider(Encoding.UTF8.GetString(xmlBytes));
         }
 
         return MetadataReference.CreateFromImage(dllBytes, documentation: docProvider, filePath: SdkAssemblyFileName);
+    }
+
+    private static (string? Tfm, ZipArchiveEntry? Entry) SelectNupkgDllEntry(ZipArchive zip, string preferredTfm)
+    {
+        var candidates = new List<(string Tfm, ZipArchiveEntry Entry)>();
+        foreach (var entry in zip.Entries)
+        {
+            var normalized = entry.FullName.Replace('\\', '/');
+            if (!normalized.StartsWith("lib/", StringComparison.OrdinalIgnoreCase)) continue;
+            var parts = normalized.Split('/');
+            if (parts.Length != 3) continue;
+            if (!string.Equals(parts[2], SdkAssemblyFileName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.IsNullOrWhiteSpace(parts[1])) continue;
+            candidates.Add((parts[1], entry));
+        }
+
+        if (candidates.Count == 0) return (null, null);
+
+        // 1. Prefer the active MSBuild SDK TFM (or explicit requested TFM if present).
+        foreach (var target in new[] { DefaultSdkTargetFramework, preferredTfm })
+        {
+            if (string.IsNullOrWhiteSpace(target)) continue;
+            var exact = candidates.FirstOrDefault(c => string.Equals(c.Tfm, target, StringComparison.OrdinalIgnoreCase));
+            if (exact.Entry is not null) return exact;
+        }
+
+        // 2. Fall back to the highest numeric net<major>.<minor> TFM present (never lexicographical).
+        (string Tfm, ZipArchiveEntry Entry, int Major, int Minor)? best = null;
+        foreach (var (tfm, entry) in candidates)
+        {
+            var match = NetTfmRegex.Match(tfm);
+            if (!match.Success) continue;
+            if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var major)) continue;
+            if (!int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minor)) continue;
+            if (best is null || major > best.Value.Major || (major == best.Value.Major && minor > best.Value.Minor))
+            {
+                best = (tfm, entry, major, minor);
+            }
+        }
+        if (best is not null) return (best.Value.Tfm, best.Value.Entry);
+
+        // 3. Final fallback if only non-net* (e.g. netstandard) lib folders exist.
+        var fallback = candidates.OrderByDescending(c => c.Tfm, StringComparer.OrdinalIgnoreCase).First();
+        return fallback;
     }
 
     private static byte[] ReadEntryBounded(ZipArchiveEntry entry, int maxBytes, string entryLabel)

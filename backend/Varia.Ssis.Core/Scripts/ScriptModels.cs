@@ -250,7 +250,7 @@ public static partial class SsisScriptManifestSerializer
                 if (!allowed)
                 {
                     var expected = manifest.Tier == "tierB"
-                        ? "net8.0, net10.0, net11.0, netstandard2.0, netstandard2.1"
+                        ? "net10.0+ (e.g. net11.0), netstandard2.0, netstandard2.1"
                         : "netstandard2.0, net472";
                     throw new SsisCoreException(SsisErrorCodes.ScriptUnsupportedTfm, $"Shared library target framework '{lib.TargetFramework}' is not supported for {manifest.Tier} (allowed: {expected}).");
                 }
@@ -258,23 +258,36 @@ public static partial class SsisScriptManifestSerializer
         }
     }
 
+    [GeneratedRegex(@"^net(\d+)\.0$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CreateModernDotNetTfmRegex();
+
+    private static readonly Regex ModernDotNetTfmRegex = CreateModernDotNetTfmRegex();
+
+    /// <summary>Minimum supported modern .NET major version for Tier B scripts (net8.0 reached EOL Nov 2026).</summary>
+    public const int MinSupportedTierBMajorVersion = 10;
+
+    internal static bool TryParseModernDotNetMajor(string? tfm, out int major)
+    {
+        major = 0;
+        if (string.IsNullOrWhiteSpace(tfm)) return false;
+        var match = ModernDotNetTfmRegex.Match(tfm.Trim());
+        if (!match.Success) return false;
+        return int.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out major)
+            && major is >= MinSupportedTierBMajorVersion and <= 99;
+    }
+
     internal static bool IsAllowedTierASharedTfm(string tfm) =>
         tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
         || tfm.Equals("net472", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsAllowedTierBSharedTfm(string tfm) =>
-        tfm.Equals("net8.0", StringComparison.OrdinalIgnoreCase)
-        || tfm.Equals("net9.0", StringComparison.OrdinalIgnoreCase)
-        || tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase)
-        || tfm.Equals("net11.0", StringComparison.OrdinalIgnoreCase)
+        TryParseModernDotNetMajor(tfm, out _)
         || tfm.Equals("netstandard2.0", StringComparison.OrdinalIgnoreCase)
         || tfm.Equals("netstandard2.1", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsAllowedScriptTfm(string tier, string tfm) =>
         tier == "tierB"
-            ? (tfm.Equals("net8.0", StringComparison.OrdinalIgnoreCase)
-                || tfm.Equals("net10.0", StringComparison.OrdinalIgnoreCase)
-                || tfm.Equals("net11.0", StringComparison.OrdinalIgnoreCase))
+            ? TryParseModernDotNetMajor(tfm, out _)
             : tfm.Equals("net472", StringComparison.OrdinalIgnoreCase);
 
     internal static List<string> ParseVariableCsv(string? csv)

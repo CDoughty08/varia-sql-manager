@@ -1,5 +1,6 @@
 const { existsSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
+const { parseDirectoryBuildProps } = require('./backend-tfm.cjs')
 
 // electron-builder only warns when an extraResources folder is missing, so a release packaged before
 // Varia.Ssis.ScriptSdk.nupkg & Varia.Ssis.ScriptProxyShim.dll were built would ship without resources/ssis-sdk/.
@@ -9,6 +10,12 @@ const requiredAssets = ['Varia.Ssis.ScriptSdk.nupkg', 'Varia.Ssis.ScriptProxyShi
 
 /** Why a package cannot ship resources/ssis-sdk from `projectDir` yet, or null. */
 function ssisSdkProblem(projectDir) {
+  const tfms = parseDirectoryBuildProps(projectDir, { fallbackToRepo: true })
+  if (!tfms) {
+    return 'Could not read <VariaScriptSdkTargetFramework> from backend/Directory.Build.props.'
+  }
+  const expectedLibEntry = tfms.scriptSdkLibEntry
+
   for (const asset of requiredAssets) {
     const fullPath = join(projectDir, ...sdkDir, asset)
     if (!existsSync(fullPath)) {
@@ -24,8 +31,8 @@ function ssisSdkProblem(projectDir) {
         return `The bundled Tier B SDK package (${sdkDir.join('/')}/${asset}) is not a valid .nupkg archive.`
       }
       const ascii = bytes.toString('latin1')
-      if (!ascii.includes('lib/net8.0/Varia.Ssis.ScriptSdk.dll')) {
-        return `The bundled Tier B SDK package (${sdkDir.join('/')}/${asset}) does not contain lib/net8.0/Varia.Ssis.ScriptSdk.dll.`
+      if (!ascii.includes(expectedLibEntry)) {
+        return `The bundled Tier B SDK package (${sdkDir.join('/')}/${asset}) does not contain ${expectedLibEntry}.`
       }
     } else if (asset.endsWith('.dll')) {
       // Valid PE header magic: MZ
