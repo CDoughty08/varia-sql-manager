@@ -348,21 +348,28 @@ static class SsisScriptLangChecks
 
         // Caller-supplied cancellable token is NOT prematurely clamped by short defaultOperationTimeout,
         // while internal timeout on CancellationToken.None reports ScriptLangErrorCodes.Timeout.
-        using (var slowProviderEngine = new ScriptLangWorkspaceEngine(
+        using (var callerDeadlineEngine = new ScriptLangWorkspaceEngine(
             referenceProvider: new DelayedScriptReferenceProvider(TimeSpan.FromMilliseconds(120)),
             defaultOperationTimeout: TimeSpan.FromMilliseconds(25)))
         {
-            using var callerCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var notClamped = await slowProviderEngine.OpenSessionAsync(
+            using var callerCts = new CancellationTokenSource();
+            var notClamped = await callerDeadlineEngine.OpenSessionAsync(
                 new ScriptLangOpenSessionRequest("CallerDeadline", [new ScriptLangFileInput("ScriptMain.cs", "class A {}")]),
                 callerCts.Token);
             check(!string.IsNullOrEmpty(notClamped.SessionId), "Caller-supplied cancellable deadline is not prematurely clamped by defaultOperationTimeout");
-            slowProviderEngine.CloseSession(new ScriptLangCloseSessionRequest(notClamped.SessionId));
+            callerDeadlineEngine.CloseSession(new ScriptLangCloseSessionRequest(notClamped.SessionId));
+        }
 
+        // Wait on the internal timeout token with a generous safety cap instead of racing a short sleep against
+        // a 25 ms ThreadPool timer (which fires >120 ms late on starved 3-vCPU CI runners).
+        using (var internalTimeoutEngine = new ScriptLangWorkspaceEngine(
+            referenceProvider: new DelayedScriptReferenceProvider(TimeSpan.FromSeconds(30), requireCancellableToken: true),
+            defaultOperationTimeout: TimeSpan.FromMilliseconds(25)))
+        {
             var internalTimedOut = false;
             try
             {
-                await slowProviderEngine.OpenSessionAsync(
+                await internalTimeoutEngine.OpenSessionAsync(
                     new ScriptLangOpenSessionRequest("InternalTimeout", [new ScriptLangFileInput("ScriptMain.cs", "class A {}")]),
                     CancellationToken.None);
             }
@@ -479,8 +486,8 @@ static class SsisScriptLangChecks
         var runTask = Task.Run(() => ScriptLangHostRunner.RunStreams(
             inClient,
             outServer,
-            helloTimeout: TimeSpan.FromSeconds(10),
-            drainTimeout: TimeSpan.FromSeconds(2)));
+            helloTimeout: TimeSpan.FromSeconds(30),
+            drainTimeout: TimeSpan.FromSeconds(10)));
 
         var reader = new FrameReader(outClient, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
 
@@ -500,7 +507,7 @@ static class SsisScriptLangChecks
         var pong = reader.Read();
         check(pong is not null && pong.Value.Header.Kind == FrameKind.Pong && pong.Value.Header.Arg == 77, "Protocol v2 host replies PONG with matching sequence");
 
-        await inServer.WriteAsync(Frames.Encode(FrameKind.Request, 1, 5000, EncodeRequestEnvelope(ScriptLangMethodNames.Health, new { }, json)));
+        await inServer.WriteAsync(Frames.Encode(FrameKind.Request, 1, 30_000, EncodeRequestEnvelope(ScriptLangMethodNames.Health, new { }, json)));
         await inServer.FlushAsync();
         var healthResp = reader.Read();
         check(healthResp is not null && healthResp.Value.Header.Kind == FrameKind.Response && healthResp.Value.Header.Id == 1, "Protocol v2 host replies RESPONSE for scriptLang.health");
@@ -508,12 +515,12 @@ static class SsisScriptLangChecks
         check(!healthObj.GetProperty("result").GetProperty("analyzersEnabled").GetBoolean(), "Protocol v2 health confirms analyzersEnabled == false");
 
         inServer.Dispose();
-        var exitCode = await runTask.WaitAsync(TimeSpan.FromSeconds(10));
+        var exitCode = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
         check(exitCode == 0, "Protocol v2 host exits with code 0 on stdin EOF");
 
         using var badIn = new MemoryStream(Frames.Encode(FrameKind.Ping, 0, 1, []));
         using var badOut = new MemoryStream();
-        var badExit = ScriptLangHostRunner.RunStreams(badIn, badOut, helloTimeout: TimeSpan.FromSeconds(5));
+        var badExit = ScriptLangHostRunner.RunStreams(badIn, badOut, helloTimeout: TimeSpan.FromSeconds(30));
         check(badExit == 64, "Protocol v2 host exits 64 when first frame is not HELLO");
         badOut.Position = 0;
         var badFrame = new FrameReader(badOut, FrameDirection.ToMain, ProtocolLimits.ResponseBody).Read();
@@ -559,15 +566,19 @@ static class SsisScriptLangChecks
         return ms.ToArray();
     }
 
-    private sealed class DelayedScriptReferenceProvider(TimeSpan delay) : IScriptReferenceProvider
+    private sealed class DelayedScriptReferenceProvider(TimeSpan delay, bool requireCancellableToken = false) : IScriptReferenceProvider
     {
         private readonly DefaultScriptReferenceProvider inner = new();
         public string ProviderName => "DelayedTestProvider";
 
         public ScriptReferenceResolution ResolveReferences(ScriptReferenceRequest request, CancellationToken cancellationToken = default)
         {
-            var waited = cancellationToken.WaitHandle.WaitOne(delay);
-            if (waited)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (requireCancellableToken && !cancellationToken.CanBeCanceled)
+            {
+                return inner.ResolveReferences(request, cancellationToken);
+            }
+            if (cancellationToken.WaitHandle.WaitOne(delay))
             {
                 cancellationToken.ThrowIfCancellationRequested();
             }

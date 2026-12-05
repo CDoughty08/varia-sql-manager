@@ -2243,6 +2243,82 @@ internal sealed record SsisStudioRefreshMetadataResult(
     SsisStudioLoadDataFlowResult? DataFlow = null,
     string? Code = null);
 
+// PR 7A: One-Click Downstream Schema Propagation (strictly in-memory, zero disk writes)
+internal sealed record SsisStudioSchemaColumnSnapshotDto(
+    string LineageId,
+    string Name,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioSchemaPropagationChangeDto(
+    string ChangeId,
+    int HopOrder,
+    string ComponentId,
+    string ComponentName,
+    string ComponentKind,
+    string ComponentRole,
+    string ChangeKind,
+    string Severity,
+    bool DefaultSelected,
+    bool CanApply,
+    string LineageId,
+    string ColumnName,
+    string TargetCollection,
+    string? TargetEndpointId,
+    string? TargetEndpointName,
+    string? TargetColumnId,
+    string? BeforeName,
+    string? AfterName,
+    string? BeforeType,
+    string? AfterType,
+    string Summary,
+    string? Detail = null);
+internal sealed record SsisStudioSchemaPropagationPlanDto(
+    string? RefreshedComponentId,
+    string? RefreshedComponentName,
+    List<SsisStudioSchemaPropagationChangeDto> Changes,
+    int SafeCount,
+    int WarningCount,
+    int BreakingCount,
+    int TotalCount,
+    bool HasCycles,
+    List<string> CycleComponentIds,
+    List<string> Warnings);
+internal sealed record SsisStudioPlanSchemaPropagationArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    string? RefreshedComponentId = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null,
+    List<SsisStudioSchemaColumnSnapshotDto>? PreviousOutputColumns = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioPlanSchemaPropagationResult(
+    SsisStudioSchemaPropagationPlanDto Plan,
+    SsisStudioLoadDataFlowResult DataFlow);
+internal sealed record SsisStudioApplySchemaPropagationArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    List<string> SelectedChangeIds,
+    string? RefreshedComponentId = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null,
+    List<SsisStudioSchemaColumnSnapshotDto>? PreviousOutputColumns = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioApplySchemaPropagationResult(
+    int AppliedCount,
+    int SkippedCount,
+    List<string> AppliedChangeIds,
+    List<string> Warnings,
+    bool SavedToDisk,
+    SsisStudioSchemaPropagationPlanDto RemainingPlan,
+    SsisStudioLoadDataFlowResult DataFlow);
+
 // PR 5A: Cross-Platform .ispac Builder, Pre-Deploy Diff, Streaming SSISDB Deploy & SSISDB/.ispac Import
 internal sealed record SsisStudioCompiledScriptRefDto(
     string PackageName,

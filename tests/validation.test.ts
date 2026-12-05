@@ -639,6 +639,8 @@ describe('IPC validation', () => {
       'ssisStudio.loadDataFlow',
       'ssisStudio.saveDataFlow',
       'ssisStudio.refreshMetadata',
+      'ssisStudio.planSchemaPropagation',
+      'ssisStudio.applySchemaPropagation',
       'ssisStudio.diagnostics.lintPackage',
       'ssisStudio.diagnostics.buildValidationProjectStream',
       'ssisStudio.diagnostics.readValidationProjectStreamChunk'

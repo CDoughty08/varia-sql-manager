@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 
 namespace Varia.Ssis.Core.DataFlow;
@@ -758,6 +759,7 @@ public static class DataFlowPipelineEditor
                 col.Precision = item.Precision;
                 col.Scale = item.Scale;
                 col.CodePage = item.CodePage;
+                SyncCachedUnknownAttributesIfPresent(col);
             }
             else
             {
@@ -794,6 +796,36 @@ public static class DataFlowPipelineEditor
 
         targetList.Clear();
         targetList.AddRange(merged);
+    }
+
+    private static void SyncCachedUnknownAttributesIfPresent(DtsxPipelineColumn col)
+    {
+        var hasCached = col.UnknownAttributes.Keys.Any(k =>
+            k.LocalName.Equals("cachedDataType", StringComparison.OrdinalIgnoreCase)
+            || k.LocalName.Equals("cachedLength", StringComparison.OrdinalIgnoreCase)
+            || k.LocalName.Equals("cachedPrecision", StringComparison.OrdinalIgnoreCase)
+            || k.LocalName.Equals("cachedScale", StringComparison.OrdinalIgnoreCase)
+            || k.LocalName.Equals("cachedCodePage", StringComparison.OrdinalIgnoreCase));
+        if (!hasCached) return;
+
+        SetOrRemoveAttr(col.UnknownAttributes, "cachedDataType", col.DataType);
+        SetOrRemoveAttr(col.UnknownAttributes, "cachedLength", col.Length?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveAttr(col.UnknownAttributes, "cachedPrecision", col.Precision?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveAttr(col.UnknownAttributes, "cachedScale", col.Scale?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveAttr(col.UnknownAttributes, "cachedCodePage", col.CodePage?.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static void SetOrRemoveAttr(Dictionary<XName, string> attrs, string localName, string? value)
+    {
+        var existing = attrs.Keys.FirstOrDefault(k => k.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (existing is not null) attrs.Remove(existing);
+        }
+        else
+        {
+            attrs[existing ?? XName.Get(localName)] = value;
+        }
     }
 
     private static bool IsSensitiveOrProtectedPropertyElement(XElement existing)

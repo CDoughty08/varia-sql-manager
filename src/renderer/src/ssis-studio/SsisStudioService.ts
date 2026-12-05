@@ -53,8 +53,12 @@ import type {
   SsisValidatePackageResult
 } from '../../../shared/ssis-studio/diagnostics'
 import type {
+  SsisApplySchemaPropagationInput,
+  SsisApplySchemaPropagationResult,
   SsisDataFlowGraphDto,
   SsisLoadDataFlowInput,
+  SsisPlanSchemaPropagationInput,
+  SsisPlanSchemaPropagationResult,
   SsisRefreshMetadataInput,
   SsisRefreshMetadataResult,
   SsisSaveDataFlowInput,
@@ -853,6 +857,18 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis?.refreshMetadata) throw new Error('SSIS Studio Metadata Refresh IPC is unavailable.')
     return unwrap(await ssis.refreshMetadata(input))
+  }
+
+  async planSchemaPropagation(input: SsisPlanSchemaPropagationInput): Promise<SsisPlanSchemaPropagationResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.planSchemaPropagation) throw new Error('SSIS Studio Schema Propagation IPC is unavailable.')
+    return unwrap(await ssis.planSchemaPropagation(input))
+  }
+
+  async applySchemaPropagation(input: SsisApplySchemaPropagationInput): Promise<SsisApplySchemaPropagationResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.applySchemaPropagation) throw new Error('SSIS Studio Schema Propagation IPC is unavailable.')
+    return unwrap(await ssis.applySchemaPropagation(input))
   }
 
   openUnlockModal(projectId: string): void {
