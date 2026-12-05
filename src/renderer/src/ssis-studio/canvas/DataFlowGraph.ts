@@ -792,11 +792,16 @@ export function replaceDataFlowComponent(
   state: DataFlowModelState,
   updated: SsisDataFlowComponentDto
 ): DataFlowModelState {
-  const exists = state.components.some(c => c.id === updated.id)
-  if (!exists) return state
+  const existing = state.components.find(c => c.id === updated.id)
+  if (!existing) return state
+  const trimmedName = updated.name.trim()
+  const collides = !trimmedName || state.components.some(
+    c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
+  )
+  const safeUpdated = collides ? { ...updated, name: existing.name } : { ...updated, name: trimmedName }
   return {
     ...state,
-    components: state.components.map(c => c.id === updated.id ? updated : c)
+    components: state.components.map(c => c.id === updated.id ? safeUpdated : c)
   }
 }
 

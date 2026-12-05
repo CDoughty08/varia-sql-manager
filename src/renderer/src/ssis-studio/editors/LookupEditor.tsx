@@ -6,6 +6,7 @@ import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/c
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyLookupConfig,
+  formatDfConnectionManagerId,
   lookupCacheModes,
   lookupConnectionTypes,
   lookupNoMatchBehaviors,
@@ -181,7 +182,15 @@ export default function LookupEditor({
             className="ui-field"
             aria-label="Lookup Connection Manager"
             value={config.connectionManagerRef}
-            onChange={event => setConfig(prev => ({ ...prev, connectionManagerRef: event.target.value }))}
+            onChange={event => {
+              const ref = event.target.value
+              const matched = connections.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+              setConfig(prev => ({
+                ...prev,
+                connectionManagerRef: ref,
+                connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
+              }))
+            }}
           >
             <option value="">(Select Connection Manager)</option>
             {connections.map(conn => {
@@ -263,23 +272,26 @@ export default function LookupEditor({
                 <td colSpan={4} className="ssis-ed-empty-cell">No join keys configured.</td>
               </tr> : config.joins.map(j => <tr key={j.id}>
                 <td>
-                  {upstreamColumns.length > 0 ? <select
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Join input column"
-                    value={j.inputColumnLineageId || j.inputColumnName}
-                    onChange={event => {
-                      const col = upstreamColumns.find(c => c.lineageId === event.target.value || c.name === event.target.value)
-                      updateJoin(j.id, {
-                        inputColumnLineageId: col?.lineageId ?? event.target.value,
-                        inputColumnName: col?.name ?? event.target.value
-                      })
-                    }}
-                  >
-                    {upstreamColumns.map(c => <option key={c.lineageId} value={c.lineageId}>{c.name} ({c.formattedType})</option>)}
-                    {!upstreamColumns.some(c => c.lineageId === j.inputColumnLineageId || c.name === j.inputColumnName) && (
-                      <option value={j.inputColumnLineageId || j.inputColumnName}>{j.inputColumnName}</option>
-                    )}
-                  </select> : <input
+                  {upstreamColumns.length > 0 ? (() => {
+                    const joinVal = j.inputColumnLineageId || j.inputColumnName
+                    return <select
+                      className="ui-field ssis-ed-mono"
+                      aria-label="Join input column"
+                      value={joinVal}
+                      onChange={event => {
+                        const col = upstreamColumns.find(c => c.lineageId === event.target.value)
+                        updateJoin(j.id, {
+                          inputColumnLineageId: col?.lineageId ?? event.target.value,
+                          inputColumnName: col?.name ?? event.target.value
+                        })
+                      }}
+                    >
+                      {upstreamColumns.map(c => <option key={c.lineageId} value={c.lineageId}>{c.name} ({c.formattedType})</option>)}
+                      {!upstreamColumns.some(c => c.lineageId === joinVal) && (
+                        <option value={joinVal}>{j.inputColumnName || joinVal}</option>
+                      )}
+                    </select>
+                  })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Join input column"
@@ -349,20 +361,56 @@ export default function LookupEditor({
                     className="ui-field"
                     aria-label="Lookup output operation"
                     value={o.mode}
-                    onChange={event => updateOutput(o.id, { mode: event.target.value as 'add' | 'replace' })}
+                    onChange={event => {
+                      const nextMode = event.target.value as 'add' | 'replace'
+                      if (nextMode === 'replace') {
+                        const match = upstreamColumns.find(c => c.lineageId === o.replaceColumnLineageId)
+                          ?? upstreamColumns.find(c => c.name.toLowerCase() === o.outputAlias.toLowerCase())
+                          ?? upstreamColumns[0]
+                        updateOutput(o.id, {
+                          mode: 'replace',
+                          replaceColumnLineageId: match?.lineageId ?? o.replaceColumnLineageId ?? o.outputAlias,
+                          outputAlias: match?.name ?? o.outputAlias
+                        })
+                      } else {
+                        updateOutput(o.id, { mode: 'add', replaceColumnLineageId: undefined })
+                      }
+                    }}
                   >
                     <option value="add">Add as new column</option>
                     <option value="replace">Replace existing column</option>
                   </select>
                 </td>
                 <td>
-                  <input
+                  {o.mode === 'replace' && upstreamColumns.length > 0 ? (() => {
+                    const replaceVal = o.replaceColumnLineageId || o.outputAlias
+                    return <select
+                      className="ui-field ssis-ed-mono"
+                      aria-label="Target upstream column to replace"
+                      value={replaceVal}
+                      onChange={event => {
+                        const col = upstreamColumns.find(c => c.lineageId === event.target.value)
+                        updateOutput(o.id, {
+                          replaceColumnLineageId: col?.lineageId ?? event.target.value,
+                          outputAlias: col?.name ?? event.target.value
+                        })
+                      }}
+                    >
+                      {upstreamColumns.map(c => <option key={c.lineageId} value={c.lineageId}>{c.name} ({c.formattedType})</option>)}
+                      {!upstreamColumns.some(c => c.lineageId === replaceVal) && (
+                        <option value={replaceVal}>{o.outputAlias || replaceVal}</option>
+                      )}
+                    </select>
+                  })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Lookup output alias"
                     value={o.outputAlias}
-                    onChange={event => updateOutput(o.id, { outputAlias: event.target.value })}
-                  />
+                    onChange={event => updateOutput(o.id, {
+                      outputAlias: event.target.value,
+                      ...(o.mode === 'replace' ? { replaceColumnLineageId: event.target.value } : {})
+                    })}
+                  />}
                 </td>
                 <td>
                   <select

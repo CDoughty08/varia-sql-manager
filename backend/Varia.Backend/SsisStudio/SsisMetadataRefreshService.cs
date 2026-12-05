@@ -722,6 +722,9 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 {
                     SsisStudioLimits.RequireBounded(i.Id, "input.id", SsisDataFlowLimits.MaxRefIdChars);
                     SsisStudioLimits.RequireBounded(i.Name, "input.name", SsisDataFlowLimits.MaxNameChars);
+                    if (i.RefId is not null) SsisStudioLimits.RequireBounded(i.RefId, "input.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (i.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(i.ErrorRowDisposition, "input.errorRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+                    if (i.ErrorOrTruncationOperation is not null) SsisStudioLimits.RequireBounded(i.ErrorOrTruncationOperation, "input.errorOrTruncationOperation", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
                     return new DataFlowInputDetailEdit(
                         i.Id,
                         i.Name,
@@ -743,6 +746,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 {
                     SsisStudioLimits.RequireBounded(o.Id, "output.id", SsisDataFlowLimits.MaxRefIdChars);
                     SsisStudioLimits.RequireBounded(o.Name, "output.name", SsisDataFlowLimits.MaxNameChars);
+                    if (o.RefId is not null) SsisStudioLimits.RequireBounded(o.RefId, "output.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (o.SynchronousInputId is not null) SsisStudioLimits.RequireBounded(o.SynchronousInputId, "output.synchronousInputId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
                     return new DataFlowOutputDetailEdit(
                         o.Id,
                         o.Name,
@@ -842,6 +847,10 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             SsisStudioLimits.RequireBounded(p.Name, "property.name", SsisDataFlowLimits.MaxNameChars);
             if (p.Value is not null)
                 SsisStudioLimits.RequireBounded(p.Value, "property.value", SsisDataFlowLimits.MaxPropertyValueChars, allowEmpty: true);
+            if (p.DataType is not null)
+                SsisStudioLimits.RequireBounded(p.DataType, "property.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (p.Description is not null)
+                SsisStudioLimits.RequireBounded(p.Description, "property.description", SsisDataFlowLimits.MaxDescriptionChars, allowEmpty: true);
             return new DataFlowPropertyEdit(p.Name, p.Value, p.DataType, p.Description, p.IsSensitive == true, p.IsReadOnly == true);
         }).ToList();
     }
@@ -854,6 +863,15 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         return cols.Select(c =>
         {
             SsisStudioLimits.RequireBounded(c.Name, "column.name", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.Id is not null) SsisStudioLimits.RequireBounded(c.Id, "column.id", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.RefId is not null) SsisStudioLimits.RequireBounded(c.RefId, "column.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.LineageId is not null) SsisStudioLimits.RequireBounded(c.LineageId, "column.lineageId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.CachedName is not null) SsisStudioLimits.RequireBounded(c.CachedName, "column.cachedName", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.DataType is not null) SsisStudioLimits.RequireBounded(c.DataType, "column.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.ExternalMetadataColumnId is not null) SsisStudioLimits.RequireBounded(c.ExternalMetadataColumnId, "column.externalMetadataColumnId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (c.UsageType is not null) SsisStudioLimits.RequireBounded(c.UsageType, "column.usageType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.ErrorRowDisposition is not null) SsisStudioLimits.RequireBounded(c.ErrorRowDisposition, "column.errorRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
+            if (c.TruncationRowDisposition is not null) SsisStudioLimits.RequireBounded(c.TruncationRowDisposition, "column.truncationRowDisposition", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
             return new DataFlowColumnDetailEdit(
                 c.Name,
                 c.Id,

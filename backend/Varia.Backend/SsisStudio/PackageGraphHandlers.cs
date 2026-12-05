@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -114,11 +115,31 @@ internal static class PackageGraphMapper
         return false;
     }
 
+    private static readonly HashSet<string> KnownExecutableAttrLocalNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "refId",
+        "CreationName",
+        "Description",
+        "DTSID",
+        "ExecutableType",
+        "ObjectName",
+        "Disabled",
+        "DelayValidation",
+    };
+
+    private static bool IsKnownExecutableAttr(XName name) =>
+        (name.Namespace == SsisNamespaces.Dts || name.Namespace == XNamespace.None)
+        && KnownExecutableAttrLocalNames.Contains(name.LocalName);
+
     private static bool IsSensitiveAttrLocalName(string localName) =>
         localName.Equals("Password", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("IV", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsProtectedRawObjectData(XElement el) =>
+        ContainsSensitiveXml(el)
+        || el.ToString(SaveOptions.DisableFormatting).Length > SsisGraphLimits.MaxObjectDataXmlChars;
 
     private static string FormatAttrKey(XName name)
     {
@@ -129,11 +150,47 @@ internal static class PackageGraphMapper
 
     private static XName ParseAttrKey(string key)
     {
-        if (key.StartsWith("DTS:", StringComparison.Ordinal))
-            return SsisNamespaces.Dts + key[4..];
-        if (key.StartsWith('{'))
+        try
+        {
+            if (key.StartsWith("DTS:", StringComparison.Ordinal))
+            {
+                var local = key[4..];
+                XmlConvert.VerifyNCName(local);
+                return SsisNamespaces.Dts + local;
+            }
+            if (key.StartsWith('{'))
+            {
+                var close = key.IndexOf('}');
+                if (close <= 1 || close >= key.Length - 1)
+                    throw new RequestException("INVALID_PARAMS", $"Invalid XML attribute name '{key}'.");
+                var ns = key[1..close];
+                var local = key[(close + 1)..];
+                XmlConvert.VerifyNCName(local);
+                return XNamespace.Get(ns) + local;
+            }
+            XmlConvert.VerifyNCName(key);
             return XName.Get(key);
-        return XName.Get(key);
+        }
+        catch (RequestException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is XmlException or ArgumentException)
+        {
+            throw new RequestException("INVALID_PARAMS", $"Invalid XML attribute name '{key}'.");
+        }
+    }
+
+    private static XDocument ParseSafeXmlFragment(string xml, string fieldName)
+    {
+        try
+        {
+            return SsisXml.Parse(xml);
+        }
+        catch (Exception ex) when (ex is XmlException or SsisCoreException or ArgumentException)
+        {
+            throw new RequestException("INVALID_PARAMS", $"{fieldName} is not valid XML: {ex.Message}");
+        }
     }
 
     private static Dictionary<string, string>? ExportNonSensitiveAttributes(Dictionary<XName, string> attrs)
@@ -144,6 +201,7 @@ internal static class PackageGraphMapper
         {
             if (name.Namespace == XNamespace.Xmlns || name.LocalName == "xmlns") continue;
             if (IsSensitiveAttrLocalName(name.LocalName)) continue;
+            if (IsKnownExecutableAttr(name)) continue;
             map[FormatAttrKey(name)] = value;
         }
         return map.Count > 0 ? map : null;
@@ -188,6 +246,10 @@ internal static class PackageGraphMapper
                 if (serialized.Length <= SsisGraphLimits.MaxObjectDataXmlChars)
                 {
                     objectDataXml = serialized;
+                }
+                else
+                {
+                    hasProtectedObjectData = true;
                 }
             }
         }
@@ -529,11 +591,11 @@ internal static class PackageGraphMapper
                 target.DataFlow = new DtsxDataFlowPipeline();
             }
 
-            if (dto.ObjectDataXml is not null && target.DataFlow is null)
+            if (dto.ObjectDataXml is not null && dto.HasProtectedObjectData != true && target.DataFlow is null)
             {
                 if (dto.ObjectDataXml.Length > SsisGraphLimits.MaxObjectDataXmlChars)
                     throw new RequestException("INVALID_PARAMS", "executable.objectDataXml exceeds maximum length.");
-                if (target.RawObjectData is null || !ContainsSensitiveXml(target.RawObjectData))
+                if (target.RawObjectData is null || !IsProtectedRawObjectData(target.RawObjectData))
                 {
                     if (string.IsNullOrWhiteSpace(dto.ObjectDataXml))
                     {
@@ -541,7 +603,7 @@ internal static class PackageGraphMapper
                     }
                     else
                     {
-                        var parsedObjDoc = SsisXml.Parse(dto.ObjectDataXml);
+                        var parsedObjDoc = ParseSafeXmlFragment(dto.ObjectDataXml, "executable.objectDataXml");
                         var parsedObjRoot = parsedObjDoc.Root
                             ?? throw new RequestException("INVALID_PARAMS", "executable.objectDataXml must contain a root element.");
                         if (parsedObjRoot.Name != SsisNamespaces.Dts + "ObjectData")
@@ -568,7 +630,7 @@ internal static class PackageGraphMapper
                     SsisStudioLimits.RequireBounded(value, "executable.attributes value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
                     if (key.StartsWith("xmlns", StringComparison.OrdinalIgnoreCase)) continue;
                     var xname = ParseAttrKey(key);
-                    if (IsSensitiveAttrLocalName(xname.LocalName)) continue;
+                    if (IsSensitiveAttrLocalName(xname.LocalName) || IsKnownExecutableAttr(xname)) continue;
                     target.UnknownAttributes[xname] = value;
                 }
             }
@@ -587,7 +649,7 @@ internal static class PackageGraphMapper
                         || e.Name == SsisNamespaces.Dts + "ForEachVariableMappings");
                     if (!string.IsNullOrWhiteSpace(dto.ForEachXml))
                     {
-                        var parsedFeDoc = SsisXml.Parse(dto.ForEachXml);
+                        var parsedFeDoc = ParseSafeXmlFragment(dto.ForEachXml, "executable.forEachXml");
                         var parsedFeRoot = parsedFeDoc.Root
                             ?? throw new RequestException("INVALID_PARAMS", "executable.forEachXml must contain a root element.");
                         if (ContainsSensitiveXml(parsedFeRoot))

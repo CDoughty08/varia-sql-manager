@@ -6815,6 +6815,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ed-empty-cell { padding: var(--varia-space-4) var(--varia-space-3); text-align: center; color: var(--varia-descriptionForeground); }
 .ssis-ed-arrow-cell { width: 28px; text-align: center; color: var(--varia-descriptionForeground); }
 .ssis-ed-expr-cell { display: flex; align-items: center; gap: 4px; min-width: 180px; }
+.ssis-ed-table .ssis-ed-action-select { min-width: 176px; }
 .ssis-ed-num-sm { width: 64px !important; }
 .ssis-ed-type-nums { display: inline-flex; align-items: center; gap: 4px; }
 .ssis-ed-disp-pair { display: flex; flex-direction: column; gap: 3px; min-width: 132px; }

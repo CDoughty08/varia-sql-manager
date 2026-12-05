@@ -36,7 +36,8 @@ export default function MonacoSqlField({
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const suppressRef = useRef(false)
-  const initialValueRef = useRef(value)
+  const latestValueRef = useRef(value)
+  latestValueRef.current = value
 
   useEffect(() => {
     const container = hostRef.current
@@ -47,7 +48,7 @@ export default function MonacoSqlField({
     container.ownerDocument.body.appendChild(overflow)
 
     const uri = monacoApi.Uri.parse(`inmemory://ssis-sql-editor/${crypto.randomUUID()}.sql`)
-    const model = monacoApi.editor.createModel(initialValueRef.current, 'sql', uri)
+    const model = monacoApi.editor.createModel(latestValueRef.current, 'sql', uri)
     modelRef.current = model
 
     const instance = monacoApi.editor.create(container, {

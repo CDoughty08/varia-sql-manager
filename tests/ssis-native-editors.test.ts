@@ -11,6 +11,8 @@ import {
   applyOleDbDestinationConfig,
   applyOleDbSourceConfig,
   extractGenericExecutableState,
+  formatDfConnectionManagerId,
+  normalizeDerivedColumnFacets,
   parseConditionalSplitConfig,
   parseConstraintConfig,
   parseDerivedColumnConfig,
@@ -636,5 +638,162 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
       paths: []
     })
     expect(dfValid.success).toBe(true)
+  })
+
+  it('parses and emits real SSDT attribute-keyed Foreach File <FEFEProperty> XML with Recurse=-1', () => {
+    const ssdtForEachXml = [
+      '<DTS:ForEachConfig xmlns:DTS="www.microsoft.com/SqlServer/Dts">',
+      '  <DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachFileEnumerator" DTS:DTSID="{FE-SSDT-1}" DTS:ObjectName="{FE-SSDT-1}">',
+      '    <DTS:ObjectData>',
+      '      <ForEachFileEnumeratorProperties>',
+      '        <FEFEProperty Folder="C:\\ETL\\DropZone" />',
+      '        <FEFEProperty FileSpec="orders_*.csv" />',
+      '        <FEFEProperty FileNameRetrievalFormat="2" />',
+      '        <FEFEProperty Recurse="-1" />',
+      '      </ForEachFileEnumeratorProperties>',
+      '    </DTS:ObjectData>',
+      '  </DTS:ForEachEnumerator>',
+      '  <DTS:ForEachVariableMappings>',
+      '    <DTS:ForEachVariableMapping DTS:VariableName="User::DropFile" DTS:ValueIndex="0" />',
+      '  </DTS:ForEachVariableMappings>',
+      '</DTS:ForEachConfig>'
+    ].join('')
+
+    const parsed = parseForEachLoopConfig(ssdtForEachXml)
+    expect(parsed.enumeratorKind).toBe('File')
+    expect(parsed.directory).toBe('C:\\ETL\\DropZone')
+    expect(parsed.fileSpec).toBe('orders_*.csv')
+    expect(parsed.retrieveFileName).toBe('NameOnly')
+    expect(parsed.traverseSubfolders).toBe(true)
+    expect(parsed.variableMappings[0]!.variableName).toBe('User::DropFile')
+
+    const serialized = serializeForEachLoopConfig(parsed)
+    expect(serialized).toContain('Folder="C:\\ETL\\DropZone"')
+    expect(serialized).toContain('FileSpec="orders_*.csv"')
+    expect(serialized).toContain('FileNameRetrievalFormat="2"')
+    expect(serialized).toContain('Recurse="-1"')
+    expect(serialized).not.toContain('Name="Folder"')
+    const reparsed = parseForEachLoopConfig(serialized)
+    expect(reparsed.directory).toBe('C:\\ETL\\DropZone')
+    expect(reparsed.traverseSubfolders).toBe(true)
+    expect(reparsed.retrieveFileName).toBe('NameOnly')
+  })
+
+  it('clears inapplicable Derived Column facets across wstr(50) -> i4 -> numeric(18,2) -> str transitions', () => {
+    expect(normalizeDerivedColumnFacets('i4', { length: 50, precision: 18, scale: 2, codePage: 1252 })).toEqual({})
+    expect(normalizeDerivedColumnFacets('str', { length: 50, precision: 18, scale: 2 }, true)).toEqual({ length: 50, codePage: 1252 })
+    expect(normalizeDerivedColumnFacets('numeric', { length: 50, codePage: 1252 }, true)).toEqual({ precision: 18, scale: 0 })
+
+    const base = baseComponent({ id: 'dc-facets', refId: 'Package\\DFT\\DC', name: 'DC', kind: 'DerivedColumn' })
+    const step1 = applyDerivedColumnConfig(base, {
+      name: 'DC',
+      description: '',
+      entries: [{
+        id: 'e1', name: 'Val', action: 'add', expression: '"abc"',
+        dataType: 'wstr', length: 50, errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent'
+      }]
+    })
+    expect(step1.outputDetails?.[0]?.outputColumns[0]?.length).toBe(50)
+
+    const step2 = applyDerivedColumnConfig(step1, {
+      name: 'DC',
+      description: '',
+      entries: [{
+        id: 'e1', name: 'Val', action: 'add', expression: '42',
+        dataType: 'i4', length: 50, errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent'
+      }]
+    })
+    const col2 = step2.outputDetails?.[0]?.outputColumns[0]!
+    expect(col2.dataType).toBe('i4')
+    expect(col2.length).toBeUndefined()
+    expect(col2.precision).toBeUndefined()
+    expect(col2.scale).toBeUndefined()
+    expect(col2.codePage).toBeUndefined()
+
+    const step3 = applyDerivedColumnConfig(step2, {
+      name: 'DC',
+      description: '',
+      entries: [{
+        id: 'e1', name: 'Val', action: 'add', expression: '42.50',
+        dataType: 'numeric', length: 50, precision: 18, scale: 2, codePage: 1252,
+        errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent'
+      }]
+    })
+    const col3 = step3.outputDetails?.[0]?.outputColumns[0]!
+    expect(col3.dataType).toBe('numeric')
+    expect(col3.precision).toBe(18)
+    expect(col3.scale).toBe(2)
+    expect(col3.length).toBeUndefined()
+    expect(col3.codePage).toBeUndefined()
+  })
+
+  it('preserves Lookup output lineageId/refId, connectionManagerId GUIDs, ConditionalSplit defaultOutputRefId, and unique DataFlow names', () => {
+    const lkpComp = baseComponent({
+      id: 'lkp-1',
+      refId: 'Package\\DFT\\Lookup Cust',
+      name: 'Lookup Cust',
+      kind: 'Lookup',
+      componentClassId: 'Microsoft.Lookup',
+      connections: [{
+        name: 'OleDbConnection',
+        connectionManagerRefId: 'Project.ConnectionManagers[DW_Prod]',
+        connectionManagerId: '{C2222222-2222-2222-2222-222222222222}:external'
+      }],
+      outputDetails: [{
+        id: 'lkp-out',
+        refId: 'Package\\DFT\\Lookup Cust.Outputs[Lookup Match Output]',
+        name: 'Lookup Match Output',
+        isErrorOut: false,
+        outputColumns: [{
+          id: 'orig-col-id',
+          refId: 'Package\\DFT\\Lookup Cust.Outputs[Lookup Match Output].Columns[CustomerSK]',
+          name: 'CustomerSK',
+          lineageId: '4201',
+          dataType: 'i4',
+          properties: [{ name: 'CopyFromReferenceColumn', value: 'CustomerSK' }]
+        }],
+        externalMetadataColumns: []
+      }]
+    })
+    const lkpParsed = parseLookupConfig(lkpComp)
+    expect(lkpParsed.outputs[0]!.lineageId).toBe('4201')
+    expect(lkpParsed.connectionManagerId).toBe('{C2222222-2222-2222-2222-222222222222}:external')
+    const lkpApplied = applyLookupConfig(lkpComp, lkpParsed)
+    expect(lkpApplied.outputDetails?.[0]?.outputColumns[0]?.lineageId).toBe('4201')
+    expect(lkpApplied.outputDetails?.[0]?.outputColumns[0]?.id).toBe('orig-col-id')
+    expect(lkpApplied.connections?.[0]?.connectionManagerId).toBe('{C2222222-2222-2222-2222-222222222222}:external')
+
+    expect(formatDfConnectionManagerId({ dtsId: '{AAA}', scope: 'project', name: 'DW' })).toBe('{AAA}:external')
+    expect(formatDfConnectionManagerId({ dtsId: '{BBB}', scope: 'package', name: 'Local' })).toBe('{BBB}')
+
+    const csComp = baseComponent({
+      id: 'cs-1',
+      refId: 'Package\\DFT\\Split',
+      name: 'Split',
+      kind: 'ConditionalSplit',
+      componentClassId: 'Microsoft.ConditionalSplit',
+      outputDetails: [{
+        id: 'cs-def-id',
+        refId: 'Package\\DFT\\Split.Outputs[Original Default Ref]',
+        name: 'Default Rows',
+        isErrorOut: false,
+        properties: [{ name: 'IsDefaultOut', value: 'true' }],
+        outputColumns: [],
+        externalMetadataColumns: []
+      }]
+    })
+    const csParsed = parseConditionalSplitConfig(csComp)
+    expect(csParsed.defaultOutputRefId).toBe('Package\\DFT\\Split.Outputs[Original Default Ref]')
+    const csApplied = applyConditionalSplitConfig(csComp, { ...csParsed, defaultOutputName: 'Renamed Default' })
+    const defOut = csApplied.outputDetails?.find(o => o.id === 'cs-def-id')
+    expect(defOut?.name).toBe('Renamed Default')
+    expect(defOut?.refId).toBe('Package\\DFT\\Split.Outputs[Original Default Ref]')
+
+    const a = baseComponent({ id: 'c1', refId: 'r1', name: 'Source A' })
+    const b = baseComponent({ id: 'c2', refId: 'r2', name: 'Transform B' })
+    const dfState = { components: [a, b], paths: [], layout: { nodes: {}, annotations: [] } }
+    const collided = replaceDataFlowComponent(dfState, { ...b, name: 'source a', description: 'Updated desc' })
+    expect(collided.components[1]!.name).toBe('Transform B')
+    expect(collided.components[1]!.description).toBe('Updated desc')
   })
 })

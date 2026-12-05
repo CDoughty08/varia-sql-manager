@@ -7,6 +7,7 @@ import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../.
 import {
   applyFlatFileDestinationConfig,
   applyFlatFileSourceConfig,
+  formatDfConnectionManagerId,
   parseFlatFileDestinationConfig,
   parseFlatFileSourceConfig,
   type DestinationColumnMapping,
@@ -56,7 +57,15 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
               className="ui-field"
               aria-label="Flat File Source Connection Manager"
               value={config.connectionManagerRef}
-              onChange={e => setConfig(prev => ({ ...prev, connectionManagerRef: e.target.value }))}
+              onChange={e => {
+                const ref = e.target.value
+                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                setConfig(prev => ({
+                  ...prev,
+                  connectionManagerRef: ref,
+                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
+                }))
+              }}
             >
               <option value="">(Select Flat File Connection Manager)</option>
               {pickerConns.map(c => {
@@ -186,7 +195,15 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
               className="ui-field"
               aria-label="Flat File Destination Connection Manager"
               value={config.connectionManagerRef}
-              onChange={e => setConfig(prev => ({ ...prev, connectionManagerRef: e.target.value }))}
+              onChange={e => {
+                const ref = e.target.value
+                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                setConfig(prev => ({
+                  ...prev,
+                  connectionManagerRef: ref,
+                  connectionManagerId: matched ? formatDfConnectionManagerId(matched) : undefined
+                }))
+              }}
             >
               <option value="">(Select Flat File Connection Manager)</option>
               {pickerConns.map(c => {
@@ -246,23 +263,26 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
                 <td colSpan={4} className="ssis-ed-empty-cell">No column mappings configured.</td>
               </tr> : config.mappings.map(m => <tr key={m.id}>
                 <td>
-                  {upstreamColumns.length > 0 ? <select
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Flat file input column"
-                    value={m.inputColumnLineageId || m.inputColumnName}
-                    onChange={e => {
-                      const col = upstreamColumns.find(c => c.lineageId === e.target.value || c.name === e.target.value)
-                      updateMapping(m.id, {
-                        inputColumnLineageId: col?.lineageId ?? e.target.value,
-                        inputColumnName: col?.name ?? e.target.value
-                      })
-                    }}
-                  >
-                    {upstreamColumns.map(c => <option key={c.lineageId} value={c.lineageId}>{c.name} ({c.formattedType})</option>)}
-                    {!upstreamColumns.some(c => c.lineageId === m.inputColumnLineageId || c.name === m.inputColumnName) && (
-                      <option value={m.inputColumnLineageId || m.inputColumnName}>{m.inputColumnName}</option>
-                    )}
-                  </select> : <input
+                  {upstreamColumns.length > 0 ? (() => {
+                    const mapVal = m.inputColumnLineageId || m.inputColumnName
+                    return <select
+                      className="ui-field ssis-ed-mono"
+                      aria-label="Flat file input column"
+                      value={mapVal}
+                      onChange={e => {
+                        const col = upstreamColumns.find(c => c.lineageId === e.target.value)
+                        updateMapping(m.id, {
+                          inputColumnLineageId: col?.lineageId ?? e.target.value,
+                          inputColumnName: col?.name ?? e.target.value
+                        })
+                      }}
+                    >
+                      {upstreamColumns.map(c => <option key={c.lineageId} value={c.lineageId}>{c.name} ({c.formattedType})</option>)}
+                      {!upstreamColumns.some(c => c.lineageId === mapVal) && (
+                        <option value={mapVal}>{m.inputColumnName || mapVal}</option>
+                      )}
+                    </select>
+                  })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Flat file input column"

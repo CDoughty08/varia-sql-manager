@@ -41,6 +41,30 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
   return <GenericExecutableGrid {...props} />
 }
 
+const reservedExecutableAttrLocals = new Set([
+  'refid',
+  'creationname',
+  'description',
+  'dtsid',
+  'executabletype',
+  'objectname',
+  'disabled',
+  'delayvalidation'
+])
+
+function isReservedExecutableAttrKey(key: string): boolean {
+  const trimmed = key.trim()
+  if (!trimmed) return true
+  if (trimmed.toLowerCase().startsWith('xmlns')) return true
+  const colonIdx = trimmed.indexOf(':')
+  const prefix = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : ''
+  const local = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed
+  if (prefix && prefix !== 'DTS') return false
+  return reservedExecutableAttrLocals.has(local.toLowerCase())
+}
+
+const xmlNamePattern = /^(?:DTS:)?[A-Za-z_][A-Za-z0-9_.-]*$/
+
 function GenericExecutableGrid({
   executable,
   projectId,
@@ -67,7 +91,7 @@ function GenericExecutableGrid({
   const standardKeys = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key)), [])
   const customAttrs = useMemo(
     () => Object.entries(attributes)
-      .filter(([k]) => !standardKeys.has(k))
+      .filter(([k]) => !standardKeys.has(k) && !isReservedExecutableAttrKey(k))
       .sort(([a], [b]) => a.localeCompare(b)),
     [attributes, standardKeys]
   )
@@ -92,7 +116,7 @@ function GenericExecutableGrid({
 
   const addCustomAttribute = () => {
     const k = newAttrKey.trim()
-    if (!k) return
+    if (!k || isReservedExecutableAttrKey(k) || !xmlNamePattern.test(k)) return
     setAttr(k, newAttrVal)
     setNewAttrKey('')
     setNewAttrVal('')
@@ -380,10 +404,16 @@ function GenericDataFlowGrid({
   }
 
   const handleSave = () => {
+    const sqlProp = properties.find(p => p.name.toLowerCase() === 'sqlcommand')
+    const rowsetProp = properties.find(p => p.name.toLowerCase() === 'openrowset')
+    const nextSqlCommand = sqlProp ? (sqlProp.value?.trim() || undefined) : component.sqlCommand
+    const nextOpenRowset = rowsetProp ? (rowsetProp.value?.trim() || undefined) : component.openRowset
     onApply({
       ...component,
       name: name.trim() || component.name,
       ...(description ? { description } : { description: undefined }),
+      sqlCommand: nextSqlCommand,
+      openRowset: nextOpenRowset,
       properties
     })
   }

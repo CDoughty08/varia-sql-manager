@@ -624,12 +624,34 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
     const fileProps = enumObjData.children.find(c => localXmlName(c.name) === 'ForEachFileEnumeratorProperties')
     if (fileProps) {
       for (const prop of fileProps.children) {
-        const name = getAttrByLocal(prop.attributes, 'Name') ?? localXmlName(prop.name)
-        const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
-        if (name === 'Directory' || name === 'Folder') directory = val
-        else if (name === 'FileSpec') fileSpec = val
-        else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') retrieveFileName = parseRetrieveMode(val)
-        else if (name === 'Recurse' || name === 'TraverseSubfolders') traverseSubfolders = val === '1' || val.toLowerCase() === 'true'
+        // Real SSDT emits attribute-keyed <FEFEProperty Folder="..." /> / <FEFEProperty FileSpec="..." /> /
+        // <FEFEProperty FileNameRetrievalFormat="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
+        const folderAttr = getAttrByLocal(prop.attributes, 'Folder') ?? getAttrByLocal(prop.attributes, 'Directory')
+        const fileSpecAttr = getAttrByLocal(prop.attributes, 'FileSpec')
+        const retrieveAttr = getAttrByLocal(prop.attributes, 'FileNameRetrievalFormat') ?? getAttrByLocal(prop.attributes, 'FileNameRetrievalType')
+        const recurseAttr = getAttrByLocal(prop.attributes, 'Recurse') ?? getAttrByLocal(prop.attributes, 'TraverseSubfolders')
+
+        let matched = false
+        if (folderAttr !== undefined) { directory = folderAttr; matched = true }
+        if (fileSpecAttr !== undefined) { fileSpec = fileSpecAttr; matched = true }
+        if (retrieveAttr !== undefined) { retrieveFileName = parseRetrieveMode(retrieveAttr); matched = true }
+        if (recurseAttr !== undefined) {
+          const norm = recurseAttr.trim().toLowerCase()
+          traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
+          matched = true
+        }
+
+        if (!matched) {
+          const name = getAttrByLocal(prop.attributes, 'Name') ?? localXmlName(prop.name)
+          const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
+          if (name === 'Directory' || name === 'Folder') directory = val
+          else if (name === 'FileSpec') fileSpec = val
+          else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') retrieveFileName = parseRetrieveMode(val)
+          else if (name === 'Recurse' || name === 'TraverseSubfolders') {
+            const norm = val.trim().toLowerCase()
+            traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
+          }
+        }
       }
     }
     const adoProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEEADO')
@@ -707,10 +729,10 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
       name: 'ForEachFileEnumeratorProperties',
       attributes: {},
       children: [
-        { name: 'FEFEProperty', attributes: { Folder: config.directory, Name: 'Folder', Value: config.directory }, children: [], text: '' },
-        { name: 'FEFEProperty', attributes: { FileSpec: config.fileSpec || '*.*', Name: 'FileSpec', Value: config.fileSpec || '*.*' }, children: [], text: '' },
-        { name: 'FEFEProperty', attributes: { FileNameRetrievalFormat: serializeRetrieveMode(config.retrieveFileName), Name: 'FileNameRetrievalFormat', Value: serializeRetrieveMode(config.retrieveFileName) }, children: [], text: '' },
-        { name: 'FEFEProperty', attributes: { Recurse: config.traverseSubfolders ? '1' : '0', Name: 'Recurse', Value: config.traverseSubfolders ? '1' : '0' }, children: [], text: '' }
+        { name: 'FEFEProperty', attributes: { Folder: config.directory }, children: [], text: '' },
+        { name: 'FEFEProperty', attributes: { FileSpec: config.fileSpec || '*.*' }, children: [], text: '' },
+        { name: 'FEFEProperty', attributes: { FileNameRetrievalFormat: serializeRetrieveMode(config.retrieveFileName) }, children: [], text: '' },
+        { name: 'FEFEProperty', attributes: { Recurse: config.traverseSubfolders ? '-1' : '0' }, children: [], text: '' }
       ],
       text: ''
     })
@@ -980,10 +1002,21 @@ function upsertDfProps(
   return result
 }
 
+export function formatDfConnectionManagerId(conn: {
+  readonly dtsId?: string
+  readonly scope: 'project' | 'package'
+  readonly name: string
+}): string {
+  const id = conn.dtsId?.trim()
+  if (id) return conn.scope === 'project' ? `${id}:external` : id
+  return `${conn.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${conn.name}]`
+}
+
 function upsertDfConnection(
   existing: readonly SsisDataFlowConnectionRefDto[] | undefined,
   connName: string,
-  connectionManagerRef: string
+  connectionManagerRef: string,
+  connectionManagerId?: string
 ): readonly SsisDataFlowConnectionRefDto[] {
   const list = [...(existing ?? [])]
   const idx = list.findIndex(c => c.name.toLowerCase() === connName.toLowerCase())
@@ -993,16 +1026,22 @@ function upsertDfConnection(
     }
     return list
   }
+  const explicitId = connectionManagerId?.trim()
+  const existingItem = idx >= 0 ? list[idx]! : undefined
+  const preservedId = existingItem && existingItem.connectionManagerRefId === connectionManagerRef && existingItem.connectionManagerId
+    ? existingItem.connectionManagerId
+    : undefined
+  const nextId = explicitId || preservedId || connectionManagerRef
   if (idx >= 0) {
     list[idx] = {
       ...list[idx]!,
       connectionManagerRefId: connectionManagerRef,
-      connectionManagerId: connectionManagerRef
+      connectionManagerId: nextId
     }
   } else {
     list.push({
       name: connName,
-      connectionManagerId: connectionManagerRef,
+      connectionManagerId: nextId,
       connectionManagerRefId: connectionManagerRef
     })
   }
@@ -1139,6 +1178,47 @@ export function parseDerivedColumnConfig(comp: SsisDataFlowComponentDto): Derive
   }
 }
 
+export interface DerivedColumnFacets {
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+}
+
+export function normalizeDerivedColumnFacets(
+  dataType: string,
+  facets: DerivedColumnFacets,
+  applyDefaults = false
+): DerivedColumnFacets {
+  const dt = (dataType || 'wstr').trim()
+  if (dt === 'wstr' || dt === 'bytes') {
+    const length = facets.length !== undefined ? facets.length : (applyDefaults ? 50 : undefined)
+    return length !== undefined ? { length } : {}
+  }
+  if (dt === 'str') {
+    const length = facets.length !== undefined ? facets.length : (applyDefaults ? 50 : undefined)
+    const codePage = facets.codePage !== undefined ? facets.codePage : 1252
+    return { ...(length !== undefined ? { length } : {}), codePage }
+  }
+  if (dt === 'text') {
+    const codePage = facets.codePage !== undefined ? facets.codePage : 1252
+    return { codePage }
+  }
+  if (dt === 'numeric' || dt === 'decimal') {
+    const precision = facets.precision !== undefined ? facets.precision : (applyDefaults ? 18 : undefined)
+    const scale = facets.scale !== undefined ? facets.scale : (applyDefaults ? 0 : undefined)
+    return {
+      ...(precision !== undefined ? { precision } : {}),
+      ...(scale !== undefined ? { scale } : {})
+    }
+  }
+  if (dt === 'dbTimeStamp2' || dt === 'dbTime2') {
+    const scale = facets.scale !== undefined ? facets.scale : (applyDefaults ? 0 : undefined)
+    return scale !== undefined ? { scale } : {}
+  }
+  return {}
+}
+
 export function applyDerivedColumnConfig(
   comp: SsisDataFlowComponentDto,
   config: DerivedColumnConfig
@@ -1153,16 +1233,18 @@ export function applyDerivedColumnConfig(
     .map(e => {
       const colName = e.name.trim()
       const colRef = `${outRef}.Columns[${colName}]`
+      const dt = e.dataType || 'wstr'
+      const facets = normalizeDerivedColumnFacets(dt, e)
       return {
         id: colRef,
         refId: colRef,
         name: colName,
         lineageId: e.lineageId || colRef,
-        dataType: e.dataType || 'wstr',
-        ...(e.length !== undefined ? { length: e.length } : {}),
-        ...(e.precision !== undefined ? { precision: e.precision } : {}),
-        ...(e.scale !== undefined ? { scale: e.scale } : {}),
-        ...(e.codePage !== undefined ? { codePage: e.codePage } : {}),
+        dataType: dt,
+        ...(facets.length !== undefined ? { length: facets.length } : {}),
+        ...(facets.precision !== undefined ? { precision: facets.precision } : {}),
+        ...(facets.scale !== undefined ? { scale: facets.scale } : {}),
+        ...(facets.codePage !== undefined ? { codePage: facets.codePage } : {}),
         errorRowDisposition: e.errorRowDisposition,
         truncationRowDisposition: e.truncationRowDisposition,
         properties: [
@@ -1178,6 +1260,8 @@ export function applyDerivedColumnConfig(
     const colName = e.replaceColumnName || e.name
     const lid = e.replaceColumnLineageId || e.lineageId || colName
     const colRef = `${baseIn.refId || baseIn.id}.Columns[${colName}]`
+    const dt = e.dataType || 'wstr'
+    const facets = normalizeDerivedColumnFacets(dt, e)
     return {
       id: colRef,
       refId: colRef,
@@ -1185,11 +1269,11 @@ export function applyDerivedColumnConfig(
       cachedName: colName,
       lineageId: lid,
       usageType: 'readWrite',
-      dataType: e.dataType || 'wstr',
-      ...(e.length !== undefined ? { length: e.length } : {}),
-      ...(e.precision !== undefined ? { precision: e.precision } : {}),
-      ...(e.scale !== undefined ? { scale: e.scale } : {}),
-      ...(e.codePage !== undefined ? { codePage: e.codePage } : {}),
+      dataType: dt,
+      ...(facets.length !== undefined ? { length: facets.length } : {}),
+      ...(facets.precision !== undefined ? { precision: facets.precision } : {}),
+      ...(facets.scale !== undefined ? { scale: facets.scale } : {}),
+      ...(facets.codePage !== undefined ? { codePage: facets.codePage } : {}),
       errorRowDisposition: e.errorRowDisposition,
       truncationRowDisposition: e.truncationRowDisposition,
       properties: [
@@ -1260,6 +1344,9 @@ export interface LookupJoinMapping {
 
 export interface LookupOutputMapping {
   readonly id: string
+  readonly colId?: string
+  readonly refId?: string
+  readonly lineageId?: string
   readonly lookupColumnName: string
   readonly mode: 'add' | 'replace'
   readonly outputAlias: string
@@ -1274,6 +1361,7 @@ export interface LookupConfig {
   readonly cacheMode: LookupCacheMode
   readonly connectionType: LookupConnectionType
   readonly connectionManagerRef: string
+  readonly connectionManagerId?: string
   readonly queryMode: 'sql' | 'table'
   readonly sqlCommand: string
   readonly tableName: string
@@ -1296,10 +1384,11 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
   const sqlCommand = getDfPropVal(comp.properties, 'SqlCommand') || comp.sqlCommand || ''
   const tableMatch = /^\s*select\s+\*\s+from\s+([^\s;]+)\s*;?\s*$/i.exec(sqlCommand)
   const connName = connectionType === 'Cache' ? 'CacheConnection' : 'OleDbConnection'
-  const connRef = comp.connections?.find(c => c.name.toLowerCase() === connName.toLowerCase())?.connectionManagerRefId
-    ?? comp.connections?.[0]?.connectionManagerRefId
+  const matchedConn = comp.connections?.find(c => c.name.toLowerCase() === connName.toLowerCase()) ?? comp.connections?.[0]
+  const connRef = matchedConn?.connectionManagerRefId
     ?? comp.connectionManagerRef
     ?? ''
+  const connId = matchedConn?.connectionManagerId
 
   const joins: LookupJoinMapping[] = []
   const outputs: LookupOutputMapping[] = []
@@ -1337,6 +1426,9 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
       const copyRef = getDfPropVal(col.properties, 'CopyFromReferenceColumn') || col.name
       outputs.push({
         id: `lkp-add-${idx}`,
+        ...(col.id ? { colId: col.id } : {}),
+        ...(col.refId ? { refId: col.refId } : {}),
+        ...(col.lineageId ? { lineageId: col.lineageId } : {}),
         lookupColumnName: copyRef,
         mode: 'add',
         outputAlias: col.name,
@@ -1352,6 +1444,7 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
     cacheMode,
     connectionType,
     connectionManagerRef: connRef,
+    ...(connId ? { connectionManagerId: connId } : {}),
     queryMode: tableMatch && !sqlCommand.includes('\n') ? 'table' : 'sql',
     sqlCommand,
     tableName: tableMatch ? tableMatch[1]! : '',
@@ -1376,7 +1469,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     NoMatchBehavior: { value: noMatchCode, dataType: 'System.Int32' },
     SqlCommand: { value: effectiveSql, dataType: 'System.String' }
   })
-  const nextConns = upsertDfConnection(comp.connections, connName, config.connectionManagerRef)
+  const nextConns = upsertDfConnection(comp.connections, connName, config.connectionManagerRef, config.connectionManagerId)
 
   const baseIn = ensureInputDetail(comp)
   const inRef = baseIn.refId || baseIn.id
@@ -1426,12 +1519,13 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     .filter(o => o.mode === 'add' && o.lookupColumnName.trim().length > 0)
     .map(o => {
       const alias = (o.outputAlias.trim() || o.lookupColumnName.trim())
-      const colRef = `${outRef}.Columns[${alias}]`
+      const fallbackRef = `${outRef}.Columns[${alias}]`
+      const colRef = o.refId || fallbackRef
       return {
-        id: colRef,
+        id: o.colId || colRef,
         refId: colRef,
         name: alias,
-        lineageId: colRef,
+        lineageId: o.lineageId || colRef,
         dataType: o.dataType || 'wstr',
         ...(o.length !== undefined ? { length: o.length } : {}),
         properties: [
@@ -1475,6 +1569,7 @@ export interface ConditionalSplitConfig {
   readonly branches: readonly ConditionalSplitBranch[]
   readonly defaultOutputName: string
   readonly defaultOutputId?: string
+  readonly defaultOutputRefId?: string
 }
 
 export function parseConditionalSplitConfig(comp: SsisDataFlowComponentDto): ConditionalSplitConfig {
@@ -1498,7 +1593,8 @@ export function parseConditionalSplitConfig(comp: SsisDataFlowComponentDto): Con
       condition: getDfPropVal(output.properties, 'FriendlyExpression') || getDfPropVal(output.properties, 'Expression')
     })),
     defaultOutputName: defaultOut?.name ?? 'Conditional Split Default Output',
-    defaultOutputId: defaultOut?.id
+    defaultOutputId: defaultOut?.id,
+    defaultOutputRefId: defaultOut?.refId
   }
 }
 
@@ -1533,7 +1629,7 @@ export function applyConditionalSplitConfig(
     })
 
   const defaultName = config.defaultOutputName.trim() || 'Conditional Split Default Output'
-  const defaultRefId = `${compRef}.Outputs[${defaultName}]`
+  const defaultRefId = config.defaultOutputRefId || `${compRef}.Outputs[${defaultName}]`
   const defaultOutput: SsisDataFlowOutputDetailDto = {
     id: config.defaultOutputId || defaultRefId,
     refId: defaultRefId,
@@ -1582,6 +1678,7 @@ export interface OleDbSourceConfig {
   readonly name: string
   readonly description: string
   readonly connectionManagerRef: string
+  readonly connectionManagerId?: string
   readonly accessMode: OleDbSourceAccessMode
   readonly openRowset: string
   readonly openRowsetVariable: string
@@ -1613,6 +1710,7 @@ export function parseOleDbSourceConfig(comp: SsisDataFlowComponentDto): OleDbSou
     name: comp.name,
     description: comp.description ?? '',
     connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
+    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
     accessMode: parseOleDbSourceAccessMode(accessRaw),
     openRowset: getDfPropVal(comp.properties, 'OpenRowset') || comp.openRowset || '',
     openRowsetVariable: getDfPropVal(comp.properties, 'OpenRowsetVariable'),
@@ -1632,7 +1730,7 @@ export function applyOleDbSourceConfig(comp: SsisDataFlowComponentDto, config: O
     SqlCommandVariable: { value: config.sqlCommandVariable, dataType: 'System.String' },
     CommandTimeout: { value: String(Math.max(0, Math.floor(config.commandTimeout))), dataType: 'System.Int32' }
   })
-  const nextConns = upsertDfConnection(comp.connections, 'OleDbConnection', config.connectionManagerRef)
+  const nextConns = upsertDfConnection(comp.connections, 'OleDbConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseOut = ensurePrimaryOutputDetail(comp)
   const otherOutputs = (comp.outputDetails ?? []).filter(o => o.id !== baseOut.id)
   const updatedOut: SsisDataFlowOutputDetailDto = { ...baseOut, outputColumns: config.outputColumns }
@@ -1665,6 +1763,7 @@ export interface OleDbDestinationConfig {
   readonly name: string
   readonly description: string
   readonly connectionManagerRef: string
+  readonly connectionManagerId?: string
   readonly accessMode: OleDbDestAccessMode
   readonly openRowset: string
   readonly commandTimeout: number
@@ -1741,6 +1840,7 @@ export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): Ole
     name: comp.name,
     description: comp.description ?? '',
     connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
+    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
     accessMode,
     openRowset: getDfPropVal(comp.properties, 'OpenRowset') || comp.openRowset || '',
     commandTimeout: Number.isFinite(timeoutRaw) && timeoutRaw >= 0 ? timeoutRaw : 0,
@@ -1776,7 +1876,7 @@ export function applyOleDbDestinationConfig(
     FastLoadOptions: { value: fastLoadOptions, dataType: 'System.String' },
     FastLoadMaxInsertCommitSize: { value: String(Math.max(0, Math.floor(config.fastLoadMaxInsertCommitSize))), dataType: 'System.Int32' }
   })
-  const nextConns = upsertDfConnection(comp.connections, 'OleDbConnection', config.connectionManagerRef)
+  const nextConns = upsertDfConnection(comp.connections, 'OleDbConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseIn = ensureInputDetail(comp)
   const inRef = baseIn.refId || baseIn.id
 
@@ -1826,6 +1926,7 @@ export interface FlatFileSourceConfig {
   readonly name: string
   readonly description: string
   readonly connectionManagerRef: string
+  readonly connectionManagerId?: string
   readonly retainNulls: boolean
   readonly fileNameColumnName: string
   readonly outputColumns: readonly SsisDataFlowColumnDetailDto[]
@@ -1837,6 +1938,7 @@ export function parseFlatFileSourceConfig(comp: SsisDataFlowComponentDto): FlatF
     name: comp.name,
     description: comp.description ?? '',
     connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
+    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
     retainNulls: getDfPropVal(comp.properties, 'RetainNulls', 'false').toLowerCase() === 'true',
     fileNameColumnName: getDfPropVal(comp.properties, 'FileNameColumnName'),
     outputColumns: primaryOut.outputColumns
@@ -1848,7 +1950,7 @@ export function applyFlatFileSourceConfig(comp: SsisDataFlowComponentDto, config
     RetainNulls: { value: config.retainNulls ? 'true' : 'false', dataType: 'System.Boolean' },
     FileNameColumnName: { value: config.fileNameColumnName, dataType: 'System.String' }
   })
-  const nextConns = upsertDfConnection(comp.connections, 'FlatFileConnection', config.connectionManagerRef)
+  const nextConns = upsertDfConnection(comp.connections, 'FlatFileConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseOut = ensurePrimaryOutputDetail(comp)
   const otherOutputs = (comp.outputDetails ?? []).filter(o => o.id !== baseOut.id)
   const updatedOut: SsisDataFlowOutputDetailDto = { ...baseOut, outputColumns: config.outputColumns }
@@ -1868,6 +1970,7 @@ export interface FlatFileDestinationConfig {
   readonly name: string
   readonly description: string
   readonly connectionManagerRef: string
+  readonly connectionManagerId?: string
   readonly overwrite: boolean
   readonly header: string
   readonly mappings: readonly DestinationColumnMapping[]
@@ -1892,6 +1995,7 @@ export function parseFlatFileDestinationConfig(comp: SsisDataFlowComponentDto): 
     name: comp.name,
     description: comp.description ?? '',
     connectionManagerRef: comp.connections?.[0]?.connectionManagerRefId ?? comp.connectionManagerRef ?? '',
+    ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
     overwrite: getDfPropVal(comp.properties, 'Overwrite', 'true').toLowerCase() !== 'false',
     header: getDfPropVal(comp.properties, 'Header'),
     mappings,
@@ -1907,7 +2011,7 @@ export function applyFlatFileDestinationConfig(
     Overwrite: { value: config.overwrite ? 'true' : 'false', dataType: 'System.Boolean' },
     Header: { value: config.header, dataType: 'System.String' }
   })
-  const nextConns = upsertDfConnection(comp.connections, 'FlatFileConnection', config.connectionManagerRef)
+  const nextConns = upsertDfConnection(comp.connections, 'FlatFileConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseIn = ensureInputDetail(comp)
   const inRef = baseIn.refId || baseIn.id
 

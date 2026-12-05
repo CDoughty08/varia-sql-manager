@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyDerivedColumnConfig,
+  normalizeDerivedColumnFacets,
   parseDerivedColumnConfig,
   ssisDataTypes,
   ssisErrorDispositions,
@@ -32,7 +33,22 @@ export default function DerivedColumnEditor({
   onApply,
   onCancel
 }: DerivedColumnEditorProps) {
-  const [config, setConfig] = useState<DerivedColumnConfig>(() => parseDerivedColumnConfig(component))
+  const [config, setConfig] = useState<DerivedColumnConfig>(() => {
+    const parsed = parseDerivedColumnConfig(component)
+    return {
+      ...parsed,
+      entries: parsed.entries.map(e => {
+        const facets = normalizeDerivedColumnFacets(e.dataType, e)
+        return {
+          ...e,
+          length: facets.length,
+          precision: facets.precision,
+          scale: facets.scale,
+          codePage: facets.codePage
+        }
+      })
+    }
+  })
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
     () => upstreamColumns.map(col => ({
@@ -78,13 +94,23 @@ export default function DerivedColumnEditor({
       return
     }
     const target = upstreamColumns.find(c => c.lineageId === rawValue || c.name === rawValue)
+    const nextType = target?.dataType ?? row.dataType
+    const facets = normalizeDerivedColumnFacets(nextType, {
+      length: target?.length ?? row.length,
+      precision: target?.precision ?? row.precision,
+      scale: target?.scale ?? row.scale,
+      codePage: row.codePage
+    }, true)
     updateEntry(row.id, {
       action: 'replace',
       replaceColumnLineageId: target?.lineageId ?? rawValue,
       replaceColumnName: target?.name ?? rawValue,
       name: target?.name ?? rawValue,
-      ...(target?.dataType ? { dataType: target.dataType } : {}),
-      ...(target?.length !== undefined ? { length: target.length } : {})
+      dataType: nextType,
+      length: facets.length,
+      precision: facets.precision,
+      scale: facets.scale,
+      codePage: facets.codePage
     })
   }
 
@@ -187,7 +213,7 @@ export default function DerivedColumnEditor({
                   </td>
                   <td>
                     <select
-                      className="ui-field"
+                      className="ui-field ssis-ed-action-select"
                       aria-label="Derived column action"
                       value={actionVal}
                       onChange={event => handleActionChange(row, event.target.value)}
@@ -196,8 +222,8 @@ export default function DerivedColumnEditor({
                       {upstreamColumns.map(col => <option key={col.lineageId} value={col.lineageId}>
                         Replace &apos;{col.name}&apos;
                       </option>)}
-                      {row.action === 'replace' && row.replaceColumnName && !upstreamColumns.some(c => c.lineageId === row.replaceColumnLineageId || c.name === row.replaceColumnName) && (
-                        <option value={actionVal}>Replace &apos;{row.replaceColumnName}&apos;</option>
+                      {row.action === 'replace' && actionVal !== '__add__' && !upstreamColumns.some(c => c.lineageId === actionVal) && (
+                        <option value={actionVal}>Replace &apos;{row.replaceColumnName || row.name}&apos;</option>
                       )}
                     </select>
                   </td>
@@ -227,7 +253,17 @@ export default function DerivedColumnEditor({
                       className="ui-field"
                       aria-label="Derived column data type"
                       value={row.dataType}
-                      onChange={event => updateEntry(row.id, { dataType: event.target.value })}
+                      onChange={event => {
+                        const nextType = event.target.value
+                        const facets = normalizeDerivedColumnFacets(nextType, row, true)
+                        updateEntry(row.id, {
+                          dataType: nextType,
+                          length: facets.length,
+                          precision: facets.precision,
+                          scale: facets.scale,
+                          codePage: facets.codePage
+                        })
+                      }}
                     >
                       {ssisDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
                     </select>
@@ -275,8 +311,8 @@ export default function DerivedColumnEditor({
                         placeholder="1252"
                         min={0}
                         max={65001}
-                        value={row.codePage ?? 1252}
-                        onChange={e => updateEntry(row.id, { codePage: e.target.value ? Number.parseInt(e.target.value, 10) : undefined })}
+                        value={row.codePage ?? ''}
+                        onChange={e => updateEntry(row.id, { codePage: e.target.value ? Number.parseInt(e.target.value, 10) : 1252 })}
                       />}
                       {!dtMeta?.hasLength && !dtMeta?.hasPrecision && !dtMeta?.hasScale && !dtMeta?.hasCodePage && (
                         <span className="ssis-ed-muted">—</span>

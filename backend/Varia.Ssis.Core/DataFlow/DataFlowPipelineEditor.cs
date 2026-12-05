@@ -741,18 +741,38 @@ public static class DataFlowPipelineEditor
             if (!string.IsNullOrWhiteSpace(item.LineageId)) col.LineageId = item.LineageId;
             else if (segmentName == "Columns" && string.IsNullOrWhiteSpace(col.LineageId)) col.LineageId = colRef;
             if (item.CachedName is not null) col.CachedName = item.CachedName;
-            if (item.DataType is not null) col.DataType = item.DataType;
-            col.Length = item.Length ?? col.Length;
-            col.Precision = item.Precision ?? col.Precision;
-            col.Scale = item.Scale ?? col.Scale;
-            col.CodePage = item.CodePage ?? col.CodePage;
+            if (item.DataType is not null)
+            {
+                col.DataType = item.DataType;
+                col.Length = item.Length;
+                col.Precision = item.Precision;
+                col.Scale = item.Scale;
+                col.CodePage = item.CodePage;
+            }
+            else
+            {
+                col.Length = item.Length ?? col.Length;
+                col.Precision = item.Precision ?? col.Precision;
+                col.Scale = item.Scale ?? col.Scale;
+                col.CodePage = item.CodePage ?? col.CodePage;
+            }
             if (item.ExternalMetadataColumnId is not null) col.ExternalMetadataColumnId = item.ExternalMetadataColumnId;
             if (item.UsageType is not null) col.UsageType = item.UsageType;
 
-            if (!string.IsNullOrWhiteSpace(item.ErrorRowDisposition))
-                col.UnknownAttributes["errorRowDisposition"] = item.ErrorRowDisposition;
-            if (!string.IsNullOrWhiteSpace(item.TruncationRowDisposition))
-                col.UnknownAttributes["truncationRowDisposition"] = item.TruncationRowDisposition;
+            if (item.ErrorRowDisposition is not null)
+            {
+                if (string.IsNullOrWhiteSpace(item.ErrorRowDisposition))
+                    col.UnknownAttributes.Remove("errorRowDisposition");
+                else
+                    col.UnknownAttributes["errorRowDisposition"] = item.ErrorRowDisposition;
+            }
+            if (item.TruncationRowDisposition is not null)
+            {
+                if (string.IsNullOrWhiteSpace(item.TruncationRowDisposition))
+                    col.UnknownAttributes.Remove("truncationRowDisposition");
+                else
+                    col.UnknownAttributes["truncationRowDisposition"] = item.TruncationRowDisposition;
+            }
 
             if (item.Properties is not null)
             {
@@ -764,6 +784,28 @@ public static class DataFlowPipelineEditor
 
         targetList.Clear();
         targetList.AddRange(merged);
+    }
+
+    private static bool IsSensitiveOrProtectedPropertyElement(XElement existing)
+    {
+        if (existing.HasElements) return true;
+        if (string.Equals(existing.Attribute("state")?.Value, "encrypted", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(existing.Attribute("isArray")?.Value, "true", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var attr in existing.Attributes())
+        {
+            var local = attr.Name.LocalName;
+            if (local.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+                && (attr.Value == "1" || attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            if (local.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+                || local.Equals("IV", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void MergeNestedPropertiesElement(List<XElement> unknownElements, IReadOnlyList<DataFlowPropertyEdit> props)
@@ -784,7 +826,7 @@ public static class DataFlowPipelineEditor
                 && string.Equals(e.Attribute("name")?.Value, item.Name, StringComparison.OrdinalIgnoreCase));
             if (existing is not null)
             {
-                if (existing.HasElements) continue;
+                if (IsSensitiveOrProtectedPropertyElement(existing)) continue;
                 existing.Value = item.Value ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(item.DataType) && existing.Attribute("dataType") is null)
                     existing.Add(new XAttribute("dataType", item.DataType));
