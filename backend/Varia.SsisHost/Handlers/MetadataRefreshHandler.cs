@@ -380,22 +380,10 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             if (app is null)
                 return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "Could not instantiate ManagedDTS Application.", code: "SSIS_RUNTIME_ERROR");
 
-            if (!string.IsNullOrEmpty(packagePassword))
-            {
-                appType.GetProperty("PackagePassword")?.SetValue(app, packagePassword);
-            }
-
-            // Invoke Application.LoadFromXml(string packageXml, IDTSEvents events)
-            var loadMethod = FindLoadFromXmlMethod(appType);
-            if (loadMethod is null)
-                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "Application.LoadFromXml was not found on runtime assembly.", code: "SSIS_RUNTIME_ERROR");
-
-            var loadArgs = loadMethod.GetParameters().Length == 2
-                ? new object?[] { packageXml, null }
-                : new object?[] { packageXml };
-            var package = loadMethod.Invoke(app, loadArgs);
+            // Invoke Application.LoadFromXml (mocks) or Package.LoadFromXML (real ManagedDTS 15.0/16.0/17.0).
+            var package = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy: null);
             if (package is null)
-                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "LoadFromXml returned null package.", code: "SSIS_RUNTIME_ERROR");
+                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "ManagedDTS could not load package XML in memory.", code: "SSIS_RUNTIME_ERROR");
 
             try
             {
@@ -487,18 +475,6 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 message: ex.Message,
                 code: "METADATA_REFRESH_FAILED");
         }
-    }
-
-    private static MethodInfo? FindLoadFromXmlMethod(Type appType)
-    {
-        foreach (var method in appType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (method.Name != "LoadFromXml") continue;
-            var ps = method.GetParameters();
-            if (ps.Length >= 1 && ps.Length <= 2 && ps[0].ParameterType == typeof(string))
-                return method;
-        }
-        return null;
     }
 
     private const int MaxTraversalDepth = 32;

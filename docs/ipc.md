@@ -2898,6 +2898,7 @@ and reports that block skipped.
 | `ssisHost.exec.run` | none (`0`) | yes | Workspace-Trust-gated (`trusted: true`) in-memory local package/container/subset execution (`Application.LoadFromXml` / `Project.OpenProject(MemoryStream)`, zero plaintext temp files, dynamically emitted `IDTSEvents` proxy, bounded event/row-count batcher, optional `pauseAtStart` PID gate) |
 | `ssisHost.exec.resume` | 10 s | no | Releases an active `pauseAtStart` gate inside `Varia.SsisHost` for `runId` |
 | `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause gate) |
+| `ssisHost.extensions.list` | 30 s | no | Dynamically discovers installed 3rd-party / Feature Pack / extended SSIS Control Flow tasks (`TaskInfos`), Data Flow components (`PipelineComponentInfos`), and Connection Managers (`ConnectionInfos`) via runtime `ManagedDTS` reflection (capped at 500 per category; never leaks filesystem paths) |
 
 ## C# script language host sidecar
 

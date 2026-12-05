@@ -6294,6 +6294,17 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-toolbox-copy { display: flex; flex-direction: column; min-width: 0; }
 .ssis-toolbox-name { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-toolbox-desc { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-toolbox-cat-row { display: flex; align-items: center; gap: 2px; padding-right: var(--varia-space-1); }
+.ssis-toolbox-cat-row .ssis-toolbox-cat { flex: 1; min-width: 0; }
+.ssis-toolbox-ext-scan { width: 22px; height: 22px; flex: none; }
+.ssis-toolbox-ext-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ssis-toolbox-ext-head .ssis-toolbox-name { flex: 1; min-width: 0; }
+.ssis-toolbox-vendor-badge, .ssis-toolbox-role-badge { flex: none; font-size: var(--varia-size-xs); font-weight: 600; line-height: 15px; padding: 0 5px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-toolbox-role-badge.tone-blue { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-toolbox-role-badge.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
+.ssis-toolbox-role-badge.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.ssis-toolbox-ext-note { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 6px var(--varia-space-3) 8px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); line-height: 15px; }
+.ssis-toolbox-ext-note.is-error { color: var(--varia-errorForeground); }
 
 /* PixiJS Canvas Surface & HUDs */
 .ssis-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-editor-background); }

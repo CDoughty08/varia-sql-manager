@@ -69,6 +69,10 @@ import type {
   SsisWinFormsOpenResult
 } from './ssis-studio/winforms.ts'
 import type {
+  SsisExtensionsCatalogResult,
+  SsisListExtensionsInput
+} from './ssis-studio/extensions.ts'
+import type {
   SsisActiveExecutionSnapshot,
   SsisExecutionEvent,
   SsisResumeExecutionInput,
@@ -1617,6 +1621,7 @@ export interface SsisStudioApi {
   deployProject?(input: SsisDeployProjectInput): Promise<ApiResult<SsisDeployProjectView>>
   pickIspacFile?(): Promise<ApiResult<SsisPickedIspacFile | null>>
   importProject?(input: SsisImportProjectInput): Promise<ApiResult<SsisImportProjectView>>
+  listExtensions?(input?: SsisListExtensionsInput): Promise<ApiResult<SsisExtensionsCatalogResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

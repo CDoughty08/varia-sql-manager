@@ -2,6 +2,7 @@
 // Zero DOM / PixiJS imports so every algorithm is fast and deterministic in Vitest.
 
 import {
+  classifyExecutableKind,
   isContainerKind,
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
@@ -14,6 +15,7 @@ import {
   type SsisNodeGeometryDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph.ts'
+import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions.ts'
 import type { Rect } from '../../plans/geometry'
 
 export const TASK_WIDTH = 228
@@ -742,6 +744,90 @@ export function addExecutableFromToolbox(
       width,
       height,
       ...(spec.isContainer ? { collapsed: false } : {})
+    }
+  }
+
+  return {
+    created,
+    state: {
+      executables: nextExecutables,
+      precedenceConstraints: state.precedenceConstraints,
+      layout: { ...state.layout, nodes: nextNodes }
+    }
+  }
+}
+
+/** Inserts a dynamically discovered 3rd-party / Feature Pack SSIS Control Flow task onto the canvas (PR 3C-5). */
+export function addExtensionTaskFromToolbox(
+  state: GraphScopeState,
+  extension: SsisExtensionTaskView,
+  position: Point,
+  parentContainerId: string | null,
+  rootScopeRefId = 'Package'
+): { readonly state: GraphScopeState; readonly created: SsisExecutableDto } {
+  const dtsId = newGuidBrace()
+  const kind = classifyExecutableKind(extension.creationName, extension.creationName)
+  const baseName = extension.name.trim() || 'Custom Task'
+  let created!: SsisExecutableDto
+
+  const makeNode = (siblings: readonly SsisExecutableDto[], parentRefId: string): SsisExecutableDto => {
+    const objectName = uniqueName(baseName, collectSiblingNames(siblings))
+    const refId = `${parentRefId}\\${objectName}`
+    created = {
+      id: dtsId,
+      refId,
+      dtsId,
+      objectName,
+      creationName: extension.creationName,
+      executableType: extension.creationName,
+      ...(extension.uiTypeName ? { uiTypeName: extension.uiTypeName } : {}),
+      kind,
+      isContainer: false,
+      ...(extension.description ? { description: extension.description } : {}),
+      disabled: false,
+      delayValidation: false,
+      hasDataFlow: kind === 'DataFlow',
+      dataFlowComponentCount: 0,
+      propertyExpressions: [],
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: []
+    }
+    return created
+  }
+
+  let nextExecutables: readonly SsisExecutableDto[]
+  if (!parentContainerId) {
+    const node = makeNode(state.executables, rootScopeRefId)
+    nextExecutables = [...state.executables, node]
+  } else {
+    let inserted = false
+    const insertInto = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
+      if (exec.id === parentContainerId && (exec.isContainer || isContainerKind(exec.kind))) {
+        inserted = true
+        const node = makeNode(exec.executables, exec.refId || exec.id)
+        return { ...exec, executables: [...exec.executables, node] }
+      }
+      if (exec.executables.length > 0) {
+        const nextChildren = insertInto(exec.executables)
+        if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+      }
+      return exec
+    })
+    nextExecutables = insertInto(state.executables)
+    if (!inserted) {
+      const node = makeNode(state.executables, rootScopeRefId)
+      nextExecutables = [...state.executables, node]
+    }
+  }
+
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {
+    ...state.layout.nodes,
+    [layoutKeyOf(created)]: {
+      x: Math.round(position.x),
+      y: Math.round(position.y),
+      width: TASK_WIDTH,
+      height: TASK_HEIGHT
     }
   }
 

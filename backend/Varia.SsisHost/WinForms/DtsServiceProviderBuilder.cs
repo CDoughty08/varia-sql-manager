@@ -71,7 +71,8 @@ internal sealed class DtsDesignServiceProvider : IServiceProvider
             return null;
 
         var name = serviceType.Name;
-        if (string.Equals(name, "IDtsConnectionService", StringComparison.Ordinal))
+        if (string.Equals(name, "IDtsConnectionService", StringComparison.Ordinal)
+            || string.Equals(name, "IDtsConnectionBaseService", StringComparison.Ordinal))
             return proxyInstances.GetOrAdd(serviceType, t => emitter.CreateProxy(t, new ConnectionServiceBridge(package)));
 
         if (string.Equals(name, "IDtsVariableService", StringComparison.Ordinal))
@@ -133,6 +134,34 @@ internal sealed class DtsDesignServiceProvider : IServiceProvider
             {
                 case "GetConnections":
                     return connections;
+                case "GetConnectionsOfType":
+                {
+                    var list = new ArrayList();
+                    var requestedType = args.Length > 0 ? args[0] as string : null;
+                    if (connections is IEnumerable enumerable)
+                    {
+                        foreach (var conn in enumerable)
+                        {
+                            if (conn is null) continue;
+                            if (string.IsNullOrWhiteSpace(requestedType))
+                            {
+                                list.Add(conn);
+                                continue;
+                            }
+                            var creation = ReadProperty(conn, "CreationName") as string;
+                            var connType = ReadProperty(conn, "ConnectionType") as string;
+                            if (string.Equals(creation, requestedType, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(connType, requestedType, StringComparison.OrdinalIgnoreCase)
+                                || (creation is not null && creation.IndexOf(requestedType!, StringComparison.OrdinalIgnoreCase) >= 0))
+                            {
+                                list.Add(conn);
+                            }
+                        }
+                    }
+                    return list;
+                }
+                case "get_IsDesignerOnline":
+                    return true;
                 case "CreateConnection":
                 {
                     var list = new ArrayList();
@@ -227,6 +256,8 @@ internal sealed class DtsDesignServiceProvider : IServiceProvider
                 }
                 case "GetErrorMessage":
                     return string.Join(Environment.NewLine, owner.Errors);
+                case "HasErrors":
+                    return owner.Errors.Count > 0;
                 case "get_ErrorCount":
                     return owner.Errors.Count;
                 default:

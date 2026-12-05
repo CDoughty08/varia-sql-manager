@@ -55,6 +55,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new ExecutionRunHandler(StageStore, RuntimeLoader, AdapterEmitter, ExecutionRegistry));
         Register(new ExecutionResumeHandler(ExecutionRegistry));
         Register(new ExecutionStopHandler(ExecutionRegistry));
+        Register(new ExtensionDiscoveryHandler(dtsLocator, RuntimeLoader));
     }
 
     public StageStore StageStore { get; }

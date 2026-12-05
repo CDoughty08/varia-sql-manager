@@ -10,8 +10,10 @@ import {
   type SsisDataFlowComponentKind,
   type SsisDataFlowDiagnosticDto,
   type SsisDataFlowPathDto,
-  type SsisDataFlowPathEditDto
+  type SsisDataFlowPathEditDto,
+  type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
+import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisCanvasLayoutDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
 import type { Point } from './ControlFlowGraph'
@@ -672,6 +674,111 @@ export function addDataFlowComponentFromToolbox(
     inputs,
     outputs,
     columns: []
+  }
+
+  const nextLayout: SsisCanvasLayoutDto = {
+    ...state.layout,
+    nodes: {
+      ...state.layout.nodes,
+      [refId]: {
+        x: Math.round(position.x),
+        y: Math.round(position.y),
+        width: DF_CARD_WIDTH,
+        height: DF_CARD_HEADER_HEIGHT
+      }
+    }
+  }
+
+  return {
+    created,
+    state: {
+      components: [...state.components, created],
+      paths: state.paths,
+      layout: nextLayout
+    }
+  }
+}
+
+/** Inserts a dynamically discovered 3rd-party / Feature Pack Data Flow component onto the canvas (PR 3C-5). */
+export function addDataFlowExtensionFromToolbox(
+  state: DataFlowModelState,
+  extension: SsisExtensionComponentView,
+  position: Point,
+  taskRefId: string
+): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
+  const role: SsisDataFlowRole = extension.role === 'source'
+    ? 'Source'
+    : extension.role === 'destination'
+      ? 'Destination'
+      : 'Transform'
+  const kind: SsisDataFlowComponentKind = role === 'Source'
+    ? 'CustomSource'
+    : role === 'Destination'
+      ? 'CustomDestination'
+      : 'Other'
+  const baseName = extension.name.trim() || 'Custom Component'
+
+  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
+  let name = baseName
+  let n = 1
+  while (existingNames.has(name.toLowerCase())) {
+    name = `${baseName} ${n++}`
+  }
+
+  const refId = `${taskRefId}\\${name}`
+  const inputs: SsisDataFlowComponentDto['inputs'] = role === 'Source' ? [] : [{
+    id: `${refId}.Inputs[${baseName} Input]`,
+    refId: `${refId}.Inputs[${baseName} Input]`,
+    name: `${baseName} Input`,
+    isErrorOut: false,
+    columnCount: 0
+  }]
+  const syncInputId = inputs.length > 0 ? inputs[0]!.refId : undefined
+
+  const outputs: SsisDataFlowComponentDto['outputs'][number][] = []
+  if (role !== 'Destination') {
+    const outName = `${baseName} Output`
+    outputs.push({
+      id: `${refId}.Outputs[${outName}]`,
+      refId: `${refId}.Outputs[${outName}]`,
+      name: outName,
+      isErrorOut: false,
+      ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+      columnCount: 0
+    })
+  }
+  const errName = `${baseName} Error Output`
+  outputs.push({
+    id: `${refId}.Outputs[${errName}]`,
+    refId: `${refId}.Outputs[${errName}]`,
+    name: errName,
+    isErrorOut: true,
+    ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+    columnCount: 2
+  })
+
+  // Managed .NET Data Flow components (assembly-qualified type names containing ',') wrap inside Microsoft.ManagedComponentHost
+  // with UserComponentTypeName so DTExec / ManagedDTS loads them natively!
+  const isManagedAssembly = extension.creationName.includes(',')
+  const componentClassId = isManagedAssembly ? 'Microsoft.ManagedComponentHost' : extension.creationName
+  const properties = isManagedAssembly
+    ? [{ name: 'UserComponentTypeName', dataType: 'System.String', value: extension.creationName }]
+    : undefined
+
+  const created: SsisDataFlowComponentDto = {
+    id: refId,
+    refId,
+    name,
+    componentClassId,
+    ...(extension.uiTypeName ? { uiTypeName: extension.uiTypeName } : {}),
+    kind,
+    role,
+    displayLabel: baseName,
+    ...(extension.description ? { description: extension.description } : {}),
+    inputs,
+    outputs,
+    columns: [],
+    ...(properties ? { properties } : {})
   }
 
   const nextLayout: SsisCanvasLayoutDto = {

@@ -83,6 +83,7 @@ internal sealed class WinFormsEditorRunner
 {
     private const string ManagedDtsRuntimeNamespace = "Microsoft.SqlServer.Dts.Runtime";
     private const string DesignAssemblySimpleName = "Microsoft.SqlServer.Dts.Design";
+    private const string PipelineWrapAssemblySimpleName = "Microsoft.SqlServer.DTSPipelineWrap";
 
     private readonly RuntimeAssemblyLoader runtimeLoader;
     private readonly DynamicAdapterEmitter adapterEmitter;
@@ -128,8 +129,9 @@ internal sealed class WinFormsEditorRunner
                 throw new RequestException("HOST_UNAVAILABLE", ex.Message);
             }
 
-            // Best-effort companion load of Microsoft.SqlServer.Dts.Design for the matching band (15.0/16.0/17.0).
-            var designAssembly = TryLoadDesignAssembly(request.TargetBand);
+            // Best-effort companion loads of Microsoft.SqlServer.Dts.Design and DTSPipelineWrap for the matching band (15.0/16.0/17.0).
+            var designAssembly = TryLoadCompanionAssembly(DesignAssemblySimpleName, request.TargetBand);
+            var pipelineWrapAssembly = TryLoadCompanionAssembly(PipelineWrapAssemblySimpleName, request.TargetBand);
 
             using var cancelReg = cancellationToken.Register(() => modalTracker.RequestCloseActive(windowFocus));
 
@@ -138,12 +140,14 @@ internal sealed class WinFormsEditorRunner
                 {
                     try
                     {
-                        return RunOnStaThread(request, managedDts, designAssembly, cancellationToken);
+                        return RunOnStaThread(request, managedDts, designAssembly, pipelineWrapAssembly, cancellationToken);
                     }
                     catch (TargetInvocationException tie) when (tie.InnerException is not null)
                     {
                         if (tie.InnerException is RequestException || tie.InnerException is OperationCanceledException)
                             throw tie.InnerException;
+                        if (tie.InnerException is FileNotFoundException fnf && IsMissingSsdtDesignAssembly(fnf.Message))
+                            throw new RequestException("HOST_UNAVAILABLE", FormatMissingSsdtAssemblyMessage(fnf.Message));
                         throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).");
                     }
                 },
@@ -159,6 +163,7 @@ internal sealed class WinFormsEditorRunner
         WinFormsOpenRequest request,
         Assembly managedDts,
         Assembly? designAssembly,
+        Assembly? pipelineWrapAssembly,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -174,7 +179,7 @@ internal sealed class WinFormsEditorRunner
         var eventErrors = new List<string>();
         var eventsProxy = CreateDtsEventsProxy(managedDts, eventWarnings, eventErrors);
 
-        var package = LoadPackageFromXmlInMemory(app, request.PackageXml, eventsProxy);
+        var package = LoadPackageFromXmlInMemory(managedDts, app, request.PackageXml, eventsProxy);
         using var packageLifetime = package as IDisposable;
         var serviceProvider = new DtsDesignServiceProvider(adapterEmitter, package);
 
@@ -185,10 +190,10 @@ internal sealed class WinFormsEditorRunner
         {
             var dataFlowHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
                 ?? throw new RequestException("NOT_FOUND", "Target Data Flow task was not found in the SSIS package.");
-            var component = FindPipelineComponent(dataFlowHost, request.ComponentId, request.ComponentName)
+            var component = FindPipelineComponent(dataFlowHost, request.ComponentId, request.ComponentName, pipelineWrapAssembly)
                 ?? throw new RequestException("NOT_FOUND", "Target Data Flow component was not found in the SSIS package.");
 
-            var uiTypeName = ResolveComponentUiTypeName(app, component);
+            var uiTypeName = ResolveComponentUiTypeName(app, component, pipelineWrapAssembly);
             if (string.IsNullOrWhiteSpace(uiTypeName))
                 throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
 
@@ -244,7 +249,7 @@ internal sealed class WinFormsEditorRunner
         cancellationToken.ThrowIfCancellationRequested();
         InvokeInitialize(uiInstance, taskHost, serviceProvider);
 
-        var getView = uiInstance.GetType().GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+        var getView = FindGetViewMethod(uiInstance.GetType())
             ?? throw new RequestException("BACKEND_ERROR", "Task UI does not implement IDtsTaskUI.GetView().");
 
         var view = getView.Invoke(uiInstance, null);
@@ -397,6 +402,32 @@ internal sealed class WinFormsEditorRunner
             if (p.Length == 2 && p[1].ParameterType.IsAssignableFrom(typeof(IServiceProvider)))
                 return candidate;
         }
+        foreach (var iface in uiType.GetInterfaces())
+        {
+            if (!string.Equals(iface.Name, "IDtsTaskUI", StringComparison.Ordinal)
+                && !string.Equals(iface.Name, "IDtsComponentUI", StringComparison.Ordinal))
+                continue;
+            foreach (var candidate in iface.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(candidate.Name, "Initialize", StringComparison.Ordinal)) continue;
+                var p = candidate.GetParameters();
+                if (p.Length == 2 && p[1].ParameterType.IsAssignableFrom(typeof(IServiceProvider)))
+                    return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static MethodInfo? FindGetViewMethod(Type uiType)
+    {
+        var direct = uiType.GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+        if (direct is not null) return direct;
+        foreach (var iface in uiType.GetInterfaces())
+        {
+            if (!string.Equals(iface.Name, "IDtsTaskUI", StringComparison.Ordinal)) continue;
+            var ifaceMethod = iface.GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            if (ifaceMethod is not null) return ifaceMethod;
+        }
         return null;
     }
 
@@ -418,6 +449,17 @@ internal sealed class WinFormsEditorRunner
             if (p.Length == 3) return candidate;
             if (p.Length == 1 || p.Length == 0) fallback = candidate;
         }
+        foreach (var iface in uiType.GetInterfaces())
+        {
+            if (!string.Equals(iface.Name, "IDtsComponentUI", StringComparison.Ordinal)) continue;
+            foreach (var candidate in iface.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(candidate.Name, "Edit", StringComparison.Ordinal)) continue;
+                var p = candidate.GetParameters();
+                if (p.Length == 3) return candidate;
+                if (p.Length == 1 || p.Length == 0) fallback = candidate;
+            }
+        }
         return fallback;
     }
 
@@ -430,25 +472,11 @@ internal sealed class WinFormsEditorRunner
         return adapterEmitter.CreateProxy(eventsInterface, new EventsBridge(warnings, errors));
     }
 
-    private static object LoadPackageFromXmlInMemory(object app, string packageXml, object? eventsProxy)
+    private static object LoadPackageFromXmlInMemory(Assembly managedDts, object app, string packageXml, object? eventsProxy)
     {
-        var appType = app.GetType();
-        foreach (var candidate in appType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (!string.Equals(candidate.Name, "LoadFromXml", StringComparison.Ordinal)) continue;
-            var p = candidate.GetParameters();
-            if (p.Length == 2 && p[0].ParameterType == typeof(string))
-            {
-                var pkg = candidate.Invoke(app, new[] { (object)packageXml, eventsProxy });
-                if (pkg is not null) return pkg;
-            }
-            else if (p.Length == 1 && p[0].ParameterType == typeof(string))
-            {
-                var pkg = candidate.Invoke(app, new object?[] { packageXml });
-                if (pkg is not null) return pkg;
-            }
-        }
-        throw new RequestException("BACKEND_ERROR", "ManagedDTS Application.LoadFromXml could not load package XML in memory.");
+        var pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword: null, eventsProxy);
+        if (pkg is not null) return pkg;
+        throw new RequestException("BACKEND_ERROR", "ManagedDTS could not load package XML in memory.");
     }
 
     private static string SavePackageToXmlInMemory(object app, object package, object? eventsProxy)
@@ -579,10 +607,12 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
-    private static object? FindPipelineComponent(object dataFlowHost, string? componentId, string? componentName)
+    private static object? FindPipelineComponent(object dataFlowHost, string? componentId, string? componentName, Assembly? pipelineWrapAssembly)
     {
         var inner = ReadProperty(dataFlowHost, "InnerObject") ?? dataFlowHost;
-        var components = ReadProperty(inner, "ComponentMetaDataCollection") as IEnumerable;
+        var mainPipeIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.MainPipe", throwOnError: false);
+        var compMetaIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSComponentMetaData100", throwOnError: false);
+        var components = ReadComOrClrProperty(inner, "ComponentMetaDataCollection", mainPipeIf) as IEnumerable;
         if (components is null) return null;
 
         var list = new List<object>();
@@ -597,8 +627,8 @@ internal sealed class WinFormsEditorRunner
             for (var i = 0; i < list.Count; i++)
             {
                 var comp = list[i];
-                var idVal = ReadProperty(comp, "ID")?.ToString();
-                var identVal = ReadStringProperty(comp, "IdentificationString");
+                var idVal = ReadComOrClrProperty(comp, "ID", compMetaIf)?.ToString();
+                var identVal = ReadComOrClrProperty(comp, "IdentificationString", compMetaIf) as string;
                 if (string.Equals(idVal, componentId, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(identVal, componentId, StringComparison.OrdinalIgnoreCase))
                     return comp;
@@ -611,7 +641,7 @@ internal sealed class WinFormsEditorRunner
             for (var i = 0; i < list.Count; i++)
             {
                 var comp = list[i];
-                var name = ReadStringProperty(comp, "Name");
+                var name = ReadComOrClrProperty(comp, "Name", compMetaIf) as string;
                 if (string.Equals(name, componentName, StringComparison.OrdinalIgnoreCase))
                     return comp;
             }
@@ -644,7 +674,7 @@ internal sealed class WinFormsEditorRunner
             {
                 if (info is null) continue;
                 var infoCreation = ReadStringProperty(info, "CreationName");
-                var infoName = ReadStringProperty(info, "TaskName");
+                var infoName = ReadStringProperty(info, "Name") ?? ReadStringProperty(info, "TaskName");
                 if (string.Equals(infoCreation, creationName, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(infoName, creationName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -656,19 +686,25 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
-    private static string? ResolveComponentUiTypeName(object app, object componentMetaData)
+    private static string? ResolveComponentUiTypeName(object app, object componentMetaData, Assembly? pipelineWrapAssembly = null)
     {
-        var direct = ReadStringProperty(componentMetaData, "UITypeName");
+        var compMetaIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSComponentMetaData100", throwOnError: false);
+        var customPropIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSCustomProperty100", throwOnError: false);
+
+        var direct = ReadComOrClrProperty(componentMetaData, "UITypeName", compMetaIf) as string;
         if (!string.IsNullOrWhiteSpace(direct)) return direct;
 
-        var classId = ReadStringProperty(componentMetaData, "ComponentClassID");
-        if (!string.IsNullOrWhiteSpace(classId) && ReadProperty(app, "PipelineComponentInfos") is IEnumerable infos)
+        var classId = ReadComOrClrProperty(componentMetaData, "ComponentClassID", compMetaIf) as string;
+        var userComponentType = ReadCustomPropertyString(componentMetaData, "UserComponentTypeName", compMetaIf, customPropIf);
+        if ((!string.IsNullOrWhiteSpace(classId) || !string.IsNullOrWhiteSpace(userComponentType))
+            && ReadProperty(app, "PipelineComponentInfos") is IEnumerable infos)
         {
             foreach (var info in infos)
             {
                 if (info is null) continue;
                 var infoCreation = ReadStringProperty(info, "CreationName");
-                if (string.Equals(infoCreation, classId, StringComparison.OrdinalIgnoreCase))
+                if ((!string.IsNullOrWhiteSpace(userComponentType) && string.Equals(infoCreation, userComponentType, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(classId) && string.Equals(infoCreation, classId, StringComparison.OrdinalIgnoreCase)))
                 {
                     var ui = ReadStringProperty(info, "UITypeName");
                     if (!string.IsNullOrWhiteSpace(ui)) return ui;
@@ -678,9 +714,33 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
+    private static string? ReadCustomPropertyString(object componentMetaData, string propertyName, Type? compMetaIf, Type? customPropIf)
+    {
+        if (ReadComOrClrProperty(componentMetaData, "CustomPropertyCollection", compMetaIf) is not IEnumerable props)
+            return null;
+        foreach (var prop in props)
+        {
+            if (prop is null) continue;
+            var name = ReadComOrClrProperty(prop, "Name", customPropIf) as string;
+            if (string.Equals(name, propertyName, StringComparison.OrdinalIgnoreCase))
+                return ReadComOrClrProperty(prop, "Value", customPropIf) as string;
+        }
+        return null;
+    }
+
     private static object InstantiateUi(string uiTypeName, string targetKind, Assembly managedDts, Assembly? designAssembly)
     {
-        var uiType = Type.GetType(uiTypeName, throwOnError: false);
+        Type? uiType = null;
+        Exception? loadError = null;
+        try
+        {
+            uiType = Type.GetType(uiTypeName, throwOnError: true);
+        }
+        catch (Exception ex)
+        {
+            loadError = ex;
+        }
+
         if (uiType is null)
         {
             var simpleTypeName = uiTypeName.Split(',')[0].Trim();
@@ -696,7 +756,12 @@ internal sealed class WinFormsEditorRunner
             }
         }
         if (uiType is null)
-            throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.");
+        {
+            var missingDesignNote = loadError is not null && loadError.Message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0
+                ? " This component UI requires Microsoft.DataTransformationServices.Design (installed with Visual Studio SSIS / SSDT)."
+                : string.Empty;
+            throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.{missingDesignNote}");
+        }
 
         // Validate the SSIS UI contract strictly BEFORE invoking any constructor so a crafted UITypeName
         // in a .dtsx cannot execute arbitrary .NET type constructors.
@@ -723,23 +788,76 @@ internal sealed class WinFormsEditorRunner
         }
         else
         {
-            var getView = uiType.GetMethod("GetView", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            var getView = FindGetViewMethod(uiType);
             if (getView is null || (!typeof(Control).IsAssignableFrom(getView.ReturnType) && getView.ReturnType != typeof(object)))
                 throw new RequestException("INVALID_PARAMS", $"UI type '{uiType.FullName}' does not implement IDtsTaskUI.GetView().");
         }
     }
 
-    private static Assembly? TryLoadDesignAssembly(string band)
+    private static Assembly? TryLoadCompanionAssembly(string simpleName, string band)
     {
         foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
         {
             if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
-            var strongName = $"{DesignAssemblySimpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
+            var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
             try { return Assembly.Load(new AssemblyName(strongName)); }
             catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException)
             {
                 return null;
             }
+        }
+        return null;
+    }
+
+    private static bool IsMissingSsdtDesignAssembly(string message) =>
+        message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0
+        || message.IndexOf("Microsoft.SqlServer.IntegrationServices.Graph", StringComparison.OrdinalIgnoreCase) >= 0
+        || message.IndexOf("Microsoft.DataTransformationServices.Controls", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private static string FormatMissingSsdtAssemblyMessage(string message)
+    {
+        var missingName = "Visual Studio SSIS / SSDT design-time assemblies";
+        if (message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0)
+            missingName = "Microsoft.DataTransformationServices.Design";
+        else if (message.IndexOf("Microsoft.SqlServer.IntegrationServices.Graph", StringComparison.OrdinalIgnoreCase) >= 0)
+            missingName = "Microsoft.SqlServer.IntegrationServices.Graph";
+        else if (message.IndexOf("Microsoft.DataTransformationServices.Controls", StringComparison.OrdinalIgnoreCase) >= 0)
+            missingName = "Microsoft.DataTransformationServices.Controls";
+        return $"This native SSIS editor requires {missingName} (installed with Visual Studio SSIS / SSDT), which is not installed on this machine. Use Varia's built-in Property Grid to edit properties directly.";
+    }
+
+    private static object? ReadComOrClrProperty(object target, string propertyName, Type? comInterfaceHint)
+    {
+        var direct = target.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (direct is not null) return direct.GetValue(target);
+
+        if (comInterfaceHint is not null)
+        {
+            var prop = FindInterfaceProperty(comInterfaceHint, propertyName);
+            if (prop is not null)
+            {
+                try { return prop.GetValue(target); } catch { }
+            }
+        }
+
+        try
+        {
+            return target.GetType().InvokeMember(propertyName, BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance, null, target, null);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static PropertyInfo? FindInterfaceProperty(Type iface, string propertyName)
+    {
+        var prop = iface.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (prop is not null) return prop;
+        foreach (var parent in iface.GetInterfaces())
+        {
+            prop = parent.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+            if (prop is not null) return prop;
         }
         return null;
     }

@@ -1931,7 +1931,8 @@ internal sealed record SsisStudioExecutableDto(
     string? ObjectDataXml = null,
     bool? HasProtectedObjectData = null,
     Dictionary<string, string>? Attributes = null,
-    string? ForEachXml = null);
+    string? ForEachXml = null,
+    string? UiTypeName = null);
 internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
 internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
 internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);

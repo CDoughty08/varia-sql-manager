@@ -1,0 +1,120 @@
+import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
+import type { SsisExtensionsCatalogResult } from '../../shared/ssis-studio/extensions.ts'
+import type { SsisHostSupervisor } from './supervisor'
+
+export interface SsisHostExtensionsClientDeps {
+  readonly host: Pick<SsisHostSupervisor, 'supported' | 'request'>
+  readonly now?: () => number
+}
+
+export interface HostListExtensionsOptions {
+  readonly targetBand?: SsisHostTargetBand
+  readonly forceRefresh?: boolean
+  readonly includeBuiltIn?: boolean
+}
+
+/**
+ * Main-process client for discovering installed 3rd-party / Feature Pack SSIS components via `Varia.SsisHost`.
+ * - Returns a clean non-Windows `{ supported: false, installed: false, tasks: [], components: [], connections: [] }` result.
+ * - Caches scan results per `(targetBand, includeBuiltIn)` for the session and deduplicates concurrent requests.
+ * - Does NOT start `Varia.SsisHost` eagerly; `Varia.SsisHost` stays at 0 MB Standby until `listExtensions` is invoked.
+ */
+export class SsisHostExtensionsClient {
+  private readonly cache = new Map<string, SsisExtensionsCatalogResult>()
+  private readonly inflight = new Map<string, Promise<SsisExtensionsCatalogResult>>()
+  private readonly now: () => number
+
+  constructor(private readonly deps: SsisHostExtensionsClientDeps) {
+    this.now = deps.now ?? Date.now
+  }
+
+  get supported(): boolean {
+    return this.deps.host.supported
+  }
+
+  clearCache(): void {
+    this.cache.clear()
+  }
+
+  async listExtensions(options: HostListExtensionsOptions = {}): Promise<SsisExtensionsCatalogResult> {
+    if (!this.deps.host.supported) {
+      return {
+        supported: false,
+        installed: false,
+        tasks: [],
+        components: [],
+        connections: [],
+        truncated: false,
+        cached: false,
+        reason: 'windows-only',
+        message: 'Installed SSIS component discovery requires Windows with a local SQL Server Integration Services runtime.'
+      }
+    }
+
+    const cacheKey = `${options.targetBand ?? 'auto'}:${options.includeBuiltIn ? 'all' : 'ext'}`
+    if (!options.forceRefresh) {
+      const hit = this.cache.get(cacheKey)
+      if (hit) {
+        return { ...hit, cached: true }
+      }
+    }
+
+    const existing = this.inflight.get(cacheKey)
+    if (existing) {
+      return existing
+    }
+
+    const pending = this.fetchFresh(options, cacheKey).finally(() => {
+      if (this.inflight.get(cacheKey) === pending) {
+        this.inflight.delete(cacheKey)
+      }
+    })
+    this.inflight.set(cacheKey, pending)
+    return pending
+  }
+
+  private async fetchFresh(options: HostListExtensionsOptions, cacheKey: string): Promise<SsisExtensionsCatalogResult> {
+    try {
+      const raw = await this.deps.host.request('ssisHost.extensions.list', {
+        ...(options.targetBand ? { targetBand: options.targetBand } : {}),
+        ...(options.includeBuiltIn !== undefined ? { includeBuiltIn: options.includeBuiltIn } : {})
+      }, {
+        ...(options.targetBand ? { targetBand: options.targetBand } : {})
+      })
+
+      const result: SsisExtensionsCatalogResult = {
+        supported: true,
+        installed: raw.installed,
+        ...(raw.band ? { band: raw.band } : {}),
+        ...(raw.sqlVersion ? { sqlVersion: raw.sqlVersion } : {}),
+        tasks: raw.tasks ?? [],
+        components: raw.components ?? [],
+        connections: raw.connections ?? [],
+        truncated: raw.truncated === true,
+        cached: false,
+        scannedAtMs: this.now(),
+        ...(raw.message ? { message: raw.message } : {}),
+        ...(!raw.installed ? { reason: 'not-installed' as const } : {})
+      }
+
+      if (result.installed) {
+        this.cache.set(cacheKey, result)
+      }
+      return result
+    } catch (error) {
+      return {
+        supported: true,
+        installed: false,
+        tasks: [],
+        components: [],
+        connections: [],
+        truncated: false,
+        cached: false,
+        reason: 'host-unavailable',
+        message: error instanceof Error && error.message
+          ? error.message
+          : 'Could not query installed SSIS extensions from Varia.SsisHost.'
+      }
+    }
+  }
+}

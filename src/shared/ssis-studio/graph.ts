@@ -58,7 +58,7 @@ export const ssisGraphLimits = {
   maxNestingDepth: 16,
   maxNameChars: 260,
   maxRefIdChars: 1024,
-  maxCreationNameChars: 260,
+  maxCreationNameChars: 512,
   maxDescriptionChars: 4096,
   maxExpressionChars: 16_384,
   maxAnnotationChars: 8192,
@@ -106,6 +106,7 @@ export interface SsisExecutableDto {
   readonly objectName: string
   readonly creationName: string
   readonly executableType?: string
+  readonly uiTypeName?: string
   readonly kind: SsisExecutableKind
   readonly isContainer: boolean
   readonly description?: string
@@ -490,6 +491,7 @@ export const ssisExecutableSchema: z.ZodType<SsisExecutableDto> = z.lazy(() => z
   objectName: z.string().min(1).max(ssisGraphLimits.maxNameChars),
   creationName: z.string().min(1).max(ssisGraphLimits.maxCreationNameChars),
   executableType: z.string().max(ssisGraphLimits.maxCreationNameChars).optional(),
+  uiTypeName: z.string().max(ssisGraphLimits.maxCreationNameChars).optional(),
   kind: z.enum(ssisExecutableKinds),
   isContainer: z.boolean(),
   description: z.string().max(ssisGraphLimits.maxDescriptionChars).optional(),

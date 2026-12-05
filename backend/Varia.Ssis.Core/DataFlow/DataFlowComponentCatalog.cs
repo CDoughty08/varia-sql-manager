@@ -71,11 +71,13 @@ public static class DataFlowComponentCatalog
 
         var classId = (component.ComponentClassId ?? string.Empty).Trim();
 
-        // ManagedComponentHost wraps Script Component, ADO.NET Source/Destination, XML Source, etc.
+        // ManagedComponentHost wraps Script Component, ADO.NET Source/Destination, XML Source, Azure Feature Pack, and 3rd-party managed components.
+        var userType = GetPropertyValue(component, "UserComponentTypeName") ?? string.Empty;
         if (classId.Equals("Microsoft.ManagedComponentHost", StringComparison.OrdinalIgnoreCase)
-            || classId.Equals("{874F7595-FB5F-40FF-96AF-FBFF8250E3EF}", StringComparison.OrdinalIgnoreCase))
+            || classId.Equals("{874F7595-FB5F-40FF-96AF-FBFF8250E3EF}", StringComparison.OrdinalIgnoreCase)
+            || classId.Equals("{27BDEB67-60BE-4360-AC7F-AAED6FFE4CB1}", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrWhiteSpace(userType))
         {
-            var userType = GetPropertyValue(component, "UserComponentTypeName") ?? string.Empty;
             if (userType.Contains("ScriptComponentHost", StringComparison.OrdinalIgnoreCase))
             {
                 var role = InferScriptRole(component);
@@ -94,6 +96,34 @@ public static class DataFlowComponentCatalog
             if (userType.Contains("XmlSourceAdapter", StringComparison.OrdinalIgnoreCase))
             {
                 return ("XmlSource", DataFlowComponentRole.Source, "XML Source");
+            }
+            if (userType.Contains("ODataSource", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("ODataSource", DataFlowComponentRole.Source, "OData Source");
+            }
+            if (userType.Contains("ExtensibleFileSource", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("CustomSource", DataFlowComponentRole.Source, "Flexible File Source");
+            }
+            if (userType.Contains("ExtensibleFileDest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("CustomDestination", DataFlowComponentRole.Destination, "Flexible File Destination");
+            }
+            if (userType.Contains("AzBlobSrc", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("CustomSource", DataFlowComponentRole.Source, "Azure Blob Source");
+            }
+            if (userType.Contains("AzBlobDest", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("CustomDestination", DataFlowComponentRole.Destination, "Azure Blob Destination");
+            }
+            if (!string.IsNullOrWhiteSpace(userType))
+            {
+                var utLower = userType.ToLowerInvariant();
+                if (utLower.Contains("source", StringComparison.Ordinal) || utLower.Contains("src,", StringComparison.Ordinal))
+                    return ("CustomSource", DataFlowComponentRole.Source, DeriveFriendlyTypeLabel(userType, "Source"));
+                if (utLower.Contains("destination", StringComparison.Ordinal) || utLower.Contains("dest", StringComparison.Ordinal))
+                    return ("CustomDestination", DataFlowComponentRole.Destination, DeriveFriendlyTypeLabel(userType, "Destination"));
             }
         }
 
@@ -118,6 +148,14 @@ public static class DataFlowComponentCatalog
         if (!hasInputs && hasNonErrorOutputs) return ("CustomSource", DataFlowComponentRole.Source, "Source");
         if (hasInputs && !hasNonErrorOutputs) return ("CustomDestination", DataFlowComponentRole.Destination, "Destination");
         return ("Other", DataFlowComponentRole.Transform, "Transform");
+    }
+
+    private static string DeriveFriendlyTypeLabel(string assemblyQualifiedTypeName, string fallback)
+    {
+        var typePart = assemblyQualifiedTypeName.Split(',')[0].Trim();
+        var dot = typePart.LastIndexOf('.');
+        var shortName = dot >= 0 && dot < typePart.Length - 1 ? typePart[(dot + 1)..] : typePart;
+        return string.IsNullOrWhiteSpace(shortName) ? fallback : shortName;
     }
 
     private static DataFlowComponentRole InferScriptRole(DtsxPipelineComponent component)

@@ -31,6 +31,7 @@ import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winfo
 import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
 import { registerSsisStudioDeployIpc } from './deploy-handlers'
+import { registerSsisStudioExtensionsIpc, type SsisExtensionsService } from './extensions'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -40,6 +41,7 @@ export interface SsisStudioIpcDeps {
   readonly connections?: SsisConnectionsService
   readonly winforms?: SsisWinFormsService
   readonly execution?: SsisExecutionService
+  readonly extensions?: SsisExtensionsService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
@@ -254,4 +256,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }
   registerSsisStudioDeployIpc(deps)
+  if (deps.extensions) {
+    registerSsisStudioExtensionsIpc({ ipcMain, trusted, extensions: deps.extensions })
+  }
 }

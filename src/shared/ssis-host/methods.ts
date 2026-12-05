@@ -53,6 +53,51 @@ export interface SsisHostUnsupportedProbe {
 
 export type SsisHostProbeResult = SsisHostSupportedProbe | SsisHostUnsupportedProbe
 
+export interface SsisHostExtensionTaskInfo {
+  readonly id: string
+  readonly name: string
+  readonly creationName: string
+  readonly description?: string
+  readonly uiTypeName?: string
+  readonly taskContact?: string
+  readonly isThirdParty: boolean
+  readonly vendor?: string
+}
+
+export interface SsisHostExtensionComponentInfo {
+  readonly id: string
+  readonly name: string
+  readonly creationName: string
+  readonly role: 'source' | 'transform' | 'destination'
+  readonly description?: string
+  readonly uiTypeName?: string
+  readonly isThirdParty: boolean
+  readonly vendor?: string
+}
+
+export interface SsisHostExtensionConnectionInfo {
+  readonly id: string
+  readonly name: string
+  readonly creationName: string
+  readonly connectionType?: string
+  readonly description?: string
+  readonly uiTypeName?: string
+  readonly isThirdParty: boolean
+  readonly vendor?: string
+}
+
+export interface SsisHostExtensionsListResult {
+  readonly supported: true
+  readonly installed: boolean
+  readonly band?: SsisHostTargetBand
+  readonly sqlVersion?: '2019' | '2022' | '2025'
+  readonly tasks: readonly SsisHostExtensionTaskInfo[]
+  readonly components: readonly SsisHostExtensionComponentInfo[]
+  readonly connections: readonly SsisHostExtensionConnectionInfo[]
+  readonly truncated: boolean
+  readonly message?: string
+}
+
 export interface SsisHostMethods {
   'ssisHost.probe': {
     params: Record<string, never>
@@ -210,6 +255,13 @@ export interface SsisHostMethods {
       readonly found: boolean
     }
   }
+  'ssisHost.extensions.list': {
+    params: {
+      readonly targetBand?: SsisHostTargetBand
+      readonly includeBuiltIn?: boolean
+    }
+    result: SsisHostExtensionsListResult
+  }
 }
 
 export type SsisHostMethod = keyof SsisHostMethods
@@ -239,7 +291,8 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
   'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true },
   'ssisHost.exec.resume': { kind: 'unary', deadlineMs: 10_000 },
-  'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 }
+  'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.extensions.list': { kind: 'unary', deadlineMs: 30_000 }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */
