@@ -66,6 +66,11 @@ import type {
 } from '../../../shared/ssis-studio/dataflow'
 import type {
   SsisActiveExecutionSnapshot,
+  SsisDataViewerAttachSpec,
+  SsisDataViewerControlInput,
+  SsisDataViewerControlResult,
+  SsisDataViewerExportInput,
+  SsisDataViewerExportResult,
   SsisExecutionEvent,
   SsisExecutionLogEntry,
   SsisExecutionScope,
@@ -77,7 +82,8 @@ import type {
   SsisStartExecutionResult,
   SsisStopExecutionResult
 } from '../../../shared/ssis-studio/execution'
-import { ssisExecutionLimits } from '../../../shared/ssis-studio/execution'
+import { ssisDataViewerLimits, ssisExecutionLimits } from '../../../shared/ssis-studio/execution'
+import type { SsisLiveDataViewerState } from './DataViewerPanel'
 import type { SsisHostTargetBand } from '../../../shared/ssis-host/methods'
 import type { LongRunService } from '../services/long-runs'
 import type {
@@ -230,6 +236,8 @@ export interface SsisStudioSnapshot {
   readonly blueprints: readonly SsisBlueprintSummaryView[]
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
+  readonly attachedViewersByPackage: Readonly<Record<string, readonly SsisDataViewerAttachSpec[]>>
+  readonly liveViewersByPackage: Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
   readonly deployModalOpen: boolean
   readonly deployModalProjectId: string | null
@@ -364,6 +372,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       blueprints: [],
       winFormsSession: null,
       executionsByPackage: {},
+      attachedViewersByPackage: {},
+      liveViewersByPackage: {},
       diagnosticsByPackage: {},
       deployModalOpen: false,
       deployModalProjectId: null,
@@ -486,6 +496,31 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
       if (executionsChanged) nextExecutions = pruned
     }
+    let nextAttachedViewers = current.attachedViewersByPackage
+    let nextLiveViewers = current.liveViewersByPackage
+    if (workspaceCleared) {
+      if (Object.keys(current.attachedViewersByPackage).length > 0) nextAttachedViewers = {}
+      if (Object.keys(current.liveViewersByPackage).length > 0) nextLiveViewers = {}
+    } else {
+      if (Object.keys(current.attachedViewersByPackage).length > 0) {
+        const prunedAttached: Record<string, readonly SsisDataViewerAttachSpec[]> = {}
+        let changed = false
+        for (const [pkgId, specs] of Object.entries(current.attachedViewersByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedAttached[pkgId] = specs
+          else changed = true
+        }
+        if (changed) nextAttachedViewers = prunedAttached
+      }
+      if (Object.keys(current.liveViewersByPackage).length > 0) {
+        const prunedLive: Record<string, Readonly<Record<string, SsisLiveDataViewerState>>> = {}
+        let changed = false
+        for (const [pkgId, map] of Object.entries(current.liveViewersByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedLive[pkgId] = map
+          else changed = true
+        }
+        if (changed) nextLiveViewers = prunedLive
+      }
+    }
     let nextDiagnostics = current.diagnosticsByPackage
     let diagnosticsChanged = false
     if (workspaceCleared) {
@@ -520,6 +555,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptDiagnostics: nextScriptDiagnostics,
       activeScriptBuildOutcome: nextScriptBuildOutcome,
       ...(executionsChanged ? { executionsByPackage: nextExecutions } : {}),
+      ...(nextAttachedViewers !== current.attachedViewersByPackage ? { attachedViewersByPackage: nextAttachedViewers } : {}),
+      ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
       ...(workspaceCleared ? {
         activeTab: 'overview',
@@ -1344,7 +1381,18 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         message: 'Local SSIS execution bridge is unavailable in this session.'
       }
     }
-    const result = unwrap(await ssis.startExecution(input))
+    const attached = input.dataViewers ?? this.getSnapshot().attachedViewersByPackage[input.packageId]
+    const effectiveInput: SsisStartExecutionInput = attached && attached.length > 0
+      ? { ...input, dataViewers: attached }
+      : input
+    // Scrub previous run's renderer viewer buffers for this package on new run start.
+    const prevLive = this.getSnapshot().liveViewersByPackage
+    if (prevLive[input.packageId]) {
+      const nextLive = { ...prevLive }
+      delete nextLive[input.packageId]
+      this.patch({ liveViewersByPackage: nextLive })
+    }
+    const result = unwrap(await ssis.startExecution(effectiveInput))
     if (this.disposed) return result
     if (result.supported) {
       const existing = this.getSnapshot().executionsByPackage[input.packageId]
@@ -1392,6 +1440,81 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis?.stopExecution) return { runId, stopped: false, found: false }
     return unwrap(await ssis.stopExecution({ runId }))
+  }
+
+  toggleAttachedDataViewer(packageId: string, spec: SsisDataViewerAttachSpec): boolean {
+    const cur = this.getSnapshot().attachedViewersByPackage[packageId] ?? []
+    const existing = cur.find(item => item.pathId === spec.pathId && item.taskId === spec.taskId)
+    let next: readonly SsisDataViewerAttachSpec[]
+    let attached: boolean
+    if (existing) {
+      next = cur.filter(item => !(item.pathId === spec.pathId && item.taskId === spec.taskId))
+      attached = false
+    } else {
+      if (cur.length >= ssisDataViewerLimits.maxViewersPerRun) {
+        this.patch({ error: `At most ${ssisDataViewerLimits.maxViewersPerRun} Data Viewers may be attached per package run.` })
+        return false
+      }
+      next = [...cur, spec]
+      attached = true
+    }
+    this.patch({
+      attachedViewersByPackage: {
+        ...this.getSnapshot().attachedViewersByPackage,
+        [packageId]: next
+      }
+    })
+    return attached
+  }
+
+  detachAttachedDataViewer(packageId: string, pathId: string): void {
+    const cur = this.getSnapshot().attachedViewersByPackage[packageId]
+    if (!cur) return
+    const next = cur.filter(item => item.pathId !== pathId)
+    this.patch({
+      attachedViewersByPackage: {
+        ...this.getSnapshot().attachedViewersByPackage,
+        [packageId]: next
+      }
+    })
+  }
+
+  async controlDataViewer(input: SsisDataViewerControlInput): Promise<SsisDataViewerControlResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.controlDataViewer) {
+      return { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: false, found: false, state: 'unsupported' }
+    }
+    return unwrap(await ssis.controlDataViewer(input))
+  }
+
+  scrubDataViewers(packageId: string, viewerId?: string): void {
+    const cur = this.getSnapshot().liveViewersByPackage
+    const pkgMap = cur[packageId]
+    if (pkgMap) {
+      const nextAll = { ...cur }
+      if (viewerId) {
+        const nextPkg = { ...pkgMap }
+        delete nextPkg[viewerId]
+        nextAll[packageId] = nextPkg
+      } else {
+        delete nextAll[packageId]
+      }
+      this.patch({ liveViewersByPackage: nextAll })
+    }
+    if (this.api.ssisStudio?.scrubDataViewers) {
+      void this.api.ssisStudio.scrubDataViewers({
+        packageId,
+        ...(viewerId ? { viewerId } : {})
+      }).catch(() => {})
+    }
+  }
+
+  async exportDataViewer(input: SsisDataViewerExportInput): Promise<SsisDataViewerExportResult | null> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.exportDataViewer) {
+      throw new Error('Data Viewer export is unavailable in this session.')
+    }
+    return unwrap(await ssis.exportDataViewer(input))
   }
 
   clearExecutionOutput(packageId: string): void {
@@ -1521,6 +1644,98 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
         }
         break
+      }
+      case 'viewerMeta': {
+        const liveAll = this.getSnapshot().liveViewersByPackage
+        const pkgViewers = liveAll[event.packageId] ?? {}
+        const prevViewer = pkgViewers[event.viewerId]
+        const nextViewer: SsisLiveDataViewerState = {
+          runId: event.runId,
+          viewerId: event.viewerId,
+          taskId: event.taskId,
+          pathId: event.pathId,
+          pathName: event.pathName,
+          state: event.paused ? 'paused' : 'streaming',
+          iterationIndex: event.iterationIndex,
+          columns: event.columns,
+          rows: prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : [],
+          totalRowsSeen: prevViewer && prevViewer.runId === event.runId ? prevViewer.totalRowsSeen : 0,
+          rowsSampled: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsSampled : 0,
+          truncatedCells: prevViewer && prevViewer.runId === event.runId ? prevViewer.truncatedCells : 0,
+          optimizedOutCount: event.optimizedOutCount,
+          columnsTruncated: event.columnsTruncated,
+          rowsCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsCapped : false,
+          bytesCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.bytesCapped : false,
+          paused: event.paused,
+          endOfRowset: false,
+          lastSeq: prevViewer && prevViewer.runId === event.runId ? prevViewer.lastSeq : 0
+        }
+        this.patch({
+          liveViewersByPackage: {
+            ...liveAll,
+            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
+          }
+        })
+        return
+      }
+      case 'viewerBatch': {
+        const liveAll = this.getSnapshot().liveViewersByPackage
+        const pkgViewers = liveAll[event.packageId] ?? {}
+        const prevViewer = pkgViewers[event.viewerId]
+        const existingRows = prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : []
+        const remaining = Math.max(0, ssisDataViewerLimits.maxRowsPerViewer - existingRows.length)
+        const appended = remaining > 0
+          ? (event.rows.length <= remaining ? [...existingRows, ...event.rows] : [...existingRows, ...event.rows.slice(0, remaining)])
+          : existingRows
+        const nextViewer: SsisLiveDataViewerState = {
+          runId: event.runId,
+          viewerId: event.viewerId,
+          taskId: prevViewer?.taskId ?? '',
+          pathId: prevViewer?.pathId ?? event.viewerId,
+          pathName: prevViewer?.pathName ?? event.viewerId,
+          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' ? 'detached' : 'streaming'),
+          iterationIndex: event.iterationIndex,
+          columns: prevViewer?.columns ?? [],
+          rows: appended,
+          totalRowsSeen: event.totalRowsSeen,
+          rowsSampled: event.rowsSampled,
+          truncatedCells: event.truncatedCells,
+          optimizedOutCount: prevViewer?.optimizedOutCount ?? 0,
+          columnsTruncated: prevViewer?.columnsTruncated ?? false,
+          rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
+          bytesCapped: event.bytesCapped,
+          paused: event.paused,
+          endOfRowset: event.endOfRowset,
+          lastSeq: event.seq
+        }
+        this.patch({
+          liveViewersByPackage: {
+            ...liveAll,
+            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
+          }
+        })
+        return
+      }
+      case 'viewerStatus': {
+        const liveAll = this.getSnapshot().liveViewersByPackage
+        const pkgViewers = liveAll[event.packageId] ?? {}
+        const prevViewer = pkgViewers[event.viewerId]
+        if (!prevViewer || prevViewer.runId !== event.runId) return
+        const nextViewer: SsisLiveDataViewerState = {
+          ...prevViewer,
+          state: event.state,
+          paused: event.state === 'paused',
+          iterationIndex: Math.max(prevViewer.iterationIndex, event.iterationIndex),
+          totalRowsSeen: Math.max(prevViewer.totalRowsSeen, event.totalRowsSeen),
+          rowsSampled: Math.max(prevViewer.rowsSampled, event.rowsSampled)
+        }
+        this.patch({
+          liveViewersByPackage: {
+            ...liveAll,
+            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
+          }
+        })
+        return
       }
       case 'completed': {
         this.releaseLocalLongRun(event.runId)

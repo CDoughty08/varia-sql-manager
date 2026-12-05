@@ -36,6 +36,7 @@ public static class Program
         RunSuite("WinFormsHostHandler (IDtsTaskUI/IDtsComponentUI, TypeBuilder IServiceProvider, STA/MTA isolation, bringToFront)", () => WinFormsHostChecks.Run(Check));
         RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ExecutionHandler (in-memory subset disable, single container, Pause-at-Start PIDs, CANCEL, bounded burst queue)", () => ExecutionHandlerChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
+        RunSuite("DataViewerTap (XML/.ispac splice, IsSorted, dynamic PipelineComponent, FindColumnByLineageID, <100ms backpressure, 192 KiB sensitive wire chunks)", () => DataViewerTapChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("ValidateHandler (package & project OpenProject(Read), UserKey fail-closed, Trust gate, non-droppable collector, cancel)", () => ValidateHandlerChecks.Run(Check));
         RunSuite("ExtensionDiscoveryHandler (TaskInfos, PipelineComponentInfos, ConnectionInfos, filtering, bounds, ManagedDTS Package.LoadFromXML)", () => ExtensionDiscoveryChecks.Run(Check));
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
@@ -146,9 +147,9 @@ public static class Program
         Check(staApartment == ApartmentState.STA, "StaDispatcher executes on STA thread");
 
         using var toHostServer = new AnonymousPipeServerStream(PipeDirection.Out);
-        using var toHostClient = new AnonymousPipeClientStream(PipeDirection.In, toHostServer.GetClientHandleAsString());
+        using var toHostClient = new AnonymousPipeClientStream(PipeDirection.In, toHostServer.ClientSafePipeHandle);
         using var toMainServer = new AnonymousPipeServerStream(PipeDirection.In);
-        using var toMainClient = new AnonymousPipeClientStream(PipeDirection.Out, toMainServer.GetClientHandleAsString());
+        using var toMainClient = new AnonymousPipeClientStream(PipeDirection.Out, toMainServer.ClientSafePipeHandle);
 
         var recordedExit = -1;
         var host = new ProtocolHost(
@@ -329,9 +330,9 @@ public static class Program
         // Low #9: HELLO with non-zero id/arg fails with GOAWAY PROTOCOL_ERROR.
         {
             using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
-            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.GetClientHandleAsString());
+            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.ClientSafePipeHandle);
             using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
-            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.GetClientHandleAsString());
+            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.ClientSafePipeHandle);
             var exit = -1;
             var host = new ProtocolHost(toHostC, toMainC, () => new SsisHostDispatcher(new MockDtsLocator()), new HostOptions { Exit = code => exit = code, Diagnostic = _ => { } });
             var runTask = Task.Run(() => host.Run());
@@ -344,9 +345,9 @@ public static class Program
         // High #3 + Medium #7 + Low #9: uint.MaxValue deadline succeeds, and Fatal (PING with id != 0) disposes StageStore and zeroes buffers.
         {
             using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
-            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.GetClientHandleAsString());
+            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.ClientSafePipeHandle);
             using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
-            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.GetClientHandleAsString());
+            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.ClientSafePipeHandle);
             SsisHostDispatcher? createdDispatcher = null;
             var exit = -1;
             var host = new ProtocolHost(toHostC, toMainC, () => createdDispatcher = new SsisHostDispatcher(new MockDtsLocator()), new HostOptions { Exit = code => exit = code, Diagnostic = _ => { } });

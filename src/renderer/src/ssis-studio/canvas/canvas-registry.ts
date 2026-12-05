@@ -25,6 +25,20 @@ export interface SsisCanvasCommandHandler {
   insertBlueprint?(blueprintName?: string): void
   canDetachScript?(targetNodeId?: string): boolean
   detachScriptToLocalCopy?(targetNodeId?: string): void
+  attachDataViewer?(targetPathId?: string): void
+}
+
+let activeDataViewerFindHandler: (() => void) | undefined
+
+export function registerSsisDataViewerFindHandler(handler: () => void): () => void {
+  activeDataViewerFindHandler = handler
+  return () => {
+    if (activeDataViewerFindHandler === handler) activeDataViewerFindHandler = undefined
+  }
+}
+
+export function triggerSsisDataViewerFind(): void {
+  activeDataViewerFindHandler?.()
 }
 
 let activeController: SsisCanvasCommandHandler | undefined

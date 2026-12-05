@@ -1,0 +1,499 @@
+// Calm Pro Interactive Live Data Viewer Panel hosted in PackageDesignerTab (PR 7B).
+// Renders live streamed Data Flow rows in Varia's virtualized GridView via DataViewerGrid,
+// with Pause/Resume/Next Buffer/Detach backpressure controls, in-grid Find bar (Ctrl+F via KeybindingService),
+// Transpose toggle, and dedicated Main-process Export IPC (CSV/TSV/JSON with sensitive-data export notice).
+// Zero inline <svg>, zero Unicode arrow glyphs (tests/icons.test.ts), zero raw HTML DOM sinks (tests/grid-lint.test.ts).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ssisDataViewerLimits,
+  type SsisDataViewerAction,
+  type SsisDataViewerAttachSpec,
+  type SsisDataViewerColumn,
+  type SsisDataViewerExportFormat,
+  type SsisDataViewerExportResult
+} from '../../../shared/ssis-studio/execution'
+import type { IconId } from '../../../shared/icons'
+import Icon from '../Icon'
+import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
+
+export interface SsisLiveDataViewerState {
+  readonly runId: string
+  readonly viewerId: string
+  readonly taskId: string
+  readonly pathId: string
+  readonly pathName: string
+  readonly state: string
+  readonly iterationIndex: number
+  readonly columns: readonly SsisDataViewerColumn[]
+  readonly rows: readonly DataViewerRow[]
+  readonly totalRowsSeen: number
+  readonly rowsSampled: number
+  readonly truncatedCells: number
+  readonly optimizedOutCount: number
+  readonly columnsTruncated: boolean
+  readonly rowsCapped: boolean
+  readonly bytesCapped: boolean
+  readonly paused: boolean
+  readonly endOfRowset: boolean
+  readonly lastSeq: number
+}
+
+export interface DataViewerPanelProps {
+  readonly open: boolean
+  readonly packageName: string
+  readonly runId?: string
+  readonly executionActive: boolean
+  readonly attachedSpecs: readonly SsisDataViewerAttachSpec[]
+  readonly liveViewers: Readonly<Record<string, SsisLiveDataViewerState>>
+  readonly onControl: (runId: string, viewerId: string, action: SsisDataViewerAction) => Promise<void>
+  readonly onExport: (options: {
+    readonly runId: string
+    readonly viewerId: string
+    readonly format: SsisDataViewerExportFormat
+    readonly transposed: boolean
+    readonly headerColumn?: number
+    readonly suggestedName: string
+    readonly rowOrder?: readonly number[]
+  }) => Promise<SsisDataViewerExportResult | null>
+  readonly onDetachAttachedSpec?: (pathId: string) => void
+  readonly onClose: () => void
+}
+
+function viewerStatusBadge(state: string, paused: boolean): { readonly label: string; readonly tone: string; readonly icon: IconId } {
+  if (state === 'detached') return { label: 'Detached', tone: 'neutral', icon: 'debug-disconnect' }
+  if (state === 'completed') return { label: 'Completed', tone: 'ok', icon: 'pass' }
+  if (state === 'paused' || paused) return { label: 'Paused', tone: 'warn', icon: 'debug-pause' }
+  if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
+  if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
+  return { label: 'Ready', tone: 'neutral', icon: 'eye' }
+}
+
+export default function DataViewerPanel({
+  open,
+  packageName,
+  runId,
+  executionActive,
+  attachedSpecs,
+  liveViewers,
+  onControl,
+  onExport,
+  onDetachAttachedSpec,
+  onClose
+}: DataViewerPanelProps) {
+  const viewerEntries = useMemo(() => {
+    const byId = new Map<string, { readonly viewerId: string; readonly pathId: string; readonly pathName: string; readonly live?: SsisLiveDataViewerState }>()
+    for (const spec of attachedSpecs) {
+      byId.set(spec.viewerId, {
+        viewerId: spec.viewerId,
+        pathId: spec.pathId,
+        pathName: spec.pathName,
+        live: liveViewers[spec.viewerId]
+      })
+    }
+    for (const live of Object.values(liveViewers)) {
+      if (!byId.has(live.viewerId)) {
+        byId.set(live.viewerId, {
+          viewerId: live.viewerId,
+          pathId: live.pathId,
+          pathName: live.pathName,
+          live
+        })
+      }
+    }
+    return [...byId.values()]
+  }, [attachedSpecs, liveViewers])
+
+  const [selectedViewerId, setSelectedViewerId] = useState<string>('')
+  const [transposed, setTransposed] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findMatchIndex, setFindMatchIndex] = useState(0)
+  const [findMatchCount, setFindMatchCount] = useState(0)
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [exportFormat, setExportFormat] = useState<SsisDataViewerExportFormat>('csv')
+  const [exportConfirmOpen, setExportConfirmOpen] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
+  const [controlBusy, setControlBusy] = useState(false)
+  const [bannerNotice, setBannerNotice] = useState<{ readonly kind: 'ok' | 'err' | 'info'; readonly text: string } | null>(null)
+
+  const currentOrderRef = useRef<readonly number[] | undefined>(undefined)
+  const findInputRef = useRef<HTMLInputElement>(null)
+
+  const activeEntry = useMemo(() => {
+    if (selectedViewerId) {
+      const hit = viewerEntries.find(e => e.viewerId === selectedViewerId)
+      if (hit) return hit
+    }
+    return viewerEntries[0]
+  }, [viewerEntries, selectedViewerId])
+
+  useEffect(() => {
+    if (activeEntry && activeEntry.viewerId !== selectedViewerId) {
+      setSelectedViewerId(activeEntry.viewerId)
+    }
+  }, [activeEntry, selectedViewerId])
+
+  useEffect(() => {
+    setFindMatchIndex(0)
+  }, [findQuery, findCaseSensitive, activeEntry?.viewerId])
+
+  const openAndFocusFind = useCallback(() => {
+    setFindOpen(true)
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus()
+      findInputRef.current?.select()
+    })
+  }, [])
+
+  const activeLive = activeEntry?.live
+  const effectiveRunId = activeLive?.runId ?? runId
+  const canControl = !!effectiveRunId && !!activeEntry && executionActive && activeLive?.state !== 'detached' && activeLive?.state !== 'completed'
+  const isPaused = activeLive?.state === 'paused' || activeLive?.paused === true
+  const hasBufferedData = !!activeLive && activeLive.columns.length > 0 && activeLive.rows.length > 0
+
+  const handleControlAction = useCallback(async (action: SsisDataViewerAction) => {
+    if (!effectiveRunId || !activeEntry) return
+    setControlBusy(true)
+    setBannerNotice(null)
+    try {
+      await onControl(effectiveRunId, activeEntry.viewerId, action)
+    } catch (error) {
+      setBannerNotice({
+        kind: 'err',
+        text: error instanceof Error ? error.message : `Could not ${action} Data Viewer.`
+      })
+    } finally {
+      setControlBusy(false)
+    }
+  }, [effectiveRunId, activeEntry, onControl])
+
+  const handleConfirmExport = useCallback(async () => {
+    if (!effectiveRunId || !activeEntry || !hasBufferedData) return
+    setExportBusy(true)
+    setExportConfirmOpen(false)
+    setBannerNotice(null)
+    try {
+      const result = await onExport({
+        runId: effectiveRunId,
+        viewerId: activeEntry.viewerId,
+        format: exportFormat,
+        transposed,
+        suggestedName: `${packageName}_${activeEntry.pathName}`,
+        ...(currentOrderRef.current ? { rowOrder: currentOrderRef.current } : {})
+      })
+      if (result) {
+        const capNote = result.capped > 0 ? ` (${result.capped.toLocaleString()} transposed rows beyond cap omitted)` : ''
+        setBannerNotice({
+          kind: 'ok',
+          text: `Exported ${result.rows.toLocaleString()} ${result.rows === 1 ? 'row' : 'rows'} (${result.format.toUpperCase()}) to ${result.fileName}${capNote}.`
+        })
+      }
+    } catch (error) {
+      setBannerNotice({
+        kind: 'err',
+        text: error instanceof Error ? error.message : 'Could not export Data Viewer buffer.'
+      })
+    } finally {
+      setExportBusy(false)
+    }
+  }, [effectiveRunId, activeEntry, hasBufferedData, exportFormat, transposed, packageName, onExport])
+
+  const handleGridExportRequest = useCallback((order: readonly number[] | undefined) => {
+    currentOrderRef.current = order
+    setExportConfirmOpen(true)
+  }, [])
+
+  const handleOrderChange = useCallback((order: readonly number[] | undefined) => {
+    currentOrderRef.current = order
+  }, [])
+
+  if (!open) return null
+
+  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused)
+  const stripParts: string[] = []
+  if (activeLive?.optimizedOutCount && activeLive.optimizedOutCount > 0) {
+    stripParts.push(`${activeLive.optimizedOutCount} optimized-out unused ${activeLive.optimizedOutCount === 1 ? 'column' : 'columns'} hidden by SSIS engine.`)
+  }
+  if (activeLive?.columnsTruncated) {
+    stripParts.push(`Showing first ${ssisDataViewerLimits.maxColumns} columns.`)
+  }
+  if (activeLive?.rowsCapped) {
+    stripParts.push(`Sample capped at ${ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()} rows.`)
+  }
+  if (activeLive?.bytesCapped) {
+    stripParts.push('Host tap memory cap (32 MiB) reached; pipeline continues streaming unaffected.')
+  }
+  const stripText = stripParts.length > 0 ? stripParts.join(' ') : undefined
+
+  const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0
+
+  return <section className="ssis-dv-panel" aria-label="Live Data Viewers" data-testid="ssis-data-viewer-panel">
+    {/* Top Header & Viewer Tabs + Backpressure / View / Export Toolbar */}
+    <div className="ssis-dv-bar" role="toolbar" aria-label="Live Data Viewer controls">
+      <span className="ssis-dv-title">
+        <Icon name="eye" />
+        <strong>Data Viewers</strong>
+      </span>
+
+      <div className="ssis-dv-tabs" role="tablist" aria-label="Attached Data Viewers">
+        {viewerEntries.map(entry => {
+          const isSelected = activeEntry?.viewerId === entry.viewerId
+          const rowsCount = entry.live?.rows.length ?? 0
+          return <button
+            key={entry.viewerId}
+            type="button"
+            role="tab"
+            aria-selected={isSelected}
+            className={`ssis-dv-tab${isSelected ? ' is-active' : ''}`}
+            title={`Data Viewer on path ${entry.pathName}`}
+            onClick={() => setSelectedViewerId(entry.viewerId)}
+          >
+            <span className="ssis-dv-tab-name">{entry.pathName}</span>
+            <span className="ssis-dv-tab-count">{rowsCount.toLocaleString()}</span>
+          </button>
+        })}
+      </div>
+
+      {activeEntry && <>
+        <span className="ssis-bar-sep" aria-hidden="true" />
+
+        <span className={`ssis-pill ${badge.tone}`} role="status" aria-live="polite" data-testid="ssis-dv-status">
+          <Icon name={badge.icon} />
+          <span>{badge.label}</span>
+        </span>
+
+        {activeLive && activeLive.iterationIndex > 1 && <span className="ssis-pill info" title="Loop iteration count">
+          Iter #{activeLive.iterationIndex}
+        </span>}
+
+        {activeLive && <span className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
+          {activeLive.rows.length.toLocaleString()} shown / {activeLive.totalRowsSeen.toLocaleString()} seen · {activeLive.columns.length} cols
+        </span>}
+
+        <span className="ssis-bar-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          className={`ui-button ssis-dv-btn${isPaused ? ' primary' : ''}`}
+          data-control-variant={isPaused ? undefined : 'secondary'}
+          disabled={!canControl || controlBusy}
+          title={isPaused ? 'Resume live buffer streaming' : 'Pause Data Flow pipeline at next buffer'}
+          onClick={() => { void handleControlAction(isPaused ? 'resume' : 'pause') }}
+        >
+          <Icon name={isPaused ? 'play' : 'debug-pause'} />
+          <span>{isPaused ? 'Resume' : 'Pause'}</span>
+        </button>
+
+        <button
+          type="button"
+          className="ui-button ssis-dv-btn"
+          data-control-variant="secondary"
+          disabled={!canControl || controlBusy || !isPaused}
+          title="Advance exactly one pipeline buffer while paused"
+          onClick={() => { void handleControlAction('stepBuffer') }}
+        >
+          <Icon name="arrow-right" />
+          <span>Next Buffer</span>
+        </button>
+
+        <button
+          type="button"
+          className="ui-button ssis-dv-btn"
+          data-control-variant="secondary"
+          disabled={controlBusy || (!canControl && !onDetachAttachedSpec)}
+          title={canControl ? 'Detach live tap and unblock pipeline immediately' : 'Remove Data Viewer attachment from this path'}
+          onClick={() => {
+            if (canControl) {
+              void handleControlAction('detach')
+            } else if (onDetachAttachedSpec) {
+              onDetachAttachedSpec(activeEntry.pathId)
+            }
+          }}
+        >
+          <Icon name="debug-disconnect" />
+          <span>Detach</span>
+        </button>
+
+        <span className="ssis-bar-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          className={`ui-button icon-button${findOpen ? ' is-pressed' : ''}`}
+          aria-pressed={findOpen}
+          title="Find in Data Viewer (Ctrl+F)"
+          aria-label="Find in Data Viewer"
+          onClick={() => {
+            if (findOpen) setFindOpen(false)
+            else openAndFocusFind()
+          }}
+        >
+          <Icon name="search" />
+        </button>
+
+        <button
+          type="button"
+          className={`ui-button ssis-dv-btn${transposed ? ' is-pressed' : ''}`}
+          data-control-variant="secondary"
+          aria-pressed={transposed}
+          title="Transpose rows and columns in GridView"
+          onClick={() => setTransposed(v => !v)}
+        >
+          <Icon name="arrow-swap" />
+          <span>Transpose</span>
+        </button>
+
+        <div className="ssis-dv-export-group">
+          <select
+            aria-label="Data Viewer export format"
+            className="ssis-dv-format-select"
+            value={exportFormat}
+            onChange={event => setExportFormat(event.target.value as SsisDataViewerExportFormat)}
+          >
+            <option value="csv">CSV</option>
+            <option value="tsv">TSV</option>
+            <option value="json">JSON</option>
+          </select>
+          <button
+            type="button"
+            className="ui-button ssis-dv-btn"
+            data-control-variant="secondary"
+            disabled={!hasBufferedData || exportBusy}
+            title="Export buffered Data Viewer rows via dedicated Main IPC (supports up to 512 cols / 50,000 rows)"
+            onClick={() => setExportConfirmOpen(v => !v)}
+          >
+            <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
+            <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
+          </button>
+        </div>
+      </>}
+
+      <div className="ssis-bar-spacer" />
+
+      <button
+        type="button"
+        className="ui-button icon-button"
+        title="Close Data Viewers and scrub buffered rows from memory"
+        aria-label="Close Data Viewers"
+        onClick={onClose}
+      >
+        <Icon name="close" />
+      </button>
+    </div>
+
+    {/* Sensitive-Data Export Notice Banner (required before writing buffered rows to disk) */}
+    {exportConfirmOpen && activeEntry && <div className="ssis-dv-notice is-warn" role="alert">
+      <Icon name="warning" />
+      <span>
+        <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{activeEntry.pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {exportFormat.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
+      </span>
+      <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
+        <Icon name="export" />
+        <span>Choose File &amp; Export</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmOpen(false)}>
+        <span>Cancel</span>
+      </button>
+    </div>}
+
+    {bannerNotice && <div className={`ssis-dv-notice is-${bannerNotice.kind}`} role={bannerNotice.kind === 'err' ? 'alert' : 'status'}>
+      <Icon name={bannerNotice.kind === 'err' ? 'error' : bannerNotice.kind === 'ok' ? 'pass' : 'info'} />
+      <span>{bannerNotice.text}</span>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss Data Viewer notice" onClick={() => setBannerNotice(null)}>
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {/* Inline Calm Pro In-Grid Find Bar (opened via Find button or Ctrl+F via KeybindingService) */}
+    {findOpen && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
+      <Icon name="search" />
+      <input
+        ref={findInputRef}
+        type="search"
+        className="ssis-dv-find-input"
+        aria-label="Find in Data Viewer rows"
+        placeholder="Find in buffered rows..."
+        value={findQuery}
+        onChange={event => setFindQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && findMatchCount > 0) {
+            event.preventDefault()
+            setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            setFindOpen(false)
+          }
+        }}
+      />
+      <button
+        type="button"
+        className={`ui-button icon-button${findCaseSensitive ? ' is-pressed' : ''}`}
+        aria-pressed={findCaseSensitive}
+        title="Match Case"
+        aria-label="Match Case"
+        onClick={() => setFindCaseSensitive(v => !v)}
+      >
+        <Icon name="case-sensitive" />
+      </button>
+      <span className="ssis-dv-find-count" role="status" aria-live="polite">
+        {findQuery.trim()
+          ? (findMatchCount > 0 ? `${displayedMatch} of ${findMatchCount.toLocaleString()}` : 'No matches')
+          : ''}
+      </span>
+      <button
+        type="button"
+        className="ui-button icon-button"
+        disabled={findMatchCount === 0}
+        title="Previous Match (Shift+Enter)"
+        aria-label="Previous Match"
+        onClick={() => setFindMatchIndex(i => i - 1)}
+      >
+        <Icon name="chevron-up" />
+      </button>
+      <button
+        type="button"
+        className="ui-button icon-button"
+        disabled={findMatchCount === 0}
+        title="Next Match (Enter)"
+        aria-label="Next Match"
+        onClick={() => setFindMatchIndex(i => i + 1)}
+      >
+        <Icon name="chevron-down" />
+      </button>
+      <button
+        type="button"
+        className="ui-button icon-button"
+        title="Close Find"
+        aria-label="Close Find"
+        onClick={() => { setFindOpen(false); setFindQuery('') }}
+      >
+        <Icon name="close" />
+      </button>
+    </div>}
+
+    {/* Main GridView Surface */}
+    <div className="ssis-dv-body">
+      {activeEntry ? <DataViewerGrid
+        viewerId={activeEntry.viewerId}
+        label={`Data Viewer: ${activeEntry.pathName}`}
+        columns={activeLive?.columns ?? []}
+        rows={activeLive?.rows ?? []}
+        truncatedCells={activeLive?.truncatedCells ?? 0}
+        transposed={transposed}
+        findQuery={findOpen ? findQuery : ''}
+        findMatchIndex={findMatchIndex}
+        findCaseSensitive={findCaseSensitive}
+        emptyMessage={executionActive
+          ? `Waiting for rows on path "${activeEntry.pathName}"...`
+          : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}
+        stripText={stripText}
+        onFindMatchCountChange={setFindMatchCount}
+        onOrderChange={handleOrderChange}
+        onRequestFind={openAndFocusFind}
+        onRequestExport={handleGridExportRequest}
+      /> : <div className="ssis-dv-empty">
+        <Icon name="eye" />
+        <span>Right-click any Data Flow path and choose <strong>Attach Data Viewer</strong> to inspect live rows during Local Run.</span>
+      </div>}
+    </div>
+  </section>
+}

@@ -72,6 +72,7 @@ export interface SsisDataFlowEngineOptions {
   activeLineage: SsisColumnTraceDto | null
   selectedLineageId: string | null
   pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+  attachedViewerPathIds?: ReadonlySet<string>
   resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
@@ -398,7 +399,8 @@ export class SsisCanvasEngine {
     selectedLineageId: string | null,
     interactionMode: 'select' | 'pan',
     pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>,
-    resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
+    resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined,
+    attachedViewerPathIds?: ReadonlySet<string>
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -408,6 +410,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.selectedLineageId = selectedLineageId
     this.options.dataFlow.pathRowCounts = pathRowCounts
     this.options.dataFlow.resolveComponentIcon = resolveComponentIcon
+    this.options.dataFlow.attachedViewerPathIds = attachedViewerPathIds
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -1214,22 +1217,36 @@ export class SsisCanvasEngine {
     const ay2 = tip.y - len * Math.sin(edge.endAngle + spread)
     g.poly([tip.x, tip.y, ax1, ay1, ax2, ay2]).fill({ color, alpha })
 
-    // Midpoint path pill (live row count during/after local run, or Error output name / column count)
+    // Midpoint path pill (attached Data Viewer badge, live row count during/after local run, or Error output name / column count)
     const liveRowCount = this.resolvePathRowCount(edge)
-    const pillText = liveRowCount
-      ? `${liveRowCount.rows.toLocaleString()} rows`
-      : edge.badgeText
+    const hasViewer = !!(
+      this.options.dataFlow?.attachedViewerPathIds?.has(edge.id)
+      || (edge.path.refId && this.options.dataFlow?.attachedViewerPathIds?.has(edge.path.refId))
+    )
+    const pillText = hasViewer
+      ? (liveRowCount ? `Data Viewer · ${liveRowCount.rows.toLocaleString()} rows` : 'Data Viewer')
+      : liveRowCount
+        ? `${liveRowCount.rows.toLocaleString()} rows`
+        : edge.badgeText
     if (pillText && this.camera.scale >= 0.35) {
-      const liveColor = liveRowCount ? (liveRowCount.active ? c.accent : c.success) : undefined
+      const liveColor = hasViewer
+        ? c.accent
+        : liveRowCount ? (liveRowCount.active ? c.accent : c.success) : undefined
       const style = this.styled(this.styles.badge, liveColor ?? (lit || selected ? c.textAccent : (isErr ? c.error : c.muted)))
-      const bw = Math.ceil(this.measure(pillText, style)) + 14
+      const bw = Math.ceil(this.measure(pillText, style)) + (hasViewer ? 26 : 14)
       const bh = 18
       const bx = edge.mid.x - bw / 2
       const by = edge.mid.y - bh / 2
       g.roundRect(bx, by, bw, bh, 9)
-        .fill({ color: liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
-        .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
-      putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+        .fill({ color: hasViewer ? c.accentSurface : liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
+        .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: hasViewer || liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
+      if (hasViewer) {
+        // Crisp 6px indicator dot for attached Data Viewer badge
+        g.circle(bx + 10, edge.mid.y, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
+        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x + 5, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+      } else {
+        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+      }
     }
   }
 

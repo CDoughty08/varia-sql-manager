@@ -56,6 +56,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new ExecutionRunHandler(StageStore, RuntimeLoader, AdapterEmitter, ExecutionRegistry));
         Register(new ExecutionResumeHandler(ExecutionRegistry));
         Register(new ExecutionStopHandler(ExecutionRegistry));
+        Register(new ExecutionViewerControlHandler());
         Register(new ValidateHandler(StageStore, RuntimeLoader, AdapterEmitter));
         Register(new ExtensionDiscoveryHandler(dtsLocator, RuntimeLoader));
     }
@@ -95,6 +96,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
     public void CancelAll()
     {
         ModalTracker.RequestCloseActive(WindowFocus);
+        DataViewerSessionRegistry.UnblockAll();
         ExecutionRegistry.CancelAll();
     }
 
