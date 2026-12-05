@@ -145,6 +145,8 @@ export interface ParsedConnectionString {
   readonly advancedPatch: Partial<AdvancedConnectionOptions>
   readonly matchedCount: number
   readonly passwordOmitted: boolean
+  /** Sanitized, bounded names of unknown keywords or recognized keywords whose value was unsupported/out of range (values are never included). */
+  readonly ignoredKeys: readonly string[]
 }
 
 function splitPairs(raw: string): [string, string][] {
@@ -185,60 +187,127 @@ const intInRange = (value: string, min: number, max: number): number | undefined
 }
 
 const cleanValue = (value: string, max: number) => value.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max)
+const maxIgnoredKeys = 20
+const maxDisplayedIgnoredKeys = 5
 
 /**
  * Parses standard semicolon-delimited SqlClient / ADO.NET / Azure SQL connection strings into structured `ConnectionOptions`
  * and `AdvancedConnectionOptions` patches. Passwords (`Password` / `PWD`) are never imported into drafts for safety;
- * `passwordOmitted` reports when a password key was skipped so the UI can remind the user. Control characters are
- * stripped and string fields are bounded to the connection schemas' limits.
+ * `passwordOmitted` reports when a password key was skipped so the UI can remind the user. Unrecognized keywords and
+ * recognized keywords with unsupported or out-of-range values are recorded by sanitized key name only in `ignoredKeys`
+ * (never their values). Control characters are stripped and string fields are bounded to the connection schemas' limits.
  */
 export function parseConnectionString(raw: string): ParsedConnectionString {
   const patch: Partial<ConnectionOptions> = {}
   const advancedPatch: Partial<AdvancedConnectionOptions> = {}
+  const ignoredKeys: string[] = []
+  const seenIgnored = new Set<string>()
+  const recordIgnored = (rawKey: string) => {
+    const label = cleanValue(rawKey.trim(), 64)
+    const normalized = label.toLowerCase().replace(/\s+/g, '')
+    if (!label || seenIgnored.has(normalized) || ignoredKeys.length >= maxIgnoredKeys) return
+    seenIgnored.add(normalized)
+    ignoredKeys.push(label)
+  }
   let matchedCount = 0, passwordOmitted = false
   for (const [rawKey, value] of splitPairs(raw)) {
     const key = rawKey.toLowerCase().replace(/\s+/g, '')
     if (!value) continue
     if (key === 'password' || key === 'pwd') { passwordOmitted = true; continue }
-    if (['server', 'datasource', 'addr', 'address'].includes(key)) { patch.server = cleanValue(value.replace(/^tcp:/i, ''), 256); matchedCount++ }
-    else if (['initialcatalog', 'database'].includes(key)) { patch.database = cleanValue(value, 128); matchedCount++ }
-    else if (['userid', 'uid', 'user'].includes(key)) { patch.username = cleanValue(value, 128); patch.authentication ??= 'sql'; matchedCount++ }
+    let matched = false
+    if (['server', 'datasource', 'addr', 'address'].includes(key)) { patch.server = cleanValue(value.replace(/^tcp:/i, ''), 256); matched = true }
+    else if (['initialcatalog', 'database'].includes(key)) { patch.database = cleanValue(value, 128); matched = true }
+    else if (['userid', 'uid', 'user'].includes(key)) { patch.username = cleanValue(value, 128); patch.authentication ??= 'sql'; matched = true }
     else if (key === 'integratedsecurity' || key === 'trusted_connection' || key === 'trustedconnection') {
-      if (value.toLowerCase() === 'sspi' || boolValue(value) === true) { patch.authentication = 'windows'; matchedCount++ }
+      const parsed = boolValue(value)
+      if (value.toLowerCase() === 'sspi' || parsed === true) { patch.authentication = 'windows'; matched = true }
+      else if (parsed === false) { patch.authentication ??= 'sql'; matched = true }
     } else if (key === 'authentication') {
       const mode = value.toLowerCase().replace(/\s+/g, '')
-      if (mode === 'activedirectoryinteractive' || mode === 'entramfa') { patch.authentication = 'entraMfa'; matchedCount++ }
-      else if (mode === 'activedirectoryintegrated') { patch.authentication = 'entraIntegrated'; matchedCount++ }
-      else if (mode === 'activedirectorypassword') { patch.authentication = 'entraPassword'; matchedCount++ }
-      else if (mode === 'activedirectoryserviceprincipal') { patch.authentication = 'entraServicePrincipal'; matchedCount++ }
-      else if (mode === 'activedirectorymanagedidentity' || mode === 'activedirectorymsi') { patch.authentication = 'entraManagedIdentity'; matchedCount++ }
-      else if (mode === 'activedirectorydefault') { patch.authentication = 'entraDefault'; matchedCount++ }
-      else if (mode === 'sqlpassword') { patch.authentication = 'sql'; matchedCount++ }
+      if (mode === 'activedirectoryinteractive' || mode === 'entramfa') { patch.authentication = 'entraMfa'; matched = true }
+      else if (mode === 'activedirectoryintegrated') { patch.authentication = 'entraIntegrated'; matched = true }
+      else if (mode === 'activedirectorypassword') { patch.authentication = 'entraPassword'; matched = true }
+      else if (mode === 'activedirectoryserviceprincipal') { patch.authentication = 'entraServicePrincipal'; matched = true }
+      else if (mode === 'activedirectorymanagedidentity' || mode === 'activedirectorymsi') { patch.authentication = 'entraManagedIdentity'; matched = true }
+      else if (mode === 'activedirectorydefault') { patch.authentication = 'entraDefault'; matched = true }
+      else if (mode === 'sqlpassword') { patch.authentication = 'sql'; matched = true }
     } else if (key === 'encrypt') {
       const lower = value.toLowerCase()
-      if (lower === 'strict') { patch.encrypt = 'strict'; matchedCount++ }
-      else if (boolValue(lower) === false || lower === 'optional') { patch.encrypt = 'optional'; matchedCount++ }
-      else if (boolValue(lower) === true || lower === 'mandatory') { patch.encrypt = 'mandatory'; matchedCount++ }
+      if (lower === 'strict') { patch.encrypt = 'strict'; matched = true }
+      else if (boolValue(lower) === false || lower === 'optional') { patch.encrypt = 'optional'; matched = true }
+      else if (boolValue(lower) === true || lower === 'mandatory') { patch.encrypt = 'mandatory'; matched = true }
     } else if (key === 'trustservercertificate') {
       const parsed = boolValue(value)
-      if (parsed !== undefined) { patch.trustServerCertificate = parsed; matchedCount++ }
-    } else if (key === 'hostnameincertificate') { patch.hostNameInCertificate = cleanValue(value, 256); matchedCount++ }
-    else if (key === 'commandtimeout') { const n = intInRange(value, 0, 86400); if (n !== undefined) { advancedPatch.commandTimeout = n; matchedCount++ } }
-    else if (key === 'connecttimeout' || key === 'connectiontimeout') { const n = intInRange(value, 0, 3600); if (n !== undefined) { advancedPatch.connectTimeout = n; matchedCount++ } }
-    else if (key === 'applicationname' || key === 'app') { advancedPatch.applicationName = cleanValue(value, 128); matchedCount++ }
-    else if (key === 'workstationid' || key === 'wsid') { advancedPatch.workstationId = cleanValue(value, 128); matchedCount++ }
+      if (parsed !== undefined) { patch.trustServerCertificate = parsed; matched = true }
+    } else if (key === 'hostnameincertificate') { patch.hostNameInCertificate = cleanValue(value, 256); matched = true }
+    else if (key === 'commandtimeout') { const n = intInRange(value, 0, 86400); if (n !== undefined) { advancedPatch.commandTimeout = n; matched = true } }
+    else if (key === 'connecttimeout' || key === 'connectiontimeout') { const n = intInRange(value, 0, 3600); if (n !== undefined) { advancedPatch.connectTimeout = n; matched = true } }
+    else if (key === 'applicationname' || key === 'app') { advancedPatch.applicationName = cleanValue(value, 128); matched = true }
+    else if (key === 'workstationid' || key === 'wsid') { advancedPatch.workstationId = cleanValue(value, 128); matched = true }
     else if (key === 'applicationintent') {
-      if (value.toLowerCase() === 'readonly') { advancedPatch.applicationIntent = 'ReadOnly'; matchedCount++ }
-      else if (value.toLowerCase() === 'readwrite') { advancedPatch.applicationIntent = 'ReadWrite'; matchedCount++ }
-    } else if (key === 'multisubnetfailover') { const b = boolValue(value); if (b !== undefined) { advancedPatch.multiSubnetFailover = b; matchedCount++ } }
-    else if (key === 'multipleactiveresultsets') { const b = boolValue(value); if (b !== undefined) { advancedPatch.multipleActiveResultSets = b; matchedCount++ } }
-    else if (key === 'packetsize') { const n = intInRange(value, 512, 32767); if (n !== undefined) { advancedPatch.packetSize = n; matchedCount++ } }
-    else if (key === 'connectretrycount') { const n = intInRange(value, 0, 255); if (n !== undefined) { advancedPatch.connectRetryCount = n; matchedCount++ } }
-    else if (key === 'connectretryinterval') { const n = intInRange(value, 1, 60); if (n !== undefined) { advancedPatch.connectRetryInterval = n; matchedCount++ } }
-    else if (key === 'failoverpartner') { advancedPatch.failoverPartner = cleanValue(value, 256); matchedCount++ }
+      if (value.toLowerCase() === 'readonly') { advancedPatch.applicationIntent = 'ReadOnly'; matched = true }
+      else if (value.toLowerCase() === 'readwrite') { advancedPatch.applicationIntent = 'ReadWrite'; matched = true }
+    } else if (key === 'multisubnetfailover') { const b = boolValue(value); if (b !== undefined) { advancedPatch.multiSubnetFailover = b; matched = true } }
+    else if (key === 'multipleactiveresultsets') { const b = boolValue(value); if (b !== undefined) { advancedPatch.multipleActiveResultSets = b; matched = true } }
+    else if (key === 'packetsize') { const n = intInRange(value, 512, 32767); if (n !== undefined) { advancedPatch.packetSize = n; matched = true } }
+    else if (key === 'connectretrycount') { const n = intInRange(value, 0, 255); if (n !== undefined) { advancedPatch.connectRetryCount = n; matched = true } }
+    else if (key === 'connectretryinterval') { const n = intInRange(value, 1, 60); if (n !== undefined) { advancedPatch.connectRetryInterval = n; matched = true } }
+    else if (key === 'failoverpartner') { advancedPatch.failoverPartner = cleanValue(value, 256); matched = true }
+    if (matched) matchedCount++
+    else recordIgnored(rawKey)
   }
   if (patch.authentication && showsIdentity(patch.authentication)) delete patch.username
-  return { patch, advancedPatch, matchedCount, passwordOmitted }
+  return { patch, advancedPatch, matchedCount, passwordOmitted, ignoredKeys }
+}
+
+function formatIgnoredKeys(keys: readonly string[]): string {
+  if (!keys.length) return ''
+  const shown = keys.slice(0, maxDisplayedIgnoredKeys).join(', ')
+  return keys.length > maxDisplayedIgnoredKeys ? ` Ignored: ${shown}, …` : ` Ignored: ${shown}.`
+}
+
+export interface AppliedConnectionString {
+  readonly applied: boolean
+  readonly server?: string
+  readonly resetFull: boolean
+  readonly patch: Partial<ConnectionOptions>
+  readonly notice: string
+}
+
+/**
+ * Computes the form patch and status notice for Paste Connection String. When the pasted string specifies a `Server` (a full
+ * connection string), all SqlClient-governed fields are reset to `defaults` before applying the parsed settings so stale
+ * security or login fields from a previously selected History row never leak onto the new target. When no `Server` is present,
+ * only the matched fields are updated over the current form.
+ */
+export function applyParsedConnectionString(current: ConnectionOptions, parsed: ParsedConnectionString, defaults: ConnectionOptions): AppliedConnectionString {
+  const passwordNote = parsed.passwordOmitted ? ' Password was omitted for security.' : ''
+  const ignoredNote = formatIgnoredKeys(parsed.ignoredKeys)
+  if (parsed.matchedCount === 0) {
+    return { applied: false, resetFull: false, patch: {}, notice: `No recognized connection string settings were found.${passwordNote}${ignoredNote}` }
+  }
+  const { server, ...rest } = parsed.patch
+  const hasAdvanced = Object.keys(parsed.advancedPatch).length > 0
+  const resetFull = server !== undefined
+  const patch: Partial<ConnectionOptions> = resetFull
+    ? {
+        database: defaults.database,
+        authentication: defaults.authentication,
+        username: defaults.username,
+        encrypt: defaults.encrypt,
+        trustServerCertificate: defaults.trustServerCertificate,
+        hostNameInCertificate: defaults.hostNameInCertificate,
+        advanced: hasAdvanced ? { ...parsed.advancedPatch } : undefined,
+        ...rest,
+        password: ''
+      }
+    : {
+        ...rest,
+        password: '',
+        ...(hasAdvanced ? { advanced: { ...current.advanced, ...parsed.advancedPatch } } : {})
+      }
+  const countText = `Applied ${parsed.matchedCount} setting${parsed.matchedCount === 1 ? '' : 's'} from connection string${resetFull ? '' : ' (other form settings kept)'}.`
+  return { applied: true, server, resetFull, patch, notice: `${countText}${passwordNote}${ignoredNote}` }
 }
 
 /**

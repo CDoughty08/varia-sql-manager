@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent } from 'react'
 import { dateFilterOps, filterPropertyLabels, textFilterOps, type FilterProperty } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { maxIdentifierLength } from '../../../shared/sql/identifiers.ts'
+import { findInWindows, returnFocusTo } from '../core/focus'
 import { useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
@@ -26,7 +27,7 @@ export default function FilterDialog({ folderId }: { readonly folderId: number }
     explorer.closeFilter()
     const { selected } = explorer.getSnapshot()
     explorer.select(!applied && selected !== undefined && explorer.menuNode(selected) ? selected : folderId, { reveal: true })
-    document.querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
+    returnFocusTo(findInWindows('[data-explorer-tree]'))
   }
   const apply = () => {
     const result = draftFilter(draft, allowed)

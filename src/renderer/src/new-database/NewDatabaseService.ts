@@ -8,7 +8,8 @@ import {
 } from '../../../shared/actions/new-database.ts'
 import type { ActionError, ActionExecuteResult, ActionStep, CreateDatabaseRequest } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
-import type { ExplorerNodeRef } from '../../../shared/explorer/refs.ts'
+import type { FolderId } from '../../../shared/explorer/catalog.ts'
+import type { ExplorerNodeRef, ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { NewDatabaseContextState, NewDatabaseKeys } from '../core/contextkeys'
 import { dialogEnter, type EnterTarget } from '../dialogs/dialog-keys'
@@ -81,7 +82,11 @@ export interface NewDatabaseServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'activate' | 'getSnapshot' | 'close' | 'subscribe'> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
-  readonly explorer: { databasesFolderOf(nodeId: number): number | undefined; reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void }
+  readonly explorer: {
+    databasesFolderOf(nodeId: number): number | undefined
+    reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void
+    folderNode?(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined
+  }
   readonly longRuns?: Pick<LongRunService, 'begin'>
   readonly serverFiles?: { pick(request: ServerFilePick): Promise<string | undefined> }
   readonly focusEditor?: () => void
@@ -550,8 +555,10 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
   // --- Internals -----------------------------------------------------------------------------------------------------
 
   private refreshListing(state: NewDatabaseState, name: string): void {
-    if (state.folderNodeId === undefined) return
-    try { this.options.explorer.reconcile(state.folderNodeId, { select: { type: 'object', object: { kind: 'database', name } } }) } catch (failure) { onUnexpectedError(failure) }
+    const connectionId = this.connectionOf(state.id)
+    const folderNodeId = (connectionId ? this.options.explorer.folderNode?.(connectionId, { kind: 'server' }, 'databases') : undefined) ?? state.folderNodeId
+    if (folderNodeId === undefined) return
+    try { this.options.explorer.reconcile(folderNodeId, { select: { type: 'object', object: { kind: 'database', name } } }) } catch (failure) { onUnexpectedError(failure) }
   }
   private show(id: string): void { if (this.options.documents.getSnapshot().activeId !== id) this.options.documents.activate(id) }
   private edit(id: string, patch: Partial<NewDatabaseState>): void {

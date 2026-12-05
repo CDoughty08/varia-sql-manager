@@ -6,7 +6,8 @@ import {
 import type { RestoreFilesRequest, RestoreRequest } from '../../../shared/actions/restore-schema.ts'
 import type { ActionError, ActionExecuteResult, ActionStep, RestoredDatabase } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
-import { displayText, type ExplorerNodeRef } from '../../../shared/explorer/refs.ts'
+import type { FolderId } from '../../../shared/explorer/catalog.ts'
+import { displayText, type ExplorerNodeRef, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { RestoreContextState, RestoreKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
@@ -98,7 +99,10 @@ export interface RestoreServiceOptions extends CustomDocumentTargetOptions {
   /** The STATS progress of the run's steps (ActionProgressService). */
   readonly progress?: { track(requestId: string): boolean; forget(requestId: string): void }
   /** Object Explorer: the Databases folder is reconciled once the run ends (owner decision 9), the database selected. */
-  readonly explorer?: { reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void }
+  readonly explorer?: {
+    reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void
+    folderNode?(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined
+  }
   /** This window's queries in the destination that closing connections would roll back (critic A7). */
   readonly transactions?: { transactionTabs(connectionId: string, database: string): Promise<string[]> }
   readonly focusEditor?: () => void
@@ -477,8 +481,9 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
       }
     })
     // The tree is reconciled once the run ends (owner decision 9), with the database selected when it is there.
-    if (current.folderNodeId !== undefined) {
-      try { this.options.explorer?.reconcile(current.folderNodeId, value?.restored && !value.restored.absent ? { select: { type: 'object', object: { kind: 'database', name: request.target.name } } } : {}) } catch (failure) { onUnexpectedError(failure) }
+    const folderNodeId = this.options.explorer?.folderNode?.(request.connectionId, { kind: 'server' }, 'databases') ?? current.folderNodeId
+    if (folderNodeId !== undefined) {
+      try { this.options.explorer?.reconcile(folderNodeId, value?.restored && !value.restored.absent ? { select: { type: 'object', object: { kind: 'database', name: request.target.name } } } : {}) } catch (failure) { onUnexpectedError(failure) }
     }
     if (!lost && this.live(id)) void this.readServer(id)
   }

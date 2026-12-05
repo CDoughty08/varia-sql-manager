@@ -42,8 +42,8 @@ import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type Co
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
-import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, whenConnectionDocumentsIdle, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
-import { acceptConnectionReceipt } from './services/connection-receipts'
+import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
+import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
 import { nextFrame } from './core/frame'
@@ -336,21 +336,23 @@ export default function App() {
     return () => raise.dispose()
   }, [])
   async function connected(info: TargetConnectionInfo, chosen: ProviderConnectionOptions, preference: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[] = []) {
-    let adopted = false
-    const opened = await acceptConnectionReceipt({ api: window.varia, connections: workbench.connections, info, options: chosen, details: detailsOf(chosen, preference), attempt, requestId,
-      current: () => !signal.aborted && (adopted || !documents.getSnapshot().busy), explicitlyCancelled: () => signal.aborted, signal,
-      onAdopted: () => { adopted = true } })
-    if (!opened) { setExplorerError('This connection changed while connecting. Select it again to reconnect.'); return }
-    while (documents.getSnapshot().busy) if (!await whenConnectionDocumentsIdle(documents, signal)) { opened.association?.abandon(true); return }
-    if (signal.aborted) { opened.association?.abandon(true); return }
+    const opened = await acceptInteractiveConnection({ api: window.varia, connections: workbench.connections, documents, info, options: chosen, details: detailsOf(chosen, preference), attempt, requestId, signal })
+    if (!opened) {
+      if (signal.aborted) return
+      setExplorerError(interactiveConnectChangedMessage)
+      throw new Error(interactiveConnectChangedMessage)
+    }
     // A choice Advanced Properties named: Execute and the chip follow it now (for the session if it could not be saved).
     workbench.bigQueryCost.connectedWith(chosen, !info.historyWarning)
     setExplorerError(info.historyWarning ?? '')
     // Labels the user changed in Connect are their choice already, and only those reach a reused connection: its other
     // labels (a connection-only environment, say) stay. Without such a change, labels that differ still ask.
-    if (changedDetails.length) { await finishConnected(withChangedDetails(opened, changedDetails), 'selected'); return }
+    if (changedDetails.length) {
+      if (!await finishConnected(withChangedDetails(opened, changedDetails), 'selected', interactiveConnectChangedMessage) && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
+      return
+    }
     if (needsDetailsConfirmation(opened)) { reviewConnectionDetails(opened); return }
-    await finishConnected(opened, 'current')
+    if (!await finishConnected(opened, 'current', interactiveConnectChangedMessage) && !signal.aborted) throw new Error(interactiveConnectChangedMessage)
   }
   const acceptConnectRequest = useCallback((request: ConnectIncomingRequest) => {
     setReconnecting(current => nextConnectReconnecting(current, request))
@@ -358,14 +360,14 @@ export default function App() {
     setPendingExecute(request.pendingExecute)
     setPendingMonitor(!!request.pendingMonitor)
   }, [])
-  async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel') {
+  async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined
     setDetailsReviewNotice('')
     setDetailsReview(undefined)
     try {
-      if (choice === 'cancel') return
+      if (choice === 'cancel') return true
       const info = finishConnectionDetails(workbench.connections, opened, choice)
-      if (!info) { setExplorerError('This connection changed while reviewing its details. Select it again to reconnect.'); return }
+      if (!info) { setExplorerError(changedMessage); return false }
       showConnectRef.current = 0
       setShowConnect(0)
       setIncomingConnect(undefined)
@@ -386,22 +388,23 @@ export default function App() {
         // Activity Monitor is SQL Server's: a BigQuery connection made from its prompt just connects.
         if (info.providerId !== 'bigquery') try { workbench.activity.open(info.id) } catch (error) { setExplorerError(errorText(error)) }
         opened.association?.complete()
-        return
+        return true
       }
       if (pendingExecute) {
         await executePendingQuery({ tabId: pendingExecute, opened, connections: workbench.connections, documents, targets, queries })
         opened.association?.complete()
-        return
+        return true
       }
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
       focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
       // Ordinary reuse only selects the existing root. New Query remains an explicit independent command.
-      if (opened.reused) { opened.association?.complete(); return }
+      if (opened.reused) { opened.association?.complete(); return true }
       const tab = documents.active
       // Connecting a second server must not silently retarget an existing query or hijack a multi-target tab, and a value's document never connects.
       if (tab && !tab.multiMode && !tab.connectionId && !tab.targetId && isQueryDocument(tab) && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, info.id)
       else documents.newQuery('', undefined, info.id, info.database)
       opened.association?.complete()
+      return true
     } finally { opened.association?.abandon(choice === 'cancel') }
   }
 
