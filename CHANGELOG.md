@@ -4,6 +4,14 @@
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 
+### Fixes
+
+#### Connections and protocol
+
+- **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear `Failover Partner` during blank-database discovery (avoiding an `Initial Catalog` validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping `Failover Partner` on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted SQL 18456 state 1 failure, and Connect now replaces the saved-password indicator with a clear notice whenever main quarantines a rejected credential for the session.
+- **Unpooled SQL Server connection opens:** Unpooled opens (query sessions, Connect, object and SSIS actions, and multi-server targets) now run off SqlClient's `ProcessorCount`-sized non-pooled async throttle under a bounded concurrency semaphore, preventing slow or unreachable servers from blocking unrelated unpooled opens while preserving immediate Stop/deadline cancellation.
+- **Header-deadline timeouts:** Requests whose protocol header deadline expires while awaiting inline cancellation continuations now reliably report `TIMEOUT` instead of `CANCELLED`.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.

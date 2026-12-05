@@ -16,6 +16,8 @@ internal static class JsonBridge
     public const int MaxArrayLength = 1_048_576;
     public const int MaxKeyBytes = 128;
     private static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    [ThreadStatic] private static ArrayBufferWriter<byte>? jsonScratch;
+    [ThreadStatic] private static ArrayBufferWriter<byte>? msgPackScratch;
 
     /// <summary>Decodes a control body (JSON-shaped: string keys, no bin, no duplicate or prototype keys, finite numbers,
     /// strict UTF-8, bounded depth and sizes, fully consumed). Throws only <see cref="ProtocolException"/>.
@@ -95,12 +97,65 @@ internal static class JsonBridge
         reader.EnsureItems(count, minimumBytes, at);
     }
 
-    /// <summary>Serializes a result with STJ, then transcodes it to a MessagePack control body.</summary>
+    /// <summary>Serializes a result with STJ into a reusable scratch buffer, then transcodes it to a MessagePack control body.</summary>
     public static byte[] Encode<T>(T value, JsonSerializerOptions options)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        FromJson(JsonSerializer.SerializeToUtf8Bytes(value, options), new MsgPackWriter(buffer));
-        return buffer.WrittenSpan.ToArray();
+        var jsonBuffer = Frames.RentScratch(ref jsonScratch);
+        ArrayBufferWriter<byte>? msgPackBuffer = null;
+        try
+        {
+            SerializeToBuffer(value, options, jsonBuffer);
+            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory);
+            msgPackBuffer = Frames.RentScratch(ref msgPackScratch, Math.Max(64, jsonBuffer.WrittenCount));
+            FromJson(document.RootElement, new MsgPackWriter(msgPackBuffer));
+            return msgPackBuffer.WrittenSpan.ToArray();
+        }
+        finally
+        {
+            Frames.ReturnScratch(ref jsonScratch, jsonBuffer);
+            if (msgPackBuffer is not null) Frames.ReturnScratch(ref msgPackScratch, msgPackBuffer);
+        }
+    }
+
+    /// <summary>Serializes <paramref name="value"/> with STJ into a reusable scratch buffer, transcodes it to canonical
+    /// MessagePack in a pre-sized scratch buffer (optionally wrapped in a single-key map such as <c>{ "result": value }</c>),
+    /// and packs the 16-byte frame header and body into one final array. Returns null when the encoded body exceeds
+    /// <paramref name="maxBodyBytes"/>.</summary>
+    public static byte[]? EncodeFrame<T>(FrameKind kind, uint id, uint arg, T value, JsonSerializerOptions options, int maxBodyBytes, out int bodyLength, string? wrapperKey = null)
+    {
+        var jsonBuffer = Frames.RentScratch(ref jsonScratch);
+        ArrayBufferWriter<byte>? msgPackBuffer = null;
+        try
+        {
+            SerializeToBuffer(value, options, jsonBuffer);
+            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory);
+            var estimated = Math.Max(64, jsonBuffer.WrittenCount + (wrapperKey is null ? 0 : wrapperKey.Length + 4));
+            msgPackBuffer = Frames.RentScratch(ref msgPackScratch, estimated);
+            var writer = new MsgPackWriter(msgPackBuffer);
+            var depth = 0;
+            if (wrapperKey is not null)
+            {
+                writer.WriteMapHeader(1);
+                writer.WriteString(wrapperKey);
+                depth = 1;
+            }
+            FromJson(document.RootElement, writer, depth);
+            bodyLength = msgPackBuffer.WrittenCount;
+            if (bodyLength > maxBodyBytes) return null;
+            return Frames.Encode(kind, id, arg, msgPackBuffer.WrittenSpan);
+        }
+        finally
+        {
+            Frames.ReturnScratch(ref jsonScratch, jsonBuffer);
+            if (msgPackBuffer is not null) Frames.ReturnScratch(ref msgPackScratch, msgPackBuffer);
+        }
+    }
+
+    private static void SerializeToBuffer<T>(T value, JsonSerializerOptions options, ArrayBufferWriter<byte> destination)
+    {
+        var writerOptions = new JsonWriterOptions { Encoder = options.Encoder, Indented = options.WriteIndented, MaxDepth = options.MaxDepth };
+        using var jsonWriter = new Utf8JsonWriter(destination, writerOptions);
+        JsonSerializer.Serialize(jsonWriter, value, options);
     }
 
     /// <summary><paramref name="depth"/> is where the value sits in the body: 1 inside a RESPONSE's { result } wrapper.</summary>
