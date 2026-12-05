@@ -415,6 +415,86 @@ function handleRequest(id, envelope) {
       })
       return
     }
+    case 'ssisHost.extensions.list': {
+      const band = params?.targetBand
+      if (mode === 'no-bands' || (mode === 'only-17' && band && band !== '17.0')) {
+        respondOk(id, {
+          supported: true,
+          installed: false,
+          ...(band ? { band } : {}),
+          tasks: [],
+          components: [],
+          connections: [],
+          truncated: false,
+          message: `ManagedDTS ${band ?? 'runtime'} is not installed.`
+        })
+        return
+      }
+      const resolvedBand = band ?? (mode === 'only-17' ? '17.0' : '17.0')
+      const sqlVersion = resolvedBand === '15.0' ? '2019' : resolvedBand === '16.0' ? '2022' : '2025'
+      respondOk(id, {
+        supported: true,
+        installed: true,
+        band: resolvedBand,
+        sqlVersion,
+        tasks: [
+          {
+            id: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileTask.ExtensibleFileTask',
+            name: 'Flexible File Task',
+            creationName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileTask.ExtensibleFileTask, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileTask, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            description: 'Performs file system operations on Azure Blob Storage and ADLS Gen2.',
+            uiTypeName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileTask.UI.ExtensibleFileTaskUI, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileTask.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            taskContact: 'Extensible File Task; Microsoft Corporation',
+            isThirdParty: true,
+            vendor: 'Azure Feature Pack'
+          },
+          {
+            id: 'Microsoft.SqlServer.IntegrationService.DwTasks.CopyToDwTask',
+            name: 'Azure Synapse Analytics Task',
+            creationName: 'Microsoft.SqlServer.IntegrationService.DwTasks.CopyToDwTask, Microsoft.SqlServer.IntegrationService.Cloud.DwTasks, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            description: 'Copy data to Azure Synapse Analytics dedicated SQL pool.',
+            uiTypeName: 'Microsoft.SqlServer.IntegrationService.DwTasks.UI.CopyToDwTaskUI, Microsoft.SqlServer.IntegrationService.Cloud.DwTasks.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            isThirdParty: true,
+            vendor: 'Azure Feature Pack'
+          }
+        ],
+        components: [
+          {
+            id: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileComponents.Source.ExtensibleFileSource',
+            name: 'Flexible File Source',
+            creationName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileComponents.Source.ExtensibleFileSource, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileComponents, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            role: 'source',
+            description: 'Extracts data from Text, Avro, Orc, and Parquet files in Azure Storage.',
+            uiTypeName: 'Microsoft.SqlServer.IntegrationService.ExtensibleFileComponents.UI.ExtensibleFileSrcUI, Microsoft.SqlServer.IntegrationService.Cloud.ExtensibleFileComponents.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            isThirdParty: true,
+            vendor: 'Azure Feature Pack'
+          },
+          {
+            id: 'Microsoft.SqlServer.IntegrationService.CloudComponents.Destination.AzBlobDest',
+            name: 'Azure Blob Destination',
+            creationName: 'Microsoft.SqlServer.IntegrationService.CloudComponents.Destination.AzBlobDest, Microsoft.SqlServer.IntegrationService.CloudComponents, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            role: 'destination',
+            description: 'Loads data into a blob in Azure Storage.',
+            uiTypeName: 'Microsoft.SqlServer.IntegrationService.CloudComponents.UI.AzureBlob.AzBlobDestnUI, Microsoft.SqlServer.IntegrationService.CloudComponents.UI, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            isThirdParty: true,
+            vendor: 'Azure Feature Pack'
+          }
+        ],
+        connections: [
+          {
+            id: 'Microsoft.SqlServer.IntegrationService.CloudConnections.AzureStorageCM.AzureStorageConnMgr',
+            name: 'SSIS Connection Manager for Azure Storage',
+            creationName: 'Microsoft.SqlServer.IntegrationService.CloudConnections.AzureStorageCM.AzureStorageConnMgr, Microsoft.SqlServer.IntegrationService.CloudConnections, Version=17.1.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',
+            connectionType: 'AzureStorage',
+            description: 'Connection manager for Azure Storage account',
+            isThirdParty: true,
+            vendor: 'Azure Feature Pack'
+          }
+        ],
+        truncated: false
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

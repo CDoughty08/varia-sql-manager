@@ -1,6 +1,7 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
+import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisNodeExecutionStatus } from '../../../../shared/ssis-studio/execution'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -16,7 +17,7 @@ import {
 } from './ControlFlowGraph'
 import Minimap from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
-import { SSIS_TOOLBOX_MIME } from './Toolbox'
+import { SSIS_TOOLBOX_EXT_MIME, SSIS_TOOLBOX_MIME } from './Toolbox'
 
 export interface ControlFlowCanvasHandle {
   zoomIn(): void
@@ -44,6 +45,7 @@ export interface ControlFlowCanvasViewProps {
   readonly onCommitDrag: (dx: number, dy: number) => void
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
+  readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera) => void
@@ -103,6 +105,7 @@ export default function ControlFlowCanvasView({
   onCommitDrag,
   onConnect,
   onDropToolboxItem,
+  onDropExtensionTask,
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
@@ -347,7 +350,11 @@ export default function ControlFlowCanvasView({
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
     }}
     onDragOver={event => {
-      if (event.dataTransfer.types.includes(SSIS_TOOLBOX_MIME) || event.dataTransfer.types.includes('text/plain')) {
+      if (
+        event.dataTransfer.types.includes(SSIS_TOOLBOX_EXT_MIME)
+        || event.dataTransfer.types.includes(SSIS_TOOLBOX_MIME)
+        || event.dataTransfer.types.includes('text/plain')
+      ) {
         event.preventDefault()
         event.dataTransfer.dropEffect = 'copy'
         if (!dropActive) setDropActive(true)
@@ -356,6 +363,18 @@ export default function ControlFlowCanvasView({
     onDragLeave={() => { if (dropActive) setDropActive(false) }}
     onDrop={event => {
       setDropActive(false)
+      const extRaw = event.dataTransfer.getData(SSIS_TOOLBOX_EXT_MIME)
+      if (extRaw && onDropExtensionTask) {
+        const parsed = parseExtensionTaskDragPayload(extRaw)
+        if (parsed) {
+          event.preventDefault()
+          const eng = engineRef.current
+          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
+          const container = findContainerAtPoint(scene, world.x, world.y)
+          onDropExtensionTask(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
+          return
+        }
+      }
       const raw = event.dataTransfer.getData(SSIS_TOOLBOX_MIME) || event.dataTransfer.getData('text/plain')
       if (!executableKindSet.has(raw)) return
       event.preventDefault()

@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostExecutionClient, SsisHostMetadataClient, SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { ScriptBuildRunner, SsisConnectionsService, SsisExecutionService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { ScriptBuildRunner, SsisConnectionsService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -1236,6 +1236,11 @@ app.whenReady().then(async () => {
     client: ssisHostExecution,
     hostSupported: () => ssisHost?.supported ?? false
   })
+  const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
+  const ssisExtensions = new SsisExtensionsService({
+    client: ssisHostExtensions,
+    getWorkspace: () => ssisStudioSession!.getWorkspace()
+  })
   registerSsisStudioIpc({
     ipcMain,
     trusted,
@@ -1244,6 +1249,7 @@ app.whenReady().then(async () => {
     connections: ssisConnections,
     winforms: ssisWinForms,
     execution: ssisExecution,
+    extensions: ssisExtensions,
     trust: ssisTrust,
     hostMetadata: ssisHostMetadata,
     providerOfConnection: id => backend.providerOf(id)

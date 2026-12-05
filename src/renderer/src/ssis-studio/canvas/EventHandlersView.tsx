@@ -8,6 +8,7 @@ import {
   type SsisExecutableDto,
   type SsisExecutableKind
 } from '../../../../shared/ssis-studio/graph'
+import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import { listEventHandlerTargets, type Point } from './ControlFlowGraph'
@@ -37,6 +38,7 @@ export interface EventHandlersViewProps {
   readonly onCommitDrag: (dx: number, dy: number) => void
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
+  readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera) => void
@@ -69,6 +71,7 @@ export default function EventHandlersView({
   onCommitDrag,
   onConnect,
   onDropToolboxItem,
+  onDropExtensionTask,
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
@@ -168,6 +171,7 @@ export default function EventHandlersView({
       onCommitDrag={onCommitDrag}
       onConnect={onConnect}
       onDropToolboxItem={onDropToolboxItem}
+      onDropExtensionTask={onDropExtensionTask}
       onDoubleClickNode={onDoubleClickNode}
       onDoubleClickConstraint={onDoubleClickConstraint}
       onViewportChanged={onViewportChanged}

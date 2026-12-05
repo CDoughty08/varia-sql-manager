@@ -16,3 +16,8 @@ export {
   type SsisHostExecutionClientDeps,
   type SsisHostExecutionTransport
 } from './execution-client'
+export {
+  SsisHostExtensionsClient,
+  type HostListExtensionsOptions,
+  type SsisHostExtensionsClientDeps
+} from './extensions-client'

@@ -396,20 +396,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 var app = Activator.CreateInstance(appType);
                 if (app is null)
                     return ("failed", "Could not instantiate ManagedDTS Application.", "SSIS_RUNTIME_ERROR");
-                if (!string.IsNullOrEmpty(packagePassword))
-                    appType.GetProperty("PackagePassword")?.SetValue(app, packagePassword);
-
-                var loadMethod = FindLoadFromXmlMethod(appType);
-                if (loadMethod is null)
-                    return ("failed", "Application.LoadFromXml was not found on runtime assembly.", "SSIS_RUNTIME_ERROR");
-
-                var loadParams = loadMethod.GetParameters();
-                var loadArgs = loadParams.Length == 2
-                    ? new object?[] { effectiveXml, eventsProxy }
-                    : new object?[] { effectiveXml };
-                loadedPackage = loadMethod.Invoke(app, loadArgs);
+                loadedPackage = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, effectiveXml!, packagePassword, eventsProxy);
                 if (loadedPackage is null)
-                    return ("failed", "Application.LoadFromXml returned null package.", "SSIS_RUNTIME_ERROR");
+                    return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
             }
 
             if (session.IsCancelled)
@@ -572,18 +561,6 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             || string.Equals(text, "3", StringComparison.Ordinal))
             return "cancelled";
         return "failed";
-    }
-
-    private static MethodInfo? FindLoadFromXmlMethod(Type appType)
-    {
-        foreach (var method in appType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (method.Name != "LoadFromXml") continue;
-            var ps = method.GetParameters();
-            if (ps.Length >= 1 && ps.Length <= 2 && ps[0].ParameterType == typeof(string))
-                return method;
-        }
-        return null;
     }
 
     private static object? FindExecutableRecursive(object container, string targetId)

@@ -363,13 +363,13 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 message: $"SQL Server Integration Services runtime (ManagedDTS {targetBand}) is not installed on this machine.",
                 code: "SSIS_RUNTIME_MISSING");
         }
-        catch (BadImageFormatException ex)
+        catch (BadImageFormatException)
         {
             return new HostMetadataRefreshOutcome(
                 ok: false,
                 status: "unsupported",
                 elapsedMs: sw.ElapsedMilliseconds,
-                message: "ManagedDTS assembly architecture mismatch: " + ex.Message,
+                message: $"ManagedDTS {targetBand} architecture mismatch (expected 64-bit x64).",
                 code: "SSIS_RUNTIME_MISSING");
         }
 
@@ -380,23 +380,12 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             if (app is null)
                 return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "Could not instantiate ManagedDTS Application.", code: "SSIS_RUNTIME_ERROR");
 
-            if (!string.IsNullOrEmpty(packagePassword))
-            {
-                appType.GetProperty("PackagePassword")?.SetValue(app, packagePassword);
-            }
-
-            // Invoke Application.LoadFromXml(string packageXml, IDTSEvents events)
-            var loadMethod = FindLoadFromXmlMethod(appType);
-            if (loadMethod is null)
-                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "Application.LoadFromXml was not found on runtime assembly.", code: "SSIS_RUNTIME_ERROR");
-
-            var loadArgs = loadMethod.GetParameters().Length == 2
-                ? new object?[] { packageXml, null }
-                : new object?[] { packageXml };
-            var package = loadMethod.Invoke(app, loadArgs);
+            // Invoke Application.LoadFromXml (mocks) or Package.LoadFromXML (real ManagedDTS 15.0/16.0/17.0).
+            var package = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy: null);
             if (package is null)
-                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "LoadFromXml returned null package.", code: "SSIS_RUNTIME_ERROR");
+                return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "ManagedDTS could not load package XML in memory.", code: "SSIS_RUNTIME_ERROR");
 
+            var pipelineWrap = DtsPipelineComReflector.TryLoadPipelineWrap(targetBand);
             try
             {
                 var taskHost = FindTaskHostRecursive(package, taskId);
@@ -407,36 +396,38 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 if (mainPipe is null)
                     return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, $"Task '{taskId}' does not expose a Data Flow MainPipe.", code: "INVALID_PARAMS");
 
-                var compCollection = mainPipe.GetType().GetProperty("ComponentMetaDataCollection")?.GetValue(mainPipe) as IEnumerable;
+                var compCollection = DtsPipelineComReflector.ReadProperty(mainPipe, "ComponentMetaDataCollection", pipelineWrap.MainPipe) as IEnumerable;
                 if (compCollection is null)
                     return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "MainPipe does not expose ComponentMetaDataCollection.", code: "SSIS_RUNTIME_ERROR");
 
-                var targetComp = FindTargetComponent(compCollection, componentId);
+                var targetComp = FindTargetComponent(compCollection, componentId, pipelineWrap);
                 if (targetComp is null)
                     return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "Target Data Flow component was not found.", code: "NOT_FOUND");
 
-                var compName = targetComp.GetType().GetProperty("Name")?.GetValue(targetComp)?.ToString() ?? string.Empty;
-                var compId = targetComp.GetType().GetProperty("IdentificationString")?.GetValue(targetComp)?.ToString()
-                    ?? targetComp.GetType().GetProperty("ID")?.GetValue(targetComp)?.ToString()
+                var compName = DtsPipelineComReflector.ReadProperty(targetComp, "Name", pipelineWrap.ComponentMetaData)?.ToString() ?? string.Empty;
+                var compId = DtsPipelineComReflector.ReadProperty(targetComp, "IdentificationString", pipelineWrap.ComponentMetaData)?.ToString()
+                    ?? DtsPipelineComReflector.ReadProperty(targetComp, "ID", pipelineWrap.ComponentMetaData)?.ToString()
                     ?? compName;
 
                 // Instantiate -> AcquireConnections(null) -> ReinitializeMetaData() -> ReleaseConnections()
-                var instantiate = targetComp.GetType().GetMethod("Instantiate", Type.EmptyTypes);
-                var instance = instantiate?.Invoke(targetComp, null);
+                var instantiate = DtsPipelineComReflector.FindMethod(targetComp, "Instantiate", Type.EmptyTypes, pipelineWrap.ComponentMetaData);
+                var instance = instantiate is not null
+                    ? instantiate.Invoke(targetComp, null)
+                    : TryInvokeComMethod(targetComp, "Instantiate", null);
                 if (instance is null)
                     return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, $"Component '{compName}' could not be instantiated.", code: "SSIS_RUNTIME_ERROR");
 
                 var acquired = false;
                 try
                 {
-                    var acquireMethod = instance.GetType().GetMethod("AcquireConnections", new[] { typeof(object) });
+                    var acquireMethod = DtsPipelineComReflector.FindMethod(instance, "AcquireConnections", new[] { typeof(object) }, pipelineWrap.ManagedComponentWrapper);
                     if (acquireMethod is not null)
                     {
                         acquireMethod.Invoke(instance, new object?[] { null });
                         acquired = true;
                     }
 
-                    var reinitMethod = instance.GetType().GetMethod("ReinitializeMetaData", Type.EmptyTypes);
+                    var reinitMethod = DtsPipelineComReflector.FindMethod(instance, "ReinitializeMetaData", Type.EmptyTypes, pipelineWrap.ManagedComponentWrapper);
                     if (reinitMethod is null)
                         return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, $"Component '{compName}' does not expose ReinitializeMetaData().", code: "SSIS_RUNTIME_ERROR");
                     reinitMethod.Invoke(instance, null);
@@ -445,12 +436,12 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 {
                     if (acquired)
                     {
-                        var releaseMethod = instance.GetType().GetMethod("ReleaseConnections", Type.EmptyTypes);
+                        var releaseMethod = DtsPipelineComReflector.FindMethod(instance, "ReleaseConnections", Type.EmptyTypes, pipelineWrap.ManagedComponentWrapper);
                         try { releaseMethod?.Invoke(instance, null); } catch { }
                     }
                 }
 
-                var refreshedCols = ReadRefreshedOutputColumns(targetComp);
+                var refreshedCols = ReadRefreshedOutputColumns(targetComp, pipelineWrap);
                 return new HostMetadataRefreshOutcome(
                     ok: true,
                     status: "succeeded",
@@ -487,18 +478,6 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 message: ex.Message,
                 code: "METADATA_REFRESH_FAILED");
         }
-    }
-
-    private static MethodInfo? FindLoadFromXmlMethod(Type appType)
-    {
-        foreach (var method in appType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (method.Name != "LoadFromXml") continue;
-            var ps = method.GetParameters();
-            if (ps.Length >= 1 && ps.Length <= 2 && ps[0].ParameterType == typeof(string))
-                return method;
-        }
-        return null;
     }
 
     private const int MaxTraversalDepth = 32;
@@ -557,7 +536,24 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         }
     }
 
-    private static object? FindTargetComponent(IEnumerable components, string? componentId)
+    private static object? TryInvokeComMethod(object target, string methodName, object?[]? args)
+    {
+        try
+        {
+            return target.GetType().InvokeMember(
+                methodName,
+                BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance,
+                null,
+                target,
+                args);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static object? FindTargetComponent(IEnumerable components, string? componentId, DtsPipelineComReflector.PipelineWrapInterfaces pipelineWrap)
     {
         var list = new List<object>();
         foreach (var comp in components)
@@ -570,7 +566,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         {
             foreach (var comp in list)
             {
-                var inputs = comp.GetType().GetProperty("InputCollection")?.GetValue(comp) as ICollection;
+                var inputs = DtsPipelineComReflector.ReadProperty(comp, "InputCollection", pipelineWrap.ComponentMetaData) as ICollection;
                 if (inputs is null || inputs.Count == 0) return comp;
             }
             return list[0];
@@ -579,51 +575,49 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         // Strict priority passes: Pass 1 exact ID -> Pass 2 exact IdentificationString/RefId -> Pass 3 exact Name.
         foreach (var comp in list)
         {
-            if (Matches(comp.GetType().GetProperty("ID")?.GetValue(comp)?.ToString(), componentId))
+            if (Matches(DtsPipelineComReflector.ReadProperty(comp, "ID", pipelineWrap.ComponentMetaData)?.ToString(), componentId))
                 return comp;
         }
         foreach (var comp in list)
         {
-            var t = comp.GetType();
-            var ident = t.GetProperty("IdentificationString")?.GetValue(comp)?.ToString()
-                ?? t.GetProperty("RefId")?.GetValue(comp)?.ToString();
+            var ident = DtsPipelineComReflector.ReadProperty(comp, "IdentificationString", pipelineWrap.ComponentMetaData)?.ToString()
+                ?? DtsPipelineComReflector.ReadProperty(comp, "RefId", pipelineWrap.ComponentMetaData)?.ToString();
             if (Matches(ident, componentId))
                 return comp;
         }
         foreach (var comp in list)
         {
-            if (Matches(comp.GetType().GetProperty("Name")?.GetValue(comp)?.ToString(), componentId))
+            if (Matches(DtsPipelineComReflector.ReadProperty(comp, "Name", pipelineWrap.ComponentMetaData)?.ToString(), componentId))
                 return comp;
         }
         return null;
     }
 
-    private static List<HostRefreshedColumn> ReadRefreshedOutputColumns(object componentMetaData)
+    private static List<HostRefreshedColumn> ReadRefreshedOutputColumns(object componentMetaData, DtsPipelineComReflector.PipelineWrapInterfaces pipelineWrap)
     {
         var list = new List<HostRefreshedColumn>();
-        var outputs = componentMetaData.GetType().GetProperty("OutputCollection")?.GetValue(componentMetaData) as IEnumerable;
+        var outputs = DtsPipelineComReflector.ReadProperty(componentMetaData, "OutputCollection", pipelineWrap.ComponentMetaData) as IEnumerable;
         if (outputs is null) return list;
 
         foreach (var output in outputs)
         {
             if (output is null) continue;
-            var isErr = output.GetType().GetProperty("IsErrorOut")?.GetValue(output) as bool? ?? false;
+            var isErr = DtsPipelineComReflector.ReadProperty(output, "IsErrorOut", pipelineWrap.Output) as bool? ?? false;
             if (isErr) continue;
-            var cols = output.GetType().GetProperty("OutputColumnCollection")?.GetValue(output) as IEnumerable;
+            var cols = DtsPipelineComReflector.ReadProperty(output, "OutputColumnCollection", pipelineWrap.Output) as IEnumerable;
             if (cols is null) continue;
 
             foreach (var col in cols)
             {
                 if (col is null) continue;
-                var ct = col.GetType();
-                var name = ct.GetProperty("Name")?.GetValue(col)?.ToString();
+                var name = DtsPipelineComReflector.ReadProperty(col, "Name", pipelineWrap.OutputColumn)?.ToString();
                 if (string.IsNullOrWhiteSpace(name)) continue;
-                var lineageId = ct.GetProperty("LineageID")?.GetValue(col)?.ToString();
-                var rawDt = ct.GetProperty("DataType")?.GetValue(col)?.ToString();
-                var length = TryToNullableInt(ct.GetProperty("Length")?.GetValue(col));
-                var precision = TryToNullableInt(ct.GetProperty("Precision")?.GetValue(col));
-                var scale = TryToNullableInt(ct.GetProperty("Scale")?.GetValue(col));
-                var codePage = TryToNullableInt(ct.GetProperty("CodePage")?.GetValue(col));
+                var lineageId = DtsPipelineComReflector.ReadProperty(col, "LineageID", pipelineWrap.OutputColumn)?.ToString();
+                var rawDt = DtsPipelineComReflector.ReadProperty(col, "DataType", pipelineWrap.OutputColumn)?.ToString();
+                var length = TryToNullableInt(DtsPipelineComReflector.ReadProperty(col, "Length", pipelineWrap.OutputColumn));
+                var precision = TryToNullableInt(DtsPipelineComReflector.ReadProperty(col, "Precision", pipelineWrap.OutputColumn));
+                var scale = TryToNullableInt(DtsPipelineComReflector.ReadProperty(col, "Scale", pipelineWrap.OutputColumn));
+                var codePage = TryToNullableInt(DtsPipelineComReflector.ReadProperty(col, "CodePage", pipelineWrap.OutputColumn));
 
                 list.Add(new HostRefreshedColumn(
                     name: name!,

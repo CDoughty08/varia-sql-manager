@@ -161,6 +161,51 @@ const execStopResultSchema = z.object({
   found: z.boolean()
 }).strict()
 
+const extensionTaskInfoSchema = z.object({
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(260),
+  creationName: z.string().min(1).max(512),
+  description: z.string().max(1024).optional(),
+  uiTypeName: z.string().max(512).optional(),
+  taskContact: z.string().max(1024).optional(),
+  isThirdParty: z.boolean(),
+  vendor: z.string().max(128).optional()
+}).strict()
+
+const extensionComponentInfoSchema = z.object({
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(260),
+  creationName: z.string().min(1).max(512),
+  role: z.enum(['source', 'transform', 'destination']),
+  description: z.string().max(1024).optional(),
+  uiTypeName: z.string().max(512).optional(),
+  isThirdParty: z.boolean(),
+  vendor: z.string().max(128).optional()
+}).strict()
+
+const extensionConnectionInfoSchema = z.object({
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(260),
+  creationName: z.string().min(1).max(512),
+  connectionType: z.string().max(260).optional(),
+  description: z.string().max(1024).optional(),
+  uiTypeName: z.string().max(512).optional(),
+  isThirdParty: z.boolean(),
+  vendor: z.string().max(128).optional()
+}).strict()
+
+const extensionsListResultSchema = z.object({
+  supported: z.literal(true),
+  installed: z.boolean(),
+  band: z.enum(ssisHostTargetBands).optional(),
+  sqlVersion: z.enum(['2019', '2022', '2025']).optional(),
+  tasks: z.array(extensionTaskInfoSchema).max(500),
+  components: z.array(extensionComponentInfoSchema).max(500),
+  connections: z.array(extensionConnectionInfoSchema).max(500),
+  truncated: z.boolean(),
+  message: z.string().max(1024).optional()
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -577,7 +622,8 @@ export class SsisHostSupervisor {
                         : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
                           : method === 'ssisHost.exec.run' ? execRunResultSchema
                             : method === 'ssisHost.exec.resume' ? execResumeResultSchema
-                              : execStopResultSchema
+                              : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
+                                : execStopResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data

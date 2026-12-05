@@ -44,6 +44,10 @@ import type {
   SsisWinFormsOpenResult
 } from '../../../shared/ssis-studio/winforms'
 import type {
+  SsisExtensionsCatalogResult,
+  SsisListExtensionsInput
+} from '../../../shared/ssis-studio/extensions'
+import type {
   SsisDataFlowGraphDto,
   SsisLoadDataFlowInput,
   SsisRefreshMetadataInput,
@@ -161,6 +165,10 @@ export interface SsisStudioSnapshot {
   readonly deployModalOpen: boolean
   readonly deployModalProjectId: string | null
   readonly importModalOpen: boolean
+  readonly extensions: SsisExtensionsCatalogResult | null
+  readonly extensionsLoading: boolean
+  readonly extensionsError: string
+  readonly extensionsTargetKey: string | null
 }
 
 export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
@@ -201,6 +209,7 @@ class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
 export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> implements Disposable {
   private disposed = false
   private connectionsRefreshSeq = 0
+  private extensionsSeq = 0
   private openingScriptKey: string | null = null
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
@@ -260,7 +269,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       executionsByPackage: {},
       deployModalOpen: false,
       deployModalProjectId: null,
-      importModalOpen: false
+      importModalOpen: false,
+      extensions: null,
+      extensionsLoading: false,
+      extensionsError: '',
+      extensionsTargetKey: null
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
@@ -1469,6 +1482,53 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       void this.refreshSideLists()
     }
     return res
+  }
+
+  resolveExtensionsTargetKey(input?: Pick<SsisListExtensionsInput, 'projectId' | 'targetBand'>): string {
+    if (input?.targetBand) return `band:${input.targetBand}`
+    if (input?.projectId) {
+      const proj = this.getSnapshot().workspace.projects.find(p => p.id === input.projectId)
+      if (proj?.targetServerVersion) return `version:${proj.targetServerVersion}`
+      return `project:${input.projectId}`
+    }
+    return 'default'
+  }
+
+  async listExtensions(input?: SsisListExtensionsInput): Promise<SsisExtensionsCatalogResult> {
+    const seq = ++this.extensionsSeq
+    const targetKey = this.resolveExtensionsTargetKey(input)
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listExtensions) {
+      const unsupported: SsisExtensionsCatalogResult = {
+        supported: false,
+        installed: false,
+        tasks: [],
+        components: [],
+        connections: [],
+        truncated: false,
+        cached: false,
+        reason: 'windows-only',
+        message: 'Installed SSIS component discovery is unavailable in this session.'
+      }
+      if (!this.disposed && seq === this.extensionsSeq) {
+        this.patch({ extensions: unsupported, extensionsLoading: false, extensionsError: '', extensionsTargetKey: targetKey })
+      }
+      return unsupported
+    }
+    this.patch({ extensionsLoading: true, extensionsError: '' })
+    try {
+      const result = unwrap(await ssis.listExtensions(input))
+      if (!this.disposed && seq === this.extensionsSeq) {
+        this.patch({ extensions: result, extensionsLoading: false, extensionsError: '', extensionsTargetKey: targetKey })
+      }
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not scan installed SSIS extensions.'
+      if (!this.disposed && seq === this.extensionsSeq) {
+        this.patch({ extensionsLoading: false, extensionsError: message })
+      }
+      throw error
+    }
   }
 
   async cancelRequest(requestId: string): Promise<void> {

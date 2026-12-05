@@ -43,3 +43,9 @@ export {
   type SsisStudioExecutionIpcDeps
 } from './execution'
 export { SsisDeployCoordinator, registerSsisStudioDeployIpc, type SsisStudioDeployIpcDeps } from './deploy-handlers'
+export {
+  SsisExtensionsService,
+  registerSsisStudioExtensionsIpc,
+  type SsisExtensionsServiceDeps,
+  type SsisStudioExtensionsIpcDeps
+} from './extensions'

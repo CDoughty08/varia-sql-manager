@@ -13,6 +13,7 @@ import {
   type SsisRefreshMetadataResult
 } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
+import { parseExtensionComponentDragPayload, type SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { SsisCanvasTarget } from '../../menus/targets'
@@ -30,6 +31,7 @@ import { useSsisCanvasColors } from './ControlFlowCanvasView'
 import {
   DataFlowHistory,
   addDataFlowComponentFromToolbox,
+  addDataFlowExtensionFromToolbox,
   addDataFlowPath,
   autoLayoutDataFlowOnly,
   buildDataFlowScene,
@@ -43,7 +45,7 @@ import {
   type DataFlowModelState,
   type DataFlowScene
 } from './DataFlowGraph'
-import DataFlowToolbox, { SSIS_DF_TOOLBOX_MIME } from './DataFlowToolbox'
+import DataFlowToolbox, { SSIS_DF_TOOLBOX_EXT_MIME, SSIS_DF_TOOLBOX_MIME } from './DataFlowToolbox'
 import Minimap from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
@@ -435,20 +437,85 @@ export default function DataFlowView({
     }
   }, [taskMeta, commitMutation])
 
-  const handleInsertFromToolbox = useCallback((kind: SsisDataFlowComponentKind) => {
+  const handleDropExtensionComponent = useCallback((extension: SsisExtensionComponentView, position: Point) => {
+    if (!taskMeta) return
+    let createdId = ''
+    commitMutation('logical', cur => {
+      const res = addDataFlowExtensionFromToolbox(cur, extension, position, taskMeta.taskRefId)
+      createdId = res.created.id
+      return res.state
+    })
+    if (createdId) {
+      setSelectedComponents(new Set([createdId]))
+      setSelectedPaths(new Set())
+    }
+  }, [taskMeta, commitMutation])
+
+  const computeNextToolboxPos = useCallback((): Point => {
     const eng = engineRef.current
-    let pos: Point = { x: 160, y: 120 }
     if (eng) {
       const cam = eng.getCamera()
       const vp = eng.getViewportSize()
       const jitter = ((model?.components.length ?? 0) % 5) * 20
-      pos = {
+      return {
         x: Math.round((vp.width / 2 - cam.x) / cam.scale - 123 + jitter),
         y: Math.round((vp.height / 2 - cam.y) / cam.scale - 40 + jitter)
       }
     }
-    handleDropToolboxItem(kind, pos)
-  }, [model?.components.length, handleDropToolboxItem])
+    return { x: 160, y: 120 }
+  }, [model?.components.length])
+
+  const handleInsertFromToolbox = useCallback((kind: SsisDataFlowComponentKind) => {
+    handleDropToolboxItem(kind, computeNextToolboxPos())
+  }, [computeNextToolboxPos, handleDropToolboxItem])
+
+  const handleInsertExtensionFromToolbox = useCallback((extension: SsisExtensionComponentView) => {
+    handleDropExtensionComponent(extension, computeNextToolboxPos())
+  }, [computeNextToolboxPos, handleDropExtensionComponent])
+
+  // Lazy non-blocking scan of installed SSIS extensions when opening Data Flow on a Trusted Windows workspace
+  // (re-scans if active project targets a different SQL Server version band).
+  const ownerProjectTargetVersion = useMemo(
+    () => (packageGraph.projectId
+      ? studioState.workspace.projects.find(p => p.id === packageGraph.projectId)?.targetServerVersion
+      : undefined),
+    [packageGraph.projectId, studioState.workspace.projects]
+  )
+  const expectedExtensionsTargetKey = useMemo(
+    () => (ownerProjectTargetVersion
+      ? `version:${ownerProjectTargetVersion}`
+      : packageGraph.projectId
+        ? `project:${packageGraph.projectId}`
+        : 'default'),
+    [ownerProjectTargetVersion, packageGraph.projectId]
+  )
+  const autoScannedTargetKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (platform !== 'win32' || !studioState.workspace.hostState.supported || !workspaceTrusted) return
+    if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
+    if (studioState.extensions !== null && studioState.extensionsTargetKey === expectedExtensionsTargetKey) {
+      autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+      return
+    }
+    autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+    void ssisStudio.listExtensions(packageGraph.projectId ? { projectId: packageGraph.projectId } : undefined).catch(() => {})
+  }, [
+    platform,
+    studioState.workspace.hostState.supported,
+    workspaceTrusted,
+    studioState.extensions,
+    studioState.extensionsTargetKey,
+    expectedExtensionsTargetKey,
+    ssisStudio,
+    packageGraph.projectId
+  ])
+
+  const handleScanExtensions = useCallback((forceRefresh = false) => {
+    void ssisStudio.listExtensions({
+      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+      ...(forceRefresh ? { forceRefresh: true } : {})
+    }).catch(() => {})
+  }, [ssisStudio, packageGraph.projectId])
 
   const handleCommitDrag = useCallback((dx: number, dy: number) => {
     if (selectedComponents.size === 0 || (dx === 0 && dy === 0)) return
@@ -1247,7 +1314,15 @@ export default function DataFlowView({
 
     {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap | Column Lineage Panel */}
     <div className="ssis-df-body">
-      {showToolbox && <DataFlowToolbox disabled={loading || !taskMeta} onInsert={handleInsertFromToolbox} />}
+      {showToolbox && <DataFlowToolbox
+        disabled={loading || !taskMeta}
+        onInsert={handleInsertFromToolbox}
+        onInsertExtension={handleInsertExtensionFromToolbox}
+        extensions={studioState.extensions}
+        extensionsLoading={studioState.extensionsLoading}
+        extensionsError={studioState.extensionsError}
+        onScanExtensions={handleScanExtensions}
+      />}
 
       <div className="ssis-df-canvas-wrap">
         {loading ? <div className="ssis-designer-state" role="status">
@@ -1264,7 +1339,11 @@ export default function DataFlowView({
             lastPointerRef.current = { x: event.clientX, y: event.clientY }
           }}
           onDragOver={event => {
-            if (event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_MIME) || event.dataTransfer.types.includes('text/plain')) {
+            if (
+              event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_EXT_MIME)
+              || event.dataTransfer.types.includes(SSIS_DF_TOOLBOX_MIME)
+              || event.dataTransfer.types.includes('text/plain')
+            ) {
               event.preventDefault()
               event.dataTransfer.dropEffect = 'copy'
               if (!dropActive) setDropActive(true)
@@ -1273,6 +1352,17 @@ export default function DataFlowView({
           onDragLeave={() => { if (dropActive) setDropActive(false) }}
           onDrop={event => {
             setDropActive(false)
+            const extRaw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_EXT_MIME)
+            if (extRaw) {
+              const parsed = parseExtensionComponentDragPayload(extRaw)
+              if (parsed) {
+                event.preventDefault()
+                const eng = engineRef.current
+                const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 140, y: 120 }
+                handleDropExtensionComponent(parsed, { x: world.x - 123, y: world.y - 40 })
+                return
+              }
+            }
             const raw = event.dataTransfer.getData(SSIS_DF_TOOLBOX_MIME) || event.dataTransfer.getData('text/plain')
             if (!dfComponentKindSet.has(raw)) return
             event.preventDefault()

@@ -386,14 +386,24 @@ public static class DataFlowPipelineEditor
         string componentClassId,
         string? description)
     {
+        var isManagedAssemblyType = componentClassId.Contains(',', StringComparison.Ordinal);
         var comp = new DtsxPipelineComponent
         {
             Id = string.IsNullOrWhiteSpace(id) ? refId : id,
             RefId = refId,
             Name = name,
-            ComponentClassId = componentClassId,
+            ComponentClassId = isManagedAssemblyType ? "Microsoft.ManagedComponentHost" : componentClassId,
             Description = description,
         };
+        if (isManagedAssemblyType)
+        {
+            comp.Properties.Add(new DtsxComponentProperty
+            {
+                Name = "UserComponentTypeName",
+                DataType = "System.String",
+                Value = componentClassId,
+            });
+        }
 
         var (kind, role, displayLabel) = DataFlowComponentCatalog.Classify(comp);
         var isAsync = kind is "Aggregate" or "MergeJoin" or "Sort" or "UnionAll";

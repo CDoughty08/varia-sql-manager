@@ -23,6 +23,7 @@ import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
   addExecutableFromToolbox,
+  addExtensionTaskFromToolbox,
   addPrecedenceConstraint,
   autoLayoutCanvasOnly,
   buildControlFlowScene,
@@ -43,6 +44,7 @@ import {
   type PackageDesignerModel,
   type Point
 } from './ControlFlowGraph'
+import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
@@ -533,7 +535,20 @@ export default function PackageDesignerTab({
     }
   }, [commitScopeMutation])
 
-  const handleInsertFromToolbox = useCallback((kind: SsisExecutableKind) => {
+  const handleDropExtensionTask = useCallback((extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => {
+    let createdId = ''
+    commitScopeMutation('logical', (scope, scopeKey) => {
+      const res = addExtensionTaskFromToolbox(scope, extension, position, parentContainerId, scopeKey)
+      createdId = res.created.id
+      return res.state
+    })
+    if (createdId) {
+      setSelectedNodes(new Set([createdId]))
+      setSelectedConstraints(new Set())
+    }
+  }, [commitScopeMutation])
+
+  const computeNextToolboxInsertTarget = useCallback((): { readonly position: Point; readonly parentId: string | null } => {
     const center = canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 160, y: 120 }
     // If a single EXPANDED container is selected, insert at a clean interior position inside it!
     let parentId: string | null = null
@@ -566,8 +581,18 @@ export default function PackageDesignerTab({
     if (!parentId) {
       insertPos = { x: center.x + jitter, y: center.y + jitter }
     }
-    handleDropToolboxItem(kind, insertPos, parentId)
-  }, [selectedNodes, activeScope, handleDropToolboxItem])
+    return { position: insertPos, parentId }
+  }, [selectedNodes, activeScope])
+
+  const handleInsertFromToolbox = useCallback((kind: SsisExecutableKind) => {
+    const { position, parentId } = computeNextToolboxInsertTarget()
+    handleDropToolboxItem(kind, position, parentId)
+  }, [computeNextToolboxInsertTarget, handleDropToolboxItem])
+
+  const handleInsertExtensionFromToolbox = useCallback((extension: SsisExtensionTaskView) => {
+    const { position, parentId } = computeNextToolboxInsertTarget()
+    handleDropExtensionTask(extension, position, parentId)
+  }, [computeNextToolboxInsertTarget, handleDropExtensionTask])
 
   const handleCommitDrag = useCallback((dx: number, dy: number) => {
     if (selectedNodes.size === 0 || (dx === 0 && dy === 0)) return
@@ -828,6 +853,44 @@ export default function PackageDesignerTab({
   )
   const projectTrusted = ownerProject ? ownerProject.trusted : studioState.workspace.trusted
   const winFormsSupported = platform === 'win32' && studioState.workspace.hostState.supported
+
+  // Lazy non-blocking scan of installed SSIS extensions when opening a Package Designer on a Trusted Windows workspace
+  // (honors 0 MB Standby idle guarantee when no package designer is open, stays manual in Restricted Mode,
+  // and switches bands automatically when opening a package in a project targeting a different SQL Server version).
+  const expectedExtensionsTargetKey = useMemo(
+    () => (ownerProject?.targetServerVersion
+      ? `version:${ownerProject.targetServerVersion}`
+      : projectId
+        ? `project:${projectId}`
+        : 'default'),
+    [ownerProject?.targetServerVersion, projectId]
+  )
+  const autoScannedTargetKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!winFormsSupported || !projectTrusted) return
+    if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
+    if (studioState.extensions !== null && studioState.extensionsTargetKey === expectedExtensionsTargetKey) {
+      autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+      return
+    }
+    autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
+    void ssisStudio.listExtensions(projectId ? { projectId } : undefined).catch(() => {})
+  }, [
+    winFormsSupported,
+    projectTrusted,
+    studioState.extensions,
+    studioState.extensionsTargetKey,
+    expectedExtensionsTargetKey,
+    ssisStudio,
+    projectId
+  ])
+
+  const handleScanExtensions = useCallback((forceRefresh = false) => {
+    void ssisStudio.listExtensions({
+      ...(projectId ? { projectId } : {}),
+      ...(forceRefresh ? { forceRefresh: true } : {})
+    }).catch(() => {})
+  }, [ssisStudio, projectId])
   const winFormsDisabledReason = !winFormsSupported
     ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
@@ -1466,6 +1529,11 @@ export default function PackageDesignerTab({
       {subTab !== 'dataFlow' && showToolbox && <Toolbox
         disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}
         onInsert={handleInsertFromToolbox}
+        onInsertExtension={handleInsertExtensionFromToolbox}
+        extensions={studioState.extensions}
+        extensionsLoading={studioState.extensionsLoading}
+        extensionsError={studioState.extensionsError}
+        onScanExtensions={handleScanExtensions}
       />}
 
       <div className="ssis-designer-stage">
@@ -1487,6 +1555,7 @@ export default function PackageDesignerTab({
           onCommitDrag={handleCommitDrag}
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
+          onDropExtensionTask={handleDropExtensionTask}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())
@@ -1522,6 +1591,7 @@ export default function PackageDesignerTab({
           onCommitDrag={handleCommitDrag}
           onConnect={handleConnect}
           onDropToolboxItem={handleDropToolboxItem}
+          onDropExtensionTask={handleDropExtensionTask}
           onDoubleClickNode={nodeId => openExecutableEditor(nodeId, { forceModal: true })}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())

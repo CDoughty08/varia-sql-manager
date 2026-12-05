@@ -155,6 +155,7 @@ export interface SsisDataFlowComponentDto {
   readonly refId: string
   readonly name: string
   readonly componentClassId: string
+  readonly uiTypeName?: string
   readonly kind: SsisDataFlowComponentKind
   readonly role: SsisDataFlowRole
   readonly displayLabel: string
@@ -721,7 +722,7 @@ export const ssisDataFlowOutputDetailSchema = z.object({
 export const ssisDataFlowComponentEditSchema = z.object({
   id: z.string().min(1).max(ssisDataFlowLimits.maxRefIdChars),
   name: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
-  componentClassId: z.string().min(1).max(ssisDataFlowLimits.maxNameChars),
+  componentClassId: z.string().min(1).max(512),
   refId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
   description: z.string().max(ssisDataFlowLimits.maxDescriptionChars).optional(),
   outputColumns: z.array(ssisDataFlowColumnEditSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
