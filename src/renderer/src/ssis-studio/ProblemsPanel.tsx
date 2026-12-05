@@ -188,7 +188,7 @@ export default function ProblemsPanel({
         <input
           type="search"
           aria-label="Filter problems"
-          placeholder="Filter code or message..."
+          placeholder="Filter problems..."
           value={search}
           onChange={event => setSearch(event.target.value)}
         />

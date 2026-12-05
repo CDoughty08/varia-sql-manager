@@ -7031,7 +7031,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dock-tabs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ssis-dock-tab { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
-.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-settings-headerForeground); border-color: var(--varia-panel-border); font-weight: 600; }
+.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problems-toolbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
@@ -7050,8 +7050,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-problem-sev.is-error { color: var(--varia-errorForeground); }
 .ssis-problem-sev.is-warning { color: var(--varia-warningForeground); }
 .ssis-problem-sev.is-info { color: var(--varia-focusBorder); }
-.ssis-problem-code { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); color: var(--varia-settings-headerForeground); font-family: var(--varia-font-mono); font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ssis-problem-source { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-pill); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
+.ssis-problem-code { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-problem-source { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
 .ssis-problem-source.is-linter { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .ssis-problem-source.is-validate { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .ssis-problem-target { color: var(--varia-settings-headerForeground); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

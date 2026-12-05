@@ -853,7 +853,14 @@ public static class SsisPackageLinter
                 if (!Directory.Exists(scriptDir)) continue;
 
                 var scanned = 0;
-                foreach (var file in Directory.EnumerateFiles(scriptDir, "*", SearchOption.AllDirectories))
+                var enumOptions = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    IgnoreInaccessible = true,
+                    MaxRecursionDepth = 8,
+                };
+                foreach (var file in Directory.EnumerateFiles(scriptDir, "*", enumOptions))
                 {
                     if (++scanned > MaxScriptFolderScanFiles) break;
                     var ext = Path.GetExtension(file);
