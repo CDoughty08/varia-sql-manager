@@ -64,7 +64,7 @@ describe('backend restore', () => {
       if (!/<RestorePackagesWithLockFile>\s*true\s*<\/RestorePackagesWithLockFile>/i.test(xml)) continue
       // Locked projects must never declare OS-conditional PackageReferences that diverge across Windows/Linux/macOS.
       expect(xml, csproj).not.toMatch(/<PackageReference\b[^>]*\bCondition\s*=/)
-      expect(xml, csproj).not.toMatch(/<ItemGroup\b[^>]*\bCondition\s*=\s*"[^"]*(?:IsOSPlatform|'?\$\(OS\)'?)[^"]*"[^>]*>[\s\S]*?<PackageReference\b/)
+      expect(xml, csproj).not.toMatch(/<ItemGroup\b[^>]*\bCondition\s*=\s*"[^"]*(?:IsOSPlatform|'?\$\(OS\)'?)[^"]*"[^>]*>(?:(?!<\/ItemGroup>)[\s\S])*?<PackageReference\b/)
       if (/<TargetFramework>\s*net4\d+\s*<\/TargetFramework>/i.test(xml)) {
         lockedNet4Projects.push(csproj)
         expect(xml, csproj).toMatch(/<PackageReference\s+Include="Microsoft\.NETFramework\.ReferenceAssemblies"\s+Version="[^"]+"/)

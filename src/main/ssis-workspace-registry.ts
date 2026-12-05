@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpath as fsRealpath } from 'node:fs'
 import { lstat, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
+import { profilePathsRefused } from './sandbox-guard'
 
 /** Native OS canonicalization (expands Windows 8.3 short names like `RUNNER~1` and resolves symlinks). */
 function nativeRealpath(path: string): Promise<string> {
@@ -9,8 +11,6 @@ function nativeRealpath(path: string): Promise<string> {
     fsRealpath.native(path, (error, resolved) => (error ? rejectPath(error) : resolvePath(resolved)))
   })
 }
-import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
-import { profilePathsRefused } from './sandbox-guard'
 
 const maxSymlinkHops = 32
 const windowsReservedNames = new Set([
