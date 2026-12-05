@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Safer Coordinated Transaction commit barrier and clearer timeout notice:** Coordinated Transaction now verifies every parked SQL Server session (`SET STATISTICS` off and live `XACT_STATE() = 1` / `@@TRANCOUNT > 0`) in a cancellable preparation step before issuing commits, and decouples the final `COMMIT` step from user Stop so a late cancel cannot split commits across peers. When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+- **Accurate multi-server result alignment and target labels:** Multi-server `Combined` and `Compare` views now align result sets by canonical `(batch, iteration, ordinal)` slots instead of per-target arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in `Combined` (`_server`) and Messages pills.
 
 ## [0.10.1] - 2026-12-04
 

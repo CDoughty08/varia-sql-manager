@@ -592,9 +592,10 @@ internal static class MultiQueryBigQueryChecks
 
             bq.AbortError = new JsonObject { ["reason"] = "backendError", ["message"] = "Transient abort error" };
             var abortsBeforeFail = bq.Aborts.Count;
+            bool rollbackConfirmed;
             await using (var handle = phase1.Phase2!)
             {
-                await handle.RollbackAsync(CancellationToken.None);
+                rollbackConfirmed = await handle.RollbackAsync(CancellationToken.None);
             }
             bq.AbortError = null;
             // Verify RememberFailedAbort queued the failed abort for retry when Reached() fires.
@@ -602,13 +603,116 @@ internal static class MultiQueryBigQueryChecks
             var retriedAbort = await BigQuerySessionChecks.Poll(() => bq.Aborts.Count >= abortsBeforeFail + 2);
             var set = phase1.Result.ResultSets[0];
             var metaEvents = recorded.Where(e => e.Type == "resultSet.meta").ToArray();
-            check(set.RolledBackPreview && set.Describe().RolledBackPreview == true
+            check(!rollbackConfirmed && set.RolledBackPreview && set.Describe().RolledBackPreview == true
                 && metaEvents.Length == 1 && !metaEvents[0].Droppable
                 && metaEvents[0].Body.GetProperty("resultId").GetUInt32() == set.ResultId
                 && metaEvents[0].Body.GetProperty("rolledBackPreview").GetBoolean()
                 && retriedAbort,
-                $"Phase 2 Rollback marks RolledBackPreview, emits non-droppable resultSet.meta, and remembers failed abort: rb={set.RolledBackPreview}, meta={metaEvents.Length}, retriedAbort={retriedAbort}");
+                $"Phase 2 Rollback returns confirmed=false on abort failure, marks RolledBackPreview, emits non-droppable resultSet.meta, and remembers failed abort: confirmed={rollbackConfirmed}, rb={set.RolledBackPreview}, meta={metaEvents.Length}, retriedAbort={retriedAbort}");
+
+            // 5b. Coordinator emits a targeted Messages warning when BigQuery Phase 2 RollbackAsync returns false (AbortEphemeralSessionAsync failed).
+            var connId2 = await ConnectGoogleAsync(service, key, location: "US", dataset: "sales");
+            bq.AbortError = new JsonObject { ["reason"] = "backendError", ["message"] = "Transient abort error on coordinator rollback" };
+            bq.Scripts["SCRIPT tx abort warn"] = [("SELECT", null), ("INSERT", null)];
+            var bqBarrierReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failingPeerRunner = new DelegatingBqRunner(async (tCtx, tok) =>
+            {
+                if (tCtx.Target.TargetKey == "bq-rb-ok")
+                {
+                    var res = await runner.ExecutePhase1Async(tCtx, tok);
+                    bqBarrierReady.TrySetResult();
+                    return res;
+                }
+                await bqBarrierReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(tCtx.Target.TargetKey, Providers.BigQuery, tCtx.Target.Label, "failed", 0, 1, -1, 1, [],
+                        Error: new MultiTargetError("SQL_ERROR", "peer failed")),
+                    [], NeedsCommit: false));
+            });
+            var coordWarn = new MultiQueryCoordinator(
+                service,
+                new Dictionary<string, IMultiTargetRunner> { [Providers.BigQuery] = failingPeerRunner },
+                providerOf: _ => Providers.BigQuery);
+            var warnRes = await coordWarn.ExecuteAsync(new QueryMultiArgs(
+                Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
+                [new MultiQueryTargetArgs("bq-rb-ok", connId, "BQ-A", Dataset: "sales"),
+                 new MultiQueryTargetArgs("bq-rb-fail", connId2, "BQ-B", Dataset: "sales")],
+                1000, 30, Sql: "SCRIPT tx abort warn", AutoCombine: false), context: null);
+            bq.AbortError = null;
+            check(warnRes.Status == "rolledBack"
+                && warnRes.Targets[0].Status == "rolledBack"
+                && warnRes.Messages.Any(m => m.TargetKey == "bq-rb-ok" && m.Text == MultiQueryCoordinator.UnconfirmedBigQueryRollbackWarning),
+                $"Coordinator emits targeted Messages warning when BigQuery RollbackAsync fails to confirm session abort (status={warnRes.Status}, target0={warnRes.Targets[0].Status}, msgs={warnRes.Messages.Count})");
+
+            // 5c. BigQuery script auto-combine skips when targets return differing result-set counts.
+            bq.Scripts["SCRIPT align 2"] = [("SELECT", null), ("SELECT", null)];
+            bq.Scripts["SCRIPT align 1"] = [("SELECT", null)];
+            var alignCountRunner = new DelegatingBqRunner((tCtx, tok) =>
+                runner.ExecutePhase1Async(
+                    tCtx.Target.TargetKey == "bq-align-a" ? tCtx with { Sql = "SCRIPT align 2" } : tCtx with { Sql = "SCRIPT align 1" },
+                    tok));
+            var alignCountCoord = new MultiQueryCoordinator(
+                service,
+                new Dictionary<string, IMultiTargetRunner> { [Providers.BigQuery] = alignCountRunner },
+                combiner: new ResultCombiner(),
+                providerOf: _ => Providers.BigQuery);
+            var alignCountRes = await alignCountCoord.ExecuteAsync(new QueryMultiArgs(
+                Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [new MultiQueryTargetArgs("bq-align-a", connId, "BQ-A", Dataset: "sales"),
+                 new MultiQueryTargetArgs("bq-align-b", connId2, "BQ-B", Dataset: "sales")],
+                1000, 30, Sql: "SCRIPT align 2", AutoCombine: true), context: null);
+            check(!alignCountRes.ResultSets.Any(r => r.Kind == "combined")
+                && alignCountRes.ResultSets.Count == 3
+                && (alignCountRes.CombineWarnings?.Any(w => w.Contains("BQ-A: 2", StringComparison.Ordinal) && w.Contains("BQ-B: 1", StringComparison.Ordinal)) ?? false),
+                $"BigQuery script differing result-set counts skip auto-combine with warning naming counts (sets={alignCountRes.ResultSets.Count}, warnings={string.Join(" | ", alignCountRes.CombineWarnings ?? [])})");
+
+            // 5d. BigQuery script auto-combine skips when one target encounters a child error after producing a SELECT result.
+            bq.Scripts["SCRIPT align err"] = [("SELECT", null), ("SELECT", new JsonObject { ["reason"] = "invalidQuery", ["message"] = "child failed" })];
+            var alignErrRunner = new DelegatingBqRunner((tCtx, tok) =>
+                runner.ExecutePhase1Async(
+                    tCtx.Target.TargetKey == "bq-err-a" ? tCtx with { Sql = "SCRIPT align 1" } : tCtx with { Sql = "SCRIPT align err" },
+                    tok));
+            var alignErrCoord = new MultiQueryCoordinator(
+                service,
+                new Dictionary<string, IMultiTargetRunner> { [Providers.BigQuery] = alignErrRunner },
+                combiner: new ResultCombiner(),
+                providerOf: _ => Providers.BigQuery);
+            var alignErrRes = await alignErrCoord.ExecuteAsync(new QueryMultiArgs(
+                Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [new MultiQueryTargetArgs("bq-err-a", connId, "BQ-A", Dataset: "sales"),
+                 new MultiQueryTargetArgs("bq-err-b", connId2, "BQ-B", Dataset: "sales")],
+                1000, 30, Sql: "SCRIPT align 1", AutoCombine: true), context: null);
+            check(!alignErrRes.ResultSets.Any(r => r.Kind == "combined")
+                && alignErrRes.ResultSets.Count == 2
+                && (alignErrRes.CombineWarnings?.Any(w => w.Contains("raised an error", StringComparison.OrdinalIgnoreCase) && w.Contains("BQ-B", StringComparison.Ordinal)) ?? false),
+                $"BigQuery script child error skips auto-combine with warning naming affected target (sets={alignErrRes.ResultSets.Count}, warnings={string.Join(" | ", alignErrRes.CombineWarnings ?? [])})");
+
+            // 5e. Phase 1 failing BigQuery transaction emits UnconfirmedBigQueryRollbackWarning when session abort fails.
+            {
+                bq.AbortError = new JsonObject { ["reason"] = "backendError", ["message"] = "Transient abort error on phase 1 failure" };
+                bq.Failures["INSERT INTO sales.orders VALUES (1)"] = new JsonObject { ["reason"] = "invalidQuery", ["message"] = "Simulated Phase 1 failure" };
+                var p1FailBudget = service.Results.BeginQuery(Guid.NewGuid().ToString());
+                using var p1FailEvents = new QueryEventSink(null);
+                var p1FailMessages = new QueryMessages(p1FailEvents.Message);
+                var p1FailCtx = MakeContext("bq-p1-fail-abort", connId, "transaction", "INSERT INTO sales.orders VALUES (1)", p1FailBudget, p1FailMessages, p1FailEvents);
+                var p1FailRes = await runner.ExecutePhase1Async(p1FailCtx, CancellationToken.None);
+                bq.Failures.Remove("INSERT INTO sales.orders VALUES (1)");
+                bq.AbortError = null;
+                var p1Msgs = p1FailMessages.Snapshot();
+                check(p1FailRes.Result.Outcome.Status == "failed"
+                    && p1Msgs.Any(m => m.TargetKey == "bq-p1-fail-abort" && m.Text == MultiQueryCoordinator.UnconfirmedBigQueryRollbackWarning),
+                    $"Phase 1 failed BigQuery transaction emits UnconfirmedBigQueryRollbackWarning when session abort fails (status={p1FailRes.Result.Outcome.Status}, msgs={p1Msgs.Count})");
+            }
         }
+    }
+
+    private sealed class DelegatingBqRunner(
+        Func<MultiTargetContext, CancellationToken, Task<MultiTargetPhase1Outcome>> onExecute) : IMultiTargetRunner
+    {
+        public string Provider => Providers.BigQuery;
+        public Task<IReadOnlyList<MultiTargetPreflightOutcome>> PreflightAsync(IReadOnlyList<MultiTargetContext> targets, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MultiTargetPreflightOutcome>>([.. targets.Select(t => new MultiTargetPreflightOutcome(t.Target.TargetKey, Passed: true))]);
+        public Task<MultiTargetPhase1Outcome> ExecutePhase1Async(MultiTargetContext target, CancellationToken token) => onExecute(target, token);
     }
 
     static async Task CommitCoreChecksAsync(Action<bool, string> check, JsonObject key)
