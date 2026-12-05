@@ -7027,6 +7027,39 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-exec-log-row.is-rows .ssis-exec-log-lvl { color: var(--varia-successForeground); }
 .ssis-exec-log-rows { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
 
+/* PR 7G: Unified Output & Problems Dock + ProblemsPanel */
+.ssis-dock-tabs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ssis-dock-tab { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
+.ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
+.ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ssis-problems-toolbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
+.ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
+.ssis-problem-banner { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: var(--varia-size-xs); }
+.ssis-problem-banner.is-error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.ssis-problem-banner.is-warning { background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.ssis-problem-banner.is-ok { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.ssis-problem-banner.is-info { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-problems-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 2px 0; }
+.ssis-problem-row { display: grid; grid-template-columns: 18px 88px 62px 156px minmax(0, 1fr) 18px; gap: 8px; align-items: center; width: 100%; padding: 4px 10px; border: 0; background: transparent; color: var(--varia-foreground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); text-align: left; cursor: default; }
+.ssis-problem-row.is-jumpable { cursor: pointer; }
+.ssis-problem-row:hover { background: var(--varia-list-hoverBackground); }
+.ssis-problem-row:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.ssis-problem-sev { display: inline-flex; align-items: center; justify-content: center; }
+.ssis-problem-sev.is-error { color: var(--varia-errorForeground); }
+.ssis-problem-sev.is-warning { color: var(--varia-warningForeground); }
+.ssis-problem-sev.is-info { color: var(--varia-focusBorder); }
+.ssis-problem-code { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-problem-source { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
+.ssis-problem-source.is-linter { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-problem-source.is-validate { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.ssis-problem-target { color: var(--varia-settings-headerForeground); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-problem-msg { color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-problem-row.is-error .ssis-problem-msg { color: var(--varia-errorForeground); }
+.ssis-problem-jump { display: inline-flex; align-items: center; justify-content: center; color: var(--varia-descriptionForeground); opacity: 0.7; }
+.ssis-problem-row:hover .ssis-problem-jump { opacity: 1; color: var(--varia-foreground); }
+
 /* PR 5A: Calm Pro Build & Deploy + Import from SSISDB / .ispac modals */
 .ssis-deploy-modal { width: min(740px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
 .ssis-import-modal { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }

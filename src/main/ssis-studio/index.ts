@@ -49,3 +49,10 @@ export {
   type SsisExtensionsServiceDeps,
   type SsisStudioExtensionsIpcDeps
 } from './extensions'
+export {
+  SsisDiagnosticsUntrustedError,
+  SsisDiagnosticsService,
+  registerSsisStudioDiagnosticsIpc,
+  type SsisDiagnosticsServiceDeps,
+  type SsisStudioDiagnosticsIpcDeps
+} from './diagnostics'

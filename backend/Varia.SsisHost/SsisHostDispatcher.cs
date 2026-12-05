@@ -21,7 +21,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.connection.test",
         "ssisHost.winforms.open",
         "ssisHost.metadata.refresh",
-        "ssisHost.exec.run"
+        "ssisHost.exec.run",
+        "ssisHost.exec.validate"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
@@ -55,6 +56,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new ExecutionRunHandler(StageStore, RuntimeLoader, AdapterEmitter, ExecutionRegistry));
         Register(new ExecutionResumeHandler(ExecutionRegistry));
         Register(new ExecutionStopHandler(ExecutionRegistry));
+        Register(new ValidateHandler(StageStore, RuntimeLoader, AdapterEmitter));
         Register(new ExtensionDiscoveryHandler(dtsLocator, RuntimeLoader));
     }
 

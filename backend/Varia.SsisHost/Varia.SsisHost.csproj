@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- Built-in .NET Framework 4.8 GAC assemblies only; ZERO compile-time Microsoft.SqlServer.* references. -->
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Security" />
     <Reference Include="System.Windows.Forms" />
   </ItemGroup>

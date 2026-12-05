@@ -278,6 +278,12 @@ if (args is [SsisDeployChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS deploy & import checks.");
     return;
 }
+if (args is [SsisLinterChecks.Argument])
+{
+    await SsisLinterChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS linter & validation stream checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -848,6 +854,7 @@ if (liveGroup is null)
         ("SsisSchemaPropagation", () => SsisSchemaPropagationChecks.RunAsync(Check, json)),
         ("SsisScriptProxy", () => SsisScriptProxyProtocolChecks.RunAsync(Check)),
         ("SsisDeploy", () => SsisDeployChecks.RunAsync(Check, json)),
+        ("SsisLinter", () => SsisLinterChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
