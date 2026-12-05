@@ -1921,10 +1921,13 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
   `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
   `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
-  transposed JSON always emits column names even when `headers` is false). For `'tsv'` and `'raw'`, an upper-bound
-  `EstimateBytes` (text spans, `2 × bytes + 2` per binary cell, 4 per NULL, separators, headers) over `maxBytes` answers
-  `TOO_LARGE` ("The selection is too large to copy ({n} MB; the limit is {m} MB). Use Save Results As instead.") with no
-  DATA; `'quotedTsv'`, `'csv'`, and `'json'` enforce `maxBytes` strictly while draining chunks. Otherwise DATA bodies of
+  transposed JSON always emits column names even when `headers` is false). Every copy first checks an O(1) separator
+  floor (`CopyFloor`) before reading any page, answering `TOO_LARGE` ("The selection is too large to copy (more than
+  {m} MB; the limit is {m} MB). Use Save Results As instead.") with no DATA. For plain (non-view, non-remote) `'tsv'`
+  and `'raw'` (and transposed in-memory `'tsv'`/`'raw'`), an upper-bound `EstimateBytes` (text spans, `2 × bytes + 2`
+  per binary cell, 4 per NULL, separators, headers) stops early past `maxBytes` (checking cancellation per page) and
+  answers `TOO_LARGE` with no DATA; copies through a sorted/filtered view, `'quotedTsv'`, `'csv'`, `'json'`, and
+  windowed remote results enforce `maxBytes` strictly while draining chunks so view pages are built at most once. Otherwise DATA bodies of
   at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped }`
   (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
@@ -2567,7 +2570,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Search in results | 1 – 1,024 characters, 1 – 10,000 matches an answer plus its last row's columns (`limits.search`); no budget held | zod and backend |
 | Column profiles | 0 – 32 columns a request (`limits.profile`), 20 buckets, distinct exact to 16,384, values cut to 256 characters; working memory under the query budget | zod and backend |
 | Distinct values | every distinct value of a column in a snapshot, 24 snapshots a result, windows of 1 – 512 values and ticks of 1 – 512 groups, 1 – 64 ids a close (`limits.distinct`), values cut to 256 characters, search 1 – 1,024 characters; working memory and each snapshot under the query budget | zod and backend |
-| Copy | 64 MiB of UTF-8 (estimated before any work; main cancels past 65 MiB received); DATA ≤ 1 MiB; 16 MiB initial credit; 120 s; one per window | backend and main |
+| Copy | 64 MiB of UTF-8 (O(1) separator floor before work; plain TSV/raw estimated with early exit, views/quoted/CSV/JSON/remote measured while draining; main cancels past 65 MiB received); DATA ≤ 1 MiB; 16 MiB initial credit; 120 s; one per window | backend and main |
 | Save Results As | one per window; 1 MiB writes; no deadline; suggested name ≤ 128 characters, path ≤ 32,767 | main and backend |
 | Job progress | EVENTs every ≥ 250 ms; pushed to the renderer ≤ 4 a second | backend and main |
 | Action progress | EVENTs every ≥ 250 ms plus each step's start, the last held one at the interval's end; pushed ≤ 4 a second per request (new step at once, the latest held one at the interval's end); step 0 – 519, percent 0 – 100; renderer tracks ≤ 128 requests | backend, main and renderer |

@@ -1819,54 +1819,58 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                             }
                                         }
                                     }
-                                    else while (true)
+                                    else
                                     {
-                                        // A row is not stored only for reasons that last for the rest of the set, so once one has been
-                                        // skipped the rest of a set with a long column is read past in one go; rows already stored
-                                        // become readable first.
-                                        if (skipped && (hasLong ??= plan?.HasLong ?? ColumnPlan.HasLongColumns(reader)))
+                                        if (currentSet is not null) currentSet.AutoSeal = true;
+                                        try
                                         {
-                                            if (currentSet?.SealDelay is not null)
+                                            while (true)
                                             {
-                                                currentSet.Seal();
-                                                events.Sealed(currentSet);
+                                                // A row is not stored only for reasons that last for the rest of the set, so once one has been
+                                                // skipped the rest of a set with a long column is read past in one go; rows already stored
+                                                // become readable first.
+                                                if (skipped && (hasLong ??= plan?.HasLong ?? ColumnPlan.HasLongColumns(reader)))
+                                                {
+                                                    if (currentSet?.HasPendingRows == true)
+                                                    {
+                                                        currentSet.Seal();
+                                                        events.Sealed(currentSet);
+                                                    }
+                                                    await SkipRowsAsync(reader, currentSet, events, token);
+                                                    break;
+                                                }
+                                                if (currentSet?.TrySealIfDue(Environment.TickCount64) == true) events.Sealed(currentSet);
+                                                var hasRow = prefetched || await reader.ReadAsync(CancellationToken.None);
+                                                prefetched = false;
+                                                if (!hasRow) break;
+                                                if (RowFault?.Invoke() is { } fault) throw fault;
+                                                skipped = true;
+                                                if (currentSet is null) continue;
+                                                currentSet.CountRow();
+                                                events.RowsChanged();
+                                                // A plan is told by its first row, and is that row: a set of more rows under a plan's column name is rows.
+                                                var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
+                                                if (!ResultSetTally.Stores(args.DiscardResults, args.MaxRows, storedRows, planRow)) { currentSet.Skip(TruncationReason.RowLimit); continue; }
+                                                var builder = currentSet.BeginRow(synchronized: true);
+                                                if (builder is null) continue;
+                                                skipped = false;
+                                                int truncatedCells;
+                                                try { truncatedCells = plan!.ReadRow(reader, builder, warn, token, currentSet.SyncRoot); }
+                                                catch { currentSet.AbortRow(); throw; }
+                                                var sealedBefore = currentSet.SealedPages;
+                                                // A row the budget refuses waits, outside every lock, while packing complete results can make
+                                                // room for it, and is committed again; with no room to wait for it is refused as before.
+                                                var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                if (!committed && currentSet.RoomWanted > 0) committed = await WaitAndCommitAsync(store, currentSet, truncatedCells, roomWaited, token);
+                                                // A plan's row is not one of the limit's.
+                                                if (committed && !planRow) storedRows++;
+                                                if (currentSet.SealedPages != sealedBefore || currentSet.TrySealIfDue(Environment.TickCount64)) events.Sealed(currentSet);
                                             }
-                                            await SkipRowsAsync(reader, currentSet, events, token);
-                                            break;
                                         }
-                                        var read = prefetched ? Task.FromResult(true) : reader.ReadAsync(CancellationToken.None);
-                                        prefetched = false;
-                                        // Rows waiting for the next one are sealed: the first page 20 ms after its first row, later
-                                        // pages after 200 ms without a row, so a slow statement's rows become readable.
-                                        if (!read.IsCompleted && currentSet?.SealDelay is { } delay
-                                            && (delay == TimeSpan.Zero || await Task.WhenAny(read, Task.Delay(delay)) != read))
+                                        finally
                                         {
-                                            currentSet.Seal();
-                                            events.Sealed(currentSet);
+                                            if (currentSet is not null) currentSet.AutoSeal = false;
                                         }
-                                        if (!await read) break;
-                                        if (RowFault?.Invoke() is { } fault) throw fault;
-                                        skipped = true;
-                                        if (currentSet is null) continue;
-                                        currentSet.CountRow();
-                                        events.RowsChanged();
-                                        // A plan is told by its first row, and is that row: a set of more rows under a plan's column name is rows.
-                                        var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
-                                        if (!ResultSetTally.Stores(args.DiscardResults, args.MaxRows, storedRows, planRow)) { currentSet.Skip(TruncationReason.RowLimit); continue; }
-                                        var builder = currentSet.BeginRow();
-                                        if (builder is null) continue;
-                                        skipped = false;
-                                        int truncatedCells;
-                                        try { truncatedCells = plan!.ReadRow(reader, builder, warn, token); }
-                                        catch { currentSet.AbortRow(); throw; }
-                                        var sealedBefore = currentSet.SealedPages;
-                                        // A row the budget refuses waits, outside every lock, while packing complete results can make
-                                        // room for it, and is committed again; with no room to wait for it is refused as before.
-                                        var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
-                                        if (!committed && currentSet.RoomWanted > 0) committed = await WaitAndCommitAsync(store, currentSet, truncatedCells, roomWaited, token);
-                                        // A plan's row is not one of the limit's.
-                                        if (committed && !planRow) storedRows++;
-                                        if (currentSet.SealedPages != sealedBefore) events.Sealed(currentSet);
                                     }
                                     if (currentSet is not null)
                                     {
@@ -2237,7 +2241,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var set = view.Set;
         var pages = 0;
         long sent = 0;
-        foreach (var page in ViewPages.Build(view, args.FirstRow, args.MaxRows))
+        foreach (var page in ViewPages.Build(view, args.FirstRow, args.MaxRows, context.Token))
         {
             // A release or a closed view ends the read after the page already sent.
             if (set.IsReleased) throw Unavailable(args.ResultId);

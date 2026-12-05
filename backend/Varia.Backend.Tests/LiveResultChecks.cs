@@ -434,6 +434,13 @@ internal static class LiveResultChecks
             }
         }
         check(cases.Count >= 50 && failures.Count == 0, "live values show their SSMS display text (" + cases.Count + " types and NULLs)" + (failures.Count == 0 ? "" : ": " + string.Join("; ", failures)));
+        // Bounded char/varchar/nchar/nvarchar use ShortChars and keep MaxLength and trailing spaces; max types stay chunked with null MaxLength.
+        var shortCols = await run("SELECT CAST('ab' AS char(5)) AS c, CAST('cd' AS varchar(20)) AS vc, CAST(N'ef' AS nchar(5)) AS nc, CAST(N'gh' AS nvarchar(20)) AS nvc, CAST('ij' AS varchar(max)) AS vm, CAST(N'kl' AS nvarchar(max)) AS nvm;");
+        var shortDesc = shortCols.ResultSets[0].Columns;
+        var shortRow = RowsOf(store, shortCols.ResultSets[0])[0];
+        check(shortRow.SequenceEqual(["ab   ", "cd", "ef   ", "gh", "ij", "kl"])
+            && shortDesc.Select(c => c.MaxLength).SequenceEqual([5, 20, 5, 20, null, null]),
+            "bounded char/varchar/nchar/nvarchar keep exact text, trailing spaces, and MaxLength metadata");
     }
 
     /// <summary>The unread rest of a huge value, and every long value of a row that is not stored, is read past in linear time
@@ -705,6 +712,44 @@ internal static class LiveResultChecks
             (blocked, available, result, kinds, waited) = await WhileLocked("SELECT id, CAST(N'x' AS nvarchar(max)) AS note FROM " + table + " ORDER BY id;", 100, 100);
             check(blocked && available == 100 && result.Status == "completed" && result.ResultSets[0] is { RowsRead: 3000, RowsStored: 100 },
                 "rows stored before skipped rows with long values are readable while the statement waits (" + Waited(blocked, available, result, kinds, waited) + ")");
+
+            // Padded char(200) rows straddle 8,000-byte TDS packets so ReadAsync completes synchronously and the lock
+            // wait blocks mid-row inside GetString: both the 20 ms first-page seal (< 64 rows) and the 200 ms idle seal
+            // (> 64 rows) must still surface committed rows while blocked.
+            var padded = "##varia_pad_" + Guid.NewGuid().ToString("N");
+            await run("CREATE TABLE " + padded + " (id int PRIMARY KEY, pad char(200) NOT NULL); INSERT " + padded
+                + " SELECT TOP (200) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), REPLICATE('p', 200) FROM sys.all_objects;");
+            try
+            {
+                async Task<(bool Blocked, long Available, QueryResult Result, List<string?> Kinds, long WaitedMs)> WhilePadLocked(int lockId, string sql, long wantRows)
+                {
+                    var events = new List<JsonElement>();
+                    using var context = new RequestContext(1, "query.execute", RequestLane.Query, 0, sendEvent: (_, value, _) => { lock (events) events.Add(JsonSerializer.SerializeToElement(value, json)); });
+                    await runIn("BEGIN TRANSACTION; DELETE " + padded + " WHERE id = " + lockId + ";", null, locker, 0);
+                    var running = runIn(sql, context, reader, 0);
+                    long avail = 0;
+                    var watch = Stopwatch.StartNew();
+                    while (watch.ElapsedMilliseconds < 10_000 && !running.IsCompleted)
+                    {
+                        uint? id;
+                        lock (events) id = events.Where(item => item.GetProperty("type").GetString() == "resultSet.opened").Select(item => (uint?)item.GetProperty("descriptor").GetProperty("resultId").GetUInt32()).FirstOrDefault();
+                        avail = id is { } resultId ? store.Find(resultId)?.RowsAvailable ?? 0 : 0;
+                        if (avail >= wantRows) break;
+                        await Task.Delay(50);
+                    }
+                    var isBlocked = !running.IsCompleted;
+                    await runIn("ROLLBACK;", null, locker, 0);
+                    var res = await running;
+                    lock (events) return (isBlocked, avail, res, [.. events.Select(item => item.GetProperty("type").GetString())], watch.ElapsedMilliseconds);
+                }
+                (blocked, available, result, kinds, waited) = await WhilePadLocked(50, "SELECT id, pad FROM " + padded + " WHERE id <= 50 ORDER BY id;", 1);
+                check(blocked && available is > 0 and < 50 && result.Status == "completed" && RowsOf(store, result.ResultSets[0]).Count == 50,
+                    "padded rows straddling TDS packets surface on the 20 ms first-page seal during a mid-row lock wait (" + Waited(blocked, available, result, kinds, waited) + ")");
+                (blocked, available, result, kinds, waited) = await WhilePadLocked(200, "SELECT id, pad FROM " + padded + " ORDER BY id;", PageBuilder.FirstPageRows + 1);
+                check(blocked && available > PageBuilder.FirstPageRows && result.Status == "completed" && RowsOf(store, result.ResultSets[0]).Count == 200,
+                    "padded rows straddling TDS packets surface on the 200 ms idle seal during a mid-row lock wait (" + Waited(blocked, available, result, kinds, waited) + ")");
+            }
+            finally { await run("DROP TABLE IF EXISTS " + padded + ";"); }
         }
         finally
         {

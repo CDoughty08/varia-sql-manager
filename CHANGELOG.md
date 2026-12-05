@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle seal intervals even when rows straddle TDS packets mid-row, without per-read timer churn; Copy through a sorted or filtered view refuses selections past the separator floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.

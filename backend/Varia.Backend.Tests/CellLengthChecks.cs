@@ -82,8 +82,18 @@ internal static class CellLengthChecks
             && utf8Rule.Derive("aé"u8, WireKind.Text) == new CellSize(2, 3, true) && replaced && !counter.Replaced,
             "a char column without its collation, and a _UTF8 value showing U+FFFD, give estimates");
         check(ColumnPlan.FallbackOf(CellCodec.Json, WireKind.Text, true) == CellCodec.Json && ColumnPlan.FallbackOf(CellCodec.Json, WireKind.Text, false) == CellCodec.Json && ColumnPlan.FallbackOf(CellCodec.Xml, WireKind.Text, true) == CellCodec.Xml
-            && ColumnPlan.FallbackOf(CellCodec.Chars, WireKind.Text, true) == CellCodec.LongText,
+            && ColumnPlan.FallbackOf(CellCodec.Chars, WireKind.Text, true) == CellCodec.LongText && ColumnPlan.FallbackOf(CellCodec.ShortChars, WireKind.Text, false) == CellCodec.Value,
             "json keeps its own UTF-8 reader as its fallback, since GetTextReader throws inside a multi-byte sequence");
+        foreach (var type in new[] { SqlDbType.Char, SqlDbType.VarChar, SqlDbType.NChar, SqlDbType.NVarChar })
+        {
+            var shortChoice = ColumnPlan.Choose((int)type, null, isLong: false, typeof(string), isPlan: false);
+            var longChoice = ColumnPlan.Choose((int)type, null, isLong: true, typeof(string), isPlan: false);
+            var planChoice = ColumnPlan.Choose((int)type, null, isLong: true, typeof(string), isPlan: true);
+            check(shortChoice == (CellCodec.ShortChars, WireKind.Text, null, ColumnPlan.TextCap)
+                && longChoice == (CellCodec.Chars, WireKind.Text, null, ColumnPlan.TextCap)
+                && planChoice == (CellCodec.Chars, WireKind.Text, "plan", ColumnPlan.DocumentCap),
+                type + " uses ShortChars when bounded and chunked Chars for max or plan columns");
+        }
     }
 
     private static void Counting(Action<bool, string> check)

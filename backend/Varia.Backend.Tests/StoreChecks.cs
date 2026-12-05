@@ -142,7 +142,7 @@ internal static class StoreChecks
         check(set.RowsAvailable == 64 && !set.HasPendingRows, "the first page is sealed at 64 rows, so the first rows are readable at once");
         Fill(set, 64, 10_000);
         var pages = set.PagesFor(0, int.MaxValue);
-        check(pages.Skip(1).All(page => page.Rows == PageBuilder.MaxRows || page.Length >= PageBuilder.SealBytes) && set.SealDelay == TimeSpan.FromMilliseconds(200),
+        check(pages.Skip(1).All(page => page.Rows == PageBuilder.MaxRows || page.Length >= PageBuilder.SealBytes) && set.SealDelay is { } laterDelay && laterDelay <= TimeSpan.FromMilliseconds(200),
             "later pages seal at 4,096 rows or 256 KiB, and idle rows after 200 ms (" + string.Join(",", pages.Select(page => page.Rows)) + ")");
         set.Complete();
         pages = set.PagesFor(0, int.MaxValue);
@@ -274,6 +274,7 @@ internal static class StoreChecks
         Pins(check);
         Collection(check);
         Events(check);
+        StreamingSeals(check);
         MemoryReports(check);
         HostReads(check);
     }
@@ -1051,6 +1052,164 @@ internal static class StoreChecks
             check(query.Stopped == TruncationReason.QueryBudget && seen.Where(item => item.ResultId == whole.ResultId).All(item => item.Truncated is null)
                 && seen.Any(item => item.ResultId == full.ResultId && item.Truncated == "queryBudget" && item.RowsRead == 200_000 && item.RowsStored < item.RowsRead),
                 "progress says why a set stopped storing rows while it is still open, and nothing for a set that stores them all");
+        }
+    }
+
+    /// <summary>Sealing committed rows while a row is open (mid-row TDS packet wait), deterministic first-page/idle
+    /// seal thresholds, synchronized-only open-row sealing, and QueryEventSink timer auto-sealing.</summary>
+    private static void StreamingSeals(Action<bool, string> check)
+    {
+        // 1. PageBuilder.SealCommitted preserves open row cells, bitmaps across byte boundaries, CellLength, and ExactValue.
+        var openRowOk = true;
+        var detail = "";
+        foreach (var committedCount in new[] { 1, 7, 8, 9 })
+        {
+            var builder = new PageBuilder(1, [WireKind.Text, WireKind.Text, WireKind.Binary]);
+            for (var r = 0; r < committedCount; r++)
+            {
+                builder.BeginRow();
+                if (r % 2 == 0) { builder.AppendText("r" + r, truncated: r == committedCount - 1); builder.Measure(100 + r, 200 + r); }
+                else { builder.AppendNull(error: r == 1); builder.Measure(0, 0, exact: false); }
+                builder.AppendFloat(1.0 + r * 1e-16);
+                builder.Measure(4, 8);
+                builder.AppendBinary([(byte)r, (byte)(r + 1)]);
+                builder.Measure(2, 2);
+                builder.CommitRow();
+            }
+            // Start an open row with NULL/error/truncated/exact flags on col 0 and col 1, leaving col 2 unwritten.
+            builder.BeginRow();
+            builder.AppendText("open-cut", truncated: true);
+            builder.Measure(999, 1998);
+            builder.AppendFloat(1.0000000000000002);
+            builder.Measure(1, 8);
+
+            var firstPage = builder.SealCommitted(out var firstLengths);
+            var decodedFirst = PageReader.Read(firstPage, [WireKind.Text, WireKind.Text, WireKind.Binary]);
+            if (decodedFirst.FirstRow != 0 || decodedFirst.Rows.Length != committedCount || firstLengths.Rows != committedCount)
+            { openRowOk = false; detail = "first page count mismatch at " + committedCount; break; }
+            for (var r = 0; r < committedCount; r++)
+            {
+                var cell0 = decodedFirst.Rows[r][0];
+                var wantNull = r % 2 != 0;
+                var wantCut = !wantNull && r == committedCount - 1;
+                var wantErr = wantNull && r == 1;
+                if (wantNull ? (cell0.Flags & PageReader.Null) == 0 || ((cell0.Flags & PageReader.Error) != 0) != wantErr
+                    : cell0.Text != "r" + r || ((cell0.Flags & PageReader.Truncated) != 0) != wantCut)
+                { openRowOk = false; detail = "committed row " + r + " mismatch at " + committedCount; break; }
+            }
+            if (!openRowOk) break;
+            if (firstLengths.Cells.Any(c => c.Row >= committedCount) || firstLengths.Exacts.Any(e => e.Row >= committedCount))
+            { openRowOk = false; detail = "open row sidecar leaked into sealed page at " + committedCount; break; }
+
+            // Finish col 2 of the open row and commit it on the next page.
+            builder.AppendBinary([0xAA, 0xBB, 0xCC]);
+            builder.Measure(3, 3);
+            builder.CommitRow();
+            var secondPage = builder.Seal(out var secondLengths);
+            var decodedSecond = PageReader.Read(secondPage, [WireKind.Text, WireKind.Text, WireKind.Binary]);
+            if (decodedSecond.FirstRow != committedCount || decodedSecond.Rows.Length != 1
+                || decodedSecond.Rows[0][0].Text != "open-cut" || (decodedSecond.Rows[0][0].Flags & PageReader.Truncated) == 0
+                || decodedSecond.Rows[0][2].Text != "0xAABBCC"
+                || !secondLengths.TryCell(0, 0, out var openCell) || openCell.Chars != 999 || openCell.Bytes != 1998
+                || !secondLengths.TryExact(0, 1, out var openExact) || openExact != 1.0000000000000002)
+            { openRowOk = false; detail = "shifted open row mismatch at " + committedCount; break; }
+        }
+        // Also verify SealCommitted when open row has NULL + Error bit on a column where committed rows have no NULLs/Errors,
+        // and verify AbortRow after SealCommitted leaves zero trace.
+        var abortBuilder = new PageBuilder(1, [WireKind.Text, WireKind.Text]);
+        for (var r = 0; r < 3; r++) { abortBuilder.BeginRow(); abortBuilder.AppendText("ok" + r); abortBuilder.AppendText("v" + r); abortBuilder.CommitRow(); }
+        abortBuilder.BeginRow();
+        abortBuilder.AppendNull(error: true);
+        var sealedClean = abortBuilder.SealCommitted(out _);
+        var decodedClean = PageReader.Read(sealedClean, [WireKind.Text, WireKind.Text]);
+        abortBuilder.AbortRow();
+        abortBuilder.BeginRow();
+        abortBuilder.AppendText("after");
+        abortBuilder.AppendText("abort");
+        abortBuilder.CommitRow();
+        var afterAbort = PageReader.Read(abortBuilder.Seal(), [WireKind.Text, WireKind.Text]);
+        check(openRowOk && decodedClean.Rows.Length == 3 && decodedClean.Rows.All(r => r[0].Flags == 0)
+            && afterAbort.FirstRow == 3 && afterAbort.Rows.Length == 1 && afterAbort.Rows[0][0].Text == "after" && afterAbort.Rows[0][0].Flags == 0,
+            "PageBuilder.SealCommitted preserves open rows across byte boundaries, sidecars, exact floats, and AbortRow" + (detail.Length == 0 ? "" : ": " + detail));
+
+        // 2. Deterministic TrySealIfDue thresholds and synchronized-only open-row gating.
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var set = Open(store, store.BeginQuery("seals"));
+        Fill(set, 0, 1);
+        var baseTick = Environment.TickCount64;
+        var tooEarlyFirst = set.TrySealIfDue(baseTick + 19);
+        var dueFirst = set.TrySealIfDue(baseTick + 20);
+        var rowsAfterFirst = set.RowsAvailable;
+        Fill(set, 1, 1);
+        baseTick = Environment.TickCount64;
+        var tooEarlyIdle = set.TrySealIfDue(baseTick + 199);
+        // Unsynchronized open row must never be sealed concurrently (protects BigQuery / ForXml writers).
+        set.CountRow();
+        var unsync = set.BeginRow(synchronized: false)!;
+        var blockedUnsync = set.TrySealIfDue(baseTick + 500);
+        SyntheticRows.WriteCells("W1", 2, unsync);
+        set.TryCommitRow();
+        // Synchronized open row CAN seal earlier committed rows mid-row while holding SyncRoot for cell writes.
+        set.CountRow();
+        var sync = set.BeginRow(synchronized: true)!;
+        lock (set.SyncRoot) sync.EndFormatted(CellFormat.WriteInteger(sync.BeginFormatted(), 3));
+        var sealedMidRow = set.TrySealIfDue(baseTick + 500);
+        var rowsWhileMidRow = set.RowsAvailable;
+        lock (set.SyncRoot)
+        {
+            sync.AppendText("Customer 0000000003 GmbH");
+            sync.AppendText("2026-01-01 00:00:00.000");
+            sync.AppendText("3.00");
+            sync.AppendText("00000000-0000-0000-0000-000000000003");
+            sync.AppendText("mid-row");
+            sync.AppendText("1");
+            sync.AppendFloat(3.5);
+        }
+        set.TryCommitRow();
+        set.Complete();
+        check(!tooEarlyFirst && dueFirst && rowsAfterFirst == 1 && !tooEarlyIdle && !blockedUnsync
+            && sealedMidRow && rowsWhileMidRow == 3 && set.RowsAvailable == 4 && StoredRows(set) == 4,
+            "TrySealIfDue honours 20 ms first-page and 200 ms idle thresholds, skips unsynchronized open rows, and seals ahead of synchronized open rows");
+
+        // 3. QueryEventSink timer seals an AutoSeal set mid-row and emits progress without any Task.Delay loop.
+        using var firstReady = new ManualResetEventSlim();
+        using var secondReady = new ManualResetEventSlim();
+        var timerSet = Open(store, store.BeginQuery("timer-seal"));
+        timerSet.AutoSeal = true;
+        using (var sink = new QueryEventSink((value, _) =>
+        {
+            var body = JsonSerializer.SerializeToElement(value, HostChecks.Json);
+            if (body.GetProperty("type").GetString() != "progress") return;
+            foreach (var item in body.GetProperty("results").EnumerateArray())
+            {
+                if (item.GetProperty("resultId").GetUInt32() != timerSet.ResultId) continue;
+                var avail = item.GetProperty("rowsAvailable").GetInt64();
+                if (avail >= 1) firstReady.Set();
+                if (avail >= 2) secondReady.Set();
+            }
+        }))
+        {
+            sink.Opened(timerSet);
+            // Commit 1 row, open row 1 (simulating mid-row TDS stall), wait for 20 ms first-page timer seal.
+            Fill(timerSet, 0, 1);
+            timerSet.CountRow();
+            var openBuilder = timerSet.BeginRow(synchronized: true)!;
+            var firstSealed = firstReady.Wait(5000);
+            var availFirst = timerSet.RowsAvailable;
+            lock (timerSet.SyncRoot) SyntheticRows.WriteCells("W1", 1, openBuilder);
+            timerSet.TryCommitRow();
+            // Open row 2 mid-row, wait for 200 ms idle timer seal.
+            timerSet.CountRow();
+            openBuilder = timerSet.BeginRow(synchronized: true)!;
+            var secondSealed = secondReady.Wait(5000);
+            var availSecond = timerSet.RowsAvailable;
+            lock (timerSet.SyncRoot) SyntheticRows.WriteCells("W1", 2, openBuilder);
+            timerSet.TryCommitRow();
+            timerSet.AutoSeal = false;
+            timerSet.Complete();
+            sink.Closed(timerSet);
+            check(firstSealed && availFirst == 1 && secondSealed && availSecond == 2 && StoredRows(timerSet) == 3,
+                $"QueryEventSink timer seals first page (20 ms) and idle page (200 ms) while a synchronized row is open ({availFirst}, {availSecond})");
         }
     }
 

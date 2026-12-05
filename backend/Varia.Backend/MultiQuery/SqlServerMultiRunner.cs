@@ -713,49 +713,55 @@ internal sealed class SqlServerMultiRunner(
                                                 }
                                             }
                                         }
-                                        else while (true)
+                                        else
                                         {
-                                            if (skipped && (hasLong ??= plan?.HasLong ?? ColumnPlan.HasLongColumns(reader)))
+                                            if (currentSet is not null) currentSet.AutoSeal = true;
+                                            try
                                             {
-                                                if (currentSet?.SealDelay is not null)
+                                                while (true)
                                                 {
-                                                    currentSet.Seal();
-                                                    target.Events.Sealed(currentSet);
+                                                    if (skipped && (hasLong ??= plan?.HasLong ?? ColumnPlan.HasLongColumns(reader)))
+                                                    {
+                                                        if (currentSet?.HasPendingRows == true)
+                                                        {
+                                                            currentSet.Seal();
+                                                            target.Events.Sealed(currentSet);
+                                                        }
+                                                        await SqlService.SkipRowsAsync(reader, currentSet, target.Events, token).ConfigureAwait(false);
+                                                        break;
+                                                    }
+                                                    if (currentSet?.TrySealIfDue(Environment.TickCount64) == true) target.Events.Sealed(currentSet);
+                                                    var hasRow = prefetched || await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+                                                    prefetched = false;
+                                                    if (!hasRow) break;
+                                                    skipped = true;
+                                                    if (currentSet is null) continue;
+                                                    currentSet.CountRow();
+                                                    target.Events.RowsChanged();
+                                                    var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
+                                                    if (!ResultSetTally.Stores(target.DiscardResults, target.MaxRows, storedRows, planRow))
+                                                    {
+                                                        currentSet.Skip(TruncationReason.RowLimit);
+                                                        continue;
+                                                    }
+                                                    var builder = currentSet.BeginRow(synchronized: true);
+                                                    if (builder is null) continue;
+                                                    skipped = false;
+                                                    int truncatedCells;
+                                                    try { truncatedCells = plan!.ReadRow(reader, builder, warn, token, currentSet.SyncRoot); }
+                                                    catch { currentSet.AbortRow(); throw; }
+                                                    var sealedBefore = currentSet.SealedPages;
+                                                    var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                    if (!committed && currentSet.RoomWanted > 0)
+                                                        committed = await SqlService.WaitAndCommitAsync(service.Results, currentSet, truncatedCells, roomWaited, token).ConfigureAwait(false);
+                                                    if (committed && !planRow) storedRows++;
+                                                    if (currentSet.SealedPages != sealedBefore || currentSet.TrySealIfDue(Environment.TickCount64)) target.Events.Sealed(currentSet);
                                                 }
-                                                await SqlService.SkipRowsAsync(reader, currentSet, target.Events, token).ConfigureAwait(false);
-                                                break;
                                             }
-                                            var read = prefetched ? Task.FromResult(true) : reader.ReadAsync(CancellationToken.None);
-                                            prefetched = false;
-                                            if (!read.IsCompleted && currentSet?.SealDelay is { } delay
-                                                && (delay == TimeSpan.Zero || await Task.WhenAny(read, Task.Delay(delay)).ConfigureAwait(false) != read))
+                                            finally
                                             {
-                                                currentSet.Seal();
-                                                target.Events.Sealed(currentSet);
+                                                if (currentSet is not null) currentSet.AutoSeal = false;
                                             }
-                                            if (!await read.ConfigureAwait(false)) break;
-                                            skipped = true;
-                                            if (currentSet is null) continue;
-                                            currentSet.CountRow();
-                                            target.Events.RowsChanged();
-                                            var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
-                                            if (!ResultSetTally.Stores(target.DiscardResults, target.MaxRows, storedRows, planRow))
-                                            {
-                                                currentSet.Skip(TruncationReason.RowLimit);
-                                                continue;
-                                            }
-                                            var builder = currentSet.BeginRow();
-                                            if (builder is null) continue;
-                                            skipped = false;
-                                            int truncatedCells;
-                                            try { truncatedCells = plan!.ReadRow(reader, builder, warn, token); }
-                                            catch { currentSet.AbortRow(); throw; }
-                                            var sealedBefore = currentSet.SealedPages;
-                                            var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
-                                            if (!committed && currentSet.RoomWanted > 0)
-                                                committed = await SqlService.WaitAndCommitAsync(service.Results, currentSet, truncatedCells, roomWaited, token).ConfigureAwait(false);
-                                            if (committed && !planRow) storedRows++;
-                                            if (currentSet.SealedPages != sealedBefore) target.Events.Sealed(currentSet);
                                         }
 
                                         if (currentSet is not null)
