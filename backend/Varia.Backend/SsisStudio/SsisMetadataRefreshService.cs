@@ -1489,6 +1489,10 @@ internal static class SchemaPropagationDtoMapper
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{taskId}' was not found in package '{package.ObjectName}'.");
         task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
 
+        // Reject partial in-memory edits (components without paths or paths without components).
+        if ((components is null) != (paths is null))
+            throw new RequestException("INVALID_PARAMS", "components and paths must either both be provided or both be omitted.");
+
         // Merge any unsaved renderer Data Flow edits strictly in memory so schema propagation preserves them.
         if (components is not null && paths is not null)
         {

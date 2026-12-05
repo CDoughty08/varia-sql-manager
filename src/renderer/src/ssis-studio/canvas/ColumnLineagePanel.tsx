@@ -151,7 +151,7 @@ export default function ColumnLineagePanel({
       </div>
       <div className="ssis-prop-banner-meta">
         <span className="ssis-pill ok">{propagationPlan.safeCount} safe</span>
-        {propagationPlan.warningCount > 0 && <span className="ssis-pill warn">{propagationPlan.warningCount} warnings</span>}
+        {propagationPlan.warningCount > 0 && <span className="ssis-pill warn">{propagationPlan.warningCount} {propagationPlan.warningCount === 1 ? 'warning' : 'warnings'}</span>}
         {propagationPlan.breakingCount > 0 && <span className="ssis-pill err">{propagationPlan.breakingCount} breaking</span>}
       </div>
       {onOpenPropagationDrawer && <button

@@ -22,6 +22,8 @@ internal static class SsisSchemaPropagationChecks
         CheckScriptComponentRebuildWarning(check);
         CheckDerivedColumnAndDestinationDriftAndBreakingRemoval(check);
         CheckCycleDetectedSafety(check);
+        CheckBoundedChangeIdTruncationAndExpressionPreview(check);
+        CheckSiblingBranchIsolation(check);
         await CheckInMemoryBackendHandlersPreserveUnsavedEditsWithoutDiskWriteAsync(check, json);
     }
 
@@ -826,6 +828,210 @@ internal static class SsisSchemaPropagationChecks
         check(plan.Warnings.Any(w => w.Contains("CYCLE_DETECTED", StringComparison.Ordinal)), "CYCLE_DETECTED warning emitted");
     }
 
+    private static void CheckBoundedChangeIdTruncationAndExpressionPreview(Action<bool, string> check)
+    {
+        // 1. Long refIds (> 600 chars each) must produce deterministic bounded ChangeId <= 256 chars and Apply cleanly.
+        var longCompRef = "Package\\DFT\\" + new string('C', 520);
+        var longColRef = longCompRef + ".Inputs[In].Columns[" + new string('X', 520) + "]";
+        var longExpr = "UPPER([LongCol]) + \"" + new string('A', 4_000) + "\"";
+        var pipeline = new DtsxDataFlowPipeline { Version = "1" };
+        pipeline.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "1",
+            RefId = "Package\\DFT\\Src",
+            Name = "Src",
+            ComponentClassId = "Microsoft.OLEDBSource",
+            Outputs =
+            {
+                new DtsxComponentOutput
+                {
+                    Id = "10",
+                    RefId = "Package\\DFT\\Src.Outputs[Out]",
+                    Name = "Out",
+                    OutputColumns =
+                    {
+                        new DtsxPipelineColumn { Id = "101", RefId = "101", Name = "LongCol", LineageId = "1001", DataType = "wstr", Length = 200 },
+                    },
+                },
+            },
+        });
+        var derivedOutCol = new DtsxPipelineColumn
+        {
+            Id = "211",
+            RefId = longCompRef + ".Outputs[Out].Columns[Computed]",
+            Name = "Computed",
+            LineageId = "2001",
+            DataType = "wstr",
+            Length = 200,
+        };
+        derivedOutCol.UnknownElements.Add(new System.Xml.Linq.XElement("properties",
+            new System.Xml.Linq.XElement("property", new System.Xml.Linq.XAttribute("name", "Expression"), $"#{{1001}} + \"{new string('Z', 4_000)}\""),
+            new System.Xml.Linq.XElement("property", new System.Xml.Linq.XAttribute("name", "FriendlyExpression"), longExpr)));
+
+        pipeline.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "2",
+            RefId = longCompRef,
+            Name = "LongDerived",
+            ComponentClassId = "Microsoft.DerivedColumn",
+            Inputs =
+            {
+                new DtsxComponentInput
+                {
+                    Id = "20",
+                    RefId = longCompRef + ".Inputs[In]",
+                    Name = "In",
+                    InputColumns =
+                    {
+                        new DtsxPipelineColumn { Id = longColRef, RefId = longColRef, Name = "LongCol", CachedName = "LongCol", LineageId = "1001", DataType = "wstr", Length = 50 },
+                    },
+                },
+            },
+            Outputs =
+            {
+                new DtsxComponentOutput
+                {
+                    Id = "21",
+                    RefId = longCompRef + ".Outputs[Out]",
+                    Name = "Out",
+                    SynchronousInputId = "20",
+                    OutputColumns = { derivedOutCol },
+                },
+            },
+        });
+        pipeline.Paths.Add(new DtsxPipelinePath { Id = "p1", RefId = "p1", Name = "P1", StartId = "10", EndId = "20" });
+
+        var plan1 = DataFlowSchemaPropagator.Plan(pipeline, "Package\\DFT\\Src");
+        var plan2 = DataFlowSchemaPropagator.Plan(pipeline, "Package\\DFT\\Src");
+        check(plan1.Changes.Count == 2, $"Expected 2 changes for long-refId component, got {plan1.Changes.Count}");
+        check(plan1.Changes.All(c => c.ChangeId.Length <= 256), "All ChangeIds are strictly <= 256 chars even with >1000-char refIds");
+        check(plan1.Changes.Select(c => c.ChangeId).SequenceEqual(plan2.Changes.Select(c => c.ChangeId)),
+            "Hashed ChangeIds are 100% deterministic across repeated Plan calls");
+
+        var exprChange = plan1.Changes.Single(c => c.ChangeKind == SchemaPropagationChangeKinds.DerivedExpressionReview);
+        check(exprChange.Detail is not null && exprChange.Detail.Length < 400 && exprChange.Detail.Contains("...", StringComparison.Ordinal),
+            $"Long expression detail is truncated cleanly (len={exprChange.Detail?.Length})");
+
+        var syncId = plan1.Changes.Single(c => c.ChangeKind == SchemaPropagationChangeKinds.SyncInputColumn).ChangeId;
+        var applied = DataFlowSchemaPropagator.Apply(pipeline, plan1, [syncId]);
+        check(applied.AppliedCount == 1 && pipeline.Components[1].Inputs[0].InputColumns[0].Length == 200,
+            "Apply matches deterministic hashed ChangeId and updates column length");
+
+        // 2. Explicit truncation warning when downstream changes exceed MaxChanges (2048)
+        var hugePipeline = new DtsxDataFlowPipeline { Version = "1" };
+        var srcOut = new DtsxComponentOutput { Id = "10", RefId = "10", Name = "Out" };
+        var dstIn = new DtsxComponentInput { Id = "20", RefId = "20", Name = "In" };
+        for (var i = 0; i < 2_100; i++)
+        {
+            srcOut.OutputColumns.Add(new DtsxPipelineColumn { Id = $"s{i}", RefId = $"s{i}", Name = $"Col{i}", LineageId = $"L{i}", DataType = "wstr", Length = 200 });
+            dstIn.InputColumns.Add(new DtsxPipelineColumn { Id = $"d{i}", RefId = $"d{i}", Name = $"Col{i}", CachedName = $"Col{i}", LineageId = $"L{i}", DataType = "wstr", Length = 50 });
+        }
+        hugePipeline.Components.Add(new DtsxPipelineComponent { Id = "1", RefId = "Src", Name = "Src", ComponentClassId = "Microsoft.OLEDBSource", Outputs = { srcOut } });
+        hugePipeline.Components.Add(new DtsxPipelineComponent { Id = "2", RefId = "Dst", Name = "Dst", ComponentClassId = "Microsoft.OLEDBDestination", Inputs = { dstIn } });
+        hugePipeline.Paths.Add(new DtsxPipelinePath { Id = "p1", RefId = "p1", Name = "P1", StartId = "10", EndId = "20" });
+
+        var hugePlan = DataFlowSchemaPropagator.Plan(hugePipeline, "Src");
+        check(hugePlan.Changes.Count == 2_048, $"Changes capped at 2048 (got {hugePlan.Changes.Count})");
+        check(hugePlan.Warnings.Count == 1 && hugePlan.Warnings[0].Contains("truncated at 2048", StringComparison.OrdinalIgnoreCase),
+            "Explicit one-time truncation warning emitted when changes exceed MaxChanges");
+    }
+
+    private static void CheckSiblingBranchIsolation(Action<bool, string> check)
+    {
+        // Multicast feeds TWO sibling Derived Column branches:
+        // - StaleBranch has stale cached input wstr(50) (needs SyncInputColumn + DerivedExpressionReview)
+        // - FreshBranch ALREADY has up-to-date cached input wstr(200) (must emit ZERO changes, regardless of topo order!)
+        var xml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="SiblingPkg" DTS:refId="Package">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT Sibling" DTS:DTSID="{AAAABBBB-1111-2222-3333-444455556666}" DTS:refId="Package\DFT Sibling">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="1" refId="Package\DFT Sibling\Src" name="Src" componentClassID="Microsoft.OLEDBSource">
+                          <outputs>
+                            <output id="10" name="Out">
+                              <outputColumns>
+                                <outputColumn id="101" name="FullName" lineageId="1001" dataType="wstr" length="200" />
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="2" refId="Package\DFT Sibling\Multicast" name="Multicast" componentClassID="Microsoft.Multicast">
+                          <inputs><input id="20" name="In" /></inputs>
+                          <outputs>
+                            <output id="21" name="Out1" synchronousInputId="20" />
+                            <output id="22" name="Out2" synchronousInputId="20" />
+                          </outputs>
+                        </component>
+                        <component id="3" refId="Package\DFT Sibling\StaleBranch" name="StaleBranch" componentClassID="Microsoft.DerivedColumn">
+                          <inputs>
+                            <input id="30" name="In">
+                              <inputColumns>
+                                <inputColumn id="301" cachedName="FullName" dataType="wstr" length="50" lineageId="1001" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="31" name="Out" synchronousInputId="30">
+                              <outputColumns>
+                                <outputColumn id="311" name="UpperStale" lineageId="3001" dataType="wstr" length="50">
+                                  <properties>
+                                    <property name="Expression">UPPER(#{1001})</property>
+                                    <property name="FriendlyExpression">UPPER([FullName])</property>
+                                  </properties>
+                                </outputColumn>
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                        <component id="4" refId="Package\DFT Sibling\FreshBranch" name="FreshBranch" componentClassID="Microsoft.DerivedColumn">
+                          <inputs>
+                            <input id="40" name="In">
+                              <inputColumns>
+                                <inputColumn id="401" cachedName="FullName" dataType="wstr" length="200" lineageId="1001" />
+                              </inputColumns>
+                            </input>
+                          </inputs>
+                          <outputs>
+                            <output id="41" name="Out" synchronousInputId="40">
+                              <outputColumns>
+                                <outputColumn id="411" name="UpperFresh" lineageId="4001" dataType="wstr" length="200">
+                                  <properties>
+                                    <property name="Expression">UPPER(#{1001})</property>
+                                    <property name="FriendlyExpression">UPPER([FullName])</property>
+                                  </properties>
+                                </outputColumn>
+                              </outputColumns>
+                            </output>
+                          </outputs>
+                        </component>
+                      </components>
+                      <paths>
+                        <path id="p1" startId="10" endId="20" />
+                        <path id="p2" startId="21" endId="30" />
+                        <path id="p3" startId="22" endId="40" />
+                      </paths>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+
+        var pkg = DtsxSerializer.Parse(xml);
+        var df = DataFlowPipelineEditor.FindDataFlowTask(pkg, "Package\\DFT Sibling")!.DataFlow!;
+        var plan = DataFlowSchemaPropagator.Plan(df, "Package\\DFT Sibling\\Src");
+
+        check(plan.Changes.Any(c => c.ComponentName == "StaleBranch" && c.ChangeKind == SchemaPropagationChangeKinds.SyncInputColumn),
+            "Stale sibling branch detects cached input drift");
+        check(plan.Changes.Any(c => c.ComponentName == "StaleBranch" && c.ChangeKind == SchemaPropagationChangeKinds.DerivedExpressionReview),
+            "Stale sibling branch emits local DerivedExpressionReview");
+        check(!plan.Changes.Any(c => c.ComponentName == "FreshBranch"),
+            "Up-to-date sibling branch is NOT polluted by StaleBranch's local drift");
+    }
+
     private static async Task CheckInMemoryBackendHandlersPreserveUnsavedEditsWithoutDiskWriteAsync(
         Action<bool, string> check,
         JsonSerializerOptions json)
@@ -968,6 +1174,48 @@ internal static class SsisSchemaPropagationChecks
                 rejected = true;
             }
             check(rejected, "applySchemaPropagation rejects selectedChangeIds exceeding MaxPropagationChanges");
+
+            // Negative partial-edit checks: components without paths OR paths without components MUST fail with INVALID_PARAMS
+            var partialPlanRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.planSchemaPropagation",
+                    JsonSerializer.SerializeToElement(new SsisStudioPlanSchemaPropagationArgs(
+                        RootPath: tempDir,
+                        PackagePath: dtsxPath,
+                        TaskId: "Package\\DFT Main",
+                        Components: unsavedComponents,
+                        Paths: null), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                partialPlanRejected = true;
+            }
+            check(partialPlanRejected, "planSchemaPropagation rejects components without paths with INVALID_PARAMS");
+
+            var partialApplyRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applySchemaPropagation",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplySchemaPropagationArgs(
+                        RootPath: tempDir,
+                        PackagePath: dtsxPath,
+                        TaskId: "Package\\DFT Main",
+                        SelectedChangeIds: [safeId],
+                        Components: null,
+                        Paths: unsavedPaths), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                partialApplyRejected = true;
+            }
+            check(partialApplyRejected, "applySchemaPropagation rejects paths without components with INVALID_PARAMS");
         }
         finally
         {

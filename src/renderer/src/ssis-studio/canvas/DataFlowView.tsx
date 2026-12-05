@@ -463,6 +463,10 @@ export default function DataFlowView({
     setModel(prev)
     if (prev.tracesByLineageId) setTracesByLineageId(prev.tracesByLineageId)
     if (prev.diagnostics) setDiagnostics(prev.diagnostics)
+    setPropagationPlan(null)
+    setPropagationDrawerOpen(false)
+    setPropagationError('')
+    propagationPrevColsRef.current = []
     setRevisionTick(t => t + 1)
     if (hist.isLayoutDirty && prev.layout !== beforeLayout) {
       scheduleLayoutSave(prev.layout)
@@ -478,6 +482,10 @@ export default function DataFlowView({
     setModel(next)
     if (next.tracesByLineageId) setTracesByLineageId(next.tracesByLineageId)
     if (next.diagnostics) setDiagnostics(next.diagnostics)
+    setPropagationPlan(null)
+    setPropagationDrawerOpen(false)
+    setPropagationError('')
+    propagationPrevColsRef.current = []
     setRevisionTick(t => t + 1)
     if (hist.isLayoutDirty && next.layout !== beforeLayout) {
       scheduleLayoutSave(next.layout)
@@ -764,11 +772,13 @@ export default function DataFlowView({
 
   const handleRunMetadataRefresh = useCallback(async () => {
     if (!resolvedTaskId || !refreshTargetCompId) return
+    const targetHistory = historyRef.current
+    const targetGeneration = loadGenerationRef.current
     setRefreshBusy(true)
     setRefreshNotice(null)
     setPropagationError('')
     try {
-      const curBefore = historyRef.current?.current
+      const curBefore = targetHistory?.current
       const prevComp = curBefore?.components.find(c => c.id === refreshTargetCompId)
       const previousOutputColumns = captureComponentOutputSnapshot(prevComp)
 
@@ -782,7 +792,7 @@ export default function DataFlowView({
         ...(refreshFlatFilePath.trim() ? { flatFilePath: refreshFlatFilePath.trim() } : {}),
         persistToDisk: false
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       if (result.ok && result.dataFlow) {
         const refreshedCompId = result.componentId || refreshTargetCompId
         const refreshedComp = result.dataFlow.components.find(
@@ -797,9 +807,14 @@ export default function DataFlowView({
           nextPaths = curBefore.paths
         }
 
-        // Compute in-memory downstream schema propagation plan immediately (zero disk writes)
+        // Compute in-memory downstream schema propagation plan immediately (zero disk writes).
+        // Preserve merged unsaved sibling edits even if planSchemaPropagation fails!
         let detectedPlan: SsisSchemaPropagationPlanDto | null = null
-        let plannedGraph: SsisDataFlowGraphDto = result.dataFlow
+        let plannedGraph: SsisDataFlowGraphDto = {
+          ...result.dataFlow,
+          components: nextComponents,
+          paths: nextPaths
+        }
         try {
           const planRes = await ssisStudio.planSchemaPropagation({
             packageId: packageGraph.packageId,
@@ -809,11 +824,11 @@ export default function DataFlowView({
             paths: toPathEdits(nextPaths),
             ...(previousOutputColumns.length > 0 ? { previousOutputColumns } : {})
           })
-          if (!mountedRef.current) return
+          if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
           plannedGraph = planRes.dataFlow
           detectedPlan = planRes.plan.totalCount > 0 ? planRes.plan : null
         } catch {
-          // If propagation planning fails, still apply the refreshed component metadata cleanly.
+          // If propagation planning fails, still apply the merged refreshed component metadata cleanly.
         }
 
         commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, plannedGraph))
@@ -837,13 +852,13 @@ export default function DataFlowView({
         })
       }
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== targetHistory || loadGenerationRef.current !== targetGeneration) return
       setRefreshNotice({
         kind: 'err',
         text: error instanceof Error ? error.message : 'Metadata refresh failed.'
       })
     } finally {
-      if (mountedRef.current) setRefreshBusy(false)
+      if (mountedRef.current && loadGenerationRef.current === targetGeneration) setRefreshBusy(false)
     }
   }, [
     resolvedTaskId,
@@ -859,6 +874,7 @@ export default function DataFlowView({
 
   const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {
     const hist = historyRef.current
+    const targetGeneration = loadGenerationRef.current
     if (!hist || !resolvedTaskId || selectedChangeIds.length === 0) return
     setPropagationBusy(true)
     setPropagationError('')
@@ -873,7 +889,7 @@ export default function DataFlowView({
         paths: toPathEdits(cur.paths),
         ...(propagationPrevColsRef.current.length > 0 ? { previousOutputColumns: propagationPrevColsRef.current } : {})
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== hist || loadGenerationRef.current !== targetGeneration) return
 
       // Push ONE atomic DataFlowHistory snapshot (zero disk writes; Ctrl+Z undoes everything in 1 click!)
       commitMutation('logical', state => applyPropagationSnapshotToModel(state, applied.dataFlow))
@@ -887,10 +903,10 @@ export default function DataFlowView({
         text: `Propagated ${applied.appliedCount} downstream schema ${applied.appliedCount === 1 ? 'change' : 'changes'} in memory (Ctrl+Z to Undo, Ctrl+S to Save).`
       })
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || historyRef.current !== hist || loadGenerationRef.current !== targetGeneration) return
       setPropagationError(error instanceof Error ? error.message : 'Could not apply downstream schema propagation.')
     } finally {
-      if (mountedRef.current) setPropagationBusy(false)
+      if (mountedRef.current && loadGenerationRef.current === targetGeneration) setPropagationBusy(false)
     }
   }, [
     resolvedTaskId,

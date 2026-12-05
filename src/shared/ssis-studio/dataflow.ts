@@ -937,7 +937,10 @@ export const ssisPlanSchemaPropagationSchema = z.object({
   paths: z.array(ssisDataFlowPathEditSchema).max(ssisDataFlowLimits.maxPaths).optional(),
   previousOutputColumns: z.array(ssisSchemaColumnSnapshotSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
   requestId: opaqueId.optional()
-}).strict()
+}).strict().refine(
+  v => (v.components === undefined) === (v.paths === undefined),
+  { message: 'components and paths must either both be provided or both be omitted.' }
+)
 
 export const ssisApplySchemaPropagationSchema = z.object({
   packageId: opaqueId,
@@ -948,4 +951,7 @@ export const ssisApplySchemaPropagationSchema = z.object({
   paths: z.array(ssisDataFlowPathEditSchema).max(ssisDataFlowLimits.maxPaths).optional(),
   previousOutputColumns: z.array(ssisSchemaColumnSnapshotSchema).max(ssisDataFlowLimits.maxColumnsPerComponent).optional(),
   requestId: opaqueId.optional()
-}).strict()
+}).strict().refine(
+  v => (v.components === undefined) === (v.paths === undefined),
+  { message: 'components and paths must either both be provided or both be omitted.' }
+)

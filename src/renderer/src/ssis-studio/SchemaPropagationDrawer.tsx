@@ -192,7 +192,7 @@ export default function SchemaPropagationDrawer({
           From {plan.refreshedComponentName}
         </span>}
         <span className="ssis-pill ok">{plan.safeCount} safe</span>
-        {plan.warningCount > 0 && <span className="ssis-pill warn">{plan.warningCount} warnings</span>}
+        {plan.warningCount > 0 && <span className="ssis-pill warn">{plan.warningCount} {plan.warningCount === 1 ? 'warning' : 'warnings'}</span>}
         {plan.breakingCount > 0 && <span className="ssis-pill err">{plan.breakingCount} breaking</span>}
       </div>
       <button

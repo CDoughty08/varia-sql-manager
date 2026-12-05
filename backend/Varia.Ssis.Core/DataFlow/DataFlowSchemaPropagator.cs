@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -101,11 +103,13 @@ public sealed record SchemaPropagationApplyResult(
 public static partial class DataFlowSchemaPropagator
 {
     private const int MaxChanges = 2_048;
+    private const int MaxChangeIdChars = 256;
+    private const int MaxExpressionPreviewChars = 240;
 
-    [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b")]
+    [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
     private static partial Regex LineageRefInExpressionRegex();
 
-    [GeneratedRegex(@"\[([^\]]+)\]")]
+    [GeneratedRegex(@"\[([^\]]+)\]", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
     private static partial Regex BracketColumnInExpressionRegex();
 
     private sealed record ColumnTypeSpec(
@@ -151,7 +155,7 @@ public static partial class DataFlowSchemaPropagator
         public required string Name { get; set; }
         public required ColumnTypeSpec Type { get; set; }
         public int SortKeyPosition { get; set; }
-        public bool Changed { get; set; }
+        public bool Changed { get; init; }
     }
 
     private sealed class ComponentNode
@@ -428,10 +432,19 @@ public static partial class DataFlowSchemaPropagator
         var effectiveOutputCols = new Dictionary<string, Dictionary<string, EffectiveColumn>>(StringComparer.OrdinalIgnoreCase);
         var changes = new List<SchemaPropagationChange>();
         var emittedChangeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var truncated = false;
 
         void AddChange(SchemaPropagationChange change)
         {
-            if (changes.Count >= MaxChanges) return;
+            if (changes.Count >= MaxChanges)
+            {
+                if (!truncated)
+                {
+                    truncated = true;
+                    warnings.Add($"Schema propagation plan truncated at {MaxChanges} changes; additional downstream changes were omitted.");
+                }
+                return;
+            }
             if (emittedChangeIds.Add(change.ChangeId))
             {
                 changes.Add(change);
@@ -484,8 +497,9 @@ public static partial class DataFlowSchemaPropagator
                 }
             }
 
-            // Track changes discovered on this component to inform script/expression/downstream rules
+            // Track changes discovered locally on THIS component without mutating shared upstream EffectiveColumn instances
             var compHadInputDriftOrRemoval = false;
+            var localChangedLineageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var compOutputPlannedTypes = new Dictionary<string, EffectiveColumn>(StringComparer.OrdinalIgnoreCase);
 
             if (inScope && !isCycleNode)
@@ -562,8 +576,7 @@ public static partial class DataFlowSchemaPropagator
                         if (typeDiffers || nameDiffers)
                         {
                             compHadInputDriftOrRemoval = true;
-                            upCol.Changed = true;
-                            changedLineageIds.Add(lid);
+                            localChangedLineageIds.Add(lid);
 
                             var beforeFmt = cachedType.HasType ? cachedType.Formatted : "uncached";
                             var afterFmt = upCol.Type.Formatted;
@@ -606,7 +619,7 @@ public static partial class DataFlowSchemaPropagator
                                     ProposedScale: upCol.Type.Scale,
                                     ProposedCodePage: upCol.Type.CodePage,
                                     Summary: $"In-place Derived Column '{colDisplayName}' input changed ({beforeFmt} -> {afterFmt})",
-                                    Detail: $"Review expression '{(inFriendlyExpr ?? inRawExpr ?? string.Empty).Trim()}' for compatibility with the updated column type."));
+                                    Detail: $"Review expression '{TruncatePreview(inFriendlyExpr ?? inRawExpr)}' for compatibility with the updated column type."));
                             }
                             else if (isNarrow && node.Role != DataFlowComponentRole.Destination)
                             {
@@ -691,6 +704,7 @@ public static partial class DataFlowSchemaPropagator
                                 removedColumnsByLineageId,
                                 removedColumnsByName,
                                 changedLineageIds,
+                                localChangedLineageIds,
                                 AddChange);
                         }
 
@@ -853,16 +867,16 @@ public static partial class DataFlowSchemaPropagator
                         PlanAggregatePivotUnpivot(node, hopOrder, allArriving, inputColIdToLineage, removedColumnsByLineageId, compOutputPlannedTypes, changedLineageIds, AddChange);
                         break;
                     case "DataConversion":
-                        PlanDataConversion(node, hopOrder, allArriving, removedColumnsByLineageId, compOutputPlannedTypes, changedLineageIds, AddChange);
+                        PlanDataConversion(node, hopOrder, allArriving, removedColumnsByLineageId, compOutputPlannedTypes, changedLineageIds, localChangedLineageIds, AddChange);
                         break;
                     case "Lookup":
                         PlanLookupOutputs(node, hopOrder, compOutputPlannedTypes, changedLineageIds, AddChange);
                         break;
                     case "ConditionalSplit":
-                        PlanConditionalSplit(node, hopOrder, allArriving, removedColumnsByLineageId, removedColumnsByName, changedLineageIds, AddChange);
+                        PlanConditionalSplit(node, hopOrder, allArriving, removedColumnsByLineageId, removedColumnsByName, changedLineageIds, localChangedLineageIds, AddChange);
                         break;
                     case "DerivedColumn":
-                        PlanDerivedColumnOutputs(node, hopOrder, allArriving, removedColumnsByLineageId, removedColumnsByName, changedLineageIds, AddChange);
+                        PlanDerivedColumnOutputs(node, hopOrder, allArriving, removedColumnsByLineageId, removedColumnsByName, changedLineageIds, localChangedLineageIds, AddChange);
                         break;
                     case "ScriptComponent":
                         if (compHadInputDriftOrRemoval)
@@ -1931,6 +1945,7 @@ public static partial class DataFlowSchemaPropagator
         Dictionary<string, SchemaColumnSnapshot> removedColumnsByLineageId,
         Dictionary<string, EffectiveColumn> compOutputPlannedTypes,
         HashSet<string> changedLineageIds,
+        HashSet<string> localChangedLineageIds,
         Action<SchemaPropagationChange> addChange)
     {
         var comp = node.Component;
@@ -2019,7 +2034,7 @@ public static partial class DataFlowSchemaPropagator
                         Summary: $"Invalid Data Conversion cast on '{outCol.Name}': {upCol.Type.Formatted} -> {targetType.Formatted}",
                         Detail: "The updated upstream column type cannot be directly cast to the configured target type. Preserving explicit conversion target for manual review."));
                 }
-                else if ((upCol.Changed || changedLineageIds.Contains(srcLid)) && IsTypeNarrowing(upCol.Type, targetType))
+                else if ((upCol.Changed || changedLineageIds.Contains(srcLid) || localChangedLineageIds.Contains(srcLid)) && IsTypeNarrowing(upCol.Type, targetType))
                 {
                     // Source widened beyond the conversion target (e.g. wstr(50)->wstr(200) into str(50)):
                     // Preserve explicit target family (str) and offer opt-in widening of length if same string/binary family!
@@ -2153,6 +2168,7 @@ public static partial class DataFlowSchemaPropagator
         Dictionary<string, SchemaColumnSnapshot> removedColumnsByLineageId,
         Dictionary<string, SchemaColumnSnapshot> removedColumnsByName,
         HashSet<string> changedLineageIds,
+        HashSet<string> localChangedLineageIds,
         Action<SchemaPropagationChange> addChange)
     {
         var comp = node.Component;
@@ -2178,6 +2194,7 @@ public static partial class DataFlowSchemaPropagator
                 removedColumnsByLineageId,
                 removedColumnsByName,
                 changedLineageIds,
+                localChangedLineageIds,
                 addChange);
         }
     }
@@ -2189,6 +2206,7 @@ public static partial class DataFlowSchemaPropagator
         Dictionary<string, SchemaColumnSnapshot> removedColumnsByLineageId,
         Dictionary<string, SchemaColumnSnapshot> removedColumnsByName,
         HashSet<string> changedLineageIds,
+        HashSet<string> localChangedLineageIds,
         Action<SchemaPropagationChange> addChange)
     {
         var comp = node.Component;
@@ -2219,6 +2237,7 @@ public static partial class DataFlowSchemaPropagator
                     removedColumnsByLineageId,
                     removedColumnsByName,
                     changedLineageIds,
+                    localChangedLineageIds,
                     addChange);
             }
         }
@@ -2346,9 +2365,10 @@ public static partial class DataFlowSchemaPropagator
         Dictionary<string, SchemaColumnSnapshot> removedByLineageId,
         Dictionary<string, SchemaColumnSnapshot> removedByName,
         HashSet<string> changedLineageIds,
+        HashSet<string> localChangedLineageIds,
         Action<SchemaPropagationChange> addChange)
     {
-        var displayExpr = (friendlyExpr ?? rawExpr ?? string.Empty).Trim();
+        var displayExpr = TruncatePreview(friendlyExpr ?? rawExpr);
         var checkedAnyRaw = false;
 
         if (!string.IsNullOrWhiteSpace(rawExpr))
@@ -2391,7 +2411,7 @@ public static partial class DataFlowSchemaPropagator
                         Summary: $"Expression on '{targetName}' references removed column '{removedSnap?.Name ?? refLid}'",
                         Detail: $"Expression: {displayExpr}"));
                 }
-                else if (upCol.Changed || changedLineageIds.Contains(refLid))
+                else if (upCol.Changed || changedLineageIds.Contains(refLid) || localChangedLineageIds.Contains(refLid))
                 {
                     addChange(new SchemaPropagationChange(
                         ChangeId: BuildChangeId(node.Key, "expr-review", $"{targetColumnId}:{refLid}", SchemaPropagationChangeKinds.DerivedExpressionReview),
@@ -2468,7 +2488,7 @@ public static partial class DataFlowSchemaPropagator
                         Detail: $"Expression: {displayExpr}"));
                 }
                 else if (arrivingByName.TryGetValue(colRef, out var upCol)
-                    && (upCol.Changed || changedLineageIds.Contains(upCol.LineageId)))
+                    && (upCol.Changed || changedLineageIds.Contains(upCol.LineageId) || localChangedLineageIds.Contains(upCol.LineageId)))
                 {
                     addChange(new SchemaPropagationChange(
                         ChangeId: BuildChangeId(node.Key, "expr-review", $"{targetColumnId}:{upCol.LineageId}", SchemaPropagationChangeKinds.DerivedExpressionReview),
@@ -2839,8 +2859,22 @@ public static partial class DataFlowSchemaPropagator
             ? col.RefId
             : (!string.IsNullOrWhiteSpace(col.Id) ? col.Id : fallback);
 
-    private static string BuildChangeId(string compKey, string scope, string targetKey, string changeKind) =>
-        $"{changeKind}:{compKey}:{scope}:{targetKey}";
+    private static string BuildChangeId(string compKey, string scope, string targetKey, string changeKind)
+    {
+        var raw = $"{changeKind}:{compKey}:{scope}:{targetKey}";
+        if (raw.Length <= MaxChangeIdChars) return raw;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+        var prefixLen = Math.Min(raw.Length, MaxChangeIdChars - hash.Length - 1);
+        return $"{raw[..prefixLen]}#{hash}";
+    }
+
+    private static string TruncatePreview(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var trimmed = text.Trim();
+        if (trimmed.Length <= MaxExpressionPreviewChars) return trimmed;
+        return string.Concat(trimmed.AsSpan(0, MaxExpressionPreviewChars - 3), "...");
+    }
 
     private static Dictionary<string, DtsxPipelineColumn> IndexColumnsById(List<DtsxPipelineColumn> cols)
     {

@@ -165,6 +165,36 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
       taskId: 'Package\\DFT',
       selectedChangeIds: ['']
     }).success).toBe(false)
+
+    // Partial in-memory edits (components without paths or paths without components) must be rejected
+    expect(ssisPlanSchemaPropagationSchema.safeParse({
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      components: []
+    }).success).toBe(false)
+    expect(ssisPlanSchemaPropagationSchema.safeParse({
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      paths: []
+    }).success).toBe(false)
+    expect(ssisApplySchemaPropagationSchema.safeParse({
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      selectedChangeIds: ['chg-1'],
+      components: []
+    }).success).toBe(false)
+    expect(ssisApplySchemaPropagationSchema.safeParse({
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      selectedChangeIds: ['chg-1'],
+      paths: []
+    }).success).toBe(false)
+    expect(ssisPlanSchemaPropagationSchema.safeParse({
+      packageId: pkgId,
+      taskId: 'Package\\DFT',
+      components: [],
+      paths: []
+    }).success).toBe(true)
   })
 
   it('routes planSsisSchemaPropagation and applySsisSchemaPropagation through main-only backend RPCs without disk writes', async () => {
@@ -381,5 +411,32 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
     expect(drawerHtml).toContain('wstr(50)')
     expect(drawerHtml).toContain('wstr(200)')
     expect(drawerHtml).not.toContain('<svg')
+
+    // Singular "1 warning" grammar check
+    const singleWarnPlan: SsisSchemaPropagationPlanDto = { ...plan, warningCount: 1 }
+    const singleBannerHtml = renderToStaticMarkup(createElement(ColumnLineagePanel, {
+      components: [],
+      tracesByLineageId: {},
+      diagnostics: [],
+      activeLineageId: null,
+      selectedComponentId: null,
+      onSelectLineage: () => {},
+      onFocusComponent: () => {},
+      propagationPlan: singleWarnPlan,
+      onOpenPropagationDrawer: () => {}
+    }))
+    expect(singleBannerHtml).toContain('1 warning')
+    expect(singleBannerHtml).not.toContain('1 warnings')
+
+    const singleDrawerHtml = renderToStaticMarkup(createElement(SchemaPropagationDrawer, {
+      plan: singleWarnPlan,
+      applying: false,
+      error: '',
+      onApply: () => {},
+      onClose: () => {},
+      onFocusComponent: () => {}
+    }))
+    expect(singleDrawerHtml).toContain('1 warning')
+    expect(singleDrawerHtml).not.toContain('1 warnings')
   })
 })
