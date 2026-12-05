@@ -17,7 +17,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         SsisStudioWorkspaceState? state = null,
         IEnumerable<ISsisStudioHandler>? extraHandlers = null,
         SsisConnectionTestService? connectionTestService = null,
-        SsisMetadataRefreshService? metadataRefreshService = null)
+        SsisMetadataRefreshService? metadataRefreshService = null,
+        SsisDeployService? deployService = null)
     {
         State = state ?? new SsisStudioWorkspaceState();
         Register(new OpenSolutionHandler(State));
@@ -54,6 +55,11 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new LoadDataFlowHandler(State));
         Register(new SaveDataFlowHandler(State));
         Register(new RefreshMetadataHandler(metadataRefreshService ?? new SsisMetadataRefreshService(State)));
+        var effectiveDeploy = deployService ?? new SsisDeployService(State);
+        Register(new BuildIspacHandler(effectiveDeploy));
+        Register(new DiffDeployHandler(effectiveDeploy));
+        Register(new DeployProjectHandler(effectiveDeploy));
+        Register(new ImportProjectHandler(effectiveDeploy));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

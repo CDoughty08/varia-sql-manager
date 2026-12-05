@@ -22,6 +22,8 @@ import UnlockModal from './UnlockModal'
 import VariablesDock from './VariablesDock'
 import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
+import DeployModal from './DeployModal'
+import ImportSsisdbModal from './ImportSsisdbModal'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -64,6 +66,7 @@ interface SsisShellState {
   readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly openScript: (projectId: string, script: SsisScriptNode) => void
   readonly closeScript: () => void
+  readonly openDeployModal: (projectId?: string) => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -120,6 +123,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onDismissError={() => ssisStudio.clearError()}
     onOpenPackage={shell.openPackage}
     onOpenScript={shell.openScript}
+    onDeploy={shell.openDeployModal}
   />
 }
 
@@ -155,6 +159,10 @@ function SsisWorkspaceOverview() {
           {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution')}>
             <Icon name="add" />
             <span>Add Project…</span>
+          </button>}
+          {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => shell.openDeployModal()}>
+            <Icon name="ssis-deploy" />
+            <span>Build &amp; Deploy…</span>
           </button>}
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={shell.manageVault}>
             <Icon name="key" />
@@ -285,6 +293,10 @@ function SsisWorkspaceOverview() {
               }}>
                 <Icon name="ssis-expression" />
                 <span>Variables</span>
+              </button>}
+              {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.openDeployModal(project.id)}>
+                <Icon name="ssis-deploy" />
+                <span>Build &amp; Deploy…</span>
               </button>}
               {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={() => shell.setStartupProject(project.id)}>
                 <Icon name="star-full" />
@@ -647,9 +659,10 @@ export default function SsisStudioShell({
   onManageVault,
   onActiveLayoutChange
 }: SsisStudioShellProps) {
-  const { theme, connections, platform, ssisStudio } = useWorkbench()
+  const { theme, connections, platform, ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
   const themeType = useServiceSnapshot(theme).active.type
-  const liveConnectionCount = useServiceSnapshot(connections).filter(isLiveConnection).length
+  const liveConnections = useServiceSnapshot(connections)
+  const liveConnectionCount = liveConnections.filter(isLiveConnection).length
   const studioState = useServiceSnapshot(ssisStudio)
   const [localNotice, setLocalNotice] = useState('')
   const [dockReady, setDockReady] = useState(false)
@@ -701,8 +714,8 @@ export default function SsisStudioShell({
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }
-    setLocalNotice('Import from SSISDB / .ispac is scheduled in the upcoming SSISDB Deployment & Import milestone.')
-  }, [onImportSsisdb])
+    ssisStudio.openImportModal()
+  }, [onImportSsisdb, ssisStudio])
 
   const workspaceRef = useRef(studioState.workspace)
   workspaceRef.current = studioState.workspace
@@ -881,7 +894,8 @@ export default function SsisStudioShell({
         if (opened) dockApiRef.current?.getPanel('ssis-script')?.api.setActive()
       })
     },
-    closeScript: () => { void ssisStudio.closeScript() }
+    closeScript: () => { void ssisStudio.closeScript() },
+    openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) }
   }), [
     platform,
     studioState.workspace,
@@ -1104,6 +1118,38 @@ export default function SsisStudioShell({
         session={studioState.winFormsSession}
         onBringToFront={() => ssisStudio.bringWinFormsToFront()}
         onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
+      />}
+      {studioState.deployModalOpen && <DeployModal
+        projects={studioState.workspace.projects}
+        initialProjectId={studioState.deployModalProjectId ?? undefined}
+        connections={liveConnections}
+        onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
+        onBuild={input => ssisStudio.buildIspac(input)}
+        onListCatalog={input => ssisStudio.listCatalog(input)}
+        onDiff={input => ssisStudio.diffDeploy(input)}
+        onDeploy={input => ssisStudio.deployProject(input)}
+        onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
+        onBeginLongRun={(connectionId, server, onRefused) => longRuns.begin({
+          kind: 'ssis.deploy',
+          connectionId,
+          server,
+          scope: 'server',
+          refused: onRefused
+        })}
+        onWatchOperations={connectionId => {
+          workbenchWorkspace.switchTo('sql')
+          try { operations.open(connectionId, 'operations') } catch { /* connection closed */ }
+        }}
+        onClose={() => ssisStudio.closeDeployModal()}
+      />}
+      {studioState.importModalOpen && <ImportSsisdbModal
+        connections={liveConnections}
+        onListCatalog={input => ssisStudio.listCatalog(input)}
+        onPickIspacFile={() => ssisStudio.pickIspacFile()}
+        onPickFolder={() => ssisStudio.pickProjectFolder()}
+        onImport={input => ssisStudio.importProject(input)}
+        onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
+        onClose={() => ssisStudio.closeImportModal()}
       />}
     </div>
   </SsisShellContext.Provider>

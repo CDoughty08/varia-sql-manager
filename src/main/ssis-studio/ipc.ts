@@ -30,6 +30,7 @@ import { registerSsisStudioGraphIpc } from './graph'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
+import { registerSsisStudioDeployIpc } from './deploy-handlers'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -252,4 +253,5 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   if (deps.execution) {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }
+  registerSsisStudioDeployIpc(deps)
 }

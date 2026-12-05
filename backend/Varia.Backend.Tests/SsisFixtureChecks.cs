@@ -90,10 +90,10 @@ internal static partial class SsisFixtureChecks
         var code = string.Join("\n", procedures.Split('\n').Select(line => line.Contains("--", StringComparison.Ordinal) ? line[..line.IndexOf("--", StringComparison.Ordinal)] : line));
         var names = Procedure().Matches(procedures).Select(match => match.Groups[1].Value).ToList();
         var stubs = names.Where(name => !name.StartsWith("varia_", StringComparison.Ordinal)).ToList();
-        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["configure_catalog", "create_environment_reference", "create_execution", "delete_environment_reference", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution", "stop_operation"])
+        check(stubs.Order(StringComparer.Ordinal).SequenceEqual(["configure_catalog", "create_environment_reference", "create_execution", "create_folder", "delete_environment_reference", "deploy_project", "get_project", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution", "stop_operation"])
             && stubs.All(shape.Procedures.ContainsKey) && stubs.All(shape.SqlAuthRefused.Contains)
             && names.Where(name => name.StartsWith("varia_", StringComparison.Ordinal)).Order(StringComparer.Ordinal).SequenceEqual(["varia_fake_finish", "varia_fake_run", "varia_fake_seed"]),
-            "the fake stubs configure_catalog, create_environment_reference, create_execution, delete_environment_reference, set_execution_parameter_value, set_execution_property_override_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
+            "the fake stubs configure_catalog, create_environment_reference, create_execution, create_folder, delete_environment_reference, deploy_project, get_project, set_execution_parameter_value, set_execution_property_override_value, start_execution and stop_operation, all real procedures that refuse SQL Server authentication, plus its own varia_ helpers");
         // Each stub refuses SQL Server authentication before it checks anything else, as the real procedure does; only the real
         // stop_operation checks for a null id (27100) first, before internal.prepare_stop refuses.
         string Body(string name)

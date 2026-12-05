@@ -129,6 +129,18 @@ import type {
   SsisSaveDataFlowInput,
   SsisSaveDataFlowResult
 } from './ssis-studio/dataflow.ts'
+import type {
+  SsisBuildIspacInput,
+  SsisBuildIspacView,
+  SsisDeployProjectInput,
+  SsisDeployProjectView,
+  SsisDiffDeployInput,
+  SsisDiffDeployView,
+  SsisImportProjectInput,
+  SsisImportProjectView,
+  SsisListCatalogInput,
+  SsisPickedIspacFile
+} from './ssis-studio/deploy.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -1597,6 +1609,12 @@ export interface SsisStudioApi {
   startExecution?(input: SsisStartExecutionInput): Promise<ApiResult<SsisStartExecutionResult>>
   resumeExecution?(input: SsisResumeExecutionInput): Promise<ApiResult<SsisResumeExecutionResult>>
   stopExecution?(input: SsisStopExecutionInput): Promise<ApiResult<SsisStopExecutionResult>>
+  buildIspac?(input: SsisBuildIspacInput): Promise<ApiResult<SsisBuildIspacView>>
+  listCatalog?(input: SsisListCatalogInput): Promise<ApiResult<SsisDiffDeployView>>
+  diffDeploy?(input: SsisDiffDeployInput): Promise<ApiResult<SsisDiffDeployView>>
+  deployProject?(input: SsisDeployProjectInput): Promise<ApiResult<SsisDeployProjectView>>
+  pickIspacFile?(): Promise<ApiResult<SsisPickedIspacFile | null>>
+  importProject?(input: SsisImportProjectInput): Promise<ApiResult<SsisImportProjectView>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

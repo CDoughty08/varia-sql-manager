@@ -338,6 +338,12 @@ const api: VariaApi = {
     startExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-start', input),
     resumeExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-resume', input),
     stopExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-stop', input),
+    buildIspac: input => ipcRenderer.invoke('varia:ssis-studio-build-ispac', input),
+    listCatalog: input => ipcRenderer.invoke('varia:ssis-studio-list-catalog', input),
+    diffDeploy: input => ipcRenderer.invoke('varia:ssis-studio-diff-deploy', input),
+    deployProject: input => ipcRenderer.invoke('varia:ssis-studio-deploy-project', input),
+    pickIspacFile: () => ipcRenderer.invoke('varia:ssis-studio-pick-ispac-file'),
+    importProject: input => ipcRenderer.invoke('varia:ssis-studio-import-project', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
