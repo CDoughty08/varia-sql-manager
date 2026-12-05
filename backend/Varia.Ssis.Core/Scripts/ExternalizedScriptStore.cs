@@ -319,11 +319,16 @@ public static class ExternalizedScriptStore
             project.BinaryItems.Clear();
             if (compiledAssemblyBytes is { Length: > 0 })
             {
-                var dllName = string.IsNullOrWhiteSpace(assemblyName) ? project.VstaProjectName : assemblyName;
-                var binaryPath = dllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    ? $"bin/{dllName}"
-                    : $"bin/{dllName}.dll";
-                project.BinaryItems.Add(new SsisScriptBinaryItem(binaryPath, compiledAssemblyBytes));
+                // SQL Server ScriptComponentHost.GetBinaryCode(VSTAProjectName) looks up the exact
+                // VSTAProjectName key (without "bin\\" prefix or ".dll" suffix).
+                var binName = string.IsNullOrWhiteSpace(assemblyName) ? project.VstaProjectName : assemblyName;
+                if (binName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    binName = binName[..^4];
+                }
+                project.BinaryItems.Add(new SsisScriptBinaryItem(binName, compiledAssemblyBytes));
+                // Clear any stale SSDT MetadataChecksum140 so freshly compiled binaries validate cleanly.
+                project.MetadataChecksum140 = string.Empty;
             }
             ScriptComponentCodec.Write(comp, project, includeBinaries: compiledAssemblyBytes is { Length: > 0 });
         }

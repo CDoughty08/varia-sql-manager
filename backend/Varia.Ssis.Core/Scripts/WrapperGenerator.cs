@@ -249,10 +249,31 @@ public static class WrapperGenerator
             sb.Append('\n');
             sb.Append("        public ").Append(mapping.ClrType).Append(' ').Append(propName).Append('\n');
             sb.Append("        {\n");
-            sb.Append("            get { return Buffer.").Append(mapping.Getter).Append("(BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("]); }\n");
-            if (writable)
+            if (mapping.IsBlob)
             {
-                sb.Append("            set { Buffer.").Append(mapping.Setter).Append("(BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("], value); }\n");
+                sb.Append("            get { var idx = BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture))
+                    .Append("]; var len = (int)Buffer.GetBlobLength(idx); return len > 0 ? Buffer.GetBlobData(idx, 0, len) : Array.Empty<byte>(); }\n");
+                if (writable)
+                {
+                    sb.Append("            set { var idx = BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append("]; Buffer.ResetBlobData(idx); if (value != null && value.Length > 0) { Buffer.AddBlobData(idx, value); } }\n");
+                }
+            }
+            else if (mapping.UseIndexer)
+            {
+                sb.Append("            get { return Buffer[BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("]]; }\n");
+                if (writable)
+                {
+                    sb.Append("            set { Buffer[BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("]] = value; }\n");
+                }
+            }
+            else
+            {
+                sb.Append("            get { return Buffer.").Append(mapping.Getter).Append("(BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("]); }\n");
+                if (writable)
+                {
+                    sb.Append("            set { Buffer.").Append(mapping.Setter).Append("(BufferColumnIndexes[").Append(i.ToString(CultureInfo.InvariantCulture)).Append("], value); }\n");
+                }
             }
             sb.Append("        }\n");
 
@@ -274,7 +295,7 @@ public static class WrapperGenerator
             sb.Append('\n');
             sb.Append("        public void ").Append(directMethod).Append("()\n");
             sb.Append("        {\n");
-            sb.Append("            DirectRow(OutputMap[\"").Append(escapedOutputName).Append("\"]);\n");
+            sb.Append("            DirectRow(\"").Append(escapedOutputName).Append("\");\n");
             sb.Append("        }\n");
         }
 
@@ -282,6 +303,11 @@ public static class WrapperGenerator
         {
             sb.Append("\n        public new void AddRow() { base.AddRow(); }\n");
             sb.Append("        public new void SetEndOfRowset() { base.SetEndOfRowset(); }\n");
+        }
+        else
+        {
+            sb.Append("\n        public new bool NextRow() { return base.NextRow(); }\n");
+            sb.Append("        public new bool EndOfRowset() { return base.EndOfRowset(); }\n");
         }
 
         sb.Append("    }\n\n");
@@ -345,19 +371,39 @@ public static class WrapperGenerator
             var clrType = ResolveVariableClrType(qualified, varLookup);
             var propName = MakeUniqueIdentifier(ExtractVariableShortName(qualified), usedVarProps);
             var escaped = EscapeCSharpString(qualified);
+            var cast = clrType == "object" ? string.Empty : $"({clrType})";
             sb.Append("        public ").Append(clrType).Append(' ').Append(propName).Append('\n');
             sb.Append("        {\n");
             sb.Append("            get\n");
             sb.Append("            {\n");
+            if (!writable)
+            {
+                sb.Append("                if (_parent.ReadOnlyVariables != null && _parent.ReadOnlyVariables.Contains(\"").Append(escaped).Append("\"))\n");
+                sb.Append("                {\n");
+                sb.Append("                    return ").Append(cast).Append("_parent.ReadOnlyVariables[\"").Append(escaped).Append("\"].Value;\n");
+                sb.Append("                }\n");
+            }
+            else
+            {
+                sb.Append("                if (_parent.ReadWriteVariables != null && _parent.ReadWriteVariables.Contains(\"").Append(escaped).Append("\"))\n");
+                sb.Append("                {\n");
+                sb.Append("                    return ").Append(cast).Append("_parent.ReadWriteVariables[\"").Append(escaped).Append("\"].Value;\n");
+                sb.Append("                }\n");
+            }
             sb.Append("                IDTSVariables100 vars = null;\n");
             sb.Append("                _parent.VariableDispenser.LockOneForRead(\"").Append(escaped).Append("\", ref vars);\n");
-            sb.Append("                try { return ").Append(clrType == "object" ? string.Empty : $"({clrType})").Append("vars[\"").Append(escaped).Append("\"].Value; }\n");
+            sb.Append("                try { return ").Append(cast).Append("vars[\"").Append(escaped).Append("\"].Value; }\n");
             sb.Append("                finally { vars.Unlock(); }\n");
             sb.Append("            }\n");
             if (writable)
             {
                 sb.Append("            set\n");
                 sb.Append("            {\n");
+                sb.Append("                if (_parent.ReadWriteVariables != null && _parent.ReadWriteVariables.Contains(\"").Append(escaped).Append("\"))\n");
+                sb.Append("                {\n");
+                sb.Append("                    _parent.ReadWriteVariables[\"").Append(escaped).Append("\"].Value = value;\n");
+                sb.Append("                    return;\n");
+                sb.Append("                }\n");
                 sb.Append("                IDTSVariables100 vars = null;\n");
                 sb.Append("                _parent.VariableDispenser.LockOneForWrite(\"").Append(escaped).Append("\", ref vars);\n");
                 sb.Append("                try { vars[\"").Append(escaped).Append("\"].Value = value; }\n");
@@ -368,7 +414,7 @@ public static class WrapperGenerator
         }
         sb.Append("    }\n\n");
 
-        // UserComponent base class with BufferManager.FindColumnByLineageID binding!
+        // UserComponent base class bound via ScriptComponent.GetColumnIndexes(ObjectID) supplied by ScriptComponentHost!
         sb.Append("    public class UserComponent : ScriptComponent\n");
         sb.Append("    {\n");
         sb.Append("        public Connections Connections { get; private set; }\n");
@@ -416,58 +462,17 @@ public static class WrapperGenerator
         sb.Append("            Variables = new Variables(this);\n");
         sb.Append("        }\n\n");
 
-        sb.Append("        private int[] ResolveColumnIndexes(int bufferType, int[] lineageIds)\n");
-        sb.Append("        {\n");
-        sb.Append("            var indexes = new int[lineageIds.Length];\n");
-        sb.Append("            for (var i = 0; i < lineageIds.Length; i++)\n");
-        sb.Append("            {\n");
-        sb.Append("                indexes[i] = BufferManager.FindColumnByLineageID(bufferType, lineageIds[i]);\n");
-        sb.Append("            }\n");
-        sb.Append("            return indexes;\n");
-        sb.Append("        }\n\n");
-
-        sb.Append("        private int[] ResolveInputColumnIndexes(IDTSInput100 input, int bufferType)\n");
-        sb.Append("        {\n");
-        sb.Append("            var lineageIds = new System.Collections.Generic.List<int>();\n");
-        sb.Append("            foreach (IDTSInputColumn100 col in input.InputColumnCollection)\n");
-        sb.Append("            {\n");
-        sb.Append("                lineageIds.Add(col.LineageID);\n");
-        sb.Append("            }\n");
-        sb.Append("            foreach (IDTSOutput100 output in ComponentMetaData.OutputCollection)\n");
-        sb.Append("            {\n");
-        sb.Append("                if (output.SynchronousInputID == input.ID)\n");
-        sb.Append("                {\n");
-        sb.Append("                    foreach (IDTSOutputColumn100 outCol in output.OutputColumnCollection)\n");
-        sb.Append("                    {\n");
-        sb.Append("                        lineageIds.Add(outCol.LineageID);\n");
-        sb.Append("                    }\n");
-        sb.Append("                }\n");
-        sb.Append("            }\n");
-        sb.Append("            return ResolveColumnIndexes(bufferType, lineageIds.ToArray());\n");
-        sb.Append("        }\n\n");
-
-        sb.Append("        private int[] ResolveOutputColumnIndexes(IDTSOutput100 output, int bufferType)\n");
-        sb.Append("        {\n");
-        sb.Append("            var lineageIds = new int[output.OutputColumnCollection.Count];\n");
-        sb.Append("            for (var i = 0; i < output.OutputColumnCollection.Count; i++)\n");
-        sb.Append("            {\n");
-        sb.Append("                lineageIds[i] = output.OutputColumnCollection[i].LineageID;\n");
-        sb.Append("            }\n");
-        sb.Append("            return ResolveColumnIndexes(bufferType, lineageIds);\n");
-        sb.Append("        }\n\n");
-
         if (inputSpecs.Count > 0)
         {
-            sb.Append("        public override void ProcessInput(int InputID, PipelineBuffer Buffer)\n");
+            sb.Append("        public override void ProcessInput(int InputID, string InputName, PipelineBuffer Buffer, OutputNameMap OutputMap)\n");
             sb.Append("        {\n");
             foreach (var (input, bufferClass, methodPrefix, idx, _) in inputSpecs)
             {
                 sb.Append("            if (ComponentMetaData.InputCollection.Count > ").Append(idx.ToString(CultureInfo.InvariantCulture))
                     .Append(" && ComponentMetaData.InputCollection[").Append(idx.ToString(CultureInfo.InvariantCulture)).Append("].ID == InputID)\n");
                 sb.Append("            {\n");
-                sb.Append("                var inputMeta = ComponentMetaData.InputCollection[").Append(idx.ToString(CultureInfo.InvariantCulture)).Append("];\n");
-                sb.Append("                var indexes = ResolveInputColumnIndexes(inputMeta, Buffer.BufferType);\n");
-                sb.Append("                var rowBuffer = new ").Append(bufferClass).Append("(Buffer, indexes, OutputNameMap);\n");
+                sb.Append("                var indexes = GetColumnIndexes(InputID);\n");
+                sb.Append("                var rowBuffer = new ").Append(bufferClass).Append("(Buffer, indexes, OutputMap);\n");
                 sb.Append("                ").Append(methodPrefix).Append("_ProcessInput(rowBuffer);\n");
                 sb.Append("                return;\n");
                 sb.Append("            }\n");
@@ -492,7 +497,7 @@ public static class WrapperGenerator
 
         if (asyncOutputs.Count > 0)
         {
-            sb.Append("        public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers)\n");
+            sb.Append("        public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers, OutputNameMap OutputMap)\n");
             sb.Append("        {\n");
             sb.Append("            for (var i = 0; i < Outputs; i++)\n");
             sb.Append("            {\n");
@@ -501,9 +506,8 @@ public static class WrapperGenerator
                 sb.Append("                if (ComponentMetaData.OutputCollection.Count > ").Append(outIdx.ToString(CultureInfo.InvariantCulture))
                     .Append(" && ComponentMetaData.OutputCollection[").Append(outIdx.ToString(CultureInfo.InvariantCulture)).Append("].ID == OutputIDs[i])\n");
                 sb.Append("                {\n");
-                sb.Append("                    var outMeta = ComponentMetaData.OutputCollection[").Append(outIdx.ToString(CultureInfo.InvariantCulture)).Append("];\n");
-                sb.Append("                    var indexes = ResolveOutputColumnIndexes(outMeta, Buffers[i].BufferType);\n");
-                sb.Append("                    ").Append(bufferClass).Append(" = new ").Append(bufferClass).Append("(Buffers[i], indexes, OutputNameMap);\n");
+                sb.Append("                    var indexes = GetColumnIndexes(OutputIDs[i]);\n");
+                sb.Append("                    ").Append(bufferClass).Append(" = new ").Append(bufferClass).Append("(Buffers[i], indexes, OutputMap);\n");
                 sb.Append("                }\n");
             }
             sb.Append("            }\n");
@@ -604,7 +608,7 @@ public static class WrapperGenerator
         _ => "object",
     };
 
-    private readonly record struct PipelineTypeMapping(string ClrType, string Getter, string Setter);
+    private readonly record struct PipelineTypeMapping(string ClrType, string Getter, string Setter, bool UseIndexer = false, bool IsBlob = false);
 
     private static PipelineTypeMapping MapPipelineDataType(string? dataType) =>
         (dataType ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -621,14 +625,15 @@ public static class WrapperGenerator
             "r4" or "dt_r4" => new("float", "GetSingle", "SetSingle"),
             "r8" or "dt_r8" => new("double", "GetDouble", "SetDouble"),
             "cy" or "dt_cy" or "decimal" or "dt_decimal" or "numeric" or "dt_numeric" => new("decimal", "GetDecimal", "SetDecimal"),
-            "date" or "dt_date" or "dbdate" or "dt_dbdate" or "dbtimestamp" or "dt_dbtimestamp" or "dbtimestamp2" or "dt_dbtimestamp2" or "filetime" or "dt_filetime" => new("DateTime", "GetDateTime", "SetDateTime"),
+            "dbdate" or "dt_dbdate" => new("DateTime", "GetDate", "SetDate"),
+            "date" or "dt_date" or "dbtimestamp" or "dt_dbtimestamp" or "dbtimestamp2" or "dt_dbtimestamp2" or "filetime" or "dt_filetime" => new("DateTime", "GetDateTime", "SetDateTime"),
             "dbtimestampoffset" or "dt_dbtimestampoffset" => new("DateTimeOffset", "GetDateTimeOffset", "SetDateTimeOffset"),
             "dbtime" or "dt_dbtime" or "dbtime2" or "dt_dbtime2" => new("TimeSpan", "GetTime", "SetTime"),
             "guid" or "dt_guid" => new("Guid", "GetGuid", "SetGuid"),
             "bytes" or "dt_bytes" => new("byte[]", "GetBytes", "SetBytes"),
             "str" or "dt_str" or "wstr" or "dt_wstr" => new("string", "GetString", "SetString"),
-            "image" or "dt_image" or "text" or "dt_text" or "ntext" or "dt_ntext" => new("BlobColumn", "GetBlobColumn", "SetBlobColumn"),
-            _ => new("object", "GetObject", "SetObject"),
+            "image" or "dt_image" or "text" or "dt_text" or "ntext" or "dt_ntext" => new("byte[]", string.Empty, string.Empty, IsBlob: true),
+            _ => new("object", string.Empty, string.Empty, UseIndexer: true),
         };
 
     public static string SanitizeNamespace(string raw)

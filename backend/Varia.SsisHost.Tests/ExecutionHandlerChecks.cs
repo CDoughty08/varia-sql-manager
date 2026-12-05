@@ -68,6 +68,7 @@ internal static class ExecutionHandlerChecks
         CheckTrustEncryptionAndStageStoreZeroPlaintextTempFiles(check, checkThrows);
         CheckEventsBridgeOnErrorCumulativeRowsAndRunningScriptProxyPid(check);
         CheckRuntimeSubsetReenablesDisabledAncestorsAndUsesReferenceEquality(check);
+        CheckProjectOpenUsesReadAccessMode(check);
         CheckOptionalLiveWindowsSsisExecution(check);
     }
 
@@ -594,6 +595,36 @@ internal static class ExecutionHandlerChecks
         check(disabledChild.Disable, "Explicitly disabled child inside selected container stays disabled");
     }
 
+    private static void CheckProjectOpenUsesReadAccessMode(Action<bool, string> check)
+    {
+        var mockAsm = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(mockAsm));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ProjectOpenAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        var bytes = Encoding.UTF8.GetBytes(SamplePackageXml);
+        var stageId = store.Begin("project", bytes.Length, 1, "16.0");
+        store.AddChunk(stageId, 0, bytes);
+        store.Commit(stageId, null);
+
+        using var ctx = new RequestContext(77, ExecutionRunHandler.MethodName, 30_000);
+        var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["runId"] = "project-accessmode-read",
+            ["kind"] = "project",
+            ["scope"] = "package",
+            ["stageId"] = stageId,
+            ["packageEntryName"] = "DailyWarehouseLoad.dtsx",
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        check((bool?)res["ok"] == true && (string?)res["status"] == "succeeded",
+            $"ExecutionRunHandler opens staged project MemoryStream with AccessMode.Read (0) (status={res["status"]}, msg={res["message"]})");
+    }
+
     private static void CheckOptionalLiveWindowsSsisExecution(Action<bool, string> check)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_SSIS_LIVE"), "1", StringComparison.Ordinal))
@@ -756,6 +787,68 @@ internal static class SyntheticManagedDtsBuilder
             lIl.Emit(OpCodes.Ret);
             appBuilder.CreateType();
 
+            // enum Microsoft.SqlServer.Dts.Runtime.ProjectAccessMode { Read = 0, ReadWrite = 1 }
+            // + class Microsoft.SqlServer.Dts.Runtime.Project with BOTH OpenProject(Stream) [throws on non-writable!]
+            //   and OpenProject(Stream, ProjectAccessMode, string, IDTSEvents) [requires AccessMode.Read == 0 on read-only stream!]
+            var accessModeEnum = mod.DefineEnum(
+                "Microsoft.SqlServer.Dts.Runtime.ProjectAccessMode",
+                TypeAttributes.Public,
+                typeof(int));
+            accessModeEnum.DefineLiteral("Read", 0);
+            accessModeEnum.DefineLiteral("ReadWrite", 1);
+            var accessModeType = accessModeEnum.CreateType()!;
+
+            var projBuilder = mod.DefineType(
+                "Microsoft.SqlServer.Dts.Runtime.Project",
+                TypeAttributes.Public | TypeAttributes.Class);
+
+            var pkgItemType = typeof(SyntheticPackageItem);
+            var fItems = projBuilder.DefineField("_items", typeof(List<SyntheticPackageItem>), FieldAttributes.Private);
+            var projCtor = projBuilder.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new[] { typeof(List<SyntheticPackageItem>) });
+            var pcIl = projCtor.GetILGenerator();
+            pcIl.Emit(OpCodes.Ldarg_0);
+            pcIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
+            pcIl.Emit(OpCodes.Ldarg_0);
+            pcIl.Emit(OpCodes.Ldarg_1);
+            pcIl.Emit(OpCodes.Stfld, fItems);
+            pcIl.Emit(OpCodes.Ret);
+            EmitGetter(projBuilder, "PackageItems", typeof(List<SyntheticPackageItem>), fItems);
+
+            // 1-arg OpenProject(Stream): mirrors real ManagedDTS defaulting to ReadWrite (fails on non-writable MemoryStream)
+            var open1 = projBuilder.DefineMethod(
+                "OpenProject",
+                MethodAttributes.Public | MethodAttributes.Static,
+                projBuilder,
+                new[] { typeof(Stream) });
+            var o1Il = open1.GetILGenerator();
+            o1Il.Emit(OpCodes.Ldtoken, projBuilder);
+            o1Il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
+            o1Il.Emit(OpCodes.Ldtoken, packageType);
+            o1Il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
+            o1Il.Emit(OpCodes.Ldarg_0);
+            o1Il.Emit(OpCodes.Ldc_I4_1); // ReadWrite
+            o1Il.Emit(OpCodes.Call, runtimeHelper.GetMethod(nameof(SyntheticDtsRuntimeCore.OpenProjectFromStream))!);
+            o1Il.Emit(OpCodes.Castclass, projBuilder);
+            o1Il.Emit(OpCodes.Ret);
+
+            // 4-arg OpenProject(Stream, AccessMode, string, IDTSEvents): accepts AccessMode.Read (0) on read-only MemoryStream
+            var open4 = projBuilder.DefineMethod(
+                "OpenProject",
+                MethodAttributes.Public | MethodAttributes.Static,
+                projBuilder,
+                new[] { typeof(Stream), accessModeType, typeof(string), eventsType });
+            var o4Il = open4.GetILGenerator();
+            o4Il.Emit(OpCodes.Ldtoken, projBuilder);
+            o4Il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
+            o4Il.Emit(OpCodes.Ldtoken, packageType);
+            o4Il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!);
+            o4Il.Emit(OpCodes.Ldarg_0);
+            o4Il.Emit(OpCodes.Ldarg_1);
+            o4Il.Emit(OpCodes.Call, runtimeHelper.GetMethod(nameof(SyntheticDtsRuntimeCore.OpenProjectFromStream))!);
+            o4Il.Emit(OpCodes.Castclass, projBuilder);
+            o4Il.Emit(OpCodes.Ret);
+            projBuilder.CreateType();
+
             cached = asmBuilder;
             return cached;
         }
@@ -773,8 +866,33 @@ internal static class SyntheticManagedDtsBuilder
     }
 }
 
+public sealed class SyntheticPackageItem
+{
+    public SyntheticPackageItem(string streamName, object package)
+    {
+        StreamName = streamName;
+        Name = streamName;
+        Package = package;
+    }
+
+    public string StreamName { get; }
+    public string Name { get; }
+    public object Package { get; }
+}
+
 public static class SyntheticDtsRuntimeCore
 {
+    public static object OpenProjectFromStream(Type projectType, Type packageType, Stream stream, int accessMode)
+    {
+        if (accessMode != 0 && !stream.CanWrite)
+            throw new IOException("Cannot open package because FileMode or FileAccess value is not valid for the stream.");
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+        var xml = reader.ReadToEnd();
+        var pkg = LoadPackageFromXml(packageType, xml);
+        var items = new List<SyntheticPackageItem> { new SyntheticPackageItem("DailyWarehouseLoad.dtsx", pkg) };
+        return Activator.CreateInstance(projectType, items)!;
+    }
+
     public static object LoadPackageFromXml(Type packageType, string xml)
     {
         var doc = new XmlDocument { XmlResolver = null };

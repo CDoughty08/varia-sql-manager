@@ -507,12 +507,22 @@ static class SsisScriptProxyProtocolChecks
                 "Staged NuGet.config points first to staged sdk-feed/");
 
             var shimGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "ComponentProxy.g.cs"));
+            var shimCsproj = File.ReadAllText(staged.ShimProjectFilePath);
+            var shimBootstrapper = Path.Combine(Path.GetDirectoryName(staged.ShimProjectFilePath)!, "src", "VariaAssemblyResolveBootstrapper.g.cs");
             check(shimGlue.Contains("ProxyProcessHost.StartAndConnect")
                 && shimGlue.Contains("ShimMessageKind.ComponentPreExecute")
                 && shimGlue.Contains("ProxyBatchCodec.PumpBatches")
+                && shimGlue.Contains("ProxyBatchCodec.PumpSynchronousBatches")
+                && shimGlue.Contains("ProxyBatchCodec.PullSourceBatches")
+                && shimGlue.Contains("[SSISScriptComponentEntryPointAttribute]")
+                && shimGlue.Contains("public class ScriptMain : ScriptComponent")
                 && shimGlue.Contains("ShimMessageKind.ComponentPostExecute")
                 && shimGlue.Contains("BatchSize = 10000"),
-                "Generated ComponentProxy.g.cs performs ComponentPreExecute, pumps 10k-row batches, and calls ComponentPostExecute before Shutdown");
+                "Generated ComponentProxy.g.cs emits real SSIS ScriptComponent entry point, pumps 10k-row sync/async/source batches, and calls ComponentPostExecute before Shutdown");
+            check(File.Exists(shimBootstrapper)
+                && shimCsproj.Contains("VariaAssemblyResolveBootstrapper.g.cs")
+                && shimCsproj.Contains("VariaEmbedManagedDependencies"),
+                "Tier B shim .csproj embeds Varia.Ssis.ScriptProxyShim.dll via AssemblyResolve bootstrapper (zero GAC installs)");
 
             var entryPointCode = File.ReadAllText(Path.Combine(Path.GetDirectoryName(staged.WorkerProjectFilePath)!, "src", "ProxyEntryPoint.g.cs"));
             check(entryPointCode.Contains("ProxyWorkerHost.RunSourceAsync") && entryPointCode.Contains("ProxyWorkerHost.RunDestinationAsync"),
@@ -593,8 +603,13 @@ static class SsisScriptProxyProtocolChecks
             var scTaskGlue = File.ReadAllText(Path.Combine(Path.GetDirectoryName(scStaged.ShimProjectFilePath)!, "src", "ScriptMain.g.cs"));
             check(scTaskGlue.Contains("WorkerAssemblyFileName = \"ST_SelfContainedTask.Worker.exe\"")
                 && scTaskGlue.Contains("SelfContainedWorker = true")
-                && scTaskGlue.Contains("IsSelfContained = SelfContainedWorker"),
-                "Self-Contained Script Task glue targets .Worker.exe with IsSelfContained=true");
+                && scTaskGlue.Contains("IsSelfContained = SelfContainedWorker")
+                && scTaskGlue.Contains("[SSISScriptTaskEntryPointAttribute]")
+                && scTaskGlue.Contains("public partial class ScriptMain : VSTARTScriptObjectModelBase")
+                && scTaskGlue.Contains("Dts.TaskResult")
+                && scTaskGlue.Contains("ProxyJsonCodec.EncodeTaskExecuteRequest")
+                && scTaskGlue.Contains("ProxyJsonCodec.DecodeTaskResult"),
+                "Self-Contained Script Task glue emits real SSIS VSTARTScriptObjectModelBase entry point targeting .Worker.exe with variable/event marshaling");
 
             var scCompStaged = TierBProjectStager.Stage(new TierBStagingRequest(
                 SolutionRoot: solRoot,

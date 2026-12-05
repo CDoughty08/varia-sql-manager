@@ -63,18 +63,21 @@ public static class ScriptComponentCodec
         project.ReadOnlyVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(FindProperty(component, ReadOnlyVariablesPropertyName)?.Value));
         project.ReadWriteVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(FindProperty(component, ReadWriteVariablesPropertyName)?.Value));
 
-        // Parse SourceCode flat alternating [relativePath, content] string array.
+        // Parse SourceCode: real SQL Server 2012-2025 VSTA stores 3-tuples [relativePath, encoding, content];
+        // also accept legacy 2-tuples [relativePath, content] for backwards compatibility with older fixtures.
         var sourceProp = FindProperty(component, SourceCodePropertyName);
         if (sourceProp is not null)
         {
             var elements = ReadArrayElements(sourceProp, SourceCodePropertyName);
-            if ((elements.Count & 1) != 0)
+            var isThreeTuple = IsThreeTupleSourceCode(elements);
+            var stride = isThreeTuple ? 3 : 2;
+            if (!isThreeTuple && (elements.Count & 1) != 0)
             {
-                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script Component '{component.Name}' SourceCode array has odd element count ({elements.Count}); expected [relativePath, content] pairs.");
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Script Component '{component.Name}' SourceCode array has invalid element count ({elements.Count}); expected [relativePath, encoding, content] triples or [relativePath, content] pairs.");
             }
 
             long totalChars = 0;
-            for (var i = 0; i < elements.Count; i += 2)
+            for (var i = 0; i < elements.Count; i += stride)
             {
                 if (project.SourceItems.Count >= SsisScriptLimits.MaxSourceItems)
                 {
@@ -82,7 +85,8 @@ public static class ScriptComponentCodec
                 }
 
                 var normalizedPath = SsisPathGuard.NormalizeRelativeSsisPath(elements[i]);
-                var content = elements[i + 1].Replace("\r\n", "\n");
+                var encoding = isThreeTuple ? elements[i + 1] : "UTF8";
+                var content = (isThreeTuple ? elements[i + 2] : elements[i + 1]).Replace("\r\n", "\n");
                 if (content.Length > SsisScriptLimits.MaxSourceFileChars)
                 {
                     throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"SourceCode item '{normalizedPath}' exceeds maximum length of {SsisScriptLimits.MaxSourceFileChars} characters.");
@@ -93,7 +97,7 @@ public static class ScriptComponentCodec
                     throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Total script component source size exceeds maximum limit.");
                 }
 
-                project.SourceItems.Add(new SsisScriptSourceItem(normalizedPath, content, "UTF8"));
+                project.SourceItems.Add(new SsisScriptSourceItem(normalizedPath, content, string.IsNullOrWhiteSpace(encoding) ? "UTF8" : encoding));
             }
         }
 
@@ -142,12 +146,13 @@ public static class ScriptComponentCodec
         ArgumentNullException.ThrowIfNull(project);
         SsisScriptManifestSerializer.ValidateVstaProjectName(project.VstaProjectName);
 
-        // Build alternating [relativePath, content] entries for SourceCode (using SSDT backslash paths).
-        var sourceEntries = new List<string>(project.SourceItems.Count * 2);
+        // Build real SQL Server VSTA 3-tuple [relativePath, encoding, content] entries for SourceCode (SSDT backslash paths).
+        var sourceEntries = new List<string>(project.SourceItems.Count * 3);
         foreach (var item in project.SourceItems.OrderBy(s => s.RelativePath, StringComparer.Ordinal))
         {
             var normalized = SsisPathGuard.NormalizeRelativeSsisPath(item.RelativePath);
             sourceEntries.Add(normalized.Replace('/', '\\'));
+            sourceEntries.Add(IsValidVstaEncoding(item.Encoding) ? item.Encoding : "UTF8");
             sourceEntries.Add(item.Content.Replace("\r\n", "\n"));
         }
         SetArrayProperty(
@@ -157,7 +162,7 @@ public static class ScriptComponentCodec
             defaultDescription: "Stores the source code of the component",
             useCData: true);
 
-        // Build alternating [relativePath, base64] entries for BinaryCode.
+        // Build alternating [assemblyName, base64] entries for BinaryCode.
         var binaryEntries = new List<string>(includeBinaries ? project.BinaryItems.Count * 2 : 0);
         if (includeBinaries)
         {
@@ -184,7 +189,16 @@ public static class ScriptComponentCodec
         SetScalarProperty(component, ReadOnlyVariablesPropertyName, SsisScriptManifestSerializer.FormatVariableCsv(project.ReadOnlyVariables));
         SetScalarProperty(component, ReadWriteVariablesPropertyName, SsisScriptManifestSerializer.FormatVariableCsv(project.ReadWriteVariables));
         SetArrayProperty(component, BreakpointCollectionPropertyName, project.Breakpoints, defaultDescription: "List of breakpoints present on the script.", useCData: false);
-        SetScalarProperty(component, MetadataChecksum140PropertyName, project.MetadataChecksum140 ?? string.Empty, "NOTBROWSABLE");
+        // Omit empty MetadataChecksum140: SQL Server ScriptComponentHost.Validate() treats an empty checksum property
+        // as a mismatch ("component metadata is out of sync"), whereas omitting it validates cleanly.
+        if (!string.IsNullOrWhiteSpace(project.MetadataChecksum140))
+        {
+            SetScalarProperty(component, MetadataChecksum140PropertyName, project.MetadataChecksum140, "NOTBROWSABLE");
+        }
+        else
+        {
+            component.Properties.RemoveAll(p => p.Name.Equals(MetadataChecksum140PropertyName, StringComparison.OrdinalIgnoreCase));
+        }
         SetScalarProperty(component, UserComponentTypeNamePropertyName, string.IsNullOrWhiteSpace(project.UserComponentTypeName) ? "Microsoft.ScriptComponentHost" : project.UserComponentTypeName);
     }
 
@@ -214,6 +228,25 @@ public static class ScriptComponentCodec
 
     private static DtsxComponentProperty? FindProperty(DtsxPipelineComponent component, string name) =>
         component.Properties.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsValidVstaEncoding(string? value) =>
+        value is "UTF8" or "UTF16LE" or "UTF16BE" or "Unspecified";
+
+    private static bool IsThreeTupleSourceCode(IReadOnlyList<string> elements)
+    {
+        if (elements.Count == 0 || elements.Count % 3 != 0)
+        {
+            return false;
+        }
+        for (var i = 1; i < elements.Count; i += 3)
+        {
+            if (!IsValidVstaEncoding(elements[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static List<string> ReadArrayElements(DtsxComponentProperty property, string propertyName)
     {

@@ -125,8 +125,9 @@ static class SsisScriptCodecChecks
             && Encoding.UTF8.GetString(project.BinaryItems[0].Bytes) == "VariaScriptCompBin",
             "ScriptComponentCodec reads flat alternating SourceCode/BinaryCode arrays and VSTAProjectName from SSDT golden fixture");
 
-        // Edit + write + deterministic round-trip preserving CDATA & metadata attributes.
+        // Edit + write + deterministic round-trip preserving CDATA, 3-tuple VSTA SourceCode, and non-empty MetadataChecksum140.
         project.SourceItems.Add(new SsisScriptSourceItem("Helpers/Parser.cs", "public class Parser { public string Tag => \"]]>\"; }\n"));
+        project.MetadataChecksum140 = "36";
         ScriptComponentCodec.Write(comp, project, includeBinaries: true);
 
         var xml1 = DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit);
@@ -135,12 +136,25 @@ static class SsisScriptCodecChecks
         var reparsedProj = ScriptComponentCodec.Read(reparsedComp);
         var xml2 = DtsxSerializer.Write(reparsed, DtsxSaveMode.CleanGit);
 
+        var writtenSourceElems = reparsedComp.Properties.First(p => p.Name == "SourceCode").RawElement!
+            .Descendants().Where(e => e.Name.LocalName == "arrayElement").Select(e => e.Value).ToList();
         check(xml1 == xml2 && !xml1.Contains("\r\n", StringComparison.Ordinal),
             "ScriptComponentCodec round-trip produces byte-for-byte deterministic canonical XML with LF");
+        check(writtenSourceElems.Count == 12 && writtenSourceElems[1] == "UTF8",
+            "ScriptComponentCodec writes real SQL Server 3-tuple [relativePath, encoding, content] SourceCode arrays");
         check(reparsedProj.SourceItems.Any(s => s.RelativePath == "Helpers/Parser.cs" && s.Content.Contains("]]>", StringComparison.Ordinal))
             && reparsedComp.Properties.Any(p => p.Name == "BreakpointCollection")
-            && reparsedComp.Properties.Any(p => p.Name == "MetadataChecksum140"),
-            "ScriptComponentCodec preserves CDATA edge sequences, BreakpointCollection, and MetadataChecksum140");
+            && reparsedComp.Properties.Any(p => p.Name == "MetadataChecksum140" && p.Value == "36"),
+            "ScriptComponentCodec preserves CDATA edge sequences, BreakpointCollection, and non-empty MetadataChecksum140");
+
+        // Regression: empty MetadataChecksum140 MUST be omitted (empty property fails SQL Server ScriptComponentHost.Validate()),
+        // and ExternalizedScriptStore.InjectCompiledScript must key ScriptComponent BinaryCode by exact VSTAProjectName!
+        ExternalizedScriptStore.InjectCompiledScript(reparsed, reparsedProj.VstaProjectName, reparsedProj.SourceItems, Encoding.UTF8.GetBytes("COMPILED_SC"), reparsedProj.VstaProjectName);
+        var afterInject = ScriptComponentCodec.Read(reparsedComp);
+        check(!reparsedComp.Properties.Any(p => p.Name == "MetadataChecksum140")
+            && afterInject.BinaryItems.Count == 1
+            && afterInject.BinaryItems[0].Name == reparsedProj.VstaProjectName,
+            "InjectCompiledScript stores ScriptComponent BinaryCode under exact VSTAProjectName and omits stale MetadataChecksum140");
 
         // Clean Git binary strip empties BinaryCode array while keeping SourceCode.
         var stripped = ScriptComponentCodec.StripBinaries(reparsedComp);
@@ -291,19 +305,27 @@ static class SsisScriptCodecChecks
             && bufFile.Content.Contains("public string NormalizedName", StringComparison.Ordinal)
             && bufFile.Content.Contains("public DateTime ProcessedAt", StringComparison.Ordinal)
             && bufFile.Content.Contains("DirectRowToError_Output()", StringComparison.Ordinal)
+            && bufFile.Content.Contains("DirectRow(\"Error Output\");", StringComparison.Ordinal)
+            && bufFile.Content.Contains("public new bool NextRow()", StringComparison.Ordinal)
             && bufFile.Content.Contains("public class Audit_OutputBuffer : ScriptBuffer", StringComparison.Ordinal)
             && bufFile.Content.Contains("public new void AddRow()", StringComparison.Ordinal),
-            "WrapperGenerator emits BufferWrapper.g.cs with readOnly/readWrite columns, DirectRow helpers, and async AddRow");
+            "WrapperGenerator emits BufferWrapper.g.cs with readOnly/readWrite columns, string DirectRow helpers, public NextRow, and async AddRow");
 
-        // Async Transform (inputs > 0 AND async outputs > 0): PrimeOutput MUST NOT call CreateNewOutputRows or SetEndOfRowset!
-        check(compFile.Content.Contains("BufferManager.FindColumnByLineageID(bufferType, lineageIds[i])", StringComparison.Ordinal)
-            && compFile.Content.Contains("public override void ProcessInput(int InputID, PipelineBuffer Buffer)", StringComparison.Ordinal)
-            && compFile.Content.Contains("public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers)", StringComparison.Ordinal)
+        // Async Transform (inputs > 0 AND async outputs > 0): matches real SQL Server ScriptComponent overrides
+        // (GetColumnIndexes, 4-arg ProcessInput & PrimeOutput, zero nonexistent BufferManager/BufferType) and MUST NOT call CreateNewOutputRows/SetEndOfRowset!
+        check(compFile.Content.Contains("GetColumnIndexes(InputID)", StringComparison.Ordinal)
+            && compFile.Content.Contains("GetColumnIndexes(OutputIDs[i])", StringComparison.Ordinal)
+            && !compFile.Content.Contains("BufferManager.FindColumnByLineageID", StringComparison.Ordinal)
+            && !compFile.Content.Contains("Buffer.BufferType", StringComparison.Ordinal)
+            && compFile.Content.Contains("public override void ProcessInput(int InputID, string InputName, PipelineBuffer Buffer, OutputNameMap OutputMap)", StringComparison.Ordinal)
+            && compFile.Content.Contains("public override void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers, OutputNameMap OutputMap)", StringComparison.Ordinal)
             && !compFile.Content.Contains("CreateNewOutputRows()", StringComparison.Ordinal)
             && !compFile.Content.Contains("SetEndOfRowset()", StringComparison.Ordinal)
+            && compFile.Content.Contains("_parent.ReadOnlyVariables.Contains(\"User::BatchId\")", StringComparison.Ordinal)
+            && compFile.Content.Contains("_parent.ReadWriteVariables.Contains(\"User::Order Count\")", StringComparison.Ordinal)
             && compFile.Content.Contains("LockOneForRead(\"User::BatchId\"", StringComparison.Ordinal)
             && compFile.Content.Contains("LockOneForWrite(\"User::Order Count\"", StringComparison.Ordinal),
-            "WrapperGenerator emits async-transform ComponentWrapper.g.cs without premature SetEndOfRowset in PrimeOutput");
+            "WrapperGenerator emits real SQL Server ScriptComponent overrides without premature SetEndOfRowset in PrimeOutput");
 
         // Script Source (inputs == 0 AND async outputs > 0): PrimeOutput MUST emit CreateNewOutputRows and SetEndOfRowset!
         var sourceComp = new DtsxPipelineComponent

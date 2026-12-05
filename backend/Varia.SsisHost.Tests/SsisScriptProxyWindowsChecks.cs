@@ -23,6 +23,7 @@ internal static class SsisScriptProxyWindowsChecks
         CheckSelfContainedAndFrameworkDependentLaunchCommands(check);
         CheckDeliveryModesDaclAndSha256(check, checkThrowsAny);
         Check10kRowBatchOverSecuredNamedPipe(check);
+        CheckProxyJsonCodecAndSyncSourcePumps(check);
     }
 
     private static void CheckSecuredPipeDaclAndSingleInstance(Action<bool, string> check)
@@ -448,6 +449,153 @@ internal static class SsisScriptProxyWindowsChecks
             badTask.GetAwaiter().GetResult();
             check(threwUnexpected, "ProxyBatchCodec.PumpBatches throws InvalidDataException when reply is not BatchOutput");
         }
+    }
+
+    private static void CheckProxyJsonCodecAndSyncSourcePumps(Action<bool, string> check)
+    {
+        // 1. ProxyJsonCodec task & component wire round-trip
+        var taskReqBytes = ProxyJsonCodec.EncodeTaskExecuteRequest(
+            "Task\"A",
+            new Dictionary<string, object?> { ["User::Code"] = "ALPHA", ["User::Factor"] = 7, ["User::Flag"] = true },
+            new[] { "User::Code" },
+            new[] { new ShimConnectionDescriptor { Name = "DW", ConnectionString = "Server=.;", CreationName = "OLEDB" } });
+        var taskReqJson = Encoding.UTF8.GetString(taskReqBytes);
+        check(taskReqJson.Contains("\"taskName\":\"Task\\\"A\"")
+            && taskReqJson.Contains("\"User::Factor\":7")
+            && taskReqJson.Contains("\"readOnlyVariables\":[\"User::Code\"]"),
+            "ProxyJsonCodec encodes TaskExecuteRequest with escaped strings, variables, and readOnlyVariables");
+
+        var decodedTask = ProxyJsonCodec.DecodeTaskResult(Encoding.UTF8.GetBytes(
+            "{\"result\":0,\"modifiedVariables\":{\"User::Out\":\"VAL=617\",\"User::Count\":42},\"events\":[{\"severity\":\"information\",\"code\":0,\"subComponent\":\"Task\",\"description\":\"OK\\nline2\"}]}"));
+        check(decodedTask.Result == 0
+            && decodedTask.ModifiedVariables["User::Out"]?.ToString() == "VAL=617"
+            && Convert.ToInt64(decodedTask.ModifiedVariables["User::Count"]) == 42L
+            && decodedTask.Events.Count == 1
+            && decodedTask.Events[0].Description == "OK\nline2",
+            "ProxyJsonCodec decodes TaskResult modifiedVariables and events cleanly");
+
+        var preReqJson = Encoding.UTF8.GetString(ProxyJsonCodec.EncodeComponentPreExecuteRequest(
+            "TransformA",
+            new[] { new ShimColumnSchema(0, "Raw", 1, ShimDataType.DT_WSTR, length: 64, isReadOnly: true) },
+            new[] { new ShimColumnSchema(1, "Out", 2, ShimDataType.DT_WSTR, length: 128, isReadOnly: false) },
+            new Dictionary<string, object?> { ["User::Code"] = "BETA" },
+            new[] { "User::Code" },
+            null,
+            isAsynchronousOutput: false,
+            batchSize: 10_000));
+        check(preReqJson.Contains("\"isAsynchronousOutput\":false")
+            && preReqJson.Contains("\"isReadOnly\":true")
+            && preReqJson.Contains("\"batchSize\":10000"),
+            "ProxyJsonCodec encodes ComponentPreExecuteRequest schema and flags");
+
+        // 2. PumpSynchronousBatches seeks CurrentRow in-place and skips readOnly columns!
+        var syncSchema = new[]
+        {
+            new ShimColumnSchema(0, "Id", 1, ShimDataType.DT_I4, isReadOnly: true),
+            new ShimColumnSchema(1, "Tag", 2, ShimDataType.DT_WSTR, length: 64, isReadOnly: false),
+        };
+        using (var server = SecuredProxyPipeServer.Create())
+        {
+            var serverTask = Task.Run(() =>
+            {
+                server.Stream.WaitForConnection();
+                while (ProxyBatchCodec.TryReadFrame(server.Stream, out var kind, out _, out var payload))
+                {
+                    if (kind == ShimMessageKind.BatchInput)
+                    {
+                        ProxyBatchCodec.DecodeBatch(payload, out var s, out var rows, out var eor);
+                        for (var i = 0; i < rows.Count; i++)
+                        {
+                            var origId = rows[i].Values[0];
+                            rows[i].SetValue(0, -999); // attempted mutation of readOnly column MUST be ignored by PumpSynchronousBatches!
+                            rows[i].SetValue(1, "TAG-" + origId);
+                        }
+                        ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(s, rows, eor));
+                        if (eor) break;
+                    }
+                }
+            });
+            using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            client.Connect(5000);
+            var syncAdapter = new SyncMemoryBufferAdapter(syncSchema, 5);
+            var pumped = ProxyBatchCodec.PumpSynchronousBatches(client, syncAdapter, batchSize: 2);
+            serverTask.GetAwaiter().GetResult();
+            check(pumped == 5
+                && (int)syncAdapter.Rows[0].Values[0]! == 0
+                && (int)syncAdapter.Rows[4].Values[0]! == 4
+                && (string)syncAdapter.Rows[0].Values[1]! == "TAG-0"
+                && (string)syncAdapter.Rows[4].Values[1]! == "TAG-4",
+                "ProxyBatchCodec.PumpSynchronousBatches mutates writable columns in-place via CurrentRow without touching readOnly columns");
+        }
+
+        // 3. PullSourceBatches streams multi-batch SourcePull frames until endOfRowset.
+        using (var server = SecuredProxyPipeServer.Create())
+        {
+            var serverTask = Task.Run(() =>
+            {
+                server.Stream.WaitForConnection();
+                if (ProxyBatchCodec.TryReadFrame(server.Stream, out var kind, out _, out _) && kind == ShimMessageKind.SourcePull)
+                {
+                    var r0 = new ShimRow(2); r0.SetValue(0, 10); r0.SetValue(1, "SRC-10");
+                    var r1 = new ShimRow(2); r1.SetValue(0, 20); r1.SetValue(1, "SRC-20");
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(syncSchema, new[] { r0 }, endOfRowset: false));
+                    ProxyBatchCodec.WriteFrame(server.Stream, ShimMessageKind.BatchOutput, ProxyBatchCodec.EncodeBatch(syncSchema, new[] { r1 }, endOfRowset: true));
+                }
+            });
+            using var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.None);
+            client.Connect(5000);
+            var outAdapter = new SyncMemoryBufferAdapter(syncSchema, 0);
+            var pulled = ProxyBatchCodec.PullSourceBatches(client, outAdapter);
+            serverTask.GetAwaiter().GetResult();
+            check(pulled == 2 && outAdapter.Rows.Count == 2 && outAdapter.EndOfRowset
+                && (string)outAdapter.Rows[1].Values[1]! == "SRC-20",
+                "ProxyBatchCodec.PullSourceBatches streams multi-batch SourcePull output until endOfRowset");
+        }
+    }
+
+    private sealed class SyncMemoryBufferAdapter : ISsisSynchronousBufferAdapter
+    {
+        public IReadOnlyList<ShimColumnSchema> Schema { get; }
+        public List<ShimRow> Rows { get; } = new List<ShimRow>();
+        private int _cursor = -1;
+        private bool _endOfRowset;
+
+        public SyncMemoryBufferAdapter(IReadOnlyList<ShimColumnSchema> schema, int seedCount)
+        {
+            Schema = schema;
+            for (var i = 0; i < seedCount; i++)
+            {
+                var r = new ShimRow(schema.Count);
+                r.SetValue(0, i);
+                Rows.Add(r);
+            }
+        }
+
+        public int CurrentRow { get => _cursor; set => _cursor = value; }
+        public bool EndOfRowset => _endOfRowset || (_cursor >= Rows.Count - 1 && Rows.Count > 0);
+        public bool NextRow()
+        {
+            if (_cursor + 1 >= Rows.Count) { _endOfRowset = true; return false; }
+            _cursor++;
+            return true;
+        }
+        public bool IsNull(int columnIndex) => Rows[_cursor].Nulls[columnIndex];
+        public object? GetValue(int columnIndex) => Rows[_cursor].Values[columnIndex];
+        public void SetValue(int columnIndex, object? value) => Rows[_cursor].SetValue(columnIndex, value);
+        public void SetNull(int columnIndex) => Rows[_cursor].SetValue(columnIndex, null);
+        public void DirectRow(int outputId) => Rows[_cursor].DirectedOutputId = outputId;
+        public void DirectRowToError(int errorCode, int errorColumn, int errorOutputId)
+        {
+            Rows[_cursor].DirectedOutputId = errorOutputId;
+            Rows[_cursor].ErrorCode = errorCode;
+            Rows[_cursor].ErrorColumn = errorColumn;
+        }
+        public void AddRow()
+        {
+            Rows.Add(new ShimRow(Schema.Count));
+            _cursor = Rows.Count - 1;
+        }
+        public void SetEndOfRowset() => _endOfRowset = true;
     }
 
     private sealed class MemoryBufferAdapter : ISsisPipelineBufferAdapter

@@ -307,6 +307,7 @@ public static class IspacBuilder
 
         // 3. Load, inject compiled script binaries (into staged in-memory copy ONLY!), & transform packages (*.dtsx)
         var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var packageModels = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
         var scriptsByPackage = BuildScriptLookup(compiledScripts);
 
         foreach (var pkgEntry in project.Packages)
@@ -362,6 +363,7 @@ public static class IspacBuilder
             {
                 throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
             }
+            packageModels[pkgFileName] = pkg;
         }
 
         // 4. Generate Tier B runtime warnings when framework-dependent Tier B scripts are present.
@@ -382,7 +384,7 @@ public static class IspacBuilder
         }
 
         // 5. Build @Project.manifest XML and apply protection level.
-        var plainManifestXml = BuildProjectManifestXml(project, targetProtectionLevel, packages.Keys, conmgrs.Keys);
+        var plainManifestXml = BuildProjectManifestXml(project, targetProtectionLevel, packages.Keys, conmgrs.Keys, packageModels);
         var finalManifestXml = ApplyProtectionToManifest(plainManifestXml, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
 
         return new StagedProjectArtifacts(
@@ -453,29 +455,35 @@ public static class IspacBuilder
         SsisProject project,
         SsisProtectionLevel protectionLevel,
         IEnumerable<string> packageEntryNames,
-        IEnumerable<string> connectionEntryNames)
+        IEnumerable<string> connectionEntryNames,
+        IReadOnlyDictionary<string, DtsxPackage>? packageModels = null)
     {
         var ssisProject = new XElement(
             SsisNamespaces.Ssis + "Project",
             new XAttribute(XNamespace.Xmlns + "SSIS", SsisNamespaces.Ssis.NamespaceName),
             new XAttribute(SsisNamespaces.Ssis + "ProtectionLevel", protectionLevel.ToString()));
 
+        // ManagedDTS Project.OpenProject and SSISDB catalog.deploy_project expect the exact SSIS manifest
+        // property set (ProtectionLevel belongs ONLY on the <SSIS:Project> root attribute, TargetServerVersion
+        // is the numeric SQL band 150/160/170, and FormatVersion is 1).
         var propsEl = new XElement(SsisNamespaces.Ssis + "Properties");
-        var props = new Dictionary<string, string>(project.Properties, StringComparer.Ordinal)
+        var orderedProps = new List<(string Key, string Value)>
         {
-            ["Name"] = project.Name,
-            ["ProtectionLevel"] = protectionLevel.ToString(),
-            ["VersionMajor"] = project.Properties.GetValueOrDefault("VersionMajor", "1"),
-            ["VersionMinor"] = project.Properties.GetValueOrDefault("VersionMinor", "0"),
-            ["VersionBuild"] = project.Properties.GetValueOrDefault("VersionBuild", "0"),
-            ["TargetServerVersion"] = project.TargetServerVersion.ToDtprojString(),
+            ("ID", !string.IsNullOrWhiteSpace(project.ProjectGuid) ? project.ProjectGuid! : "{00000000-0000-0000-0000-000000000000}"),
+            ("Name", project.Name),
+            ("VersionMajor", project.Properties.GetValueOrDefault("VersionMajor", "1")),
+            ("VersionMinor", project.Properties.GetValueOrDefault("VersionMinor", "0")),
+            ("VersionBuild", project.Properties.GetValueOrDefault("VersionBuild", "0")),
+            ("VersionComments", project.Properties.GetValueOrDefault("VersionComments", string.Empty)),
+            ("CreationDate", project.Properties.GetValueOrDefault("CreationDate", IspacLimits.CanonicalEntryTimestamp.ToString("O", CultureInfo.InvariantCulture))),
+            ("CreatorName", project.Properties.GetValueOrDefault("CreatorName", "Varia")),
+            ("CreatorComputerName", project.Properties.GetValueOrDefault("CreatorComputerName", "VARIA")),
+            ("Description", project.Properties.GetValueOrDefault("Description", string.Empty)),
+            ("TargetServerVersion", ((int)project.TargetServerVersion).ToString(CultureInfo.InvariantCulture)),
+            ("FormatVersion", "1"),
         };
-        if (!string.IsNullOrWhiteSpace(project.ProjectGuid))
-        {
-            props["ID"] = project.ProjectGuid;
-        }
 
-        foreach (var (key, value) in props.OrderBy(p => p.Key, StringComparer.Ordinal))
+        foreach (var (key, value) in orderedProps)
         {
             propsEl.Add(new XElement(
                 SsisNamespaces.Ssis + "Property",
@@ -489,41 +497,93 @@ public static class IspacBuilder
             p => p,
             StringComparer.OrdinalIgnoreCase);
 
+        var sortedPackages = packageEntryNames.OrderBy(n => n, StringComparer.Ordinal).ToList();
         var packagesEl = new XElement(SsisNamespaces.Ssis + "Packages");
-        foreach (var pkgName in packageEntryNames.OrderBy(n => n, StringComparer.Ordinal))
+        foreach (var pkgName in sortedPackages)
         {
             pkgLookup.TryGetValue(pkgName, out var meta);
-            var pkgEl = new XElement(
+            packagesEl.Add(new XElement(
                 SsisNamespaces.Ssis + "Package",
                 new XAttribute(SsisNamespaces.Ssis + "Name", pkgName),
-                new XAttribute(SsisNamespaces.Ssis + "EntryPoint", meta is null || meta.EntryPoint ? "1" : "0"));
-            if (!string.IsNullOrWhiteSpace(meta?.DtsId))
-            {
-                pkgEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", meta.DtsId));
-            }
-            packagesEl.Add(pkgEl);
+                new XAttribute(SsisNamespaces.Ssis + "EntryPoint", meta is null || meta.EntryPoint ? "1" : "0")));
         }
         ssisProject.Add(packagesEl);
-
-        var connLookup = project.ConnectionManagers.ToDictionary(
-            c => Path.GetFileName(c.RelativePath),
-            c => c,
-            StringComparer.OrdinalIgnoreCase);
 
         var connsEl = new XElement(SsisNamespaces.Ssis + "ConnectionManagers");
         foreach (var connName in connectionEntryNames.OrderBy(n => n, StringComparer.Ordinal))
         {
-            connLookup.TryGetValue(connName, out var meta);
-            var connEl = new XElement(
+            connsEl.Add(new XElement(
                 SsisNamespaces.Ssis + "ConnectionManager",
-                new XAttribute(SsisNamespaces.Ssis + "Name", connName));
-            if (!string.IsNullOrWhiteSpace(meta?.DtsId))
-            {
-                connEl.Add(new XAttribute(SsisNamespaces.Ssis + "ID", meta.DtsId));
-            }
-            connsEl.Add(connEl);
+                new XAttribute(SsisNamespaces.Ssis + "Name", connName)));
         }
         ssisProject.Add(connsEl);
+
+        // Emit <SSIS:DeploymentInfo> with per-package <SSIS:PackageMetaData> required by ManagedDTS and SSISDB.
+        var packageInfoEl = new XElement(SsisNamespaces.Ssis + "PackageInfo");
+        foreach (var pkgName in sortedPackages)
+        {
+            pkgLookup.TryGetValue(pkgName, out var meta);
+            DtsxPackage? pkgModel = null;
+            packageModels?.TryGetValue(pkgName, out pkgModel);
+
+            var pkgId = !string.IsNullOrWhiteSpace(pkgModel?.DtsId)
+                ? pkgModel!.DtsId
+                : !string.IsNullOrWhiteSpace(meta?.DtsId)
+                    ? meta!.DtsId!
+                    : "{00000000-0000-0000-0000-000000000000}";
+            var pkgDisplayName = !string.IsNullOrWhiteSpace(pkgModel?.ObjectName)
+                ? pkgModel!.ObjectName
+                : Path.GetFileNameWithoutExtension(pkgName);
+            var versionGuid = !string.IsNullOrWhiteSpace(pkgModel?.VersionGuid)
+                ? pkgModel!.VersionGuid!
+                : pkgId;
+
+            var pkgPropsEl = new XElement(
+                SsisNamespaces.Ssis + "Properties",
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ID"), pkgId),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Name"), pkgDisplayName),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "VersionMajor"), "1"),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "VersionMinor"), "0"),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "VersionBuild"), "0"),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "VersionComments"), string.Empty),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "VersionGUID"), versionGuid),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "PackageFormatVersion"), "8"),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Description"), pkgModel?.Description ?? string.Empty),
+                new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ProtectionLevel"), ((int)protectionLevel).ToString(CultureInfo.InvariantCulture)));
+
+            var pkgParamsEl = new XElement(SsisNamespaces.Ssis + "Parameters");
+            if (pkgModel is not null)
+            {
+                foreach (var p in pkgModel.PackageParameters)
+                {
+                    var paramProps = new XElement(
+                        SsisNamespaces.Ssis + "Properties",
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ID"), p.DtsId ?? string.Empty),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "CreationName"), string.Empty),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Description"), p.Description ?? string.Empty),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "IncludeInDebugDump"), "0"),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Required"), p.Required ? "1" : "0"),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Sensitive"), p.Sensitive ? "1" : "0"),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Value"), p.Sensitive ? string.Empty : (p.Value ?? string.Empty)),
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "DataType"), p.DataType.ToString(CultureInfo.InvariantCulture)));
+                    pkgParamsEl.Add(new XElement(
+                        SsisNamespaces.Ssis + "Parameter",
+                        new XAttribute(SsisNamespaces.Ssis + "Name", p.ObjectName),
+                        paramProps));
+                }
+            }
+
+            packageInfoEl.Add(new XElement(
+                SsisNamespaces.Ssis + "PackageMetaData",
+                new XAttribute(SsisNamespaces.Ssis + "Name", pkgName),
+                pkgPropsEl,
+                pkgParamsEl));
+        }
+
+        ssisProject.Add(new XElement(
+            SsisNamespaces.Ssis + "DeploymentInfo",
+            new XElement(SsisNamespaces.Ssis + "ProjectConnectionParameters"),
+            packageInfoEl));
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(ssisProject), omitXmlDeclaration: true);
     }
