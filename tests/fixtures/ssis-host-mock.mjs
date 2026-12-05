@@ -500,6 +500,68 @@ function handleRequest(id, envelope) {
       })
       return
     }
+    case 'ssisHost.exec.validate': {
+      if (!params.trusted) {
+        return respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Validation blocked in Restricted Mode.')
+      }
+      const kind = params.kind ?? 'package'
+      if (kind === 'project' && !params.packageEntryName) {
+        return respondErr(id, 'INVALID_PARAMS', 'Project validation requires packageEntryName.')
+      }
+      const staged = params.stageId ? committedStages.get(params.stageId) : undefined
+      if (params.stageId && !staged) {
+        return respondErr(id, 'NOT_FOUND', 'Staged payload not found.')
+      }
+      if (params.stageId) committedStages.delete(params.stageId)
+      if (mode === 'validate-fail') {
+        respondOk(id, {
+          ok: false,
+          status: 'failed',
+          mode: kind,
+          elapsedMs: 42,
+          errorCount: 1,
+          warningCount: 1,
+          infoCount: 0,
+          truncated: false,
+          diagnostics: [
+            {
+              code: '0xC001000E',
+              severity: 'error',
+              source: 'validate',
+              message: 'Connection manager Stage_SQL could not be acquired.',
+              nodeId: '{22222222-2222-2222-2222-222222222221}',
+              refId: 'Package\\Prepare Staging',
+              objectName: 'Prepare Staging'
+            },
+            {
+              code: '0x80040E14',
+              severity: 'warning',
+              source: 'validate',
+              message: 'Truncation may occur due to inserting data flow column.',
+              nodeId: '{22222222-2222-2222-2222-222222222222}',
+              refId: 'Package\\Load FactSales',
+              objectName: 'Load FactSales'
+            }
+          ],
+          message: 'Package validation reported errors.',
+          code: 'VALIDATION_FAILED'
+        })
+        return
+      }
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        mode: kind,
+        elapsedMs: 18,
+        errorCount: 0,
+        warningCount: 0,
+        infoCount: 0,
+        truncated: false,
+        diagnostics: [],
+        message: 'Package validation succeeded with no errors.'
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

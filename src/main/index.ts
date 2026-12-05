@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { ScriptBuildRunner, SsisConnectionsService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -1242,6 +1242,13 @@ app.whenReady().then(async () => {
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
+  const ssisHostValidate = new SsisHostValidateClient({ host: ssisHost })
+  const ssisDiagnostics = new SsisDiagnosticsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    validateClient: ssisHostValidate,
+    hostSupported: () => ssisHost?.supported ?? false
+  })
   registerSsisStudioIpc({
     ipcMain,
     trusted,
@@ -1251,6 +1258,7 @@ app.whenReady().then(async () => {
     winforms: ssisWinForms,
     execution: ssisExecution,
     extensions: ssisExtensions,
+    diagnostics: ssisDiagnostics,
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,

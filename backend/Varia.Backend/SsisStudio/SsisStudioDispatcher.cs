@@ -11,6 +11,7 @@ namespace Varia.Backend.SsisStudio;
 internal sealed class SsisStudioDispatcher : IDisposable
 {
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
+    private readonly ValidationProjectStreamStore validationStreamStore = new();
     internal SsisStudioWorkspaceState State { get; }
 
     public SsisStudioDispatcher(
@@ -66,6 +67,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new DiffDeployHandler(effectiveDeploy));
         Register(new DeployProjectHandler(effectiveDeploy));
         Register(new ImportProjectHandler(effectiveDeploy));
+        Register(new LintPackageHandler(State));
+        Register(new BuildValidationProjectStreamHandler(State, validationStreamStore));
+        Register(new ReadValidationProjectStreamChunkHandler(validationStreamStore));
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);
@@ -105,7 +109,15 @@ internal sealed class SsisStudioDispatcher : IDisposable
         }
     }
 
-    public void CancelAll() => State.ClearAll();
+    public void CancelAll()
+    {
+        validationStreamStore.ClearAll();
+        State.ClearAll();
+    }
 
-    public void Dispose() => State.Dispose();
+    public void Dispose()
+    {
+        validationStreamStore.Dispose();
+        State.Dispose();
+    }
 }

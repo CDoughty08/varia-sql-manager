@@ -54,7 +54,8 @@ import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
-import RunBar, { ExecutionOutputDock } from '../RunBar'
+import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
+import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
 import {
   activateSsisCanvasController,
   getSsisDataFlowView,
@@ -156,6 +157,7 @@ export default function PackageDesignerTab({
   const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(null)
   const [pauseAtStart, setPauseAtStart] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
+  const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
@@ -246,6 +248,8 @@ export default function PackageDesignerTab({
       setActiveDataFlowId(dfTasks[0]?.id ?? null)
       setRevisionTick(t => t + 1)
       setLoading(false)
+      // Run 100% offline zero-COM static linter on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
+      void ssisStudio.lintPackage(packageId)
     }).catch(error => {
       if (cancelled) return
       setLoadError(error instanceof Error ? error.message : 'Could not load SSIS package.')
@@ -311,6 +315,7 @@ export default function PackageDesignerTab({
       }
       setSaving(false)
       setRevisionTick(t => t + 1)
+      void ssisStudio.lintPackage(packageId)
       return true
     } catch (error) {
       if (mountedRef.current) {
@@ -915,9 +920,130 @@ export default function PackageDesignerTab({
 
   const execState = studioState.executionsByPackage[packageId]
   const execStatus = execState?.status ?? 'idle'
+  const diagState = studioState.diagnosticsByPackage[packageId]
+  const linterDiagnostics = diagState?.linterDiagnostics ?? []
+  const validationDiagnostics = diagState?.validationDiagnostics ?? []
+  const problemSummary = useMemo(() => {
+    let errors = 0
+    let warnings = 0
+    let infos = 0
+    for (const d of validationDiagnostics) {
+      if (d.severity === 'error') errors++
+      else if (d.severity === 'warning') warnings++
+      else infos++
+    }
+    for (const d of linterDiagnostics) {
+      if (d.severity === 'error') errors++
+      else if (d.severity === 'warning') warnings++
+      else infos++
+    }
+    return { errors, warnings, infos }
+  }, [linterDiagnostics, validationDiagnostics])
+
   const runDisabledReason = !projectTrusted
     ? 'This workspace is in Restricted Mode. Trust the workspace folder before running packages locally.'
     : undefined
+  const validateDisabledReason = !projectTrusted
+    ? 'This workspace is in Restricted Mode. Trust the workspace folder before running live COM Validate Package.'
+    : undefined
+
+  const handleRefreshLint = useCallback(() => {
+    void ssisStudio.lintPackage(packageId)
+  }, [ssisStudio, packageId])
+
+  const handleValidatePackage = useCallback(async () => {
+    if (!model || !graphMeta) return
+    setSaveError('')
+    setExecNotice('')
+    if (!projectTrusted) {
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running live COM validation.')
+      return
+    }
+    setActiveDockTab('problems')
+    setOutputOpen(true)
+    try {
+      if (historyRef.current?.isLogicalDirty) {
+        const saved = await saveLogicalPackage()
+        if (!saved || !mountedRef.current) return
+      }
+      await ssisStudio.validatePackage(packageId)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setSaveError(error instanceof Error ? error.message : 'Could not validate SSIS package.')
+    }
+  }, [model, graphMeta, projectTrusted, saveLogicalPackage, ssisStudio, packageId])
+
+  const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
+    if (!model) return
+    if (diag.surface === 'connections') {
+      if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
+      ssisStudio.openConnectionsTab()
+      return
+    }
+
+    const matchesExec = (exec: SsisExecutableDto, target: string): boolean => {
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const t = norm(target)
+      if (!t) return false
+      return norm(exec.id) === t
+        || norm(exec.dtsId) === t
+        || norm(exec.refId) === t
+        || norm(exec.objectName) === t
+    }
+
+    const findMatchingExec = (list: readonly SsisExecutableDto[], candidates: readonly string[]): SsisExecutableDto | undefined => {
+      for (const exec of list) {
+        if (candidates.some(c => matchesExec(exec, c))) return exec
+        const nested = findMatchingExec(exec.executables, candidates)
+        if (nested) return nested
+      }
+      return undefined
+    }
+
+    if (diag.surface === 'dataFlow') {
+      const taskCandidates = [diag.parentTaskId, diag.nodeId, diag.refId, diag.objectName].filter((s): s is string => !!s)
+      const matchedTask = findMatchingExec(model.executables, taskCandidates)
+      if (matchedTask && (matchedTask.hasDataFlow || matchedTask.kind === 'DataFlow')) {
+        setActiveDataFlowId(matchedTask.id)
+        setSubTab('dataFlow')
+        return
+      }
+    }
+
+    const candidates = [diag.nodeId, diag.refId, diag.objectName, diag.subComponent].filter((s): s is string => !!s)
+    const matched = candidates.length > 0 ? findMatchingExec(model.executables, candidates) : undefined
+    if (matched) {
+      setSubTab('controlFlow')
+      setSelectedNodes(new Set([matched.id]))
+      setSelectedConstraints(new Set())
+      requestAnimationFrame(() => {
+        canvasHandleRef.current?.panToNode(matched.id)
+      })
+      return
+    }
+
+    if (diag.surface === 'eventHandlers') {
+      setSubTab('eventHandlers')
+    }
+  }, [model, projectId, ssisStudio])
+
+  const handleToggleOutputDock = useCallback(() => {
+    if (outputOpen && activeDockTab === 'output') {
+      setOutputOpen(false)
+    } else {
+      setActiveDockTab('output')
+      setOutputOpen(true)
+    }
+  }, [outputOpen, activeDockTab])
+
+  const handleToggleProblemsDock = useCallback(() => {
+    if (outputOpen && activeDockTab === 'problems') {
+      setOutputOpen(false)
+    } else {
+      setActiveDockTab('problems')
+      setOutputOpen(true)
+    }
+  }, [outputOpen, activeDockTab])
 
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
     if (!model || !graphMeta || startingExecutionRef.current) return
@@ -955,6 +1081,7 @@ export default function PackageDesignerTab({
         }
       }
 
+      setActiveDockTab('output')
       setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
         packageId,
@@ -1322,7 +1449,7 @@ export default function PackageDesignerTab({
       </button>
     </div>
 
-    {/* PR 5B Calm Pro Local Execution Bar (Run Package, Run Selected (N), Pause at Start, Stop, live status + timer, Output dock) */}
+    {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected (N), Validate Package, Pause at Start, Stop, Problems, Output dock) */}
     <RunBar
       status={startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled') ? 'starting' : execStatus}
       startedAtMs={execState?.startedAtMs}
@@ -1331,14 +1458,22 @@ export default function PackageDesignerTab({
       selectedLabel={subTab === 'controlFlow' && selectedSingleExec ? selectedSingleExec.objectName : undefined}
       pauseAtStart={pauseAtStart}
       outputOpen={outputOpen}
+      activeDockTab={activeDockTab}
       errorCount={execState?.errorCount ?? 0}
       warningCount={execState?.warningCount ?? 0}
+      problemErrorCount={problemSummary.errors}
+      problemWarningCount={problemSummary.warnings}
+      problemInfoCount={problemSummary.infos}
+      validating={diagState?.validating ?? false}
+      validateDisabledReason={validateDisabledReason}
       disabledReason={runDisabledReason}
       onRunPackage={() => { void handleStartExecution('package') }}
       onRunSelected={() => { void handleStartExecution('selected') }}
+      onValidatePackage={() => { void handleValidatePackage() }}
       onTogglePauseAtStart={() => setPauseAtStart(v => !v)}
       onStop={() => { void handleStopExecution() }}
-      onToggleOutput={() => setOutputOpen(v => !v)}
+      onToggleOutput={handleToggleOutputDock}
+      onToggleProblems={handleToggleProblemsDock}
     />
 
     {execState?.status === 'paused' && execState.ssisHostPid !== undefined && <AttachDebuggerBanner
@@ -1659,6 +1794,8 @@ export default function PackageDesignerTab({
 
     <ExecutionOutputDock
       open={outputOpen}
+      activeTab={activeDockTab}
+      onSelectTab={setActiveDockTab}
       status={execStatus}
       packageName={graphMeta.packageName || packageName}
       ssisHostPid={execState?.ssisHostPid}
@@ -1668,6 +1805,22 @@ export default function PackageDesignerTab({
       warningCount={execState?.warningCount ?? 0}
       droppedCount={execState?.droppedCount ?? 0}
       summary={execState?.summary}
+      linterDiagnostics={linterDiagnostics}
+      validationDiagnostics={validationDiagnostics}
+      linting={diagState?.linting ?? false}
+      validating={diagState?.validating ?? false}
+      lintError={diagState?.lintError}
+      validationSummary={diagState?.validationSummary}
+      validationStatus={diagState?.validationStatus ?? 'idle'}
+      validationMode={diagState?.validationMode}
+      validationElapsedMs={diagState?.validationElapsedMs}
+      lintConfigLoaded={diagState?.lintConfigLoaded ?? false}
+      diagnosticsTruncated={(diagState?.lintTruncated ?? false) || (diagState?.validationTruncated ?? false)}
+      validateDisabledReason={validateDisabledReason}
+      onRefreshLint={handleRefreshLint}
+      onValidatePackage={() => { void handleValidatePackage() }}
+      onClearValidation={() => ssisStudio.clearValidationDiagnostics(packageId)}
+      onJumpToDiagnostic={handleJumpToDiagnostic}
       onClear={() => ssisStudio.clearExecutionOutput(packageId)}
       onClose={() => setOutputOpen(false)}
     />

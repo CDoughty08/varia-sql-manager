@@ -162,6 +162,32 @@ const execStopResultSchema = z.object({
   found: z.boolean()
 }).strict()
 
+const validationDiagnosticSchema = z.object({
+  code: z.string().min(1).max(64),
+  severity: z.enum(['error', 'warning', 'info']),
+  source: z.literal('validate'),
+  message: z.string().max(4096),
+  nodeId: z.string().max(1024).optional(),
+  refId: z.string().max(1024).optional(),
+  objectName: z.string().max(260).optional(),
+  subComponent: z.string().max(260).optional(),
+  errorCode: z.number().int().optional()
+}).strict()
+
+const execValidateResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'cancelled', 'unsupported']),
+  mode: z.enum(['package', 'project']),
+  elapsedMs: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  warningCount: z.number().int().min(0),
+  infoCount: z.number().int().min(0),
+  truncated: z.boolean(),
+  diagnostics: z.array(validationDiagnosticSchema).max(2000),
+  message: z.string().max(4096),
+  code: z.string().max(64).optional()
+}).strict()
+
 const extensionTaskInfoSchema = z.object({
   id: z.string().min(1).max(512),
   name: z.string().min(1).max(260),
@@ -433,6 +459,15 @@ export class SsisHostSupervisor {
     return this.request('ssisHost.exec.stop', params, options)
   }
 
+  /** Runs explicit on-demand Executable.Validate(...) strictly in memory inside Varia.SsisHost without executing tasks. */
+  async validatePackage(
+    params: SsisHostMethods['ssisHost.exec.validate']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.exec.validate']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.exec.validate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
   async request<M extends SsisHostMethod>(
     method: M,
     params: SsisHostMethods[M]['params'],
@@ -626,8 +661,9 @@ export class SsisHostSupervisor {
                         : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
                           : method === 'ssisHost.exec.run' ? execRunResultSchema
                             : method === 'ssisHost.exec.resume' ? execResumeResultSchema
-                              : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
-                                : execStopResultSchema
+                              : method === 'ssisHost.exec.validate' ? execValidateResultSchema
+                                : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
+                                  : execStopResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
     return parsed.data

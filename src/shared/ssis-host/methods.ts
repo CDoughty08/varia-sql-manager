@@ -258,6 +258,40 @@ export interface SsisHostMethods {
       readonly found: boolean
     }
   }
+  'ssisHost.exec.validate': {
+    params: {
+      readonly trusted: boolean
+      readonly kind?: 'package' | 'project'
+      readonly stageId?: string
+      readonly packageXmlBase64?: string
+      readonly packageEntryName?: string
+      readonly packagePassword?: string
+      readonly targetBand?: SsisHostTargetBand
+    }
+    result: {
+      readonly ok: boolean
+      readonly status: 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
+      readonly mode: 'package' | 'project'
+      readonly elapsedMs: number
+      readonly errorCount: number
+      readonly warningCount: number
+      readonly infoCount: number
+      readonly truncated: boolean
+      readonly diagnostics: readonly {
+        readonly code: string
+        readonly severity: 'error' | 'warning' | 'info'
+        readonly source: 'validate'
+        readonly message: string
+        readonly nodeId?: string
+        readonly refId?: string
+        readonly objectName?: string
+        readonly subComponent?: string
+        readonly errorCode?: number
+      }[]
+      readonly message: string
+      readonly code?: string
+    }
+  }
   'ssisHost.extensions.list': {
     params: {
       readonly targetBand?: SsisHostTargetBand
@@ -295,6 +329,7 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true },
   'ssisHost.exec.resume': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 },
+  'ssisHost.exec.validate': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
   'ssisHost.extensions.list': { kind: 'unary', deadlineMs: 30_000 }
 }
 

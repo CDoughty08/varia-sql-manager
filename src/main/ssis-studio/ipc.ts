@@ -39,6 +39,7 @@ import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
 import { registerSsisStudioDeployIpc } from './deploy-handlers'
 import { registerSsisStudioExtensionsIpc, type SsisExtensionsService } from './extensions'
+import { registerSsisStudioDiagnosticsIpc, type SsisDiagnosticsService } from './diagnostics'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -49,6 +50,7 @@ export interface SsisStudioIpcDeps {
   readonly winforms?: SsisWinFormsService
   readonly execution?: SsisExecutionService
   readonly extensions?: SsisExtensionsService
+  readonly diagnostics?: SsisDiagnosticsService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
   readonly bundledSdkDir?: string
@@ -365,5 +367,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   registerSsisStudioDeployIpc(deps)
   if (deps.extensions) {
     registerSsisStudioExtensionsIpc({ ipcMain, trusted, extensions: deps.extensions })
+  }
+  if (deps.diagnostics) {
+    registerSsisStudioDiagnosticsIpc({ ipcMain, trusted, diagnostics: deps.diagnostics })
   }
 }

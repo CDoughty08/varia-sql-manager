@@ -646,7 +646,10 @@ describe('IPC validation', () => {
       'ssisStudio.saveDataFlow',
       'ssisStudio.refreshMetadata',
       'ssisStudio.planSchemaPropagation',
-      'ssisStudio.applySchemaPropagation'
+      'ssisStudio.applySchemaPropagation',
+      'ssisStudio.diagnostics.lintPackage',
+      'ssisStudio.diagnostics.buildValidationProjectStream',
+      'ssisStudio.diagnostics.readValidationProjectStreamChunk'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)
@@ -673,6 +676,10 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.testConnection'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.readPackageXml'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.readPackageXml'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.buildValidationProjectStream'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.readValidationProjectStreamChunk'].sensitiveResponse).toBe(true)
+    expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.diagnostics.lintPackage'].sensitiveResponse).toBeUndefined()
     expect(methodPolicies['ssisStudio.applyPackageXml'].sensitive).toBe(true)
 
     // Parity between TS methodPolicies sensitiveResponse entries and C# SqlService.SensitiveResponseMethods.
@@ -685,7 +692,11 @@ describe('IPC validation', () => {
       .map(([name]) => name)
       .sort()
     expect(tsSensitiveResponses).toEqual(csharpSensitiveResponses)
-    expect(tsSensitiveResponses).toEqual(['ssisStudio.readPackageXml'])
+    expect(tsSensitiveResponses).toEqual([
+      'ssisStudio.diagnostics.buildValidationProjectStream',
+      'ssisStudio.diagnostics.readValidationProjectStreamChunk',
+      'ssisStudio.readPackageXml'
+    ])
   })
   it('keeps Varia.Ssis.ScriptLangHost sidecar methods isolated from Varia.Backend schemas and matching C# ScriptLangMethodNames', () => {
     expect(scriptLangMethods.length).toBeGreaterThan(0)

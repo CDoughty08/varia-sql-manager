@@ -82,6 +82,12 @@ import type {
   SsisListExtensionsInput
 } from './ssis-studio/extensions.ts'
 import type {
+  SsisLintPackageInput,
+  SsisLintPackageResult,
+  SsisValidatePackageInput,
+  SsisValidatePackageResult
+} from './ssis-studio/diagnostics.ts'
+import type {
   SsisActiveExecutionSnapshot,
   SsisExecutionEvent,
   SsisResumeExecutionInput,
@@ -1637,6 +1643,8 @@ export interface SsisStudioApi {
   pickIspacFile?(): Promise<ApiResult<SsisPickedIspacFile | null>>
   importProject?(input: SsisImportProjectInput): Promise<ApiResult<SsisImportProjectView>>
   listExtensions?(input?: SsisListExtensionsInput): Promise<ApiResult<SsisExtensionsCatalogResult>>
+  lintPackage?(input: SsisLintPackageInput): Promise<ApiResult<SsisLintPackageResult>>
+  validatePackage?(input: SsisValidatePackageInput): Promise<ApiResult<SsisValidatePackageResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

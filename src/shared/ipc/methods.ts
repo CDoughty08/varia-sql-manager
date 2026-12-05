@@ -284,6 +284,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.diffDeploy': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000 },
   'ssisStudio.deployProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0 },
   'ssisStudio.importProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
+  'ssisStudio.diagnostics.lintPackage': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.diagnostics.buildValidationProjectStream': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000, sensitiveResponse: true },
+  'ssisStudio.diagnostics.readValidationProjectStreamChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -305,7 +308,9 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.readPackageXml', 'ssisStudio.applyPackageXml',
   'ssisStudio.loadDataFlow', 'ssisStudio.saveDataFlow', 'ssisStudio.refreshMetadata',
   'ssisStudio.planSchemaPropagation', 'ssisStudio.applySchemaPropagation',
-  'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject',
+  'ssisStudio.diagnostics.lintPackage', 'ssisStudio.diagnostics.buildValidationProjectStream',
+  'ssisStudio.diagnostics.readValidationProjectStreamChunk'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

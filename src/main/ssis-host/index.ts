@@ -21,3 +21,10 @@ export {
   type HostListExtensionsOptions,
   type SsisHostExtensionsClientDeps
 } from './extensions-client'
+export {
+  SsisHostValidateClient,
+  type HostValidateProjectParams,
+  type HostValidateStandaloneParams,
+  type SsisHostValidateClientDeps,
+  type SsisHostValidateTransport
+} from './validate-client'
