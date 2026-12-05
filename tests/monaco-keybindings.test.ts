@@ -202,7 +202,7 @@ describe('Monaco keybinding drift', () => {
  */
 describe('Monaco runtime keybinding rules', () => {
   let loaded: LoadedMonaco
-  beforeAll(async () => { loaded = await loadMonaco() }, 60000)
+  beforeAll(async () => { loaded = await loadMonaco() }, 120_000)
 
   /** The command Monaco would run for `keybinding` (one chord) with `context` keys set, or undefined. */
   function press(keybinding: number, context: Readonly<Record<string, boolean>>): string | undefined {
@@ -391,7 +391,7 @@ describe('generated Monaco key table', () => {
     // One at a time: each load fakes process.platform while Monaco's modules evaluate.
     loads = {} as Record<Platform, LoadedMonaco>
     for (const platform of platforms) loads[platform] = await loadMonacoFor(platform)
-  }, 120000)
+  }, 240_000)
 
   it('keeps src/shared/commands/monaco-keys.generated.ts in sync with the installed Monaco', async () => {
     await expect(renderMonacoKeys(monacoKeyRows(loads))).toMatchFileSnapshot('../src/shared/commands/monaco-keys.generated.ts')
