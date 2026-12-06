@@ -105,6 +105,111 @@ function readyToRunHeader(pe) {
 /** The backend assemblies a package must carry precompiled: Varia's own and the ones every connect and Script As loads. */
 export const readyToRunAssemblies = ['Varia.Backend.dll', 'Microsoft.Data.SqlClient.dll', 'Microsoft.SqlServer.Smo.dll']
 
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+/** Required sizes for Linux hicolor PNGs, Windows ICO frames, and macOS ICNS PNG chunks. */
+export const requiredLinuxIconSizes = [16, 32, 48, 64, 128, 256, 512]
+export const requiredIcoSizes = [16, 24, 32, 48, 64, 128, 256]
+export const requiredIcnsChunks = ['ic07', 'ic08', 'ic09', 'ic10', 'ic13', 'ic14']
+
+function pngDimensions(bytes) {
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(pngSignature) || bytes.toString('ascii', 12, 16) !== 'IHDR') return null
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+}
+
+function icoFrameSizes(bytes) {
+  if (bytes.length < 6 || bytes.readUInt16LE(0) !== 0 || bytes.readUInt16LE(2) !== 1) return null
+  const count = bytes.readUInt16LE(4)
+  if (count === 0 || bytes.length < 6 + count * 16) return null
+  const sizes = []
+  for (let i = 0; i < count; i++) {
+    const entry = 6 + i * 16
+    const width = bytes[entry] || 256, height = bytes[entry + 1] || 256
+    const size = bytes.readUInt32LE(entry + 8), offset = bytes.readUInt32LE(entry + 12)
+    if (width !== height || size < 40 || offset + size > bytes.length) return null
+    const payload = bytes.subarray(offset, offset + size)
+    const isPng = payload.subarray(0, 8).equals(pngSignature)
+    const isDib = payload.readUInt32LE(0) === 40 && payload.readInt32LE(4) === width
+    if (!isPng && !isDib) return null
+    sizes.push(width)
+  }
+  return sizes
+}
+
+function icnsPngChunks(bytes) {
+  if (bytes.length < 8 || bytes.toString('ascii', 0, 4) !== 'icns' || bytes.readUInt32BE(4) !== bytes.length) return null
+  const chunks = new Set()
+  let offset = 8
+  while (offset + 8 <= bytes.length) {
+    const type = bytes.toString('ascii', offset, offset + 4)
+    const size = bytes.readUInt32BE(offset + 4)
+    if (size < 8 || offset + size > bytes.length) return null
+    const payload = bytes.subarray(offset + 8, offset + size)
+    if (pngDimensions(payload)) chunks.add(type)
+    offset += size
+  }
+  return offset === bytes.length ? chunks : null
+}
+
+/** Problems with the OS application icons shipped under `build/`. */
+export function appIconProblems(root) {
+  const problems = []
+  const icoPath = join(root, 'build', 'icon.ico')
+  if (!existsSync(icoPath)) problems.push('missing build/icon.ico')
+  else {
+    const sizes = icoFrameSizes(readFileSync(icoPath))
+    if (!sizes) problems.push('build/icon.ico is not a valid ICO file')
+    else {
+      const missing = requiredIcoSizes.filter(size => !sizes.includes(size))
+      if (missing.length) problems.push(`build/icon.ico lacks sizes: ${missing.join(', ')}`)
+    }
+  }
+  const icnsPath = join(root, 'build', 'icon.icns')
+  if (!existsSync(icnsPath)) problems.push('missing build/icon.icns')
+  else {
+    const chunks = icnsPngChunks(readFileSync(icnsPath))
+    if (!chunks) problems.push('build/icon.icns is not a valid ICNS file')
+    else {
+      const missing = requiredIcnsChunks.filter(chunk => !chunks.has(chunk))
+      if (missing.length) problems.push(`build/icon.icns lacks PNG chunks: ${missing.join(', ')}`)
+    }
+  }
+  const pngPath = join(root, 'build', 'icon.png')
+  if (!existsSync(pngPath)) problems.push('missing build/icon.png')
+  else {
+    const dims = pngDimensions(readFileSync(pngPath))
+    if (!dims || dims.width !== 512 || dims.height !== 512) problems.push('build/icon.png must be a 512x512 PNG')
+  }
+  for (const size of requiredLinuxIconSizes) {
+    const rel = `build/icons/${size}x${size}.png`
+    const filePath = join(root, 'build', 'icons', `${size}x${size}.png`)
+    if (!existsSync(filePath)) { problems.push(`missing ${rel}`); continue }
+    const dims = pngDimensions(readFileSync(filePath))
+    if (!dims || dims.width !== size || dims.height !== size) problems.push(`${rel} must be a ${size}x${size} PNG`)
+  }
+  return problems
+}
+
+/** Problems with the packaged OS icon resources inside an unpacked app's `resources` (or macOS `Resources`) directory. */
+export function packagedIconProblems(resourcesDir, platform = process.platform) {
+  const problems = []
+  if (platform === 'linux') {
+    const linuxIcon = join(resourcesDir, 'icons', '256x256.png')
+    if (!existsSync(linuxIcon)) problems.push('missing resources/icons/256x256.png')
+    else {
+      const dims = pngDimensions(readFileSync(linuxIcon))
+      if (!dims || dims.width !== 256 || dims.height !== 256) problems.push('resources/icons/256x256.png is not a valid 256x256 PNG')
+    }
+  } else if (platform === 'darwin') {
+    const macIcon = join(resourcesDir, 'icon.icns')
+    if (!existsSync(macIcon)) problems.push('missing Resources/icon.icns')
+    else {
+      const chunks = icnsPngChunks(readFileSync(macIcon))
+      if (!chunks || requiredIcnsChunks.some(chunk => !chunks.has(chunk))) problems.push('Resources/icon.icns is not a valid ICNS bundle icon')
+    }
+  }
+  return problems
+}
+
 // node scripts/packaged-contents.mjs: the same check of main and preload on the build in out/ (npm run check and
 // build:smoke run it after electron-vite build), so a pull request learns of an unbundled import before a release does.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
@@ -112,5 +217,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (!built.has('out/main/index.js')) { console.error('out/main/index.js is missing: run electron-vite build first.'); process.exit(1) }
   const problems = asarProblems(built)
   if (problems.length) { console.error(`The build loads modules it does not bundle: ${problems.join('; ')}`); process.exit(1) }
+  if (existsSync(join(process.cwd(), 'build'))) {
+    const iconProblems = appIconProblems(process.cwd())
+    if (iconProblems.length) { console.error(`Application icon assets have problems: ${iconProblems.join('; ')}`); process.exit(1) }
+  }
   console.log(`out/main and out/preload load only Electron and Node's own modules (${built.size} scripts).`)
 }

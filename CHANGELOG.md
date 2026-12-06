@@ -11,9 +11,13 @@
 #### Workbench
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
-- **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle seal intervals even when rows straddle TDS packets mid-row, without per-read timer churn; Copy through a sorted or filtered view refuses selections past the separator floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
+- **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
 
 ### Changes to everyday use
+
+#### Workbench
+
+- **Linux keyring and AppArmor guidance:** Keyring notices and docs now explain starting Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6` on Linux window managers that Chromium does not auto-detect, and the Linux sandbox refusal now points to AppArmor user-namespace install notes instead of a nonexistent setuid package.
 
 #### Integration Services
 
@@ -45,16 +49,19 @@
 - **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
 - **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.
 - **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
+- **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 
 #### Results grids
 
 - **Open Value and row highlighting follow the drawn sort order:** Open Value and row highlighting now follow the grid's currently drawn sort order while a new sort or filter view is being swapped in.
+- **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle intervals even when rows span network packets mid-row. Copying from a sorted or filtered view now rejects selections past the copy size floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
 
 #### Connections
 
 - **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
 - **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
+- **Locked and expired SQL login errors:** Locked or expired SQL Server login errors now prompt for credentials instead of reporting a network failure.
 
 #### Google BigQuery
 

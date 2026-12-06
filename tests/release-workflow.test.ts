@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
+import { windowIconPath } from '../src/main/window-icon'
+import { appIconProblems, packagedIconProblems } from '../scripts/packaged-contents.mjs'
 import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
@@ -283,5 +285,36 @@ describe('Release builds', () => {
     for (const [platform, exe] of [['win32', 'Varia.Backend.exe'], ['linux', 'Varia.Backend'], ['darwin', 'Varia.Backend']] as const) {
       expect(backendSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, exe))
     }
+  })
+
+  it('ships valid Windows ICO, macOS ICNS, and Linux PNG application icons and bundles the Linux window icon', () => {
+    expect(appIconProblems('.')).toEqual([])
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^linux:\n[\s\S]*? {2}extraResources:\n {4}- from: build\/icons\n {6}to: icons\n {6}filter: \['256x256\.png'\]/m)
+    expect(readFileSync('scripts/appimage-check.mjs', 'utf8')).toContain("'resources/icons/256x256.png'")
+    expect(readFileSync('scripts/packaged-smoke.mjs', 'utf8')).toContain('packagedIconProblems(resources, process.platform)')
+    // Packaged and dev Linux window icon resolution; Windows/macOS use executable/bundle icons directly.
+    expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBe(join('opt', 'varia', 'resources', 'icons', '256x256.png'))
+    expect(windowIconPath({ platform: 'linux', packaged: false, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('repo', 'out', 'main'), exists: () => true })).toBe(join('repo', 'build', 'icons', '256x256.png'))
+    expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => false })).toBeUndefined()
+    expect(windowIconPath({ platform: 'win32', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
+    expect(windowIconPath({ platform: 'darwin', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
+    // packagedIconProblems validates Linux and macOS packaged resources and catches missing/corrupt files.
+    const stage = mkdtempSync(join(tmpdir(), 'varia-icon-pkg-'))
+    try {
+      expect(packagedIconProblems(stage, 'linux')).toEqual(['missing resources/icons/256x256.png'])
+      expect(packagedIconProblems(stage, 'darwin')).toEqual(['missing Resources/icon.icns'])
+      expect(packagedIconProblems(stage, 'win32')).toEqual([])
+      mkdirSync(join(stage, 'icons'), { recursive: true })
+      writeFileSync(join(stage, 'icons', '256x256.png'), readFileSync(join('build', 'icons', '256x256.png')))
+      writeFileSync(join(stage, 'icon.icns'), readFileSync(join('build', 'icon.icns')))
+      expect(packagedIconProblems(stage, 'linux')).toEqual([])
+      expect(packagedIconProblems(stage, 'darwin')).toEqual([])
+    } finally { rmSync(stage, { recursive: true, force: true }) }
+  })
+
+  it('registers .sql and .sqlplan file associations in electron-builder.yml', () => {
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
   })
 })
