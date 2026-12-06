@@ -1213,6 +1213,62 @@ internal static class LiveSchedulerChecks
                 && missed.Unrecomputed is [var missedId] && missedId == historySpec.Id,
                 "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, preserves cache on ReleaseConnection, and notifies Idle() to release cache on pause/idle");
         }
+        {
+            // H11/H15/M2: LiveService.Update routes view/filter patches to Recompute when CanRecomputeProbe is true
+            // and sort patches to Recompute when CanRecomputeSort is true — even while the view is paused — without calling SampleAsync.
+            var host = new ScriptedOpenHost(id);
+            var sampler = new RecomputeRouteSampler();
+            using var live = new LiveService(host, LiveCatalog.Current) { TestSampler = _ => sampler };
+            using var recorder = new LiveRecorder(1);
+            var subId = Guid.NewGuid().ToString();
+            var listProbe = Varia.Backend.Agent.AgentJobsReader.ListProbe;
+            var task = live.SubscribeAsync(new LiveSubscribeArgs(subId, id, "agent.jobs", [new LiveProbeArgs(listProbe, 5_000)]), recorder.Context, HostChecks.Json);
+            await sampler.FirstSample.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            live.Update(new LiveUpdateArgs(subId, "agent.jobs", Paused: true), HostChecks.Json);
+            var samplesBefore = sampler.Samples;
+            live.Update(new LiveUpdateArgs(subId, "agent.jobs", Probes: [new LiveProbeArgs(listProbe, View: "failed", Filter: new("nightly"), Sort: [new LiveSortArgs("name", true)])]), HostChecks.Json);
+            await sampler.FirstRecompute.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            check(sampler.Recomputes >= 1 && sampler.Samples == samplesBefore && sampler.Resorts == 0,
+                $"H11/H15/M2: LiveService.Update routes view/filter/sort patches through Recompute while paused with zero SampleAsync or Resort calls (recomputes={sampler.Recomputes}, samples={sampler.Samples - samplesBefore}, resorts={sampler.Resorts})");
+            live.CancelAll();
+            await task;
+        }
+    }
+
+    private sealed class RecomputeRouteSampler : ILiveSampler
+    {
+        public int Samples;
+        public int Recomputes;
+        public int Resorts;
+        public TaskCompletionSource FirstSample { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstRecompute { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int? PeriodMs => null;
+        public bool Ended => false;
+        public Task<LiveOpening> OpenAsync(IReadOnlyList<LiveProbeState> probes, IReadOnlyList<LiveCursor> resume, CancellationToken token) =>
+            Task.FromResult(new LiveOpening(probes.Select(probe => new LiveOpenedProbe(probe.Spec.Id, probe.IntervalMs, probe.Spec.IntervalMs.Min, probe.Spec.IntervalMs.Max, probe.Paused ? "paused" : "fresh")).ToList()));
+        public Task<LiveSampleBatch> SampleAsync(IReadOnlyList<LiveDue> due, CancellationToken token)
+        {
+            Interlocked.Increment(ref Samples);
+            FirstSample.TrySetResult();
+            return Task.FromResult(new LiveSampleBatch(due.Select(item => new LiveSample(item.Probe.Spec.Id, 1, item.Probe.EffectiveIntervalMs)).ToList(), []));
+        }
+        public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due)
+        {
+            Interlocked.Increment(ref Resorts);
+            return new LiveSampleBatch([], []);
+        }
+        public bool CanRecomputeProbe(string probe) => probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
+        public bool CanRecomputeSort(string probe) => probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
+        public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> due, bool beginTick = true)
+        {
+            Interlocked.Increment(ref Recomputes);
+            FirstRecompute.TrySetResult();
+            return new LiveSampleBatch(due.Select(item => new LiveSample(item.Due.Probe.Spec.Id, 0, item.Due.Probe.EffectiveIntervalMs, Resorted: true)).ToList(), []);
+        }
+        public void Apply(object args) { }
+        public uint[] Keep() => [];
+        public void Release() { }
+        public void Dispose() { }
     }
 
     private sealed class StubRecomputeReader(LiveProbeJson spec) : ILiveSqlReader

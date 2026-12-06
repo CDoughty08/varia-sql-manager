@@ -697,6 +697,8 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
     public LiveArgsPlan ApplyArgs(object args) => sourceReader is null ? new([], []) : sourceReader.ApplyArgs(args);
     public IReadOnlyCollection<string>? Rereads(object args) => sourceReader is null ? [] : sourceReader.Rereads(args);
     public IReadOnlyCollection<string> Recomputes(object args) => sourceReader is null ? [] : sourceReader.Recomputes(args);
+    public bool CanRecomputeProbe(string probe) => sourceReader?.CanRecomputeProbe(probe) == true;
+    public bool CanRecomputeSort(string probe) => sourceReader?.CanRecomputeSort(probe) == true;
     public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true)
     {
         if (sourceReader is null) return new([], []);

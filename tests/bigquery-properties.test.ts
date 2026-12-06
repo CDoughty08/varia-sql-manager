@@ -13,7 +13,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import {
   activeLogicalBytes, allStructPaths, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis,
   bigQueryStorageFacts, bigQueryVitalsStorageFacts, compressionRatio, countSchemaStats, flattenSchemaRows,
-  formatBigQueryType, hasStorageOrLayout, partitionColumnName, schemaRowsToLocalTable, shortPartitionLabel,
+  formatBigQueryType, hasStorageOrLayout, partitionColumnName, routineArgumentsToLocalTable, schemaRowsToLocalTable, shortPartitionLabel,
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
 import { BigQueryPropertiesService, bigQueryPreviewOutcome, bigQueryPreviewReadFailure } from '../src/renderer/src/explorer/BigQueryPropertiesService'
@@ -923,6 +923,61 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.textContent).toContain('restricted')
     } finally {
       bigQueryProperties.dispose()
+      fixture.dispose()
+    }
+  })
+
+  it('matches implicit IN mode and (unnamed) parameters when filtering routine arguments', () => {
+    const args = [
+      { name: 'amount', type: 'NUMERIC' },
+      { name: 'total', type: 'FLOAT64', mode: 'OUT' },
+      { name: '', type: 'STRING' }
+    ]
+    expect(routineArgumentsToLocalTable(args, 'in').rows).toEqual([
+      ['amount', 'NUMERIC', 'IN', ''],
+      ['(unnamed)', 'STRING', 'IN', '']
+    ])
+    expect(routineArgumentsToLocalTable(args, 'unnamed').rows).toEqual([
+      ['(unnamed)', 'STRING', 'IN', '']
+    ])
+    expect(routineArgumentsToLocalTable(args, 'out').rows).toEqual([
+      ['total', 'FLOAT64', 'OUT', '']
+    ])
+  })
+
+  it('cancels in-flight bigquery.properties requests via explorerCancel on refresh, disconnect, close, and dispose', () => {
+    const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
+    const connections = new ConnectionsStore([{ id: 'bq-1' }])
+    const explorerCancel = vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    const bigQueryPropertiesApi = vi.fn(() => new Promise<ApiResult<BigQueryProperties>>(() => {}))
+    let ids = 0
+    const service = new BigQueryPropertiesService({
+      api: { bigQueryProperties: bigQueryPropertiesApi, explorerCancel },
+      documents: fixture.documents,
+      connections,
+      newId: () => `bq-prop-${++ids}`
+    })
+    try {
+      const firstDoc = service.open(node('bqTable'))!
+      const req1 = (bigQueryPropertiesApi.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId
+      void service.refresh(firstDoc)
+      expect(explorerCancel).toHaveBeenCalledWith([req1])
+      const req2 = (bigQueryPropertiesApi.mock.calls[1] as unknown as [{ requestId: string }])[0].requestId
+      service.closed(firstDoc)
+      expect(explorerCancel).toHaveBeenCalledWith([req2])
+
+      const secondDoc = service.open(node('bqTable', { label: 'customers', ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'customers' } } }))!
+      const req3 = (bigQueryPropertiesApi.mock.calls[2] as unknown as [{ requestId: string }])[0].requestId
+      connections.set([])
+      expect(explorerCancel).toHaveBeenCalledWith([req3])
+
+      connections.set([{ id: 'bq-1' }])
+      void service.refresh(secondDoc)
+      const req4 = (bigQueryPropertiesApi.mock.calls[3] as unknown as [{ requestId: string }])[0].requestId
+      service.dispose()
+      expect(explorerCancel).toHaveBeenCalledWith([req4])
+    } finally {
+      service.dispose()
       fixture.dispose()
     }
   })

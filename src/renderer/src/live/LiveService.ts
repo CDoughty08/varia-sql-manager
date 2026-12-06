@@ -1209,10 +1209,18 @@ class Handle implements LiveHandle {
       else Object.assign(next, { [key]: patch[key] })
     }
     const interval = next.intervalMs !== settings.intervalMs
+    const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || next.view !== settings.view || !sameFilter(next.filter, settings.filter)
     this.settings.set(probe, next)
     if (interval) this.service.rebalance()
+    if (!interval && !discrete) return
+    // Reflect the updated probe state immediately in snapshots so discrete controls (sort headers, rank chips, view tiles) do not lag behind clicks.
+    this.changed()
     this.clearTimer('debounceTimer')
-    this.debounceTimer = this.service.timers.setTimeout(() => { this.debounceTimer = undefined; this.queueSync(); this.changed() }, liveServiceLimits.settingsDebounceMs)
+    if (discrete) {
+      this.queueSync()
+      return
+    }
+    this.debounceTimer = this.service.timers.setTimeout(() => { this.debounceTimer = undefined; this.queueSync() }, liveServiceLimits.settingsDebounceMs)
   }
 
   setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void {

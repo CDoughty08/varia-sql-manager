@@ -2407,4 +2407,84 @@ describe('Agent and SSISDB search behavior', () => {
     expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, subtype: 'powershell' })).toBe('step-powershell')
     expect(hitIcon({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 3' }, subtype: 'cmdexec' })).toBe('step-cmdexec')
   })
+
+  it('clears pending typing debounce timers on Enter search, server switch, All Servers toggle, and option change', async () => {
+    const { service, calls, pendingSearch, connections, timers } = harness({ indexOnConnect: false })
+    connections.set([connection('a'), connection('b')])
+    const id = service.open('a')!
+
+    // Typing schedules a debounce timer; pressing Enter (search) clears it so advancing timers does not send a duplicate search.
+    service.setQuery(id, { text: 'orders' })
+    const beforeEnter = calls.search.length
+    void service.search(id)
+    expect(calls.search.length).toBe(beforeEnter + 1)
+    timers.run()
+    expect(calls.search.length).toBe(beforeEnter + 1)
+    pendingSearch.at(-1)!({ ok: true, value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+
+    // Typing then switching server clears the pending timer so it cannot fire a duplicate search after setConnection.
+    service.setQuery(id, { text: 'invoices' })
+    const beforeSwitch = calls.search.length
+    service.setConnection(id, 'b')
+    expect(calls.search.length).toBe(beforeSwitch + 1)
+    timers.run()
+    expect(calls.search.length).toBe(beforeSwitch + 1)
+    pendingSearch.at(-1)!({ ok: true, value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+
+    // Typing then toggling All Servers clears the pending timer as well.
+    service.setQuery(id, { text: 'payments' })
+    const beforeAll = calls.search.length
+    service.setAllServers(id)
+    expect(calls.search.length).toBe(beforeAll + 2)
+    timers.run()
+    expect(calls.search.length).toBe(beforeAll + 2)
+    service.dispose()
+  })
+
+  it('recovers cleanly from rejected explorerSearch IPC promises in single-server and All-Servers modes', async () => {
+    const rejectors: ((error: Error) => void)[] = []
+    const resolvers: ((value: ApiResult<ObjectSearchResult>) => void)[] = []
+    const api: ObjectSearchOptions['api'] = {
+      explorerIndex: vi.fn(async () => ({ ok: true as const, value: { status: status(), elapsedMs: 1 } })),
+      explorerSearch: vi.fn(() => new Promise<ApiResult<ObjectSearchResult>>((resolve, reject) => {
+        resolvers.push(resolve)
+        rejectors.push(reject)
+      })),
+      explorerCancel: vi.fn(async ids => ({ ok: true as const, value: { cancelled: ids.length } })),
+      onExplorerIndexProgress: () => () => {}
+    }
+    const connections = new Connections([connection('a'), connection('b')])
+    let nextId = 0
+    const service = new ObjectSearchService({
+      api,
+      documents: { openCustom: vi.fn((_k, title, connectionId, database) => ({ id: 'doc-1', kind: 'objectSearch', name: title, dirty: false, connectionId, database })), registerProvider: vi.fn(() => ({ dispose: () => {} })), get: vi.fn(), activate: vi.fn(), getSnapshot: vi.fn() } as unknown as ObjectSearchOptions['documents'],
+      connections,
+      settings: { get: ((key: string) => key === 'objectExplorer.search.indexOnConnect' ? false : true) as ObjectSearchOptions['settings']['get'] },
+      events: { subscribe: () => ({ dispose: () => {} }) },
+      newId: () => `req-${++nextId}`
+    })
+
+    // Single-server IPC rejection must clear requestId and surface the error instead of sticking on "Searching…".
+    const id = service.open('a', 'orders')!
+    expect(service.getSnapshot().documents[id].requestId).toBeDefined()
+    rejectors[0]!(new Error('IPC channel closed'))
+    await settle()
+    expect(service.getSnapshot().documents[id].requestId).toBeUndefined()
+    expect(service.getSnapshot().documents[id].error).toBe('IPC channel closed')
+
+    // All-Servers fanout: one server rejecting must not deadlock the fanout; remaining servers still land cleanly.
+    service.setAllServers(id)
+    expect(service.getSnapshot().documents[id].requestId).toBeDefined()
+    rejectors[1]!(new Error('Server A IPC dropped'))
+    resolvers[2]!({ ok: true, value: { hits: [hit], total: 1, partial: false, elapsedMs: 2, index: status() } })
+    await settle()
+    const doc = service.getSnapshot().documents[id]
+    expect(doc.requestId).toBeUndefined()
+    expect(doc.servers?.find(s => s.connectionId === 'a')?.error).toBe('Server A IPC dropped')
+    expect(doc.servers?.find(s => s.connectionId === 'b')?.error).toBeUndefined()
+    expect(doc.servers?.find(s => s.connectionId === 'b')?.result?.hits).toHaveLength(1)
+    service.dispose()
+  })
 })

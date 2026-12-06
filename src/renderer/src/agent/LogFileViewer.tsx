@@ -35,11 +35,18 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
 /** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
-function TextBox({ id, value, onCommit }: { readonly id: string; readonly value: string; readonly onCommit: (text: string) => void }) {
+function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
+  readonly id: string
+  readonly value: string
+  readonly clearSeq: number
+  readonly onCommit: (text: string) => void
+  readonly onDraft: (drafting: boolean) => void
+}) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
   commit.current = onCommit
-  useEffect(() => setDraft(value), [value])
+  useEffect(() => setDraft(value), [value, clearSeq])
+  useEffect(() => onDraft(draft !== value), [draft, value, onDraft])
   useEffect(() => {
     if (draft === value) return
     const timer = window.setTimeout(() => commit.current(draft), 300)
@@ -56,6 +63,45 @@ function TextBox({ id, value, onCommit }: { readonly id: string; readonly value:
     <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
+}
+
+/** The step-number filter: debounced like TextBox, clamps out-of-range values on commit instead of wiping while typing, and disabled in error-log-only mode. */
+function StepBox({ value, clearSeq, disabled, onCommit, onDraft }: {
+  readonly value: number | undefined
+  readonly clearSeq: number
+  readonly disabled: boolean
+  readonly onCommit: (step: number | undefined) => void
+  readonly onDraft: (drafting: boolean) => void
+}) {
+  const committed = value === undefined ? '' : String(value)
+  const [draft, setDraft] = useState(committed)
+  const commit = useRef(onCommit)
+  commit.current = onCommit
+  useEffect(() => setDraft(committed), [committed, clearSeq])
+  useEffect(() => onDraft(draft !== committed), [draft, committed, onDraft])
+  const apply = (raw: string) => {
+    const trimmed = raw.trim()
+    if (trimmed === '') { setDraft(''); commit.current(undefined); return }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed)) { setDraft(committed); return }
+    const clamped = Math.min(historyMaxStep, Math.max(0, Math.trunc(parsed)))
+    setDraft(String(clamped))
+    commit.current(clamped)
+  }
+  useEffect(() => {
+    if (disabled || draft === committed) return
+    const timer = window.setTimeout(() => apply(draft), 300)
+    return () => window.clearTimeout(timer)
+  }, [draft, committed, disabled])
+  const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') { event.preventDefault(); apply(draft) }
+    else if (event.key === 'Escape' && draft !== committed) { event.preventDefault(); event.stopPropagation(); setDraft(committed) }
+  }
+  return <input type="number" aria-label="Step" min={0} max={historyMaxStep} placeholder="Step #" value={draft} disabled={disabled}
+    title={disabled ? 'Step # filters job history only' : `Keep runs with this step number (0 to ${historyMaxStep})`}
+    className="property-input agent-mono lfv-step"
+    onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    onBlur={() => { if (draft !== committed) apply(draft) }} />
 }
 
 /** Select logs: searchable list with All jobs (checked, unchecked or mixed), each job the login sees, error logs, and retention caps. */
@@ -269,6 +315,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const [copied, setCopied] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(true)
+  const [textDrafting, setTextDrafting] = useState(false)
+  const [stepDrafting, setStepDrafting] = useState(false)
+  const [clearSeq, setClearSeq] = useState(0)
   const sourcesToggleRef = useRef<HTMLButtonElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
   const railHadFocusRef = useRef(false)
@@ -317,6 +366,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const runsShown = !none && !unavailable && !historyError
   const message = state.message
   const logs = state.logs.length > 0
+  const errorLogOnly = none && logs
+  const drafting = textDrafting || (!errorLogOnly && stepDrafting)
   const detailStep = state.selectedStep ?? state.headStep
   const runKey = state.run ? historyRunKeyText(state.run) : undefined
   const stepsWaiting = service.stepsWaiting(documentId)
@@ -387,15 +438,17 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           segments={historyWindows.map(window => ({ value: window.days === undefined ? 'all' : String(window.days), label: window.label }))}
           value={state.days === undefined ? 'all' : String(state.days)}
           onChange={value => service.setDays(documentId, value === 'all' ? undefined : Number(value))} />
-        <select aria-label="Outcome" className="activity-select lfv-outcome" value={state.outcome ?? ''}
+        <select aria-label="Outcome" className="activity-select lfv-outcome" value={state.outcome ?? ''} disabled={errorLogOnly}
+          title={errorLogOnly ? 'Outcome filters job history only' : 'Filter runs by outcome'}
           onChange={event => service.setOutcome(documentId, (event.target.value || undefined) as HistoryOutcome | undefined)}>
           <option value="">Outcome: All</option>
           {historyOutcomes.map(outcome => <option key={outcome} value={outcome}>{historyOutcomeLabels[outcome]}</option>)}
         </select>
-        <TextBox id={documentId} value={state.text} onCommit={text => service.setText(documentId, text)} />
-        <input type="number" aria-label="Step" min={0} max={historyMaxStep} placeholder="Step #" value={state.step ?? ''} className="property-input agent-mono lfv-step"
-          onChange={event => { const value = event.target.value === '' ? undefined : Math.trunc(Number(event.target.value)); service.setStep(documentId, value !== undefined && value >= 0 && value <= historyMaxStep ? value : undefined) }} />
-        <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0} onClick={() => service.clearFilters(documentId)}
+        <TextBox id={documentId} value={state.text} clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setTextDrafting} />
+        <StepBox value={state.step} clearSeq={clearSeq} disabled={errorLogOnly} onCommit={step => service.setStep(documentId, step)} onDraft={setStepDrafting} />
+        <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }}
           aria-label="Clear filters" title="Clear filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
       </div>
       {removed && runsShown && <div className="lfv-removed" role="note" aria-label="Runs with deleted history">

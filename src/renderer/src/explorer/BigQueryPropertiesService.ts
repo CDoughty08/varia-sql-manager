@@ -82,7 +82,7 @@ export interface BigQueryPropertiesView {
 export interface BigQueryPropertiesSnapshot { readonly views: Readonly<Record<string, BigQueryPropertiesView>> }
 
 export interface BigQueryPropertiesOptions {
-  readonly api: Pick<VariaApi, 'bigQueryProperties'> & Partial<Pick<VariaApi, 'scriptObjects' | 'cancelScripting' | 'execute' | 'cancel'>>
+  readonly api: Pick<VariaApi, 'bigQueryProperties'> & Partial<Pick<VariaApi, 'explorerCancel' | 'scriptObjects' | 'cancelScripting' | 'execute' | 'cancel'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider'> & Partial<Pick<DocumentService, 'activate'>>
   readonly connections?: ExternalStore<readonly (ConnectionAvailability & { readonly id: string })[]>
   readonly results?: Pick<ResultsService, 'begin' | 'finish' | 'release'>
@@ -272,9 +272,11 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const view = this.view(id)
     if (!view || this.disposed) return
     if (!this.isLive(view.connectionId)) {
+      this.cancelProperties(id)
       this.set(id, { ...view, loading: false, error: disconnectedMessage })
       return
     }
+    this.cancelProperties(id)
     this.stopDdl(id)
     const reloadPreview = view.activeTab === 'preview' && view.kind === 'bqTable'
     this.releasePreview(id)
@@ -474,6 +476,18 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     if (view && !this.disposed && !flight.cancelled) this.set(id, { ...view, ddl: state })
   }
 
+  private cancelProperties(id: string): void {
+    const requestId = this.requests.get(id)
+    if (!requestId) return
+    this.requests.delete(id)
+    this.cancelPropertyRequests([requestId])
+  }
+
+  private cancelPropertyRequests(ids: readonly string[]): void {
+    if (!ids.length || !this.o.api.explorerCancel) return
+    try { reportCancel(this.o.api.explorerCancel(ids)) } catch (error) { onUnexpectedError(error) }
+  }
+
   private stopDdl(id: string): void {
     const flight = this.ddlFlights.get(id)
     if (!flight) return
@@ -510,7 +524,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
       const previewNeedsUpdate = view.preview !== undefined
         && !(view.preview.status === 'error' && view.preview.message === disconnectedMessage)
       if (!requestPending && !ddlLoading && !previewNeedsUpdate && !this.ddlFlights.has(id) && !this.previewRuns.has(id)) continue
-      if (requestPending) this.requests.delete(id)
+      if (requestPending) this.cancelProperties(id)
       this.stopDdl(id)
       this.releasePreview(id)
       const current = this.view(id)
@@ -534,7 +548,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   focus(id: string): void { this.o.focus?.(id) }
   follows(): boolean { return false }
   closed(id: string): void {
-    this.requests.delete(id)
+    this.cancelProperties(id)
     this.stopDdl(id)
     this.releasePreview(id)
     const { [id]: _closed, ...views } = this.getSnapshot().views
@@ -544,9 +558,11 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    const pending = [...this.requests.values()]
+    this.requests.clear()
+    this.cancelPropertyRequests(pending)
     for (const id of [...this.ddlFlights.keys()]) this.stopDdl(id)
     for (const id of [...this.previewRuns.keys()]) this.releasePreview(id)
-    this.requests.clear()
     this.unsubscribeConnections?.()
     this.registration.dispose()
     this.clearListeners()

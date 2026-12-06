@@ -28,49 +28,57 @@ internal sealed class FuzzyName
     private readonly Word[] words;
     private readonly Word[] qualifiers;
     private readonly bool wholeWord;
+    private readonly bool caseSensitive;
+    /// <summary>True when the search has 2+ dots (e.g. db.schema.name or project.dataset.table), so qualifiers also search the database/project.</summary>
+    private readonly bool multiPart;
     // Scratch space for one search.
     private readonly List<(int Start, int Length)> spans = new(16);
     private readonly List<(int Start, int Length)> others = new(16);
     private ulong[] masks = new ulong[16];
     private char[] folded = new char[256];
+    private char[] outerBuffer = new char[256];
     private readonly char[] joined = new char[MaxWordChars];
     private readonly char[] codes = new char[2 * MaxWordChars + 2];
     private int[] previous = new int[MaxWordChars + 2], current = new int[MaxWordChars + 2], before = new int[MaxWordChars + 2];
 
-    private FuzzyName(Word[] words, Word[] qualifiers, bool wholeWord)
+    private FuzzyName(Word[] words, Word[] qualifiers, bool wholeWord, bool caseSensitive, bool multiPart)
     {
         this.words = words;
         this.qualifiers = qualifiers;
         this.wholeWord = wholeWord;
+        this.caseSensitive = caseSensitive;
+        this.multiPart = multiPart;
     }
 
     /// <summary>The fuzzy matcher for a search's text, or null when it has no word to match or too many or too long ones.</summary>
-    public static FuzzyName? Create(string text, bool wholeWord)
+    public static FuzzyName? Create(string text, bool wholeWord, bool caseSensitive = false)
     {
         var dot = text.LastIndexOf('.');
-        var name = Prepare(dot < 0 ? text : text[(dot + 1)..]);
-        var qualifier = dot < 0 ? [] : Prepare(text[..dot]);
+        var name = Prepare(dot < 0 ? text : text[(dot + 1)..], caseSensitive);
+        var qualifier = dot < 0 ? [] : Prepare(text[..dot], caseSensitive);
         if (name is null || qualifier is null || name.Length == 0 || name.Length + qualifier.Length > MaxWords) return null;
-        return new(name, qualifier, wholeWord);
+        var multiPart = dot > 0 && text.AsSpan(0, dot).Contains('.');
+        return new(name, qualifier, wholeWord, caseSensitive, multiPart);
     }
 
-    private static Word[]? Prepare(string text)
+    private static Word[]? Prepare(string text, bool caseSensitive)
     {
         var found = new List<(int Start, int Length)>();
         Split(text, found);
         if (found.Count > MaxWords || found.Any(span => span.Length > MaxWordChars)) return null;
         return [.. found.Select(span =>
         {
-            var word = text.Substring(span.Start, span.Length).ToLowerInvariant();
+            var raw = text.Substring(span.Start, span.Length);
+            var word = caseSensitive ? raw : raw.ToLowerInvariant();
             // A number matches only itself or as a prefix: Sales2019 is not a typo of Sales2018, and 2000 does not sound like 20.
-            if (char.IsDigit(word[0])) return new Word(word, 0, "", Mask(word));
-            return new Word(word, word.Length < 3 ? 0 : word.Length < 6 ? 1 : 2, word.Length < 4 ? "" : Phonetic(word), Mask(word));
+            if (char.IsDigit(word[0])) return new Word(word, 0, "", Mask(word, caseSensitive));
+            return new Word(word, word.Length < 3 ? 0 : word.Length < 6 ? 1 : 2, caseSensitive || word.Length < 4 ? "" : Phonetic(word), Mask(word, caseSensitive));
         })];
     }
 
     /// <summary>The words of an identifier: runs of letters and digits, split where lower case meets upper (orderLines), before
     /// the last capital of a run that goes on in lower case (XMLParser: XML, Parser), and between letters and digits.</summary>
-    internal static void Split(string value, List<(int Start, int Length)> into)
+    internal static void Split(ReadOnlySpan<char> value, List<(int Start, int Length)> into)
     {
         into.Clear();
         var start = -1;
@@ -92,28 +100,43 @@ internal sealed class FuzzyName
         }
     }
 
-    /// <summary>The letters a word holds, a to z and 0 to 9 each a bit and every other character one shared bit: a search word
+    /// <summary>The letters a word holds, each a bit (case-distinct when <paramref name="caseSensitive"/> is true): a search word
     /// with more letters the name's word lacks than its edits allow cannot be within them (each edit brings in at most one).</summary>
-    private static ulong Mask(ReadOnlySpan<char> word)
+    private static ulong Mask(ReadOnlySpan<char> word, bool caseSensitive)
     {
         var mask = 0UL;
+        if (caseSensitive)
+        {
+            foreach (var c in word)
+                mask |= c is >= 'a' and <= 'z' ? 1UL << (c - 'a')
+                    : c is >= 'A' and <= 'Z' ? 1UL << (26 + c - 'A')
+                    : c is >= '0' and <= '9' ? 1UL << (52 + c - '0')
+                    : 1UL << 63;
+            return mask;
+        }
         foreach (var c in word) mask |= c is >= 'a' and <= 'z' ? 1UL << (c - 'a') : c is >= '0' and <= '9' ? 1UL << (26 + c - '0') : 1UL << 63;
         return mask;
     }
 
     /// <summary>Whether <paramref name="name"/> matches, its tier, its total cost (edits, or 3 for a sound match), and the span
     /// from its first matched word to its last.</summary>
-    public bool Match(string name, string? schema, string? parent, out Tier tier, out int cost, out int start, out int length)
+    public bool Match(string name, string? schema, string? parent, out Tier tier, out int cost, out int start, out int length) =>
+        Match(name, null, schema, null, parent, out tier, out cost, out start, out length);
+
+    /// <summary>Matches <paramref name="name"/> and any dotted qualifiers against database/project, schema, parent schema and parent
+    /// without allocating per-object qualifier strings.</summary>
+    public bool Match(string name, string? database, string? schema, string? parentSchema, string? parent, out Tier tier, out int cost, out int start, out int length)
     {
         (tier, cost, start, length) = (Tier.Words, 0, 0, 0);
         if (qualifiers.Length > 0)
         {
-            // The words before the dot may match the schema's and a child's parent's words, together (sales.custmer.adress).
-            var outer = schema is null ? parent : parent is null ? schema : schema + "." + parent;
-            if (outer is null || !Prepare(outer, others)) return false;
+            var hasObjectQualifier = schema is { Length: > 0 } || parentSchema is { Length: > 0 } || parent is { Length: > 0 };
+            var useDatabase = (multiPart || !hasObjectQualifier) && database is { Length: > 0 };
+            var len = FillOuter(useDatabase ? database : null, parentSchema, schema, parent);
+            if (len == 0 || !PrepareOuter(outerBuffer.AsSpan(0, len), others)) return false;
             if (!MatchAll(qualifiers, others, out tier, out cost, out _, out _)) return false;
         }
-        if (!Prepare(name, spans)) return false;
+        if (!Prepare(name.AsSpan(), spans)) return false;
         if (!MatchAll(words, spans, out var nameTier, out var nameCost, out start, out var end))
         {
             // A search typed without separators (custmerorders) is compared with the whole name's letters and digits too.
@@ -126,14 +149,62 @@ internal sealed class FuzzyName
         return true;
     }
 
-    /// <summary>Folds <paramref name="value"/>'s case into the buffer, splits it into words and finds each word's letters.</summary>
-    private bool Prepare(string value, List<(int Start, int Length)> parts)
+    private int FillOuter(string? database, string? parentSchema, string? schema, string? parent)
+    {
+        var includeSchema = schema is { Length: > 0 } && !string.Equals(schema, parentSchema, StringComparison.Ordinal);
+        var needed = (database?.Length ?? 0) + (parentSchema?.Length ?? 0) + (includeSchema ? schema!.Length : 0) + (parent?.Length ?? 0) + 4;
+        if (outerBuffer.Length < needed) outerBuffer = new char[Math.Max(needed, outerBuffer.Length * 2)];
+        var len = 0;
+        void Append(string? part)
+        {
+            if (part is not { Length: > 0 }) return;
+            if (len > 0) outerBuffer[len++] = '.';
+            part.AsSpan().CopyTo(outerBuffer.AsSpan(len));
+            len += part.Length;
+        }
+        Append(database);
+        Append(parentSchema);
+        if (includeSchema) Append(schema);
+        Append(parent);
+        return len;
+    }
+
+    /// <summary>Copies dot-separated qualifiers into the folded buffer, splits each into words, and also includes each
+    /// contiguous multi-word alphanumeric segment whole so camelCase qualifiers (e.g. AppData) match unsplit queries (appdata).</summary>
+    private bool PrepareOuter(ReadOnlySpan<char> value, List<(int Start, int Length)> parts)
     {
         if (folded.Length < value.Length) folded = new char[Math.Max(value.Length, folded.Length * 2)];
-        for (var i = 0; i < value.Length; i++) folded[i] = char.ToLowerInvariant(value[i]);
+        if (caseSensitive) value.CopyTo(folded);
+        else for (var i = 0; i < value.Length; i++) folded[i] = char.ToLowerInvariant(value[i]);
+        Split(value, parts);
+        var segStart = 0;
+        for (var i = 0; i <= value.Length; i++)
+        {
+            if (i < value.Length && value[i] != '.') continue;
+            var segLen = i - segStart;
+            if (segLen is > 1 and <= MaxWordChars)
+            {
+                var allAlnum = true;
+                for (var j = segStart; j < i; j++)
+                    if (!char.IsLetterOrDigit(value[j])) { allAlnum = false; break; }
+                if (allAlnum && !parts.Contains((segStart, segLen))) parts.Add((segStart, segLen));
+            }
+            segStart = i + 1;
+        }
+        if (masks.Length < parts.Count) masks = new ulong[Math.Max(parts.Count, masks.Length * 2)];
+        for (var i = 0; i < parts.Count; i++) masks[i] = Mask(folded.AsSpan(parts[i].Start, parts[i].Length), caseSensitive);
+        return parts.Count > 0;
+    }
+
+    /// <summary>Copies <paramref name="value"/> (folding case when case-insensitive) into the buffer, splits it into words and finds each word's letters.</summary>
+    private bool Prepare(ReadOnlySpan<char> value, List<(int Start, int Length)> parts)
+    {
+        if (folded.Length < value.Length) folded = new char[Math.Max(value.Length, folded.Length * 2)];
+        if (caseSensitive) value.CopyTo(folded);
+        else for (var i = 0; i < value.Length; i++) folded[i] = char.ToLowerInvariant(value[i]);
         Split(value, parts);
         if (masks.Length < parts.Count) masks = new ulong[Math.Max(parts.Count, masks.Length * 2)];
-        for (var i = 0; i < parts.Count; i++) masks[i] = Mask(folded.AsSpan(parts[i].Start, parts[i].Length));
+        for (var i = 0; i < parts.Count; i++) masks[i] = Mask(folded.AsSpan(parts[i].Start, parts[i].Length), caseSensitive);
         return parts.Count > 0;
     }
 
@@ -174,13 +245,24 @@ internal sealed class FuzzyName
                 joined[count++] = folded[i];
             }
         if (Math.Abs(count - word.Text.Length) > word.Edits) return false;
-        var distance = Distance(word.Text, joined.AsSpan(0, count), word.Edits, false);
+        var span = joined.AsSpan(0, count);
+        if (caseSensitive && CaseRejected(word.Text, span, prefix: false)) return false;
+        var distance = Distance(word.Text, span, word.Edits, false);
         if (distance < 0) return false;
         (tier, cost) = (distance == 0 ? Tier.Words : Tier.Edits, distance);
         return true;
     }
 
-    /// <summary>Whether one word of the search matches one (case-folded) word of a name, and how.</summary>
+    /// <summary>Under Match Case, rejects a word that differs from <paramref name="asked"/> solely by casing (exact or prefix)
+    /// or starts with the same letter in the wrong case so Match Case is never bypassed by edit distance.</summary>
+    private static bool CaseRejected(ReadOnlySpan<char> asked, ReadOnlySpan<char> part, bool prefix)
+    {
+        if (part.Equals(asked, StringComparison.OrdinalIgnoreCase) && !part.SequenceEqual(asked)) return true;
+        if (prefix && part.Length > asked.Length && part.StartsWith(asked, StringComparison.OrdinalIgnoreCase) && !part.StartsWith(asked)) return true;
+        return part.Length > 0 && asked.Length > 0 && part[0] != asked[0] && char.ToLowerInvariant(part[0]) == char.ToLowerInvariant(asked[0]);
+    }
+
+    /// <summary>Whether one word of the search matches one word of a name, and how.</summary>
     private bool Compare(Word word, ReadOnlySpan<char> part, ulong mask, out Tier tier, out int cost)
     {
         (tier, cost) = (Tier.Words, 0);
@@ -188,6 +270,7 @@ internal sealed class FuzzyName
         if (part.Length > MaxWordChars) return false;
         if (part.SequenceEqual(asked)) return true;
         if (!wholeWord && part.Length > asked.Length && part.StartsWith(asked)) return true;
+        if (caseSensitive && CaseRejected(asked, part, prefix: !wholeWord)) return false;
         // A short word's first letter must be right, and only a word of 4 letters or more may be a typo of a longer word's start:
         // otherwise ord would find Product (prod is one edit away) and most three-letter words would match each other.
         var prefix = !wholeWord && asked.Length >= 4;
@@ -199,7 +282,7 @@ internal sealed class FuzzyName
         }
         // Only a word of 4 letters or more is matched by sound (three-letter consonant skeletons are mostly one another's), and
         // only one whose key has 4 codes or more by a longer word's start (store, STR, would otherwise find String and Street).
-        if (word.Key.Length >= 2 && part.Length >= 2 && Sounds(part, word.Key, prefix && word.Key.Length >= 4, codes))
+        if (!caseSensitive && word.Key.Length >= 2 && part.Length >= 2 && Sounds(part, word.Key, prefix && word.Key.Length >= 4, codes))
         {
             (tier, cost) = (Tier.Sound, SoundCost);
             return true;
@@ -219,11 +302,14 @@ internal sealed class FuzzyName
         {
             current[0] = i;
             var smallest = i;
+            var a = asked[i - 1];
             for (var j = 1; j <= n; j++)
             {
-                var same = asked[i - 1] == part[j - 1] ? 0 : 1;
+                var b = part[j - 1];
+                // Under Match Case a wrong-case copy of the same letter is never a 1-edit substitution.
+                var same = a == b ? 0 : caseSensitive && char.ToLowerInvariant(a) == char.ToLowerInvariant(b) ? bound + 1 : 1;
                 var value = Math.Min(Math.Min(previous[j] + 1, current[j - 1] + 1), previous[j - 1] + same);
-                if (i > 1 && j > 1 && asked[i - 1] == part[j - 2] && asked[i - 2] == part[j - 1]) value = Math.Min(value, before[j - 2] + 1);
+                if (i > 1 && j > 1 && a == part[j - 2] && asked[i - 2] == b) value = Math.Min(value, before[j - 2] + 1);
                 current[j] = value;
                 smallest = Math.Min(smallest, value);
             }
