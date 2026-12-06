@@ -361,7 +361,13 @@ export interface ContextKeyOptions {
 
 function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
   if (a === b) return true
-  for (const key in a) if (a[key as keyof ContextKeys] !== b[key as keyof ContextKeys]) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i] as keyof ContextKeys
+    if (!(key in b) || a[key] !== b[key]) return false
+  }
   return true
 }
 
@@ -424,9 +430,12 @@ export class ContextKeyService implements Disposable {
   }
   /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates. */
   subscribeKeys(listener: () => void): () => void {
-    if (!this.lastKeys) this.lastKeys = this.getState()
+    if (!this.keyListeners.size) this.lastKeys = this.getState()
     this.keyListeners.add(listener)
-    return () => { this.keyListeners.delete(listener) }
+    return () => {
+      this.keyListeners.delete(listener)
+      if (!this.keyListeners.size) this.lastKeys = undefined
+    }
   }
-  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear() }
+  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.lastKeys = undefined }
 }

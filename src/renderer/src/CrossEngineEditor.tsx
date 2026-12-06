@@ -130,7 +130,7 @@ function CrossEngineEditorBody({
   )
   const connRev = useServiceSelector(connectionService, list =>
     list.filter(conn => targetConnIds.has(conn.id) || (!!conn.targetId && targetIds.has(conn.targetId)))
-      .map(conn => `${conn.id}:${conn.targetId ?? ''}:${conn.lost ? 1 : 0}:${conn.lifecycle ?? ''}:${conn.displayName ?? ''}:${conn.server}:${conn.color ?? ''}:${conn.options.environment ?? ''}`)
+      .map(conn => `${conn.id}:${conn.targetId ?? ''}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}:${conn.displayName ?? ''}:${conn.server}:${conn.database}:${conn.color ?? ''}:${conn.environment ?? conn.options.environment ?? ''}`)
       .join('|')
   )
   const rememberedRev = useServiceSelector(targetService, list =>

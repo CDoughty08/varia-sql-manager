@@ -11,15 +11,16 @@ export function useCommandEnabled(id: CommandId, args?: CommandArgs): boolean {
   const { commands } = useWorkbench()
   const snapshot = () => commands.isEnabled(id, args)
   // These hooks give the same snapshot to server rendering, so the markup tests can draw what uses them.
-  return useSyncExternalStore(useEnablementChanges(), snapshot, snapshot)
+  return useSyncExternalStore(useEnablementChanges(args !== undefined), snapshot, snapshot)
 }
 
 /** `useCommandEnabled` for several commands at once, such as a toolbar's buttons, in their order. */
 export function useCommandsEnabled(items: readonly { readonly id: CommandId; readonly args?: CommandArgs }[]): readonly boolean[] {
   const { commands } = useWorkbench()
+  const targeted = items.some(item => item.args !== undefined)
   // A string is a snapshot React can compare; a new array each time would never settle.
   const snapshot = () => items.map(item => commands.isEnabled(item.id, item.args) ? '1' : '0').join('')
-  const mask = useSyncExternalStore(useEnablementChanges(), snapshot, snapshot)
+  const mask = useSyncExternalStore(useEnablementChanges(targeted), snapshot, snapshot)
   return useMemo(() => Array.from(mask, flag => flag === '1'), [mask])
 }
 
@@ -27,17 +28,20 @@ export function useCommandsEnabled(items: readonly { readonly id: CommandId; rea
 export function useCommandsToggled(ids: readonly CommandId[], args?: CommandArgs): readonly boolean[] {
   const { commands } = useWorkbench()
   const snapshot = () => ids.map(id => commands.isToggled(id, args) ? '1' : '0').join('')
-  const mask = useSyncExternalStore(useEnablementChanges(), snapshot, snapshot)
+  const mask = useSyncExternalStore(useEnablementChanges(args !== undefined), snapshot, snapshot)
   return useMemo(() => Array.from(mask, flag => flag === '1'), [mask])
 }
 
-function useEnablementChanges(): (listener: () => void) => () => void {
+function useEnablementChanges(targeted: boolean): (listener: () => void) => () => void {
   const { commands, context } = useWorkbench()
   return useCallback((listener: () => void) => {
-    const unsubscribe = typeof context.subscribeKeys === 'function' ? context.subscribeKeys(listener) : context.subscribe(listener)
+    // ContextKeys tracks active document/connection state; targeted commands (`args !== undefined`) may inspect background tabs or connections.
+    const unsubscribe = !targeted && typeof context.subscribeKeys === 'function'
+      ? context.subscribeKeys(listener)
+      : context.subscribe(listener)
     const handlers = commands.onDidChangeHandlers(listener)
     return () => { unsubscribe(); handlers.dispose() }
-  }, [commands, context])
+  }, [commands, context, targeted])
 }
 
 /**

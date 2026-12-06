@@ -485,20 +485,26 @@ export default function App() {
     })
     return () => subscription.dispose()
   }, [workbench, documents, triggerConnect])
+  // While any main-document modal is open, background workbench surfaces stay inert and backdrop presses keep focus inside it.
+  // Keep one persistent guard across workspace switches so inert state is never reset; update observed roots below.
+  const modalGuardRef = useRef<ReturnType<typeof guardModals> | null>(null)
+  useEffect(() => {
+    const directRoots = [document.body, appRef.current, sqlLayerRef.current].filter((node): node is HTMLElement => !!node)
+    const subtreeRoots = activeWorkspace === 'ssis' && ssisLayerRef.current ? [ssisLayerRef.current] : []
+    const guard = guardModals(document, { directRoots, subtreeRoots })
+    modalGuardRef.current = guard
+    return () => { modalGuardRef.current = null; guard.dispose() }
+  }, [])
   // Dialogs over the main window (MultiExecuteDialog, BigQueryCostPrompt, Disconnect, Recovery, etc.): one opened while
   // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
   // Watch direct modal containers (subtree: false) in SQL Workbench so grid scroll & editor DOM churn never sweeps the DOM.
   useEffect(() => {
     const directRoots = [document.body, appRef.current, sqlLayerRef.current].filter((node): node is HTMLElement => !!node)
     const subtreeRoots = activeWorkspace === 'ssis' && ssisLayerRef.current ? [ssisLayerRef.current] : []
+    modalGuardRef.current?.setRoots({ directRoots, subtreeRoots })
     const raise = watchModals(document, () => { if (windows.active() !== window) window.focus() }, { directRoots, subtreeRoots })
     return () => { raise.dispose() }
   }, [activeWorkspace, ssisEnabled])
-  // While any main-document modal is open, background workbench surfaces stay inert and backdrop presses keep focus inside it.
-  useEffect(() => {
-    const guard = guardModals(document)
-    return () => { guard.dispose() }
-  }, [])
   async function connected(info: TargetConnectionInfo, chosen: ProviderConnectionOptions, preference: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[] = []) {
     const opened = await acceptInteractiveConnection({ api: window.varia, connections: workbench.connections, documents, info, options: chosen, details: detailsOf(chosen, preference), attempt, requestId, signal })
     if (!opened) {

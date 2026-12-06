@@ -12,6 +12,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { useCommandEnabled, useCommandsToggled } from '../src/renderer/src/core/useCommand'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { guardModals } from '../src/renderer/src/core/modal-guard'
 import { watchModals } from '../src/renderer/src/core/windows'
 import App from '../src/renderer/src/App'
 import CrossEngineEditor from '../src/renderer/src/CrossEngineEditor'
@@ -311,6 +312,65 @@ describe('M29: ContextKeyService subscribeKeys & useCommand diffing', () => {
     notifications.set({ visible: [{ id: '1' }, { id: '2' }], history: [] })
     expect(ctx.getState()).toBe(first)
   })
+
+  it('refreshes lastKeys across a 0-listener gap so A -> B -> A transitions still notify on re-subscribe', () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+
+    let firstCount = 0
+    const unsub1 = f.context.subscribeKeys(() => { firstCount++ })
+    // Baseline A: editorWordWrap = false
+    expect(f.context.getState().editorWordWrap).toBe(false)
+    unsub1()
+
+    // While 0 keyListeners are registered, transition A -> B (editorWordWrap = true).
+    f.editorOptions.toggleWordWrap()
+    expect(f.context.getState().editorWordWrap).toBe(true)
+    expect(firstCount).toBe(0)
+
+    // Re-subscribe at state B, then transition B -> A (editorWordWrap = false); must notify!
+    let secondCount = 0
+    const unsub2 = f.context.subscribeKeys(() => { secondCount++ })
+    cleanups.push(unsub2)
+    f.editorOptions.toggleWordWrap()
+    expect(f.context.getState().editorWordWrap).toBe(false)
+    expect(secondCount).toBe(1)
+  })
+
+  it('keeps targeted command hooks (args !== undefined) reactive when background tab or connection state changes', () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const activeConn = connectionInfo('server-active')
+    const otherLostConn = connectionInfo('server-already-lost')
+    const bgConn = connectionInfo('server-bg')
+    f.connections.add(activeConn, connectionOptions)
+    f.connections.add(otherLostConn, connectionOptions)
+    f.connections.add(bgConn, connectionOptions)
+    // Mark one unrelated connection lost up front so `hasLostConnection` is already true in ContextKeys.
+    f.connections.disconnected(otherLostConn.id)
+    const activeTab = f.documents.create('Active.sql', 'SELECT 1', 'master', activeConn.id)
+    f.documents.activate(activeTab.id)
+
+    const serverNode = { id: 1, kind: 'server' as const, connectionId: bgConn.id, lost: false, provider: 'sqlserver' as const }
+    let canDisconnectBg = false
+    function BgDisconnectProbe() {
+      canDisconnectBg = useCommandEnabled('connection.disconnect', { target: { kind: 'explorer', node: serverNode as never } as never })
+      return createElement('span', null, String(canDisconnectBg))
+    }
+    const mounted = mountIn(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(BgDisconnectProbe)
+    }))
+    expect(canDisconnectBg).toBe(true)
+    expect(mounted.host.textContent).toBe('true')
+
+    // Losing the background connection does not change active-tab ContextKeys, yet the targeted hook must update.
+    const keysBefore = f.context.getState()
+    act(() => { f.connections.disconnected(bgConn.id) })
+    expect(f.context.getState()).toBe(keysBefore)
+    expect(canDisconnectBg).toBe(false)
+    expect(mounted.host.textContent).toBe('false')
+  })
 })
 
 describe('H41: watchModals direct-root observation avoids DOM churn sweeps', () => {
@@ -363,6 +423,64 @@ describe('H41: watchModals direct-root observation avoids DOM churn sweeps', () 
     document.body.append(backdrop2)
     await vi.waitFor(() => expect(opened).toBe(2))
     backdrop2.remove()
+  })
+
+  it('guardModals with directRoots runs zero querySelectorAll sweeps during grid churn and still inerts background panes', async () => {
+    const app = document.createElement('div')
+    app.className = 'app'
+    const sqlLayer = document.createElement('div')
+    sqlLayer.className = 'workspace-layer'
+    const grid = document.createElement('div')
+    grid.className = 'results-grid rg'
+    sqlLayer.append(grid)
+    const ssisLayer = document.createElement('div')
+    ssisLayer.className = 'workspace-layer'
+    app.append(sqlLayer, ssisLayer)
+    document.body.append(app)
+
+    const guard = guardModals(document, { directRoots: [document.body, app, sqlLayer], subtreeRoots: [] })
+    cleanups.push(() => guard.dispose())
+    const qsaSpy = vi.spyOn(document, 'querySelectorAll')
+    qsaSpy.mockClear()
+
+    // Heavy grid scroll DOM churn inside sqlLayer -> 0 querySelectorAll sweeps.
+    for (let i = 0; i < 40; i++) {
+      const row = document.createElement('div')
+      row.className = 'rg-row'
+      grid.append(row)
+      await Promise.resolve()
+      row.remove()
+      await Promise.resolve()
+    }
+    expect(qsaSpy).toHaveBeenCalledTimes(0)
+    expect(sqlLayer.hasAttribute('inert')).toBe(false)
+
+    // Mounting a modal under .app inerts sqlLayer and ssisLayer; setRoots preserves inert state without resetting.
+    const backdrop = document.createElement('div')
+    backdrop.className = 'modal-backdrop'
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true')
+    backdrop.append(dialog)
+    app.append(backdrop)
+    await vi.waitFor(() => expect(sqlLayer.hasAttribute('inert')).toBe(true))
+    expect(ssisLayer.hasAttribute('inert')).toBe(true)
+
+    guard.setRoots({ directRoots: [document.body, app, sqlLayer], subtreeRoots: [ssisLayer] })
+    expect(sqlLayer.hasAttribute('inert')).toBe(true)
+
+    backdrop.remove()
+    await vi.waitFor(() => expect(sqlLayer.hasAttribute('inert')).toBe(false))
+    expect(ssisLayer.hasAttribute('inert')).toBe(false)
+
+    // Nested modal inside ssisLayer is caught once ssisLayer is in subtreeRoots.
+    const nestedHost = document.createElement('div')
+    const nestedDialog = document.createElement('div')
+    nestedDialog.setAttribute('aria-modal', 'true')
+    nestedHost.append(nestedDialog)
+    ssisLayer.append(nestedHost)
+    await vi.waitFor(() => expect(sqlLayer.hasAttribute('inert')).toBe(true))
+    nestedHost.remove()
+    await vi.waitFor(() => expect(sqlLayer.hasAttribute('inert')).toBe(false))
   })
 })
 
@@ -434,6 +552,54 @@ describe('H42: CrossEngineEditor secondary editor lifecycle, narrowed selectors 
     }))
     expect(created).toHaveLength(2)
     expect(created[1].layout).toHaveBeenCalled()
+  })
+
+  it('re-renders CrossEngineEditor when a target connection transitions lifecycle.state (e.g. connected -> disconnecting)', () => {
+    const f = withThemeStore(workbenchFixture())
+    cleanups.push(f.dispose)
+    Object.assign(f.monaco.editor, {
+      create: vi.fn((container: HTMLElement) => makeFakeEditor(container, 1)),
+      setModelMarkers: vi.fn()
+    })
+
+    const targetId = crypto.randomUUID()
+    const attempt = f.connections.beginConnect(connectionOptions, 1, targetId)!
+    const c1 = { ...connectionInfo(crypto.randomUUID(), 1), targetId }
+    expect(f.connections.accept(c1, connectionOptions, targetId, {
+      principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' }
+    }, attempt).status).toBe('accepted')
+    const conn = f.connections.get(c1.id)!
+    expect(conn.lifecycle?.state).toBe('connected')
+    const tab = f.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'SELECT 1;',
+      bigQuerySql: 'SELECT 2;',
+      targets: [{ connectionId: conn.id, targetId, provider: 'sqlserver', database: 'master', enabled: true }]
+    })
+    const primarySlot = { current: null as HTMLDivElement | null }
+    let renders = 0
+
+    const view = mountIn(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(Profiler, {
+        id: 'cross-lifecycle',
+        onRender: () => { renders++ },
+        children: createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: primarySlot })
+      })
+    }))
+    const rendersBefore = renders
+    expect(view.host.querySelector('.cross-engine-chip')?.hasAttribute('data-live')).toBe(true)
+    expect(view.host.querySelector('.cross-engine-chip-offline')).toBeNull()
+
+    // Transition lifecycle.state from 'connected' -> 'disconnecting' (conn.lost stays undefined; only lifecycle.state changes).
+    act(() => {
+      f.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())
+    })
+    expect(f.connections.get(conn.id)?.lifecycle?.state).toBe('disconnecting')
+    expect(f.connections.get(conn.id)?.lost).toBeUndefined()
+    expect(renders).toBeGreaterThan(rendersBefore)
+    expect(view.host.querySelector('.cross-engine-chip')?.hasAttribute('data-live')).toBe(false)
+    expect(view.host.querySelector('.cross-engine-chip-offline')?.textContent).toBe('Disconnected')
   })
 })
 

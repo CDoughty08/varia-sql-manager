@@ -156,6 +156,11 @@ export interface WatchModalsOptions {
   readonly subtreeRoots?: readonly Element[]
 }
 
+export interface ModalMutationObserver extends Disposable {
+  /** Updates observed roots; returns true if the observed root set changed. */
+  setRoots(options?: WatchModalsOptions): boolean
+}
+
 const nonModalSubtrees = '.monaco-editor, .rg-frame, .results-grid, .explorer-tree, .search-results, .toast-layer, .menu-layer'
 
 function nodeHasModal(node: Node, selector: string): boolean {
@@ -166,38 +171,80 @@ function nodeHasModal(node: Node, selector: string): boolean {
   return (element.childElementCount ?? 1) > 0 && typeof element.querySelector === 'function' && !!element.querySelector(selector)
 }
 
-/** Calls `opened` when a modal dialog appears in `doc` (one `[aria-modal="true"]` where there was none). */
-export function watchModals(doc: Document, opened: () => void, options?: WatchModalsOptions): Disposable {
+function sameElements(a: readonly Element[] | undefined, b: readonly Element[] | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+/**
+ * Observes `doc` for modal additions, removals, or `aria-modal` flips while skipping high-churn non-modal subtrees.
+ * When `options.directRoots`/`options.subtreeRoots` are given, watches direct modal containers with `subtree: false`
+ * so grid scroll, tree updates, and editor churn trigger zero observer callbacks.
+ */
+export function observeModalMutations(
+  doc: Document,
+  onChange: () => void,
+  options?: WatchModalsOptions,
+  includeNonModalSiblings?: () => boolean
+): ModalMutationObserver {
   const view = doc.defaultView
-  if (!view || typeof view.MutationObserver !== 'function') return { dispose: () => {} }
+  if (!view || typeof view.MutationObserver !== 'function') {
+    return { setRoots: () => false, dispose: () => {} }
+  }
   const selector = '[aria-modal="true"]'
-  let open = !!doc.querySelector(selector)
-  // Only elements coming or going (that can hold a modal), or an aria-modal flipping, can change the answer.
   const relevant = (record: MutationRecord) => record.type === 'attributes' || (
     !(record.target as Partial<Element>).closest?.(nonModalSubtrees) &&
-    [...record.addedNodes, ...record.removedNodes].some(node => nodeHasModal(node, selector)))
+    [...record.addedNodes, ...record.removedNodes].some(node =>
+      (includeNonModalSiblings?.() && node.nodeType === 1) || nodeHasModal(node, selector)))
   const observer = new view.MutationObserver(records => {
-    if (!records.some(relevant)) return
-    const now = !!doc.querySelector(selector)
-    if (now && !open) opened()
-    open = now
+    if (records.some(relevant)) onChange()
   })
-  const direct = options?.directRoots
-  const subtree = options?.subtreeRoots
-  if (direct || subtree) {
+  let currentDirect: readonly Element[] | undefined
+  let currentSubtree: readonly Element[] | undefined
+  let usingFallback = false
+  const attach = (next?: WatchModalsOptions): boolean => {
+    const direct = next?.directRoots
+    const subtree = next?.subtreeRoots
+    const fallback = !direct && !subtree
+    if (fallback && usingFallback) return false
+    if (!fallback && !usingFallback && sameElements(currentDirect, direct) && sameElements(currentSubtree, subtree)) return false
+    observer.disconnect()
+    usingFallback = fallback
+    currentDirect = direct ? [...direct] : undefined
+    currentSubtree = subtree ? [...subtree] : undefined
+    if (fallback) {
+      if (doc.body) observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+      return true
+    }
     const seen = new Set<Element>()
-    for (const root of direct ?? []) {
+    for (const root of currentDirect ?? []) {
       if (!root || seen.has(root)) continue
       seen.add(root)
       observer.observe(root, { childList: true, attributes: true, attributeFilter: ['aria-modal'] })
     }
-    for (const root of subtree ?? []) {
+    for (const root of currentSubtree ?? []) {
       if (!root || seen.has(root)) continue
       seen.add(root)
       observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
     }
-  } else {
-    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+    return true
   }
-  return { dispose: () => observer.disconnect() }
+  attach(options)
+  return {
+    setRoots: next => attach(next),
+    dispose: () => observer.disconnect()
+  }
+}
+
+/** Calls `opened` when a modal dialog appears in `doc` (one `[aria-modal="true"]` where there was none). */
+export function watchModals(doc: Document, opened: () => void, options?: WatchModalsOptions): Disposable {
+  const selector = '[aria-modal="true"]'
+  let open = !!doc.querySelector(selector)
+  return observeModalMutations(doc, () => {
+    const now = !!doc.querySelector(selector)
+    if (now && !open) opened()
+    open = now
+  }, options)
 }
