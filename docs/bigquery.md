@@ -513,7 +513,9 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   measured row cost times its rows) fits the result memory free at that point; otherwise the strip says it is too large to
   load now, offers Load sample… (below) and says to close other results to make room. It runs `results.remoteQuery` kind `load`, which reads the whole
   table into memory under the budget (REST, or Storage Read when it qualifies; a script statement's rows always through
-  REST, which keeps their order), so the in-memory features work on it. While it runs the strip counts the rows read and
+  REST, which keeps their order), so the in-memory features work on it. Under Maximum rows on an unordered query, Storage
+  Read may load a different N-row subset than the windowed grid's block cache showed (Messages notes when this happens);
+  add an `ORDER BY` to keep a fixed order. While it runs the strip counts the rows read and
   offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading. A refusal part
   way, a failure or Stop leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
   (Messages says whether it did not fit or the computer was low on memory); a load after BigQuery's temporary
@@ -531,7 +533,8 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
 - **Save.** Save Results As streams every row the query keeps (Maximum rows honoured) from BigQuery to the file, never
   through the block cache or the store: through Storage Read when it qualifies (each stream in turn, a transient stream
   fault resumed at its offset without repeating rows), else `tabledata.list` pages, each page reserved from the result
-  budget while it is written. It has the usual progress and Cancel, so the rows touch disk only in the file the user chose
+  budget while it is written. Under Maximum rows on an unordered query, Storage Read may export a different N-row subset
+  than the windowed grid's block cache shows (and than Copy); add an `ORDER BY` to export a fixed order. It has the usual progress and Cancel, so the rows touch disk only in the file the user chose
   (written to a temporary file and renamed). A transposed Save reads its rows as Copy does, holding them in result memory (at most 128 MB). An expired table answers
   `REMOTE_EXPIRED` and leaves no file. Save reads the table itself, so it carries on through a load or Close Results. A sort or filter run in BigQuery saves as its own result.
 - **Expiry.** A destination table lasts about 24 hours: once it has expired, a read answers with the cached rows from the

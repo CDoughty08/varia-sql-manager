@@ -1,4 +1,5 @@
 import type { ApiResult, MultiQueryMode, MultiQueryTarget, VariaApi } from '../../../shared/contracts'
+import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
 import { costPrompt, dryRunLimits, gibibytes, type BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { checkCrossEngineReadOnly, hasExecutableSql, type StatementClassification } from '../../../shared/multi-query'
 import type { ProviderId } from '../../../shared/providers'
@@ -332,6 +333,8 @@ function effectiveMultiTimeoutSeconds(targets: readonly ResolvedTarget[], defaul
 export interface MultiExecuteDeps {
   readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision'>>
   readonly connections: Pick<ConnectionService, 'get' | 'isLive'>
+  /** Optional remembered connection targets so disconnected enabled targets resolve their display name or host. */
+  readonly targets?: { getSnapshot(): readonly ConnectionTarget[] }
   readonly queries: {
     isRunning(id: string): boolean
     isGated?(id: string): boolean
@@ -358,7 +361,7 @@ export interface MultiExecuteDeps {
 export type MultiExecuteOutcome =
   | { readonly status: 'executed'; readonly mode: MultiQueryMode; readonly targetCount: number; readonly skippedDialog?: true }
   | { readonly status: 'cancelled' }
-  | { readonly status: 'refused'; readonly reason: 'notMultiTab' | 'busy' | 'noTargets' | 'tooManyTargets' | 'missingCrossEngineTarget' | 'malformedCrossFile' | 'emptySql' | 'readOnlyViolation' | 'targetsChanged' | 'sqlChanged' }
+  | { readonly status: 'refused'; readonly reason: 'notMultiTab' | 'busy' | 'noTargets' | 'disconnectedTargets' | 'tooManyTargets' | 'missingCrossEngineTarget' | 'malformedCrossFile' | 'emptySql' | 'readOnlyViolation' | 'targetsChanged' | 'sqlChanged' }
 
 interface ResolvedTarget {
   readonly connection: LiveConnection
@@ -521,12 +524,46 @@ function bigQueryTargetSignature(targets: readonly ResolvedTarget[]): string {
     .join('|')
 }
 
+function findDisconnectedEnabledTargets(
+  tabId: string,
+  deps: Pick<MultiExecuteDeps, 'documents' | 'connections' | 'targets'>
+): string[] {
+  const document = deps.documents.get(tabId)
+  if (!document || !isQueryDocument(document) || !document.multiMode) return []
+  const remembered = deps.targets?.getSnapshot()
+  const names: string[] = []
+  for (const target of document.multiTargets ?? []) {
+    if (!target.enabled) continue
+    const live = !!target.connectionId && deps.connections.isLive(target.connectionId) && !!deps.connections.get(target.connectionId)
+    if (live) continue
+    const conn = target.connectionId ? deps.connections.get(target.connectionId) : undefined
+    const saved = target.targetId && remembered ? remembered.find(item => item.id === target.targetId) : undefined
+    const raw = conn?.displayName
+      || conn?.server
+      || saved?.details.displayName
+      || (saved ? targetServerName(saved.options) : undefined)
+      || target.lastServer
+      || (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server')
+    names.push(stripControlChars(raw) || (target.provider === 'bigquery' ? 'BigQuery project' : 'SQL Server'))
+  }
+  return names
+}
+
+export function formatDisconnectedTargetWarning(names: readonly string[]): string {
+  const shown = names.slice(0, 3).join(', ')
+  if (names.length === 1) {
+    return `Cannot execute: ${shown} is enabled but disconnected. Reconnect or uncheck it before executing.`
+  }
+  const suffix = names.length > 3 ? ` and ${names.length - 3} more` : ''
+  return `Cannot execute: ${shown}${suffix} are enabled but disconnected. Reconnect or uncheck them before executing.`
+}
+
 /** Re-verifies abort state, busy/running state, unchanged multiMode, unchanged SQL revision, and exact live enabled target set before dispatch. */
 function validateBeforeDispatch(
   tabId: string,
   expectedMode: 'same' | 'cross',
   targets: readonly ResolvedTarget[],
-  deps: Pick<MultiExecuteDeps, 'documents' | 'connections' | 'queries' | 'settings' | 'optOut' | 'notify'>,
+  deps: Pick<MultiExecuteDeps, 'documents' | 'connections' | 'targets' | 'queries' | 'settings' | 'optOut' | 'notify'>,
   options: { readonly signal?: AbortSignal; readonly expectedProvider?: ProviderId; readonly capturedRevision?: number; readonly silent?: boolean } = {}
 ): DispatchValidation {
   if (options.signal?.aborted) return { ok: false, outcome: { status: 'cancelled' } }
@@ -561,6 +598,11 @@ function validateBeforeDispatch(
     if (!options.silent) deps.notify('Execution cancelled because the selected targets, databases, or datasets changed before dispatch. Review the selected targets and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
   }
+  const disconnected = findDisconnectedEnabledTargets(tabId, deps)
+  if (disconnected.length) {
+    if (!options.silent) deps.notify(formatDisconnectedTargetWarning(disconnected), 'warning')
+    return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
+  }
   return { ok: true, targets: currentResolved }
 }
 
@@ -577,6 +619,11 @@ export async function executeMultiTab(tabId: string, deps: MultiExecuteDeps, sig
 
 async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?: AbortSignal): Promise<MultiExecuteOutcome> {
   const document = deps.documents.get(tabId)!
+  const disconnected = findDisconnectedEnabledTargets(tabId, deps)
+  if (disconnected.length) {
+    deps.notify(formatDisconnectedTargetWarning(disconnected), 'warning')
+    return { status: 'refused', reason: 'disconnectedTargets' }
+  }
   const initialTargets = resolveLiveTargets(tabId, deps)
   const provider: ProviderId = document.provider
     ?? initialTargets[0]?.item.provider
@@ -731,6 +778,11 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
 }
 
 async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?: AbortSignal): Promise<MultiExecuteOutcome> {
+  const disconnected = findDisconnectedEnabledTargets(tabId, deps)
+  if (disconnected.length) {
+    deps.notify(formatDisconnectedTargetWarning(disconnected), 'warning')
+    return { status: 'refused', reason: 'disconnectedTargets' }
+  }
   const initialTargets = resolveLiveTargets(tabId, deps)
   const initialSqlTargets = initialTargets.filter(target => target.item.provider === 'sqlserver')
   const initialBqTargets = initialTargets.filter(target => target.item.provider === 'bigquery')

@@ -244,6 +244,8 @@ internal static partial class BigQueryExecutionChecks
         await StorageSessionAsync(check);
         Trace("StorageAttachOrderAsync");
         await StorageAttachOrderAsync(check);
+        Trace("StorageCappedLoadNoteAsync");
+        await StorageCappedLoadNoteAsync(check);
         Trace("StorageFallbackAsync");
         await StorageFallbackAsync(check);
         Trace("StorageLimitsAsync");
@@ -571,6 +573,42 @@ internal static partial class BigQueryExecutionChecks
             check(loadCode == "ok" && loadResult?.Status == "completed" && storage.Sessions.Count == 3 && loadStreams == expectedStreams
                 && loadSet?.RowsStored == 3000 && loadOrderOk,
                 $"attached {name} Load into memory opens {expectedStreams} Storage Read stream(s): code={loadCode} msg={loadMsg} streams={loadStreams} rows={loadSet?.RowsStored}");
+        }
+    }
+
+    /// <summary>Load into memory via Storage Read under Maximum rows on an unordered windowed query emits a concise
+    /// Messages note explaining that the loaded subset may differ from the windowed grid; ordered or uncapped loads do not.</summary>
+    static async Task StorageCappedLoadNoteAsync(Action<bool, string> check)
+    {
+        var cases = new (string Name, string Sql, int MaxRows, bool ExpectNote, long ExpectedRows)[]
+        {
+            ("unordered capped", "SELECT n, s FROM t", 1000, true, 1000),
+            ("ordered capped", "SELECT n, s FROM t ORDER BY n", 1000, false, 1000),
+            ("unordered uncapped", "SELECT n, s FROM t", 0, false, 3000)
+        };
+        foreach (var (name, sql, maxRows, expectNote, expectedRows) in cases)
+        {
+            var (jobs, storage) = Numbers(3000, 500);
+            using var harness = StorageHarness(jobs, storage);
+            await harness.ConnectAsync();
+            var (execCode, execResult, execMsg) = await harness.Execute(sql, req =>
+            {
+                req["maxRows"] = maxRows;
+                req["residence"] = "windowed";
+            });
+            var winId = execResult?.ResultSets.SingleOrDefault()?.ResultId ?? 0;
+            var (loadCode, loadObj, loadMsg) = await harness.Call("results.remoteQuery", new JsonObject
+            {
+                ["queryId"] = Guid.NewGuid().ToString(), ["resultId"] = winId, ["kind"] = "load"
+            });
+            var loadResult = loadObj as QueryResult;
+            var loadSet = loadResult?.ResultSets.SingleOrDefault();
+            var hasNote = loadResult?.Messages.Any(m => m.Text.Contains("Storage Read", StringComparison.Ordinal) && m.Text.Contains("without ORDER BY", StringComparison.Ordinal)) == true;
+            check(execCode == "ok" && loadCode == "ok" && loadResult?.Status == "completed"
+                && storage.Sessions.Count == 1
+                && loadSet?.RowsStored == expectedRows
+                && hasNote == expectNote,
+                $"Storage Read Load ({name}): expectNote={expectNote}, hasNote={hasNote}, rows={loadSet?.RowsStored}, code={execCode}/{loadCode}, msg={execMsg}/{loadMsg}");
         }
     }
 

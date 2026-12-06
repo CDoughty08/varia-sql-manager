@@ -505,7 +505,7 @@ describe('MultiTargetPopover', () => {
     const onReconnect = vi.fn()
     const { host, rerender } = await mount(createElement(MultiTargetPopover, { tabId: tab.id, onReconnectTarget: onReconnect }))
     const trigger = host.querySelector<HTMLButtonElement>('.multi-target-trigger')!
-    expect(trigger.getAttribute('aria-label')).toContain('3 SQL Servers + 1 BigQuery (2 PROD)')
+    expect(trigger.getAttribute('aria-label')).toContain('2/3 SQL Servers + 1 BigQuery · 1 disconnected (2 PROD)')
 
     // Open popover -> portaled into document.body with grouped SQL Server & BigQuery sections + disconnected target.
     await act(async () => { trigger.click() })

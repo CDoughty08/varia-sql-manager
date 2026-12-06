@@ -1319,13 +1319,16 @@ internal static class MultiQuerySqlChecks
             check(p2TimeoutRes.Targets[0].Status == "timedOut" && p2TimeoutRes.Targets[0].Error?.Code == "TIMEOUT",
                 $"Phase 2 CommitAsync CancelledBeforeSend without UserCancelled maps to timedOut/TIMEOUT ({p2TimeoutRes.Targets[0].Status}/{p2TimeoutRes.Targets[0].Error?.Code})");
 
-            // - > 8 target throttle waiter yields skipped on peer failure in transaction mode
+            // - Transaction mode (>8 targets) runs all targets concurrently without the 8-way wave throttle; peer failure cancels & rolls back peers
             var tenTargets = Enumerable.Range(1, 10).Select(idx => T($"th{idx}", idx % 2 == 0 ? c2 : c1, $"S{idx}")).ToArray();
             var thStarted = 0;
+            var allTenEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var thRunner = new FakeRunner(Providers.SqlServer, async (ctx, ct) =>
             {
                 var order = Interlocked.Increment(ref thStarted);
-                if (order == 8)
+                if (order == 10) allTenEntered.TrySetResult();
+                await allTenEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                if (order == 10)
                 {
                     return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
                         new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "failed", 0, 1, 0, 1, [], Error: new("SQL_ERROR", "boom")), [], NeedsCommit: false));
@@ -1336,8 +1339,8 @@ internal static class MultiQuerySqlChecks
             var thCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = thRunner });
             var thRes = await thCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
                 tenTargets, 1000, 30, Sql: "SELECT 1;"), context: null);
-            check(thRes.Targets.Count(t => t.Status == "skipped") == 2,
-                $"Transaction throttle waiter (>8 targets) transitions to skipped on peer failure (skipped={thRes.Targets.Count(t => t.Status == "skipped")})");
+            check(Volatile.Read(ref thStarted) == 10 && thRes.Targets.Count(t => t.Status == "failed") == 1 && thRes.Targets.Count(t => t.Status == "rolledBack") == 9,
+                $"Transaction mode (>8 targets) runs all 10 concurrently without 8-way throttle and rolls back peers on failure (started={thStarted}, failed={thRes.Targets.Count(t => t.Status == "failed")}, rolledBack={thRes.Targets.Count(t => t.Status == "rolledBack")})");
 
             // (i) Round 7 hardening checks:
             // - ActiveEphemeralConnections returns to 0 after pre-cancelled and NOT_CONNECTED ExecutePhase1Async calls
@@ -1834,6 +1837,121 @@ internal static class MultiQuerySqlChecks
                 && !pWrongTxId.Ready && pWrongTxId.Error?.Code == "SQL_ERROR"
                 && pLegacyValid.Ready && pLegacyValid.Error is null,
                 "EvaluatePrepareProbe accepts only valid open matching transactions (with and without CURRENT_TRANSACTION_ID)");
+        }
+
+        // 18. Per-target execution timers, bounded pre-flight timeout, and unthrottled Transaction fan-out (r2-multi-server-e2e-2).
+        {
+            // (a) Pre-flight has its own bounded timeout even when TimeoutSeconds == 0 (unlimited).
+            var preToRunner = new FakeRunner(Providers.SqlServer,
+                execute: (ctx, _) => Task.FromResult(new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: false))),
+                preflight: async (_, ct) =>
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                    return [];
+                });
+            var preToCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = preToRunner })
+            {
+                PreflightTimeout = TimeSpan.FromMilliseconds(80)
+            };
+            var preToRes = await preToCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [T("pt1", c1, "S1"), T("pt2", c2, "S2")], 1000, TimeoutSeconds: 0, Sql: "SELECT 1;"), context: null);
+            check(preToRes.Status == "timedOut"
+                && preToRes.Targets.All(t => t.Status == "timedOut" && t.Error?.Code == "TIMEOUT" && t.Error?.Message == MultiQueryCoordinator.PreflightTimeoutMessage),
+                $"Pre-flight enforces its own bounded timeout even when TimeoutSeconds==0 ({preToRes.Status}, msg={preToRes.Targets[0].Error?.Message})");
+
+            // (b) Parallel Fire-and-Forget queued wave-2 targets start their timer only AFTER acquiring an execution slot.
+            // Wave 1 (8 targets) holds all 8 slots until their own per-target timers expire; wave 2 (2 targets) then
+            // acquires slots AFTER the per-target duration has already elapsed from run start and succeeds with fresh timers.
+            var waveTargets = Enumerable.Range(1, 10).Select(idx => T($"w{idx}", idx % 2 == 0 ? c2 : c1, $"W{idx}")).ToArray();
+            var waveStartOrder = 0;
+            var waveRunner = new FakeRunner(Providers.SqlServer, async (ctx, ct) =>
+            {
+                var order = Interlocked.Increment(ref waveStartOrder);
+                if (order <= MultiQueryCoordinator.MaxTargetParallelism)
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                    throw new InvalidOperationException("unreachable");
+                }
+                ct.ThrowIfCancellationRequested();
+                return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: false));
+            });
+            var waveTimerCalls = 0;
+            var waveCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = waveRunner })
+            {
+                TargetTimeoutForChecks = _ =>
+                {
+                    Interlocked.Increment(ref waveTimerCalls);
+                    return TimeSpan.FromMilliseconds(150);
+                }
+            };
+            var waveRes = await waveCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                waveTargets, 1000, TimeoutSeconds: 1, Sql: "SELECT 1;"), context: null);
+            check(waveRes.Status == "partialFailure"
+                && waveRes.Targets.Count(t => t.Status == "timedOut") == 8
+                && waveRes.Targets.Count(t => t.Status == "succeeded") == 2
+                && Volatile.Read(ref waveTimerCalls) == 10,
+                $"Queued wave-2 targets keep a fresh per-target timer after wave-1 times out (status={waveRes.Status}, timedOut={waveRes.Targets.Count(t => t.Status == "timedOut")}, succeeded={waveRes.Targets.Count(t => t.Status == "succeeded")}, timers={waveTimerCalls})");
+
+            // (c) Sequential rollout arms a fresh per-target timer for each target, and stops (skips remaining) when target 0 times out.
+            var seqTimerCalls = 0;
+            var seqTokens = new List<CancellationToken>();
+            var seqRunner = new FakeRunner(Providers.SqlServer, (ctx, ct) =>
+            {
+                seqTokens.Add(ct);
+                return Task.FromResult(new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: false)));
+            });
+            var seqCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = seqRunner })
+            {
+                TargetTimeoutForChecks = _ =>
+                {
+                    Interlocked.Increment(ref seqTimerCalls);
+                    return TimeSpan.FromSeconds(5);
+                }
+            };
+            var seqOk = await seqCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [T("sq1", c1, "S1"), T("sq2", c2, "S2")], 1000, TimeoutSeconds: 5, Sql: "SELECT 1;", Sequential: true), context: null);
+            check(seqOk.Status == "completed" && seqTimerCalls == 2 && seqTokens.Count == 2 && seqTokens[0] != seqTokens[1],
+                $"Sequential rollout arms distinct per-target timers (status={seqOk.Status}, timers={seqTimerCalls})");
+
+            var seqToRunner = new FakeRunner(Providers.SqlServer, async (ctx, ct) =>
+            {
+                if (ctx.Target.TargetKey == "sqt1")
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                    throw new InvalidOperationException("unreachable");
+                }
+                return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: false));
+            });
+            var seqToCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = seqToRunner })
+            {
+                TargetTimeoutForChecks = _ => TimeSpan.FromMilliseconds(80)
+            };
+            var seqToRes = await seqToCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
+                [T("sqt1", c1, "S1"), T("sqt2", c2, "S2")], 1000, TimeoutSeconds: 1, Sql: "SELECT 1;", Sequential: true), context: null);
+            check(seqToRes.Targets[0].Status == "timedOut" && seqToRes.Targets[1].Status == "skipped",
+                $"Sequential rollout skips remaining targets when an earlier target times out ({seqToRes.Targets[0].Status}/{seqToRes.Targets[1].Status})");
+
+            // (d) Transaction mode runs 12 targets concurrently without the 8-way wave throttle and commits all 12.
+            var tx12Targets = Enumerable.Range(1, 12).Select(idx => T($"tx12-{idx}", idx % 2 == 0 ? c2 : c1, $"TX{idx}")).ToArray();
+            var tx12InFlight = 0;
+            var tx12AllInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tx12Runner = new FakeRunner(Providers.SqlServer, async (ctx, ct) =>
+            {
+                if (Interlocked.Increment(ref tx12InFlight) == 12) tx12AllInFlight.TrySetResult();
+                await tx12AllInFlight.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                var phase2 = new FakePhase2Handle(_ => Task.FromResult(new MultiCommitResult(MultiCommitOutcome.Committed)), _ => Task.FromResult(true));
+                return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                    new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: true), phase2);
+            });
+            var tx12Coord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = tx12Runner });
+            var tx12Res = await tx12Coord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
+                tx12Targets, 1000, TimeoutSeconds: 30, Sql: "UPDATE dbo.T SET x = 1;"), context: null);
+            check(tx12Res.Status == "completed" && tx12Res.Targets.Count(t => t.Status == "committed") == 12,
+                $"Transaction mode runs all 12 targets concurrently without 8-way throttle and commits all ({tx12Res.Status}, committed={tx12Res.Targets.Count(t => t.Status == "committed")})");
         }
     }
 
