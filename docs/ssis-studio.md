@@ -239,6 +239,22 @@ In Trusted Mode on Windows with a local SSIS runtime installed, the package desi
 
 ---
 
+## Visual Studio SSDT Round-Trip Compatibility
+
+Teams can adopt SSIS Studio alongside Visual Studio SSDT, `DTExec`, and `SSISDB` without locking the repository to Varia:
+
+| Artifact or feature | Compatibility | Visual Studio SSDT & runtime behavior |
+| --- | --- | --- |
+| `.sln`, `.slnx`, `.dtproj`, `.dtsx`, `Project.params`, `.conmgr` | **Full SSDT Round-Trip** | Standard SSIS XML with zero proprietary XML extensions; opens and runs natively in Visual Studio SSDT, `DTExec`, and `SSISDB`. |
+| `.varia/*.varia.json`, `.varia/linter.json`, `.varia/component-hints.json` | **Varia-Enhanced (Ignored by SSDT)** | Holds canvas layout, script binding contracts, linter overrides, and diff hints separately so SSDT ignores them without `.dtsx` merge noise. |
+| Cross-Project Blueprints (`blueprints/`) | **Full SSDT Round-Trip** | Template definitions stay in `blueprints/`; instantiated tasks expand into pure standard `.dtsx` XML with fresh `DTSID`, `RefId`, `lineageId`, and `VSTAProjectName` values. |
+| Tier A Shared & Externalized Scripts (`net472`) | **Full SSDT Round-Trip** | Compiles standard embedded VSTA `BinaryCode` with zero-GAC `AssemblyResolve` into `.ispac` / built `.dtsx` outputs for SSDT, `DTExec`, and `SSISDB`. |
+| Tier B Modern `.NET 11` Scripts | **Varia-Enhanced (Proxy Shim)** | Executes on `DTExec` and `SSISDB` (zero GAC) via an embedded `net472` proxy shim + `.NET 11` worker; edit C# source in Varia because VS VSTA only edits `net472`. |
+| `EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey` (DPAPI) | **Windows Same-User Limit** | Bound to the creating Windows user profile; fails closed off Windows. Prefer `DontSaveSensitive` + `SSISDB` Environments or `EncryptSensitiveWithPassword` for teams. |
+| 3rd-Party WinForms Custom UIs, Local Run & `SSISDB` Deploy Auth | **Windows Runtime / Auth Limits** | Authoring, linting, Semantic Diff, Env Matrix, and `.ispac` builds run on Windows, Linux, and macOS; local execution, Live Data Viewers, COM Validate Package, and WinForms `IDtsTaskUI` require Windows with an SSIS runtime, and `SSISDB` deploy/import on box SQL Server requires Windows Auth or Kerberos (Error `27123`). |
+
+---
+
 ## Cross-Platform Feature Matrix
 
 | Feature | Windows | Linux | macOS |
