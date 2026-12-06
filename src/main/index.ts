@@ -13,7 +13,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -223,6 +223,9 @@ let backendStopped = false
 let ssisHostStopped = false
 let scriptLangStopped = false
 let scriptBuildsStopped = false
+let remoteHostsStopped = false
+let ssisRemoteHostRegistry: RemoteHostRegistry | undefined
+let ssisExecutionRouterRef: SsisExecutionRouter | undefined
 let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
 let windowActive = true
@@ -1249,11 +1252,28 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
     }
   })
+  ssisExecutionRouterRef = ssisExecutionRouter
   ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
   ssisExecutionRouter.register(new LocalCrossPlatformPreviewProvider())
-  const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
+  const remoteHostRegistry = new RemoteHostRegistry({
+    filePath: join(app.getPath('userData'), 'ssis-remote-hosts.json'),
+    cipher: secretCipher,
+    onHostsChanged: snapshot => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-hosts-changed', snapshot)
+    }
+  })
+  ssisRemoteHostRegistry = remoteHostRegistry
+  const localRemoteHostManager = new LocalWindowsRemoteHostManager({ platform: process.platform })
+  const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    router: ssisExecutionRouter
+  })
+  void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
+  const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
+  const ssisHostMetadata = new SsisHostMetadataClient({ host: routedSsisHost })
   const ssisHostExecution = new SsisHostExecutionClient({
-    host: ssisHost,
+    host: routedSsisHost,
     onEvent: event => {
       ssisExecution?.recordExecutionEvent(event)
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event)
@@ -1263,22 +1283,22 @@ app.whenReady().then(async () => {
     session: ssisStudioSession,
     trust: ssisTrust,
     client: ssisHostExecution,
-    hostSupported: () => ssisHost?.supported ?? false,
+    hostSupported: () => Boolean(ssisExecutionRouter.resolveExecutableProvider()),
     router: ssisExecutionRouter,
     getWindow: () => mainWindow
   })
-  const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
+  const ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
   const ssisExtensions = new SsisExtensionsService({
     client: ssisHostExtensions,
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
-  const ssisHostValidate = new SsisHostValidateClient({ host: ssisHost })
+  const ssisHostValidate = new SsisHostValidateClient({ host: routedSsisHost })
   const ssisDiagnostics = new SsisDiagnosticsService({
     session: ssisStudioSession,
     trust: ssisTrust,
     validateClient: ssisHostValidate,
-    hostSupported: () => ssisHost?.supported ?? false,
+    hostSupported: () => Boolean(ssisExecutionRouter.resolveExecutableProvider()),
     router: ssisExecutionRouter
   })
   ssisDiff = new SsisDiffService({
@@ -1304,6 +1324,12 @@ app.whenReady().then(async () => {
     diagnostics: ssisDiagnostics,
     diff: ssisDiff,
     portability: ssisPortability,
+    remoteHosts: {
+      registry: remoteHostRegistry,
+      router: ssisExecutionRouter,
+      localHostManager: localRemoteHostManager,
+      extensionEditor: ssisRemoteExtensionEditor
+    },
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,
@@ -2175,10 +2201,16 @@ app.on('will-quit', event => {
     stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
       ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
       : undefined,
+    stopRemoteHosts: !remoteHostsStopped && (ssisRemoteHostRegistry || ssisExecutionRouterRef)
+      ? () => Promise.allSettled([
+        ...(ssisExecutionRouterRef?.listProviders().filter(p => p.kind === 'remoteWindows').map(p => p.stop?.()) ?? []),
+        ssisRemoteHostRegistry?.tunnels.closeAll()
+      ]).then(() => {})
+      : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),
-    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true },
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)
   })

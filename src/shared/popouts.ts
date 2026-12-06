@@ -49,10 +49,12 @@ export const dialogWindowKinds = {
   ssisVault: { title: 'Saved SSIS Project Passwords', width: 640, height: 480, minWidth: 480, minHeight: 380, resizable: true, maximizable: false },
   ssisUnlock: { title: 'Unlock Encrypted SSIS Project', width: 520, height: 340, minWidth: 440, minHeight: 300, resizable: false, maximizable: false },
   ssisDeploy: { title: 'Deploy SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },
-  ssisImport: { title: 'Import SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true }
+  ssisImport: { title: 'Import SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },
+  ssisRemoteHosts: { title: 'SSIS Remote Execution Hosts', width: 920, height: 680, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
+  ssisRemoteExtEditor: { title: 'SSIS Custom Extension Editor', width: 1060, height: 740, minWidth: 740, minHeight: 520, resizable: true, maximizable: true }
 } as const satisfies Record<string, { readonly title: string; readonly width: number; readonly height: number; readonly minWidth: number; readonly minHeight: number; readonly resizable: boolean; readonly maximizable: boolean }>
 export type DialogWindowKind = keyof typeof dialogWindowKinds
-export const dialogWindowName = /^varia-dialog-(options|about|connect|ssisEditor|ssisExpression|ssisConnection|ssisNewProject|ssisVault|ssisUnlock|ssisDeploy|ssisImport)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const dialogWindowName = /^varia-dialog-(options|about|connect|ssisEditor|ssisExpression|ssisConnection|ssisNewProject|ssisVault|ssisUnlock|ssisDeploy|ssisImport|ssisRemoteHosts|ssisRemoteExtEditor)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The kind a dialog window's name says, or undefined when it is not one. */
 export const dialogWindowKind = (name: string): DialogWindowKind | undefined => dialogWindowName.test(name) ? name.split('-')[2] as DialogWindowKind : undefined
 export const dialogLimits = {

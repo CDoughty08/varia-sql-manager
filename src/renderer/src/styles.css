@@ -11150,3 +11150,639 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .ssis-port-badge-label { display: none; }
   .ssis-port-badge-compact-count { display: inline; }
 }
+
+/* PR 8B-2: Remote Execution Host Options, Pairing & Host Management Modal, Tier 1 Reflected Extension Editor */
+.ssis-port-target-menu-footer {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--varia-panel-border);
+  display: flex;
+}
+.ssis-port-manage-remote-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.ssis-rhost-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ssis-rhost-opts-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 4px;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-sm);
+}
+.ssis-rhost-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssis-rhost-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-rhost-banner p {
+  margin: 4px 0 0;
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhost-banner.is-ok {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+  border-color: var(--varia-statusPill-successForeground);
+}
+.ssis-rhost-banner.is-info {
+  background: var(--varia-editorWidget-background);
+  border-color: var(--varia-panel-border);
+}
+.ssis-rhost-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--varia-radius-pill);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+}
+.ssis-rhost-pill.is-ok {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+  border-color: var(--varia-statusPill-successForeground);
+}
+.ssis-rhost-pill.is-warn {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  border-color: var(--varia-warningForeground);
+}
+.ssis-rhost-pill.is-err {
+  background: var(--varia-banner-errorBackground);
+  color: var(--varia-banner-errorForeground);
+  border-color: var(--varia-errorForeground);
+}
+.ssis-rhost-mode-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ssis-rhost-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  text-align: left;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+  color: var(--varia-foreground);
+  cursor: pointer;
+}
+.ssis-rhost-mode-card:hover:not(:disabled) {
+  border-color: var(--varia-focusBorder);
+}
+.ssis-rhost-mode-card.is-selected {
+  border-color: var(--varia-focusBorder);
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+}
+.ssis-rhost-mode-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-sm);
+}
+.ssis-rhost-mode-card p {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  line-height: 1.4;
+}
+.ssis-rhost-mode-card.is-selected p {
+  color: var(--varia-list-activeSelectionForeground);
+}
+.ssis-rhost-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px 12px;
+}
+.ssis-rhost-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhost-field-wide {
+  grid-column: 1 / -1;
+}
+.ssis-rhost-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 20px;
+}
+.ssis-rhost-path-input {
+  width: min(460px, 100%);
+}
+.ssis-rhost-roots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ssis-rhost-root-add {
+  display: flex;
+  gap: 8px;
+}
+.ssis-rhost-root-add .ui-field {
+  flex: 1;
+}
+.ssis-rhost-root-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ssis-rhost-root-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+.ssis-rhost-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-rhost-hint {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhost-pairing-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rhost-fp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-rhost-fp-label {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  font-weight: 600;
+}
+.ssis-rhost-fp-value {
+  flex: 1;
+  min-width: 180px;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  word-break: break-all;
+}
+.ssis-rhost-uri-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-focusBorder);
+  background: var(--varia-editor-background);
+}
+.ssis-rhost-uri-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhost-uri-code {
+  display: block;
+  padding: 8px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-sideBar-background);
+  border: 1px solid var(--varia-panel-border);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  word-break: break-all;
+  user-select: all;
+}
+.ssis-rhost-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px dashed var(--varia-panel-border);
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-rhost-client-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ssis-rhost-client-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-rhost-client-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-rhost-client-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhost-client-meta code {
+  font-family: var(--varia-font-mono);
+}
+
+/* Remote Hosts Pairing & Management Modal */
+.ssis-rhosts-modal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ssis-rhosts-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rhosts-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-sm);
+  cursor: pointer;
+}
+.ssis-rhosts-tab:hover {
+  color: var(--varia-foreground);
+}
+.ssis-rhosts-tab.is-active {
+  color: var(--varia-foreground);
+  border-bottom-color: var(--varia-focusBorder);
+  font-weight: 600;
+}
+.ssis-rhosts-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ssis-rhosts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssis-rhosts-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-rhosts-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-rhosts-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ssis-rhosts-latency {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhosts-card-endpoint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhosts-card-endpoint code {
+  font-family: var(--varia-font-mono);
+  color: var(--varia-foreground);
+}
+.ssis-rhosts-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-sideBar-background);
+  border: 1px solid var(--varia-panel-border);
+}
+.ssis-rhosts-meta-grid div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-rhosts-meta-grid span {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhosts-meta-grid strong {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-foreground);
+}
+.ssis-rhosts-fp-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rhosts-fp-strip code {
+  font-family: var(--varia-font-mono);
+  color: var(--varia-foreground);
+}
+.ssis-rhosts-cap-pill {
+  padding: 1px 6px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+}
+.ssis-rhosts-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ssis-rhosts-remove-btn {
+  margin-left: auto;
+}
+.ssis-rhosts-pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ssis-rhosts-pair-mode-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ssis-rhosts-uri-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--varia-radius-sm);
+  font-size: var(--varia-size-xs);
+}
+.ssis-rhosts-uri-preview.is-ok {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-rhosts-uri-preview.is-err {
+  background: var(--varia-banner-errorBackground);
+  color: var(--varia-banner-errorForeground);
+}
+.ssis-rhosts-ssh-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rhosts-ssh-box h5 {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--varia-descriptionForeground);
+}
+
+/* Tier 1 Reflected Custom Extension Editor Modal */
+.ssis-ext-modal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ssis-ext-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-editorWidget-background);
+  flex-wrap: wrap;
+}
+.ssis-ext-banner-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ssis-ext-creation {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-ext-banner-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 210px;
+}
+.ssis-ext-banner-search .ui-field {
+  flex: 1;
+}
+.ssis-ext-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ssis-ext-diags {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-errorForeground);
+  background: var(--varia-banner-errorBackground);
+  color: var(--varia-banner-errorForeground);
+  font-size: var(--varia-size-xs);
+}
+.ssis-ext-diag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ssis-ext-code-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ssis-ext-code-selector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ssis-ext-code-pane {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+  overflow: hidden;
+}
+.ssis-ext-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--varia-sideBar-background);
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+.ssis-ext-code-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-sm);
+}
+.ssis-ext-lang-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-ext-code-desc {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+.ssis-ext-monaco-host {
+  width: 100%;
+  height: 260px;
+  min-height: 220px;
+}
+.ssis-ext-code-fallback {
+  width: 100%;
+  min-height: 220px;
+  border: none;
+  border-radius: 0;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-sm);
+  padding: 8px 10px;
+  resize: vertical;
+}
+.ssis-ext-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ssis-ext-prop-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ssis-ext-prop-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.15fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-ext-prop-row.is-dirty {
+  border-color: var(--varia-focusBorder);
+}
+.ssis-ext-prop-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssis-ext-prop-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--varia-size-sm);
+  font-weight: 500;
+}
+.ssis-ext-prop-desc {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-ext-prop-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.ssis-ext-prop-control .ui-field {
+  width: 100%;
+}
+.ssis-ext-tier2-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ssis-ext-tier2-note {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}

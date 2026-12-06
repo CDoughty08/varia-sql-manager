@@ -1,5 +1,5 @@
 import type { CancelReason } from '../../shared/ipc/wire/protocol'
-import type { SsisHostMethods, SsisHostProbeResult, SsisHostTargetBand } from '../../shared/ssis-host/methods'
+import type { SsisHostMethod, SsisHostMethods, SsisHostProbeResult, SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import {
   SSIS_TARGET_AUTO_ID,
   SSIS_TARGET_LOCAL_CP_ID,
@@ -79,6 +79,16 @@ export interface ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.extensions.list']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.extensions.list']['result']>
+
+  inspectExtension?(
+    params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']>
+
+  applyExtensionProperties?(
+    params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']>
 
   cancel?(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
@@ -309,5 +319,112 @@ export class SsisExecutionRouter {
   clearCapabilityCache(targetId?: string): void {
     if (targetId) this.cachedCapabilities.delete(targetId)
     else this.cachedCapabilities.clear()
+  }
+
+  /** Emits an updated execution-targets snapshot to subscribers (e.g., after pairing/removing a remote host). */
+  async notifyTargetsChanged(): Promise<SsisExecutionTargetsSnapshot> {
+    const snapshot = await this.listTargets()
+    this.onTargetsChanged?.(snapshot)
+    return snapshot
+  }
+}
+
+/**
+ * Dynamic transport adapter over `SsisExecutionRouter` so `SsisHostExecutionClient`, `SsisHostValidateClient`,
+ * `SsisHostMetadataClient`, `SsisHostExtensionsClient`, and `SsisConnectionsService` seamlessly dispatch to
+ * whichever provider (`localWindows` or `remoteWindows`) is currently selected — including on Linux and macOS!
+ */
+export function createRoutedSsisHostTransport(router: SsisExecutionRouter) {
+  const active = (): ISsisExecutionProvider => {
+    const provider = router.resolveExecutableProvider()
+    if (!provider) {
+      const selected = router.resolveProvider()
+      throw new Error(selected?.unavailableReason ?? 'No SSIS execution provider is available.')
+    }
+    return provider
+  }
+
+  return {
+    get supported(): boolean {
+      return Boolean(router.resolveExecutableProvider())
+    },
+    async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
+      const p = router.resolveExecutableProvider()
+      if (!p || !p.probe) return { supported: false, reason: 'windows-only' }
+      return p.probe(targetBand)
+    },
+    stageSnapshot(
+      bytes: Uint8Array,
+      options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
+    ): Promise<{ stageId: string; generation: number; bytes: number; sha256: string }> {
+      const p = active()
+      if (!p.stageSnapshot) throw new Error(`${p.label} does not support chunked staging.`)
+      return p.stageSnapshot(bytes, options)
+    },
+    abortStage(stageId: string, options?: SsisHostRequestOptions): Promise<unknown> {
+      const p = router.resolveExecutableProvider()
+      return p?.abortStage ? p.abortStage(stageId, options) : Promise.resolve()
+    },
+    runExecution(params: SsisHostMethods['ssisHost.exec.run']['params'], options?: SsisHostRequestOptions) {
+      return active().runExecution(params, options)
+    },
+    resumeExecution(params: SsisHostMethods['ssisHost.exec.resume']['params'], options?: SsisHostRequestOptions) {
+      return active().resumeExecution(params, options)
+    },
+    stopExecution(params: SsisHostMethods['ssisHost.exec.stop']['params'], options?: SsisHostRequestOptions) {
+      return active().stopExecution(params, options)
+    },
+    controlDataViewer(params: SsisHostMethods['ssisHost.exec.viewerControl']['params'], options?: SsisHostRequestOptions) {
+      const p = active()
+      if (!p.controlDataViewer) {
+        return Promise.resolve({ runId: params.runId, viewerId: params.viewerId, action: params.action, applied: false, found: false, state: 'detached' })
+      }
+      return p.controlDataViewer(params, options)
+    },
+    validatePackage(params: SsisHostMethods['ssisHost.exec.validate']['params'], options?: SsisHostRequestOptions) {
+      return active().validatePackage(params, options)
+    },
+    testConnection(params: SsisHostMethods['ssisHost.connection.test']['params'], options?: SsisHostRequestOptions) {
+      const p = active()
+      if (!p.testConnection) throw new Error(`${p.label} does not support remote connection testing.`)
+      return p.testConnection(params, options)
+    },
+    request<M extends SsisHostMethod>(
+      method: M,
+      params: SsisHostMethods[M]['params'],
+      options?: SsisHostRequestOptions
+    ): Promise<SsisHostMethods[M]['result']> {
+      const p = active()
+      if (method === 'ssisHost.metadata.refresh') {
+        if (!p.refreshMetadata) throw new Error(`${p.label} does not support metadata refresh.`)
+        return p.refreshMetadata(params as SsisHostMethods['ssisHost.metadata.refresh']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      }
+      if (method === 'ssisHost.extensions.list') {
+        if (!p.listExtensions) throw new Error(`${p.label} does not support extension discovery.`)
+        return p.listExtensions(params as SsisHostMethods['ssisHost.extensions.list']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      }
+      if (method === 'ssisHost.extensions.inspect') {
+        if (!p.inspectExtension) throw new Error(`${p.label} does not support extension reflection.`)
+        return p.inspectExtension(params as SsisHostMethods['ssisHost.extensions.inspect']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      }
+      if (method === 'ssisHost.extensions.applyAndValidate') {
+        if (!p.applyExtensionProperties) throw new Error(`${p.label} does not support extension property updates.`)
+        return p.applyExtensionProperties(params as SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      }
+      if (method === 'ssisHost.connection.test') {
+        if (!p.testConnection) throw new Error(`${p.label} does not support connection testing.`)
+        return p.testConnection(params as SsisHostMethods['ssisHost.connection.test']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      }
+      throw new Error(`Unsupported routed SSIS host method '${method}'.`)
+    },
+    cancel(generation: number, id: number, reason: CancelReason): void {
+      router.resolveExecutableProvider()?.cancel?.(generation, id, reason)
+    },
+    async restart(): Promise<void> {
+      await router.resolveExecutableProvider()?.restart?.()
+    },
+    async stop(): Promise<void> {
+      await Promise.allSettled(router.listProviders().map(p => p.stop?.()))
+    }
   }
 }

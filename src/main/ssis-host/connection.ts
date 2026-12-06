@@ -1,4 +1,4 @@
-import { spawn as spawnProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { type spawn as spawnProcess } from 'node:child_process'
 import { z } from 'zod'
 import { FrameKind, FrameParser, ProtocolError, encodeFrame, type ParsedFrame } from '../../shared/ipc/wire/frames'
 import { decodeControl, encodeControl, encodeSensitiveControl } from '../../shared/ipc/wire/msgpack'
@@ -14,6 +14,7 @@ import {
 import { systemClock, type Clock } from '../backend/connection'
 import { SsisHostError, ssisHostFailureMessage, ssisHostSentences } from './errors'
 import type { SsisHostSpawnSpec } from './spawn-spec'
+import { StdioProtocolTransport, type ProtocolStreamTransport } from './transport'
 
 export interface SsisHostConnectionLimits {
   helloMs: number
@@ -44,6 +45,8 @@ export interface SsisHostConnectionDeps {
   trace?: (line: string) => void
   appVersion?: string
   yieldTurn?: (callback: () => void) => void
+  /** Provider-scoped minimum methods required in HELLO (defaults to full `ssisHostMethods`). */
+  requiredMethods?: readonly SsisHostMethod[]
 }
 
 export interface SsisHostLoss {
@@ -108,14 +111,19 @@ interface Pending {
   timer?: unknown
 }
 
-/** One Varia.SsisHost process generation speaking Protocol v2 over stdio. Never retries or re-sends requests. */
+function isProtocolTransport(value: SsisHostSpawnSpec | ProtocolStreamTransport): value is ProtocolStreamTransport {
+  return 'write' in value && typeof value.write === 'function' && 'onData' in value && typeof value.onData === 'function'
+}
+
+/** One Protocol v2 connection over either local stdio (`Varia.SsisHost.exe`) or remote HTTP/2 mTLS (`Varia.SsisRemoteHost`). Never retries or re-sends requests. */
 export class SsisHostConnection {
   readonly generation: number
   readonly startedAt: number
   readonly ready: Promise<SsisHostHello>
   lateFrames = 0
 
-  private readonly child: ChildProcessWithoutNullStreams
+  private readonly transport: ProtocolStreamTransport
+  private readonly requiredMethods: readonly SsisHostMethod[]
   private readonly clock: Clock
   private readonly limits: SsisHostConnectionLimits
   private readonly trace: ((line: string) => void) | undefined
@@ -143,39 +151,29 @@ export class SsisHostConnection {
   private resolveReady!: (hello: SsisHostHello) => void
   private rejectReady!: (loss: SsisHostLoss) => void
 
-  constructor(spec: SsisHostSpawnSpec, generation: number, deps: SsisHostConnectionDeps = {}) {
+  constructor(specOrTransport: SsisHostSpawnSpec | ProtocolStreamTransport, generation: number, deps: SsisHostConnectionDeps = {}) {
     this.generation = generation
     this.clock = deps.clock ?? systemClock
     this.limits = { ...ssisHostConnectionLimits, ...deps.limits }
     this.trace = deps.trace
     this.yieldTurn = deps.yieldTurn ?? (callback => { setImmediate(callback) })
+    this.requiredMethods = deps.requiredMethods ?? ssisHostMethods
     this.parser = new FrameParser({ maxBody: this.limits.responseBody, direction: 'toMain' })
-    this.packaged = spec.packaged
+    this.transport = isProtocolTransport(specOrTransport)
+      ? specOrTransport
+      : new StdioProtocolTransport(specOrTransport, deps.spawn)
+    this.packaged = this.transport.packaged
     this.startedAt = this.lastFrameAt = this.clock.now()
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject })
     this.ready.catch(() => {})
+    this.exited = this.transport.closed
 
-    const child = (deps.spawn ?? spawnProcess)(spec.command, [...spec.args], { cwd: spec.cwd, env: spec.env, windowsHide: true, stdio: 'pipe' })
-    this.child = child
-    let started = false
-    let exited: () => void = () => {}
-    this.exited = new Promise(resolve => { exited = resolve })
-    child.once('spawn', () => { started = true })
-    child.on('error', (error: NodeJS.ErrnoException) => {
-      if (!started) exited()
-      this.lose({ reason: started ? 'exit' : 'spawn', detail: error.code ?? error.name })
-    })
-    child.on('close', (code, signal) => {
-      exited()
-      this.lose({ reason: 'exit', detail: signal ? 'signal ' + signal : 'exit code ' + code, exitCode: code, signal })
-    })
-    child.stdout.on('data', (chunk: Buffer) => this.receive(chunk))
-    child.stdout.on('end', () => {
+    this.transport.onClose(info => this.lose(info))
+    this.transport.onData(chunk => this.receive(chunk))
+    this.transport.onEnd(() => {
       try { this.parser.end() } catch (error) { this.violation(error) }
     })
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (text: string) => this.collect(text))
-    child.stdin.on('error', () => { if (started) this.lose({ reason: 'exit', detail: 'stdin closed' }) })
+    this.transport.onStderr(text => this.collect(text))
 
     this.helloTimer = this.clock.setTimeout(() => this.lose({ reason: 'helloTimeout', detail: 'no HELLO within ' + this.limits.helloMs + ' ms' }), this.limits.helloMs)
     this.writeNow(encodeFrame(FrameKind.HELLO, 0, 0, encodeControl({
@@ -186,7 +184,7 @@ export class SsisHostConnection {
     })), false)
   }
 
-  get pid(): number | undefined { return this.child.pid }
+  get pid(): number | undefined { return this.transport.pid }
   get isReady(): boolean { return !!this.hello && !this.loss }
   get lost(): SsisHostLoss | undefined { return this.loss }
   get pendingCount(): number { return this.pending.size }
@@ -194,6 +192,10 @@ export class SsisHostConnection {
   get closed(): Promise<void> { return this.exited }
   get stderr(): readonly string[] { return (this.stderrPartial ? [...this.stderrLines, this.stderrPartial] : this.stderrLines).slice(-stderrRing.lines) }
   get silentMs(): number { return this.clock.now() - this.lastFrameAt }
+
+  isMethodSupported(method: SsisHostMethod): boolean {
+    return this.hello ? this.hello.methods.includes(method) : false
+  }
 
   onLoss(listener: (loss: SsisHostLoss) => void): void {
     if (this.loss) { const loss = this.loss; queueMicrotask(() => listener(loss)) }
@@ -224,7 +226,7 @@ export class SsisHostConnection {
     const id = this.nextId
     const frame = encodeFrame(FrameKind.REQUEST, id, o.deadlineMs, body)
     if (sensitive) body.fill(0)
-    if (this.child.stdin.writableLength + this.queuedBytes + frame.length > this.limits.stdinBytes) {
+    if (this.transport.writableLength + this.queuedBytes + frame.length > this.limits.stdinBytes) {
       if (sensitive) frame.fill(0)
       return refuse('TOO_MANY_REQUESTS', ssisHostSentences.tooMany)
     }
@@ -257,7 +259,7 @@ export class SsisHostConnection {
 
   async close(graceMs: number = wire.timers.stopGraceMs, error?: SsisHostError): Promise<void> {
     this.lose({ reason: 'closed', detail: 'closed by main' }, error)
-    if (!this.child.stdin.destroyed) this.child.stdin.end()
+    this.transport.end()
     const timeout = (ms: number) => new Promise<'timeout'>(resolve => {
       const handle = this.clock.setTimeout(() => resolve('timeout'), ms)
       void this.exited.then(() => this.clock.clearTimeout(handle))
@@ -336,7 +338,7 @@ export class SsisHostConnection {
     if (!parsed.success) return this.lose({ reason: 'incompatible', detail: 'invalid HELLO' })
     const hello = parsed.data
     if (hello.version !== PROTOCOL_VERSION) return this.lose({ reason: 'incompatible', detail: `protocol ${hello.version}, expected ${PROTOCOL_VERSION}` })
-    const missing = ssisHostMethods.filter(method => !hello.methods.includes(method))
+    const missing = this.requiredMethods.filter(method => !hello.methods.includes(method))
     if (missing.length > 0) return this.lose({ reason: 'incompatible', detail: `protocol ${hello.version}; missing: ${missing[0]}` })
     if (hello.generation !== this.generation || hello.maxFrameBytes < wire.requestBody) return this.lose({ reason: 'incompatible', detail: 'invalid HELLO' })
     this.hello = hello
@@ -425,9 +427,9 @@ export class SsisHostConnection {
   }
 
   private writeNow(frame: Uint8Array, sensitive: boolean): void {
-    if (this.child.stdin.destroyed) { if (sensitive) frame.fill(0); return }
+    if (this.transport.writableDestroyed) { if (sensitive) frame.fill(0); return }
     if (this.trace) this.trace(`varia-ssishost -> ${frameNames[frame[2]]} id=${new DataView(frame.buffer, frame.byteOffset).getUint32(8, true)} length=${frame.length - 16}`)
-    this.child.stdin.write(frame, sensitive ? () => frame.fill(0) : undefined)
+    this.transport.write(frame, sensitive ? () => frame.fill(0) : undefined)
   }
 
   private collect(text: string): void {
@@ -438,7 +440,7 @@ export class SsisHostConnection {
   }
 
   private kill(): void {
-    if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL')
+    this.transport.forceClose()
   }
 
   private lose(cause: SsisHostLoss, error?: SsisHostError): void {

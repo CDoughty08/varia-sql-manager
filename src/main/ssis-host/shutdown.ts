@@ -8,6 +8,7 @@ export interface WillQuitShutdownDeps {
   readonly stopSsisHost?: () => Promise<unknown>
   readonly stopScriptLang?: () => Promise<unknown>
   readonly stopScriptBuilds?: () => Promise<unknown>
+  readonly stopRemoteHosts?: () => Promise<unknown>
   readonly preventDefault: () => void
   readonly releaseSingleInstanceLock: () => void
   readonly flushWindowTracker: () => Promise<unknown>
@@ -17,7 +18,7 @@ export interface WillQuitShutdownDeps {
 }
 
 export function runWillQuitShutdown(deps: WillQuitShutdownDeps): Promise<void> | undefined {
-  if (!deps.stopBackend && !deps.stopSsisHost && !deps.stopScriptLang && !deps.stopScriptBuilds) return undefined
+  if (!deps.stopBackend && !deps.stopSsisHost && !deps.stopScriptLang && !deps.stopScriptBuilds && !deps.stopRemoteHosts) return undefined
 
   deps.preventDefault()
   deps.releaseSingleInstanceLock()
@@ -27,6 +28,7 @@ export function runWillQuitShutdown(deps: WillQuitShutdownDeps): Promise<void> |
   if (deps.stopSsisHost) tasks.push(Promise.resolve().then(() => deps.stopSsisHost!()))
   if (deps.stopScriptLang) tasks.push(Promise.resolve().then(() => deps.stopScriptLang!()))
   if (deps.stopScriptBuilds) tasks.push(Promise.resolve().then(() => deps.stopScriptBuilds!()))
+  if (deps.stopRemoteHosts) tasks.push(Promise.resolve().then(() => deps.stopRemoteHosts!()))
   tasks.push(Promise.resolve().then(() => deps.flushWindowTracker()))
 
   return Promise.allSettled(tasks).then(async () => {

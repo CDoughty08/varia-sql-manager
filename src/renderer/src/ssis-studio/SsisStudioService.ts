@@ -1,3 +1,12 @@
+import type {
+  SsisRemoteExtApplyInput,
+  SsisRemoteExtInspectInput,
+  SsisRemoteExtensionInspectResponse,
+  SsisRemoteHostPairInput,
+  SsisRemoteHostProfileView,
+  SsisRemoteHostsSnapshot,
+  SsisRemoteHostTestResult
+} from '../../../shared/ssis-studio/remote-hosts'
 import type { ApiResult, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
   SsisCreateProjectInput,
@@ -267,6 +276,12 @@ export interface SsisStudioSnapshot {
   readonly selectedNodeKey: string | null
   readonly unlockModalProjectId: string | null
   readonly vaultModalOpen: boolean
+  readonly remoteHostsModalOpen: boolean
+  readonly remoteHosts: SsisRemoteHostsSnapshot
+  readonly remoteExtensionEditor: {
+    readonly input: SsisRemoteExtInspectInput
+    readonly data: SsisRemoteExtensionInspectResponse
+  } | null
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
@@ -346,6 +361,7 @@ export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSna
 }
 
 const emptyVault: SsisVaultListResult = { available: false, entries: [] }
+const emptyRemoteHosts: SsisRemoteHostsSnapshot = { hosts: [], secretStorageAvailable: true }
 
 type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & { readonly ssisStudio?: SsisStudioApi; readonly platform?: string }
 
@@ -526,6 +542,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       selectedNodeKey: null,
       unlockModalProjectId: null,
       vaultModalOpen: false,
+      remoteHostsModalOpen: false,
+      remoteHosts: emptyRemoteHosts,
+      remoteExtensionEditor: null,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
       dirtyDocuments: [],
@@ -613,8 +632,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           this.patch({ executionTargets })
         }))
       }
+      if (ssis.onRemoteHostsChanged) {
+        this.unsubscribers.push(ssis.onRemoteHostsChanged(remoteHosts => {
+          if (this.disposed) return
+          this.patch({ remoteHosts })
+        }))
+      }
       void this.hydrate()
       void this.refreshExecutionTargets()
+      void this.refreshRemoteHosts()
     }
   }
 
@@ -3233,6 +3259,129 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const fn = this.api.ssisStudio?.applyTierBMigration
     if (!fn) throw new Error('Tier A -> Tier B migration apply bridge is unavailable.')
     return unwrap(await fn(input))
+  }
+
+  openRemoteHostsModal(): void {
+    this.patch({ remoteHostsModalOpen: true })
+    void this.refreshRemoteHosts()
+  }
+
+  closeRemoteHostsModal(): void {
+    this.patch({ remoteHostsModalOpen: false })
+  }
+
+  async refreshRemoteHosts(): Promise<SsisRemoteHostsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listRemoteHosts
+    if (!fn || this.disposed) return null
+    try {
+      const res = await fn()
+      if (this.disposed || !res.ok) return null
+      this.patch({ remoteHosts: res.value })
+      return res.value
+    } catch {
+      return null
+    }
+  }
+
+  async pairRemoteHost(input: SsisRemoteHostPairInput): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.pairRemoteHost
+    if (!fn) throw new Error('Remote execution host pairing bridge is unavailable.')
+    const created = unwrap(await fn(input))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+    return created
+  }
+
+  async testRemoteHost(hostId: string): Promise<SsisRemoteHostTestResult> {
+    const fn = this.api.ssisStudio?.testRemoteHost
+    if (!fn) throw new Error('Remote execution host test bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    return res
+  }
+
+  async probeRemoteHost(hostId: string): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.probeRemoteHost
+    if (!fn) throw new Error('Remote execution host probe bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+    return res
+  }
+
+  async renewRemoteHostCert(hostId: string): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.renewRemoteHostCert
+    if (!fn) throw new Error('Remote execution host renew bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    return res
+  }
+
+  async removeRemoteHost(hostId: string): Promise<void> {
+    const fn = this.api.ssisStudio?.removeRemoteHost
+    if (!fn) throw new Error('Remote execution host remove bridge is unavailable.')
+    unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+  }
+
+  async openRemoteExtensionEditor(input: SsisRemoteExtInspectInput): Promise<void> {
+    const fn = this.api.ssisStudio?.inspectRemoteExtension
+    if (!fn) throw new Error('Custom extension inspection bridge is unavailable.')
+    this.patch({ busy: true, error: '' })
+    try {
+      const data = unwrap(await fn(input))
+      if (!this.disposed) {
+        this.patch({ busy: false, remoteExtensionEditor: { input, data } })
+      }
+    } catch (error) {
+      if (!this.disposed) {
+        this.patch({ busy: false, error: error instanceof Error ? error.message : 'Could not inspect custom extension.' })
+      }
+      throw error
+    }
+  }
+
+  async applyRemoteExtensionUpdates(
+    updates: readonly SsisRemoteExtApplyInput['updates'][number][]
+  ): Promise<{
+    readonly ok: boolean
+    readonly message: string
+    readonly diagnostics: readonly { readonly code: string; readonly severity: 'error' | 'warning' | 'info'; readonly message: string; readonly propertyName?: string }[]
+  }> {
+    const fn = this.api.ssisStudio?.applyRemoteExtension
+    const active = this.getSnapshot().remoteExtensionEditor
+    if (!fn || !active) throw new Error('Custom extension apply bridge is unavailable.')
+    const res = unwrap(await fn({
+      packageId: active.input.packageId,
+      targetKind: active.input.targetKind,
+      ...(active.input.taskId ? { taskId: active.input.taskId } : {}),
+      ...(active.input.taskRefId ? { taskRefId: active.input.taskRefId } : {}),
+      ...(active.input.taskName ? { taskName: active.input.taskName } : {}),
+      ...(active.input.componentId ? { componentId: active.input.componentId } : {}),
+      ...(active.input.componentName ? { componentName: active.input.componentName } : {}),
+      ...(active.input.targetId ? { targetId: active.input.targetId } : {}),
+      updates: [...updates]
+    }))
+    if (res.apply.ok && res.apply.changed) {
+      const cur = this.getSnapshot()
+      const pkgId = active.input.packageId
+      this.patch({
+        packageReloadSeqByPackage: {
+          ...cur.packageReloadSeqByPackage,
+          [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
+        }
+      })
+    }
+    return {
+      ok: res.apply.ok,
+      message: res.apply.message,
+      diagnostics: res.apply.diagnostics
+    }
+  }
+
+  closeRemoteExtensionEditor(): void {
+    this.patch({ remoteExtensionEditor: null })
   }
 
   private async refreshSideLists(): Promise<void> {

@@ -51,7 +51,9 @@ const expectedTree = [
   '  Commands (objectExplorer.commands)',
   '  Scripting (objectExplorer.scripting)',
   'Activity Monitor (activityMonitor)',
-  'SQL Server Integration Services (integrationServices)'
+  'SQL Server Integration Services',
+  '  General (integrationServices.general)',
+  '  Remote Execution Host (integrationServices.remoteHost)'
 ]
 function treeLines(): string[] {
   const lines: string[] = []

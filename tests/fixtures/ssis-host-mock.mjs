@@ -624,6 +624,153 @@ function handleRequest(id, envelope) {
       })
       return
     }
+    case 'ssisHost.extensions.inspect': {
+      if (!params?.trusted) {
+        return respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Extension inspection blocked in Restricted Mode.')
+      }
+      if (params.stageId) {
+        const staged = committedStages.get(params.stageId)
+        if (!staged) return respondErr(id, 'NOT_FOUND', 'Staged payload not found.')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      }
+      const targetName = params.componentName ?? params.taskName ?? 'Custom Extension'
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        targetKind: params.targetKind ?? 'task',
+        targetName,
+        creationName: 'Vendor.BigQueryTask, Vendor.Ssis, Version=1.0.0.0',
+        typeName: 'Vendor.Ssis.BigQueryQueryTask',
+        uiTypeName: 'Vendor.Ssis.UI.Ace.CodeEditor.BigQueryTaskUI',
+        usesAceCodeEditor: true,
+        reflectionMode: 'managedDts',
+        categories: ['Query & Script', 'General', 'Execution', 'Security'],
+        properties: [
+          {
+            name: 'QueryText',
+            displayName: 'Query Text',
+            category: 'Query & Script',
+            description: 'GoogleSQL query executed on BigQuery (Ace.CodeEditor field).',
+            clrType: 'System.String',
+            editorKind: 'code',
+            codeLanguage: 'googlesql',
+            value: 'SELECT customer_id, SUM(net_amount) AS revenue\nFROM `analytics.prod.fact_orders`\nWHERE order_date >= CURRENT_DATE() - 30\nGROUP BY 1',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: true,
+            layoutHint: { tab: 'Query & Script', section: 'Query & Script', order: 0, rowSpan: 8, controlHint: 'Ace.CodeEditor' }
+          },
+          {
+            name: 'ProjectId',
+            displayName: 'Project Id',
+            category: 'General',
+            description: 'Target GCP billing project.',
+            clrType: 'System.String',
+            editorKind: 'text',
+            value: 'analytics-prod-2026',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'General', order: 1, rowSpan: 1, controlHint: 'TextBox' }
+          },
+          {
+            name: 'ExecutionMode',
+            displayName: 'Execution Mode',
+            category: 'Execution',
+            description: 'Job execution priority.',
+            clrType: 'Vendor.Ssis.ExecutionMode',
+            editorKind: 'enum',
+            value: 'Interactive',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: false,
+            standardValues: ['Interactive', 'Batch'],
+            standardValuesExclusive: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 2, rowSpan: 1, controlHint: 'ComboBox' }
+          },
+          {
+            name: 'TimeoutSeconds',
+            displayName: 'Timeout Seconds',
+            category: 'Execution',
+            description: 'Maximum query timeout in seconds.',
+            clrType: 'System.Int32',
+            editorKind: 'number',
+            value: 120,
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 3, rowSpan: 1, controlHint: 'NumericUpDown' }
+          },
+          {
+            name: 'DryRun',
+            displayName: 'Dry Run',
+            category: 'Execution',
+            description: 'Validate query bytes without executing.',
+            clrType: 'System.Boolean',
+            editorKind: 'boolean',
+            value: false,
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: false,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 4, rowSpan: 1, controlHint: 'CheckBox' }
+          },
+          {
+            name: 'ServiceAccountSecret',
+            displayName: 'Service Account Secret',
+            category: 'Security',
+            description: 'Sensitive credential redacted on inspection.',
+            clrType: 'System.String',
+            editorKind: 'password',
+            readOnly: false,
+            isSensitive: true,
+            hasSecretValue: true,
+            isCustomProperty: true,
+            expressionSupported: false,
+            multiline: false,
+            layoutHint: { tab: 'Security', section: 'Security', order: 5, rowSpan: 1, controlHint: 'PasswordBox' }
+          }
+        ]
+      })
+      return
+    }
+    case 'ssisHost.extensions.applyAndValidate': {
+      if (!params?.trusted) {
+        return respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Extension update blocked in Restricted Mode.')
+      }
+      let xml = ''
+      if (params.stageId) {
+        const staged = committedStages.get(params.stageId)
+        if (!staged) return respondErr(id, 'NOT_FOUND', 'Staged payload not found.')
+        xml = staged.toString('utf8')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      } else if (params.packageXmlBase64) {
+        xml = Buffer.from(params.packageXmlBase64, 'base64').toString('utf8')
+      }
+      const count = Array.isArray(params.updates) ? params.updates.length : 0
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        changed: count > 0,
+        changedCount: count,
+        ...(count > 0 ? { updatedXml: xml || '<DTS:Executable />' } : {}),
+        validationOk: true,
+        diagnostics: [],
+        message: `Applied ${count} property update${count === 1 ? '' : 's'} cleanly.`
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

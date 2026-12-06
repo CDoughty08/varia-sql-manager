@@ -22,6 +22,7 @@ import PropertyGrid, { controlId } from './PropertyGrid'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import { indexStorageNote } from './index-storage-note'
 import { ProxySignInSection } from './ProxySignInSection'
+import { SsisRemoteHostSection } from './SsisRemoteHostSection'
 import { usesProxyServer } from '../../../shared/network'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
@@ -709,6 +710,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {groups(visibleGroups)}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
+                {form.page.id === 'integrationServices.remoteHost' && <SsisRemoteHostSection platform={platform} />}
               </div>}
         </>}
     </ResizableSplit>
@@ -718,7 +720,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     </div>}
     {error && <p className="connect-error options-error" role="alert">{error}</p>}
     <DialogFooter
-      leading={!showingUnified && form.page.layout !== 'shortcuts' ? <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
+      leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
         setDraft(current => resetPage(current, page, platform))
         if (page === 'environment.general' && themeState) previewThemePreference(defaultThemePreference)
         setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)
