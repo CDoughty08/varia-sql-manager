@@ -4,8 +4,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, pane, dockPopoutBack, popoutTabs, queryServer, resultGrid,
-  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose
-} from './fixtures/ui.mjs'
+  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -40,7 +39,7 @@ async function close() {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()
 }
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const dialog = () => options.getByRole('dialog', { name: 'Options', exact: true })
 const closed = () => dialogClosed(options, 'Options')
 const tree = () => dialog().getByRole('tree', { name: 'Options pages', exact: true })

@@ -6,13 +6,13 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, documentTabs, gridCell, localGrid, outputView, planCanvas, planViewer, queryBarButton, quickInputActive, submitConnect } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, documentTabs, gridCell, localGrid, outputView, planCanvas, planViewer, queryBarButton, quickInputActive, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page
 const errors = []
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
-const editor = () => page.locator('.monaco-editor [role="textbox"]')
+const editor = () => editorTextbox(page)
 const history = () => page.getByRole('region', { name: 'Retained plans', exact: true })
 const snapshots = () => history().getByRole('combobox', { name: 'Retained plan', exact: true })
 async function text(sql) { await editor().focus(); await page.keyboard.press(`${mod}+a`); await page.keyboard.insertText(sql) }

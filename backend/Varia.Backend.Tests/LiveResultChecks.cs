@@ -181,14 +181,15 @@ internal static class LiveResultChecks
             check(overflow.Status == "completed" && overflow.ResultSets.Count == 1000 && overflow.DiscardedResultSets == 1
                 && Texts(overflow).Contains("Only the first 1,000 result sets are displayed. Display limits do not stop script execution."),
                 "sets past maxResultSets are discarded with a note that groups the count");
-            // Past the cap of 1,000 entries, a batch's error is still in Messages, after the truncation note, and the next
+            // Past the cap of MaxMessages entries, a batch's error is still in Messages, after the truncation note, and the next
             // batch still runs; the summary stays within main's bound.
-            var flooded = await Run("DECLARE @i int = 0; WHILE @i < 1200 BEGIN PRINT @i; SET @i += 1 END; SELECT 1/0 AS boom;\nGO\nSELECT 2 AS later;");
+            var floodCount = QueryMessages.MaxMessages + 200;
+            var flooded = await Run($"DECLARE @i int = 0; WHILE @i < {floodCount} BEGIN PRINT @i; SET @i += 1 END; SELECT 1/0 AS boom;\nGO\nSELECT 2 AS later;");
             var floodedTexts = Texts(flooded).ToList();
             var errorAt = flooded.Messages.FindIndex(entry => entry.Kind == "error" && entry.Text.StartsWith("Msg 8134, Level 16"));
-            check(flooded.Status == "completedWithErrors" && flooded.MessagesTruncated && flooded.Messages.Count <= 1000 + QueryMessages.MaxLateErrors + 8
-                && floodedTexts[1000].StartsWith("Messages were truncated") && errorAt > 1000 && flooded.ResultSets.Any(set => set.Columns[0].Name == "later"),
-                "an error after 1,000 messages is kept in Messages (" + flooded.Messages.Count + " entries, error at " + errorAt + ")");
+            check(flooded.Status == "completedWithErrors" && flooded.MessagesTruncated && flooded.Messages.Count <= QueryMessages.MaxMessages + QueryMessages.MaxLateErrors + 8
+                && floodedTexts[QueryMessages.MaxMessages].StartsWith("Messages were truncated") && errorAt > QueryMessages.MaxMessages && flooded.ResultSets.Any(set => set.Columns[0].Name == "later"),
+                $"an error after {QueryMessages.MaxMessages:N0} messages is kept in Messages (" + flooded.Messages.Count + " entries, error at " + errorAt + ")");
 
             await ResultText(check, service, store, info, options, json, Run, Close);
             await SummaryReports(check, options, json);

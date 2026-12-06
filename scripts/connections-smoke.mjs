@@ -823,7 +823,7 @@ try {
   await expect(serverRow).toHaveAttribute('aria-expanded', 'true')
   expect(await serverRow.evaluate(element => ({ accent: element.hasAttribute('data-accent'), border: getComputedStyle(element, '::after').borderTopColor }))).toEqual({ accent: true, border: 'rgb(230, 103, 103)' })
   await expect(await explorerRow(page, 'Development', 'Server Objects')).toBeVisible()
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText('SELECT 1;')
   await page.getByRole('button', { name: /Execute/ }).click()
@@ -1009,7 +1009,7 @@ async function clearEntraCache() {
     dialog.showMessageBox = async (_window, options) => { globalThis.entraPrompts.push(options.title); return { response: 0, checkboxChecked: false } }
   })
   if (process.platform === 'darwin') {
-    await page.locator('.monaco-editor [role="textbox"]').focus()
+    await editorTextbox(page).focus()
     await page.keyboard.press('F1')
     await page.keyboard.type('Clear Entra ID Token Cache')
     await page.keyboard.press('Enter')

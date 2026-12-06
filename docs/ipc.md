@@ -1444,10 +1444,10 @@ statistics and the row-size bar use these; nothing re-reads SQL Server.
 ## Messages
 
 The summary's `messages` and the `messages` events carry `MessageEntry { text, kind: 'info' | 'print' | 'server' |
-'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (1,000 entries, 1,000,000 characters); the summary is authoritative. Past the caps,
+'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (20,000 entries, 4,000,000 characters, 1,000,000 characters per entry, and 4 MiB estimated wire bytes); the summary is authoritative. Past the caps,
 "Messages were truncated by the display limit; …" marks the cut, and up to 20 more error entries (each ≤ 16,384
 characters) are kept, so the error, cancel or timeout that stopped a script still shows. An event carries at most 1,000
-entries; a summary at most 1,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
+entries (under `eventBody`, 256 KiB); a summary at most 20,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
 entry gets one added by the renderer.
 
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like
@@ -2640,7 +2640,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Result sets kept per query | 1 – 1,000 (default 10) | zod and backend |
 | Rows stored per query | 0 – 2,147,483,647 (0 = budget only) | zod and backend |
 | Result budget | `clamp(available memory / 4, 256 MiB, 16 GiB)`, or the Options limit up to three quarters of memory; 50 % per query; none under high system memory load | backend |
-| Messages | 1,000 entries / 1,000,000 characters, then up to 20 more errors; error text 16,384 characters | backend |
+| Messages | 20,000 entries / 4,000,000 characters / 4 MiB estimated wire bytes (1,000,000 characters per entry; 1,000 entries per streaming event), then up to 20 more errors; error text 16,384 characters | backend |
 | Descriptors per summary | 8 MiB (bounded per set by names, types and 120 bytes per column) | backend |
 | FOR XML / FOR JSON value | 2,097,152 characters, the rest marks it truncated | backend |
 | Row sizes a request | `results.rowBytes`: 1 – 16,384 rows (`rowSizes.maxRows`) | zod and backend |

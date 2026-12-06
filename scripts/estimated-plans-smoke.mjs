@@ -6,14 +6,14 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, outputView, pane, selectOpenDocument, submitConnect } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, outputView, pane, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page
 const failures = []
 const watchdog = setTimeout(() => { console.error('Estimated plan suite timed out.'); application?.process()?.kill(); process.exitCode = 1 }, 180_000)
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 async function text(sql) { await textbox().focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql) }
 async function close() {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })

@@ -8,8 +8,7 @@ import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
   backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus,
   expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
-  popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton
-} from './fixtures/ui.mjs'
+  popoutTab, popoutTabs, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -40,7 +39,7 @@ async function ready() {
   await pinStackedResults(page)
 }
 async function run(sql) {
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
   await page.keyboard.press('F5')

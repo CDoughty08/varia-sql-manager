@@ -10,6 +10,10 @@
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
 - **Linux `.deb` package with AppArmor sandbox profile:** Linux releases now include a Debian/Ubuntu `.deb` package alongside the AppImage, installing Varia's desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and `/etc/apparmor.d/varia-sql-manager` (`userns`) so Chromium's sandbox works out of the box on stock Ubuntu 23.10+/24.04+ without a setuid-root helper.
 
+#### Queries
+
+- **Virtualized Monaco Messages pane with lifted output limits:** The Messages tab and Messages strip now render through a read-only Monaco editor with `Ctrl+F` find, red error accents and scrollbar markers, virtualized `Go to line` navigation, and a docked BigQuery Job Summary Card area, while raising the message cap to 20,000 entries / 4,000,000 characters (bounded to 4 MiB on the wire with late error retention).
+
 #### SSIS Studio
 
 - **Dedicated SSIS Studio workspace with lossless switching:** Switch between SQL Workbench and SSIS Studio from the title bar \(or Ctrl\+Shift\+W / ⌘⇧W\) while keeping all live SQL connections, query tabs, in\-memory result grids, popped\-out windows, and SSISDB monitors intact\.
