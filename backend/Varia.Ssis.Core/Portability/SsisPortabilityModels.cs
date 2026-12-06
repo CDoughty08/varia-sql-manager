@@ -1,3 +1,5 @@
+using Varia.Ssis.Core.Plugins;
+
 namespace Varia.Ssis.Core.Portability;
 
 /// <summary>
@@ -122,4 +124,6 @@ public sealed record SsisPortabilityContext(
     SsisProtectionLevel? ProjectProtectionLevel = null,
     IReadOnlyList<ConnectionManagerDocument>? ProjectConnectionManagers = null,
     IReadOnlyDictionary<string, byte[]>? CustomAssemblyBytes = null,
-    IReadOnlyList<string>? RequiredExternalTools = null);
+    IReadOnlyList<string>? RequiredExternalTools = null,
+    IReadOnlyList<InstalledPluginInfo>? InstalledPlugins = null,
+    IReadOnlyDictionary<string, ExternalToolProbeResult>? ProbedExternalTools = null);

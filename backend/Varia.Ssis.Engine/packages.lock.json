@@ -153,6 +153,9 @@
       "varia.ssis.core": {
         "type": "Project"
       },
+      "varia.ssis.engine.dtsfacade": {
+        "type": "Project"
+      },
       "varia.ssis.scriptsdk": {
         "type": "Project"
       }

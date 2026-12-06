@@ -8,6 +8,16 @@ const { resolveProjectFramework } = require('./backend-tfm.cjs')
 // disagree on shared dependency versions fails on the user's machine. Refuse to build any of them.
 const folder = ['artifacts', 'release-backend']
 
+/** Clean-room TypeForwardedTo shims that MUST live strictly in `dts-facade/` and NEVER in publish root or `.deps.json`. */
+const dtsFacadeShims = [
+  'Microsoft.SqlServer.ManagedDTS.dll',
+  'Microsoft.SqlServer.PipelineHost.dll',
+  'Microsoft.SqlServer.DTSPipelineWrap.dll',
+  'Microsoft.SqlServer.DTSRuntimeWrap.dll',
+  'Microsoft.SqlServer.ScriptTask.dll',
+  'Microsoft.SqlServer.TxScript.dll'
+]
+
 const read = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
 /** The backend project's .NET version (e.g. 11.0), resolved from Varia.Backend.csproj / backend/Directory.Build.props. */
@@ -128,6 +138,25 @@ function backendProblem(rid, projectDir) {
     }
   }
 
+  // Clean-room ManagedDTS TypeForwardedTo shims must live strictly inside dts-facade/ and NEVER pollute publish root or .deps.json.
+  for (const shim of dtsFacadeShims) {
+    if (existsSync(join(dir, shim))) {
+      return `Clean-room DtsFacade shim ${shim} must not appear in ${where}/ root (it belongs strictly in ${where}/dts-facade/). ${fix}`
+    }
+    if (!existsSync(join(dir, 'dts-facade', shim))) {
+      return `Missing required DtsFacade TypeForwardedTo shim ${where}/dts-facade/${shim}. ${fix}`
+    }
+  }
+  const shimLowerSet = new Set(dtsFacadeShims.map(s => s.toLowerCase()))
+  for (const [hostName, hostDeps] of [['Varia.Backend', backend.deps], ['Varia.Ssis.ScriptLangHost', langHost.deps], ['Varia.Ssis.Runner', runner.deps]]) {
+    const inv = extractDepsInventory(hostDeps)
+    for (const dllKey of inv.assemblies.keys()) {
+      if (shimLowerSet.has(dllKey)) {
+        return `Clean-room DtsFacade shim ${dllKey} must not appear in ${hostName}.deps.json runtime targets. ${fix}`
+      }
+    }
+  }
+
   // The saved index's SQLite: a RID publish copies the one native for its RID to the publish root, not runtimes/<rid>/native/.
   const native = sqliteNative(rid)
   if (!existsSync(join(dir, native))) return `The published SQL backend in ${where} has no ${native} (SQLite's native library for ${rid}). ${fix}`
@@ -191,4 +220,4 @@ function machOSigned(path) {
   return false
 }
 
-module.exports = { backendFramework, backendProblem, depsVersionConflicts, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor }
+module.exports = { backendFramework, backendProblem, depsVersionConflicts, dtsFacadeShims, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor }

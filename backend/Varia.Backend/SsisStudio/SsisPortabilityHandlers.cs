@@ -2,6 +2,7 @@ using System.Text.Json;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Packaging;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Portability;
 using Varia.Ssis.Core.Scripts;
 
@@ -151,12 +152,23 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
             }
         }
 
+        IReadOnlyList<InstalledPluginInfo>? installedPlugins = null;
+        try
+        {
+            installedPlugins = new PluginBundleStore().ListInstalledPlugins(canonicalRoot);
+        }
+        catch (SsisCoreException)
+        {
+            // Keep static portability analysis resilient even if the global plugin store is unreadable.
+        }
+
         var ctx = new SsisPortabilityContext(
             SolutionRoot: canonicalRoot,
             PackagePath: resolvedPkg,
             ProjectDirectory: projectDir,
             ProjectProtectionLevel: projectProtectionLevel,
-            ProjectConnectionManagers: projectConnections);
+            ProjectConnectionManagers: projectConnections,
+            InstalledPlugins: installedPlugins);
 
         var report = SsisPortabilityAnalyzer.Analyze(package, ctx);
         SsisTargetPortabilityVerdict? verdict = validatedTargetCaps is not null

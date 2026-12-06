@@ -697,7 +697,12 @@ describe('IPC validation', () => {
       'ssisStudio.perf.listRuns',
       'ssisStudio.perf.loadRun',
       'ssisStudio.portability.analyze',
-      'ssisStudio.portability.applyTierBMigration'
+      'ssisStudio.portability.applyTierBMigration',
+      'ssisStudio.plugins.list',
+      'ssisStudio.plugins.install',
+      'ssisStudio.plugins.remove',
+      'ssisStudio.plugins.pin',
+      'ssisStudio.plugins.probeTools'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

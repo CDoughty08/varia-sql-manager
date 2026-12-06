@@ -46,6 +46,7 @@ import { registerSsisStudioBlueprintsIpc } from './blueprints'
 import { registerSsisStudioDiffIpc, type SsisDiffService } from './diff'
 import { registerSsisStudioPerfIpc } from './perf'
 import { registerSsisStudioPortabilityIpc, type SsisPortabilityService } from './portability'
+import { registerSsisStudioPluginsIpc, type SsisPluginsService } from './plugins'
 import { registerSsisStudioRemoteHostsIpc, type SsisStudioRemoteHostsIpcDeps } from './remote-hosts-ipc'
 
 export interface SsisStudioIpcDeps {
@@ -60,6 +61,7 @@ export interface SsisStudioIpcDeps {
   readonly diagnostics?: SsisDiagnosticsService
   readonly diff?: SsisDiffService
   readonly portability?: SsisPortabilityService
+  readonly plugins?: SsisPluginsService
   readonly remoteHosts?: Omit<SsisStudioRemoteHostsIpcDeps, 'ipcMain' | 'trusted'>
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
@@ -395,6 +397,9 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   }
   if (deps.portability) {
     registerSsisStudioPortabilityIpc({ ipcMain, trusted, portability: deps.portability })
+  }
+  if (deps.plugins) {
+    registerSsisStudioPluginsIpc({ ipcMain, trusted, plugins: deps.plugins })
   }
   if (deps.remoteHosts) {
     registerSsisStudioRemoteHostsIpc({ ipcMain, trusted, ...deps.remoteHosts })

@@ -5,6 +5,7 @@ using System.Text.Json;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Diagnostics;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Portability;
 using Varia.Ssis.Engine;
 using Varia.Ssis.Engine.ControlFlow;
@@ -477,6 +478,9 @@ public sealed class RpcModeHandler : IDisposable
                 TelemetrySink = batcher,
                 DataViewerSpecs = dataViewers.Count > 0 ? dataViewers : null,
                 DataViewerController = dataViewers.Count > 0 ? session.DataViewerController : null,
+                WorkspaceTrusted = true,
+                PluginStore = new PluginBundleStore(),
+                RequireWorkspacePluginPin = false,
             };
 
             var outcome = await _executor.ExecutePackageAsync(packageToRun, execOptions, session.Token).ConfigureAwait(false);

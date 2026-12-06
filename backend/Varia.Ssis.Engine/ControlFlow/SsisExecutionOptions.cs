@@ -1,6 +1,7 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Engine.Connections;
 using Varia.Ssis.Engine.DataFlow;
 using Varia.Ssis.Engine.Tasks;
@@ -94,6 +95,27 @@ public sealed class SsisExecutionOptions
 
     /// <summary>Optional in-memory threshold in bytes before blocking transforms (Sort, Aggregate) spill to encrypted temp files.</summary>
     public long? SpillMemoryBudgetBytes { get; init; }
+
+    /// <summary>Whether the active workspace is explicitly trusted (required to load DtsFacade plugins or pure-IL Tier A scripts).</summary>
+    public bool WorkspaceTrusted { get; init; }
+
+    /// <summary>Optional canonical workspace root used to verify workspace <c>.varia/plugins.lock.json</c> SHA-256 pins.</summary>
+    public string? WorkspaceRoot { get; init; }
+
+    /// <summary>Optional plugin bundle store used to resolve custom Control Flow tasks via <see cref="Plugins.ManagedDtsFacadeHost"/>.</summary>
+    public PluginBundleStore? PluginStore { get; init; }
+
+    /// <summary>When true (default) and <see cref="WorkspaceRoot"/> is set, requires a matching SHA-256 pin in <c>.varia/plugins.lock.json</c>.</summary>
+    public bool RequireWorkspacePluginPin { get; init; } = true;
+
+    /// <summary>Optional set of trusted Ed25519 publisher public keys (Base64) required when loading plugins.</summary>
+    public IReadOnlyCollection<string>? TrustedPluginPublisherKeys { get; init; }
+
+    /// <summary>Optional explicit override for the private <c>dts-facade/</c> TypeForwardedTo shim directory.</summary>
+    public string? DtsFacadeShimDirectory { get; init; }
+
+    /// <summary>Optional resolver mapping a pure-IL Tier A Script Task executable to its compiled net472 assembly path (.dll).</summary>
+    public Func<DtsxExecutable, string?>? TierAScriptAssemblyResolver { get; init; }
 }
 
 public sealed record SqlBulkCopyRequest(

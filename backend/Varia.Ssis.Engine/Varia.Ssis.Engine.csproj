@@ -8,8 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Engine.DtsFacade/Varia.Ssis.Engine.DtsFacade.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
   </ItemGroup>
+  <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />

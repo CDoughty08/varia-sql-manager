@@ -8,6 +8,7 @@ using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Engine.Connections;
 using Varia.Ssis.Engine.DataFlow;
+using Varia.Ssis.Engine.Plugins;
 using Varia.Ssis.Engine.Tasks;
 using Varia.Ssis.Engine.Telemetry;
 
@@ -116,6 +117,13 @@ public sealed class SsisEngineExecutor
             DataViewerSensitiveBufferZeroHook = effectiveOptions.DataViewerSensitiveBufferZeroHook,
             SpillDiskQuotaBytes = effectiveOptions.SpillDiskQuotaBytes,
             SpillMemoryBudgetBytes = effectiveOptions.SpillMemoryBudgetBytes,
+            WorkspaceTrusted = effectiveOptions.WorkspaceTrusted,
+            WorkspaceRoot = effectiveOptions.WorkspaceRoot,
+            PluginStore = effectiveOptions.PluginStore,
+            RequireWorkspacePluginPin = effectiveOptions.RequireWorkspacePluginPin,
+            TrustedPluginPublisherKeys = effectiveOptions.TrustedPluginPublisherKeys,
+            DtsFacadeShimDirectory = effectiveOptions.DtsFacadeShimDirectory,
+            TierAScriptAssemblyResolver = effectiveOptions.TierAScriptAssemblyResolver,
         };
 
         return await ExecutePackageAsync(entryPackage, mergedOptions, cancellationToken).ConfigureAwait(false);
@@ -1422,6 +1430,10 @@ public sealed class SsisEngineExecutor
         list.Add(new SendMailTaskRunner());
         list.Add(new FtpTaskRunner());
         list.Add(new TierBScriptTaskRunner());
+        if (options.PluginStore is not null)
+        {
+            list.Add(new ManagedDtsFacadeTaskRunner(options.PluginStore));
+        }
         return list;
     }
 

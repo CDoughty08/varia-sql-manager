@@ -3,6 +3,13 @@
   <Project Path="backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj" />
   <Project Path="backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
   <Project Path="backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Varia.Ssis.Engine.DtsFacade.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.ManagedDTS/Microsoft.SqlServer.ManagedDTS.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.PipelineHost/Microsoft.SqlServer.PipelineHost.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.DTSPipelineWrap/Microsoft.SqlServer.DTSPipelineWrap.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.DTSRuntimeWrap/Microsoft.SqlServer.DTSRuntimeWrap.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.ScriptTask/Microsoft.SqlServer.ScriptTask.csproj" />
+  <Project Path="backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.TxScript/Microsoft.SqlServer.TxScript.csproj" />
   <Project Path="backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj" />
   <Project Path="backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
   <Project Path="backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
