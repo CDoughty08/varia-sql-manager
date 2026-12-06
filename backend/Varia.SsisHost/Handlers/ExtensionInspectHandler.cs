@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -360,7 +361,23 @@ internal static class ExtensionReflectionCore
         }
     }
 
-    private static string ExtractPackageFromIspac(byte[] ispacBytes, string entryName, int maxExtractedBytes)
+    internal const int MaxXmlDepth = 128;
+    internal const long MaxXmlCharacters = 32_000_000;
+
+    private static readonly DynamicAdapterEmitter ValidationAdapterEmitter = new();
+
+    internal static bool IsEncryptedPackageXml(string xml)
+    {
+        if (string.IsNullOrEmpty(xml)) return false;
+        if (xml.IndexOf("<EncryptedData", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (xml.IndexOf("DTS:Sensitive=\"1\"", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        return Regex.IsMatch(
+            xml,
+            @"DTS:ProtectionLevel\s*=\s*""(?:2|3|4|5|EncryptSensitiveWithPassword|EncryptAllWithPassword|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)""",
+            RegexOptions.IgnoreCase);
+    }
+
+    internal static string ExtractPackageFromIspac(byte[] ispacBytes, string entryName, int maxExtractedBytes)
     {
         var targetName = entryName.Replace('\\', '/').TrimStart('/');
         try
@@ -378,21 +395,25 @@ internal static class ExtensionReflectionCore
             using var entryStream = entry.Open();
             using var bounded = new MemoryStream();
             var buf = new byte[16384];
-            int read;
-            while ((read = entryStream.Read(buf, 0, buf.Length)) > 0)
-            {
-                if (bounded.Length + read > maxExtractedBytes)
-                    throw new RequestException("TOO_LARGE", $"Package entry '{entryName}' exceeds the {maxExtractedBytes} byte limit.");
-                bounded.Write(buf, 0, read);
-            }
-            var bytes = bounded.ToArray();
+            byte[]? bytes = null;
             try
             {
+                int read;
+                while ((read = entryStream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    if (bounded.Length + read > maxExtractedBytes)
+                        throw new RequestException("TOO_LARGE", $"Package entry '{entryName}' exceeds the {maxExtractedBytes} byte limit.");
+                    bounded.Write(buf, 0, read);
+                }
+                bytes = bounded.ToArray();
                 return Encoding.UTF8.GetString(bytes);
             }
             finally
             {
-                SecureBuffer.Zero(bytes);
+                SecureBuffer.Zero(buf);
+                if (bytes is not null) SecureBuffer.Zero(bytes);
+                if (bounded.TryGetBuffer(out var seg) && seg.Array is not null)
+                    Array.Clear(seg.Array, 0, seg.Array.Length);
             }
         }
         catch (RequestException)
@@ -541,6 +562,15 @@ internal static class ExtensionReflectionCore
                 updates);
             if (managed is not null)
                 return managed;
+        }
+
+        // Fail closed on password-encrypted or sensitive-encrypted packages rather than performing
+        // unencrypted raw XML mutation (which could write plaintext secrets or corrupt encrypted blobs).
+        if (IsEncryptedPackageXml(packageXml))
+        {
+            throw new RequestException(
+                "SSIS_RUNTIME_MISSING",
+                "ManagedDTS runtime is required to safely apply extension property updates to an encrypted SSIS package.");
         }
 
         var diagnostics = new List<Dictionary<string, object?>>();
@@ -766,32 +796,32 @@ internal static class ExtensionReflectionCore
                 }
                 else if (targetType.IsEnum)
                 {
-                    converted = Enum.Parse(targetType, Convert.ToString(upd.Value) ?? string.Empty, ignoreCase: true);
+                    converted = Enum.Parse(targetType, Convert.ToString(upd.Value, CultureInfo.InvariantCulture) ?? string.Empty, ignoreCase: true);
                 }
                 else if (targetType == typeof(bool))
                 {
-                    converted = upd.Value is bool b ? b : bool.Parse(Convert.ToString(upd.Value) ?? "false");
+                    converted = upd.Value is bool b ? b : bool.Parse(Convert.ToString(upd.Value, CultureInfo.InvariantCulture) ?? "false");
                 }
                 else if (targetType == typeof(int))
                 {
-                    converted = Convert.ToInt32(upd.Value);
+                    converted = Convert.ToInt32(upd.Value, CultureInfo.InvariantCulture);
                 }
                 else if (targetType == typeof(long))
                 {
-                    converted = Convert.ToInt64(upd.Value);
+                    converted = Convert.ToInt64(upd.Value, CultureInfo.InvariantCulture);
                 }
                 else if (targetType == typeof(double))
                 {
-                    converted = Convert.ToDouble(upd.Value);
+                    converted = Convert.ToDouble(upd.Value, CultureInfo.InvariantCulture);
                 }
                 else if (targetType == typeof(string))
                 {
-                    converted = Convert.ToString(upd.Value);
+                    converted = Convert.ToString(upd.Value, CultureInfo.InvariantCulture);
                 }
                 else
                 {
                     var converter = TypeDescriptor.GetConverter(pi.PropertyType);
-                    converted = converter.ConvertFromInvariantString(Convert.ToString(upd.Value) ?? string.Empty);
+                    converted = converter.ConvertFromInvariantString(Convert.ToString(upd.Value, CultureInfo.InvariantCulture) ?? string.Empty);
                 }
 
                 pi.SetValue(instance, converted);
@@ -992,21 +1022,50 @@ internal static class ExtensionReflectionCore
             return null;
         }
 
+        var packageLoaded = false;
+        var allSecrets = updates
+            .Where(u => u.IsSensitive || SensitiveNamePattern.IsMatch(u.Name))
+            .Select(u => u.Value?.ToString())
+            .Where(s => !string.IsNullOrEmpty(s))
+            .Select(s => s!)
+            .ToList();
+        if (!string.IsNullOrEmpty(packagePassword)) allSecrets.Add(packagePassword!);
+
         try
         {
             var pkg = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Package");
             if (!string.IsNullOrEmpty(packagePassword))
                 pkg.GetType().GetProperty("PackagePassword")?.SetValue(pkg, packagePassword);
 
-            var loadMethod = pkg.GetType().GetMethod("LoadFromXML", new[] { typeof(string), managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents")! });
+            var eventsInterface = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", throwOnError: false, ignoreCase: false)
+                ?? managedDts.GetType("MockDts.IDTSEvents", throwOnError: false, ignoreCase: false);
+            var collector = new ValidationEventsCollector(isCancelled: () => false, secretsToScrub: allSecrets);
+            var eventsProxy = eventsInterface is not null && eventsInterface.IsInterface
+                ? ValidationAdapterEmitter.CreateProxy(eventsInterface, collector)
+                : null;
+
+            var loadMethod = eventsInterface is not null
+                ? pkg.GetType().GetMethod("LoadFromXML", new[] { typeof(string), eventsInterface })
+                : null;
             if (loadMethod is null) return null;
-            loadMethod.Invoke(pkg, new object?[] { packageXml, null });
+            loadMethod.Invoke(pkg, new object?[] { packageXml, eventsProxy });
+            packageLoaded = true;
 
             var taskHost = FindManagedTaskHost(pkg, taskId, taskRefId, taskName);
-            if (taskHost is null) return null;
+            if (taskHost is null)
+            {
+                return MakeManagedApplyFailure(
+                    new List<Dictionary<string, object?>> { MakeDiag("NOT_FOUND", "error", $"Target task '{taskName}' was not found in ManagedDTS package.") },
+                    "Target task was not found in ManagedDTS package.");
+            }
 
             var innerObj = taskHost.GetType().GetProperty("InnerObject")?.GetValue(taskHost);
-            if (innerObj is null) return null;
+            if (innerObj is null)
+            {
+                return MakeManagedApplyFailure(
+                    new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", $"Target task '{taskName}' has no ManagedDTS InnerObject.") },
+                    "Target task has no ManagedDTS InnerObject.");
+            }
 
             List<Dictionary<string, object?>> diagnostics;
             int changedCount;
@@ -1014,18 +1073,50 @@ internal static class ExtensionReflectionCore
             if (targetKind == "task")
             {
                 diagnostics = ApplyUpdatesToClrObject(innerObj, updates, out changedCount);
+                if (!diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal)))
+                {
+                    ValidateManagedTaskHost(pkg, taskHost, eventsProxy, collector, diagnostics, allSecrets);
+                }
             }
             else
             {
                 var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName ?? string.Empty);
-                if (compMeta is null) return null;
+                if (compMeta is null)
+                {
+                    return MakeManagedApplyFailure(
+                        new List<Dictionary<string, object?>> { MakeDiag("NOT_FOUND", "error", $"Target Data Flow component '{componentName ?? componentId}' was not found in ManagedDTS pipeline.") },
+                        "Target Data Flow component was not found in ManagedDTS pipeline.");
+                }
                 var designTime = compMeta.GetType().GetMethod("Instantiate")?.Invoke(compMeta, null);
-                if (designTime is null) return null;
+                if (designTime is null)
+                {
+                    return MakeManagedApplyFailure(
+                        new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", "Could not instantiate ManagedDTS design-time component wrapper.") },
+                        "Could not instantiate ManagedDTS design-time component wrapper.");
+                }
                 var setProp = designTime.GetType().GetMethod("SetComponentProperty", new[] { typeof(string), typeof(object) });
-                if (setProp is null) return null;
+                if (setProp is null)
+                {
+                    return MakeManagedApplyFailure(
+                        new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", "Design-time component wrapper does not expose SetComponentProperty.") },
+                        "Design-time component wrapper does not expose SetComponentProperty.");
+                }
+
+                // Include values for any EncryptionRequired component properties in the scrub list.
+                var encryptedPropNames = CollectEncryptionRequiredPropertyNames(compMeta);
+                var componentSecrets = new List<string>(allSecrets);
+                foreach (var upd in updates)
+                {
+                    if ((upd.IsSensitive || SensitiveNamePattern.IsMatch(upd.Name) || encryptedPropNames.Contains(upd.Name))
+                        && upd.Value is not null)
+                    {
+                        var text = Convert.ToString(upd.Value, CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(text)) componentSecrets.Add(text!);
+                    }
+                }
+
                 diagnostics = new List<Dictionary<string, object?>>();
                 changedCount = 0;
-                var secrets = updates.Where(u => u.IsSensitive).Select(u => u.Value?.ToString()).ToList();
                 foreach (var upd in updates)
                 {
                     try
@@ -1036,20 +1127,28 @@ internal static class ExtensionReflectionCore
                     catch (Exception ex)
                     {
                         var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
-                        diagnostics.Add(MakeDiag("EXT_COMPONENT_SET_FAILED", "error", ScrubSecrets(inner.Message, secrets), upd.Name));
+                        diagnostics.Add(MakeDiag("EXT_COMPONENT_SET_FAILED", "error", ScrubSecrets(inner.Message, componentSecrets), upd.Name));
                     }
                 }
-                try { designTime.GetType().GetMethod("Validate")?.Invoke(designTime, null); } catch { }
+
+                if (!diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal)))
+                {
+                    ValidateManagedComponent(designTime, diagnostics, componentSecrets);
+                }
             }
+
+            AppendCollectedEvents(collector, diagnostics);
 
             var hasError = diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal));
             string? updatedXml = null;
             if (!hasError && changedCount > 0)
             {
-                var saveMethod = pkg.GetType().GetMethod("SaveToXML", new[] { typeof(string).MakeByRefType(), managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents")! });
+                var saveMethod = eventsInterface is not null
+                    ? pkg.GetType().GetMethod("SaveToXML", new[] { typeof(string).MakeByRefType(), eventsInterface })
+                    : null;
                 if (saveMethod is not null)
                 {
-                    var saveArgs = new object?[] { string.Empty, null };
+                    var saveArgs = new object?[] { string.Empty, eventsProxy };
                     saveMethod.Invoke(pkg, saveArgs);
                     updatedXml = saveArgs[0] as string;
                 }
@@ -1070,9 +1169,161 @@ internal static class ExtensionReflectionCore
             if (!string.IsNullOrEmpty(updatedXml)) res["updatedXml"] = updatedXml;
             return res;
         }
-        catch
+        catch (Exception ex)
         {
+            // Never silently fall back to raw XML mutation after ManagedDTS loaded the package
+            // or when the package is encrypted (prevents plaintext secret fallback).
+            if (packageLoaded || IsEncryptedPackageXml(packageXml))
+            {
+                var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+                var scrubbed = ScrubSecrets(inner.Message, allSecrets);
+                return MakeManagedApplyFailure(
+                    new List<Dictionary<string, object?>> { MakeDiag("EXT_MANAGED_APPLY_FAILED", "error", scrubbed) },
+                    "ManagedDTS apply failed: " + scrubbed);
+            }
             return null;
+        }
+    }
+
+    private static Dictionary<string, object?> MakeManagedApplyFailure(
+        List<Dictionary<string, object?>> diagnostics,
+        string message)
+    {
+        return new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["ok"] = false,
+            ["status"] = "failed",
+            ["changed"] = false,
+            ["changedCount"] = 0L,
+            ["validationOk"] = false,
+            ["diagnostics"] = diagnostics.Cast<object?>().ToList(),
+            ["message"] = message
+        };
+    }
+
+    private static HashSet<string> CollectEncryptionRequiredPropertyNames(object compMeta)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var customProps = compMeta.GetType().GetProperty("CustomPropertyCollection")?.GetValue(compMeta) as IEnumerable;
+        if (customProps is null) return names;
+        foreach (var cp in customProps)
+        {
+            var cpType = cp.GetType();
+            var encrypted = (cpType.GetProperty("EncryptionRequired")?.GetValue(cp) as bool?) ?? false;
+            var name = cpType.GetProperty("Name")?.GetValue(cp)?.ToString();
+            if (encrypted && !string.IsNullOrEmpty(name)) names.Add(name!);
+        }
+        return names;
+    }
+
+    private static void ValidateManagedTaskHost(
+        object pkg,
+        object taskHost,
+        object? eventsProxy,
+        ValidationEventsCollector collector,
+        List<Dictionary<string, object?>> diagnostics,
+        IReadOnlyList<string> secrets)
+    {
+        try
+        {
+            var connections = pkg.GetType().GetProperty("Connections")?.GetValue(pkg);
+            var variables = pkg.GetType().GetProperty("Variables")?.GetValue(pkg);
+            var taskType = taskHost.GetType();
+
+            MethodInfo? validateMethod = taskType.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .FirstOrDefault(m => m.Name == "Validate" && m.GetParameters().Length == 4);
+            object? statusObj = null;
+            if (validateMethod is not null)
+            {
+                statusObj = validateMethod.Invoke(taskHost, new[] { connections, variables, eventsProxy, null });
+            }
+            else
+            {
+                var oneArg = taskType.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                    .FirstOrDefault(m => m.Name == "Validate" && m.GetParameters().Length == 1);
+                if (oneArg is not null)
+                {
+                    statusObj = oneArg.Invoke(taskHost, new[] { eventsProxy });
+                }
+                else
+                {
+                    var zeroArg = taskType.GetMethod("Validate", Type.EmptyTypes);
+                    if (zeroArg is not null) statusObj = zeroArg.Invoke(taskHost, null);
+                }
+            }
+
+            var statusText = statusObj?.ToString() ?? string.Empty;
+            var failed = string.Equals(statusText, "Failure", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(statusText, "1", StringComparison.Ordinal);
+            if (failed && collector.Snapshot().ErrorCount == 0)
+            {
+                diagnostics.Add(MakeDiag("EXT_TASK_VALIDATION_FAILED", "error", "TaskHost.Validate() reported validation failure."));
+            }
+        }
+        catch (Exception ex)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            diagnostics.Add(MakeDiag("EXT_TASK_VALIDATION_FAILED", "error", ScrubSecrets(inner.Message, secrets)));
+        }
+    }
+
+    private static void ValidateManagedComponent(
+        object designTime,
+        List<Dictionary<string, object?>> diagnostics,
+        IReadOnlyList<string> secrets)
+    {
+        var type = designTime.GetType();
+        var acquire = type.GetMethod("AcquireConnections", new[] { typeof(object) });
+        var reinit = type.GetMethod("ReinitializeMetaData", Type.EmptyTypes);
+        var validate = type.GetMethod("Validate", Type.EmptyTypes);
+        var release = type.GetMethod("ReleaseConnections", Type.EmptyTypes);
+        var acquired = false;
+        try
+        {
+            if (acquire is not null)
+            {
+                acquire.Invoke(designTime, new object?[] { null });
+                acquired = true;
+            }
+            reinit?.Invoke(designTime, null);
+            if (validate is not null)
+            {
+                var statusObj = validate.Invoke(designTime, null);
+                var statusText = statusObj?.ToString() ?? string.Empty;
+                var isValid = statusObj is null
+                    || string.Equals(statusText, "VS_ISVALID", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(statusText, "0", StringComparison.Ordinal);
+                if (!isValid)
+                {
+                    diagnostics.Add(MakeDiag(
+                        "EXT_COMPONENT_VALIDATION_FAILED",
+                        "error",
+                        $"Component Validate() returned {statusText}."));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            diagnostics.Add(MakeDiag("EXT_COMPONENT_VALIDATION_FAILED", "error", ScrubSecrets(inner.Message, secrets)));
+        }
+        finally
+        {
+            if (acquired && release is not null)
+            {
+                try { release.Invoke(designTime, null); } catch { /* ignore release cleanup errors */ }
+            }
+        }
+    }
+
+    private static void AppendCollectedEvents(
+        ValidationEventsCollector collector,
+        List<Dictionary<string, object?>> diagnostics)
+    {
+        var snap = collector.Snapshot();
+        foreach (var item in snap.Items)
+        {
+            diagnostics.Add(MakeDiag(item.Code, item.Severity, item.Message));
         }
     }
 
@@ -1085,7 +1336,11 @@ internal static class ExtensionReflectionCore
             var t = exec.GetType();
             var id = t.GetProperty("ID")?.GetValue(exec)?.ToString();
             var name = t.GetProperty("Name")?.GetValue(exec)?.ToString();
+            var refId = t.GetProperty("RefId")?.GetValue(exec)?.ToString()
+                ?? t.GetProperty("refId")?.GetValue(exec)?.ToString()
+                ?? t.GetMethod("GetPackagePath", Type.EmptyTypes)?.Invoke(exec, null)?.ToString();
             var matched = (!string.IsNullOrEmpty(taskId) && string.Equals(id, taskId, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(taskRefId) && string.Equals(refId, taskRefId, StringComparison.OrdinalIgnoreCase))
                 || (!string.IsNullOrEmpty(taskName) && string.Equals(name, taskName, StringComparison.OrdinalIgnoreCase));
             if (matched && t.GetProperty("InnerObject") is not null)
                 return exec;
@@ -1269,6 +1524,16 @@ internal static class ExtensionReflectionCore
                         .FirstOrDefault(e => string.Equals(e.LocalName, upd.Name, StringComparison.OrdinalIgnoreCase));
                     if (existingChild is not null)
                     {
+                        if (existingChild.ChildNodes.OfType<XmlElement>().Any())
+                        {
+                            diagnostics.Add(MakeDiag(
+                                "EXT_PROP_COMPLEX_ELEMENT",
+                                "error",
+                                $"Property '{upd.Name}' contains nested XML elements and cannot be overwritten as scalar text.",
+                                upd.Name));
+                            applied = true;
+                            break;
+                        }
                         existingChild.InnerText = FormatValueForXml(upd.Value);
                         applied = true;
                         changedCount++;
@@ -1563,16 +1828,33 @@ internal static class ExtensionReflectionCore
     {
         try
         {
-            var doc = new XmlDocument { XmlResolver = null };
             var settings = new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxXmlCharacters
             };
+
+            // Pre-scan with a streaming XmlReader to enforce bounded XML nesting depth (prevents StackOverflowException DoS).
+            using (var depthSr = new StringReader(xml))
+            using (var depthReader = XmlReader.Create(depthSr, settings))
+            {
+                while (depthReader.Read())
+                {
+                    if (depthReader.Depth > MaxXmlDepth)
+                        throw new RequestException("SSIS_INVALID_PACKAGE", $"Package XML exceeds maximum nesting depth ({MaxXmlDepth}).");
+                }
+            }
+
+            var doc = new XmlDocument { XmlResolver = null };
             using var sr = new StringReader(xml);
             using var reader = XmlReader.Create(sr, settings);
             doc.Load(reader);
             return doc;
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (XmlException ex)
         {

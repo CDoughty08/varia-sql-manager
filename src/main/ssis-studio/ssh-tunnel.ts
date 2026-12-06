@@ -34,6 +34,15 @@ const CONTROL_OR_WHITESPACE = /[\x00-\x1f\x7f\s]/
 const CONTROL_OR_CRLF = /[\x00-\x1f\x7f\r\n]/
 const SAFE_HOSTNAME = /^[A-Za-z0-9._:\-[\]]+$/
 const SAFE_USERNAME = /^[A-Za-z0-9._@\\-]+$/
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+
+function scrubTerminalText(text: string): string {
+  return text
+    .replace(ANSI_ESCAPE, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+}
 
 export class SshTunnelValidationError extends Error {
   readonly code = 'INVALID_PARAMS'
@@ -101,6 +110,9 @@ export function buildHardenedSshArgs(config: SshTunnelConfig, localPort: number)
     '-o', 'ForwardAgent=no',
     '-o', 'ForwardX11=no',
     '-o', 'PermitLocalCommand=no',
+    '-o', 'ControlMaster=no',
+    '-o', 'ControlPath=none',
+    '-o', 'ControlPersist=no',
     '-o', 'IdentitiesOnly=yes',
     '-o', 'ServerAliveInterval=15',
     '-o', 'ServerAliveCountMax=3',
@@ -111,18 +123,19 @@ export function buildHardenedSshArgs(config: SshTunnelConfig, localPort: number)
 
   if (config.identityFile !== undefined && config.identityFile.trim().length > 0) {
     const idFile = config.identityFile.trim()
-    if (idFile.length > 1024 || CONTROL_OR_CRLF.test(idFile) || idFile.startsWith('-')) {
-      throw new SshTunnelValidationError('SSH identityFile path is invalid or starts with "-".')
+    if (idFile.length > 1024 || CONTROL_OR_CRLF.test(idFile) || idFile.startsWith('-') || idFile.includes('"') || idFile.endsWith('\\')) {
+      throw new SshTunnelValidationError('SSH identityFile path is invalid, contains quotes, ends with "\\", or starts with "-".')
     }
     args.push('-i', idFile)
   }
 
   if (config.knownHostsFile !== undefined && config.knownHostsFile.trim().length > 0) {
     const khFile = config.knownHostsFile.trim()
-    if (khFile.length > 1024 || CONTROL_OR_CRLF.test(khFile) || khFile.startsWith('-')) {
-      throw new SshTunnelValidationError('SSH knownHostsFile path is invalid or starts with "-".')
+    if (khFile.length > 1024 || CONTROL_OR_CRLF.test(khFile) || khFile.startsWith('-') || khFile.includes('"') || khFile.endsWith('\\')) {
+      throw new SshTunnelValidationError('SSH knownHostsFile path is invalid, contains quotes, ends with "\\", or starts with "-".')
     }
-    args.push('-o', `UserKnownHostsFile=${khFile}`)
+    const formattedKh = /\s/.test(khFile) ? `"${khFile}"` : khFile
+    args.push('-o', `UserKnownHostsFile=${formattedKh}`)
   }
 
   const destination = user.length > 0 ? `${user}@${host}` : host
@@ -182,8 +195,13 @@ async function waitForLoopbackListener(port: number, signal: AbortSignal): Promi
     })
     if (ok) return
     await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, 60)
-      signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+      if (signal.aborted) { resolve(); return }
+      const onAbort = () => { clearTimeout(timer); resolve() }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, 60)
+      signal.addEventListener('abort', onAbort, { once: true })
     })
   }
   throw new Error('SSH tunnel did not establish a local loopback listener before timeout or exit.')
@@ -254,7 +272,7 @@ export class SshTunnelRunner {
       markClosed(err.code === 'ENOENT' ? `OS ssh client was not found at '${binary}'.` : (err.message || 'Failed to spawn ssh.'))
     })
     child.once('close', (code, signal) => {
-      const detail = stderrText.trim()
+      const detail = scrubTerminalText(stderrText)
       markClosed(detail || (signal ? `ssh terminated by ${signal}` : `ssh exited with code ${code ?? -1}`))
     })
 
@@ -268,13 +286,21 @@ export class SshTunnelRunner {
         this.active.delete(tunnel)
         if (!exited && child.exitCode === null && child.signalCode === null) {
           try { child.kill('SIGTERM') } catch { /* ignore */ }
-          const timer = setTimeout(() => {
+          const killTimer = setTimeout(() => {
             if (!exited && child.exitCode === null && child.signalCode === null) {
               try { child.kill('SIGKILL') } catch { /* ignore */ }
             }
           }, 1500)
-          await Promise.race([closed, new Promise<void>(r => setTimeout(r, 2000))])
-          clearTimeout(timer)
+          let waitTimer: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([
+              closed,
+              new Promise<void>(r => { waitTimer = setTimeout(r, 2000) })
+            ])
+          } finally {
+            clearTimeout(killTimer)
+            if (waitTimer !== undefined) clearTimeout(waitTimer)
+          }
         }
       }
     }

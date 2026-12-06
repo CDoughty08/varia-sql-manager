@@ -1225,18 +1225,6 @@ app.whenReady().then(async () => {
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets()
   })
-  ssisConnections = new SsisConnectionsService({
-    session: ssisStudioSession,
-    backend: {
-      request: (method, params, options) => backend.request(method, params, options),
-      cancel: (generation, id) => backend.cancel(generation, id, 1)
-    },
-    trust: ssisTrust,
-    host: ssisHost,
-    sqlConnections: connectionStore,
-    savedPasswords,
-    providerOfConnection: id => backend.providerOf(id)
-  })
   const winFormsCoordinator = new WinFormsModalCoordinator({
     host: ssisHost,
     onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
@@ -1263,7 +1251,10 @@ app.whenReady().then(async () => {
     }
   })
   ssisRemoteHostRegistry = remoteHostRegistry
-  const localRemoteHostManager = new LocalWindowsRemoteHostManager({ platform: process.platform })
+  const localRemoteHostManager = new LocalWindowsRemoteHostManager({
+    platform: process.platform,
+    stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json')
+  })
   const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
     session: ssisStudioSession,
     trust: ssisTrust,
@@ -1271,6 +1262,18 @@ app.whenReady().then(async () => {
   })
   void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
+  ssisConnections = new SsisConnectionsService({
+    session: ssisStudioSession,
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1)
+    },
+    trust: ssisTrust,
+    host: routedSsisHost,
+    sqlConnections: connectionStore,
+    savedPasswords,
+    providerOfConnection: id => backend.providerOf(id)
+  })
   const ssisHostMetadata = new SsisHostMetadataClient({ host: routedSsisHost })
   const ssisHostExecution = new SsisHostExecutionClient({
     host: routedSsisHost,

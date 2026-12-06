@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, sign as cryptoSign, X509Certificate } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { createSecureServer, type Http2SecureServer } from 'node:http2'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createSecureServer, type Http2SecureServer, type ServerHttp2Session } from 'node:http2'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,9 +11,14 @@ import { PROTOCOL_VERSION, limits } from '../src/shared/ipc/wire/protocol'
 import { ssisHostMethods } from '../src/shared/ssis-host/methods'
 import {
   formatSha256Fingerprint,
+  isValidAllowedRootPath,
+  isValidRemoteHostExecutablePath,
+  isValidWindowsServiceAccount,
   normalizeSha256Fingerprint,
   parsePairingUri,
+  ssisLocalRemoteHostInstallSchema,
   ssisLocalRemoteHostPolicyUpdateSchema,
+  ssisLocalRemoteHostUninstallSchema,
   ssisRemoteExtApplySchema,
   ssisRemoteExtInspectSchema,
   ssisRemoteHostPairSchema,
@@ -22,7 +27,7 @@ import {
 import { lockedCipher, testCipher } from '../src/main/secret-cipher'
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { runWillQuitShutdown } from '../src/main/ssis-host/shutdown'
-import type { ProtocolStreamTransport, ProtocolTransportCloseInfo } from '../src/main/ssis-host/transport'
+import { Http2ProtocolTransport, type ProtocolStreamTransport, type ProtocolTransportCloseInfo } from '../src/main/ssis-host/transport'
 import { SsisExecutionRouter, createRoutedSsisHostTransport } from '../src/main/ssis-studio/execution-router'
 import {
   LocalWindowsRemoteHostManager,
@@ -134,6 +139,16 @@ function extractSpkiFromCsrPem(csrPem: string): Buffer {
 
 const tempDirs: string[] = []
 const servers: Http2SecureServer[] = []
+const serverSessions = new Set<ServerHttp2Session>()
+
+function trackServer(server: Http2SecureServer): Http2SecureServer {
+  servers.push(server)
+  server.on('session', sess => {
+    serverSessions.add(sess)
+    sess.once('close', () => { serverSessions.delete(sess) })
+  })
+  return server
+}
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'varia-pr8b2-'))
@@ -142,6 +157,10 @@ function makeTempDir(): string {
 }
 
 afterEach(async () => {
+  for (const sess of [...serverSessions]) {
+    try { sess.destroy() } catch { /* ignore */ }
+    serverSessions.delete(sess)
+  }
   for (const s of servers.splice(0)) {
     await new Promise<void>(resolve => s.close(() => resolve()))
   }
@@ -259,6 +278,9 @@ describe('PR 8B-2 — Hardened OS-ssh Loopback Tunnel', () => {
       '-o', 'ForwardAgent=no',
       '-o', 'ForwardX11=no',
       '-o', 'PermitLocalCommand=no',
+      '-o', 'ControlMaster=no',
+      '-o', 'ControlPath=none',
+      '-o', 'ControlPersist=no',
       '-o', 'IdentitiesOnly=yes',
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
@@ -270,6 +292,18 @@ describe('PR 8B-2 — Hardened OS-ssh Loopback Tunnel', () => {
       '--',
       'etl-admin@win-etl-01.corp.local'
     ])
+
+    // H4: Spaces in knownHostsFile are safely double-quoted; quotes and trailing backslashes are rejected.
+    const spacedArgs = buildHardenedSshArgs({
+      sshHost: 'win-etl-01',
+      remotePort: 47921,
+      knownHostsFile: 'C:\\Users\\John Doe\\.ssh\\known_hosts'
+    }, 51235)
+    expect(spacedArgs).toContain('UserKnownHostsFile="C:\\Users\\John Doe\\.ssh\\known_hosts"')
+    expect(() => buildHardenedSshArgs({ sshHost: 'win-host', knownHostsFile: 'a"b', remotePort: 47921 }, 51235)).toThrow(SshTunnelValidationError)
+    expect(() => buildHardenedSshArgs({ sshHost: 'win-host', knownHostsFile: 'C:\\dir\\', remotePort: 47921 }, 51235)).toThrow(SshTunnelValidationError)
+    expect(() => buildHardenedSshArgs({ sshHost: 'win-host', identityFile: 'a"b', remotePort: 47921 }, 51235)).toThrow(SshTunnelValidationError)
+    expect(() => buildHardenedSshArgs({ sshHost: 'win-host', identityFile: 'C:\\dir\\', remotePort: 47921 }, 51235)).toThrow(SshTunnelValidationError)
 
     // Option injection (leading '-') rejected on every field
     expect(() => buildHardenedSshArgs({ sshHost: '-oProxyCommand=calc', remotePort: 47921 }, 51234)).toThrow(SshTunnelValidationError)
@@ -360,15 +394,14 @@ describe('PR 8B-2 — Pinned TLS 1.3 HTTP/2 mTLS Pairing, Renewal, Capabilities 
     let pairCalls = 0
     let renewCalls = 0
 
-    const h2Server = createSecureServer({
+    const h2Server = trackServer(createSecureServer({
       key: serverCert.keyPem,
       cert: serverCert.certPem,
       minVersion: 'TLSv1.3',
       maxVersion: 'TLSv1.3',
       requestCert: true,
       rejectUnauthorized: false
-    })
-    servers.push(h2Server)
+    }))
 
     h2Server.on('stream', (stream, headers) => {
       const path = String(headers[':path'] ?? '')
@@ -460,6 +493,7 @@ describe('PR 8B-2 — Pinned TLS 1.3 HTTP/2 mTLS Pairing, Renewal, Capabilities 
 
       if (path.startsWith('/v2/session') && method === 'POST') {
         stream.respond({ ':status': 200, 'content-type': 'application/x-varia-protocol-v2' })
+        stream.on('end', () => { if (!stream.writableEnded) stream.end() })
         const frameParser = new FrameParser({ maxBody: limits.requestBody, direction: 'toBackend' })
         stream.on('data', (chunk: Buffer) => {
           for (const frame of frameParser.push(chunk)) {
@@ -678,11 +712,19 @@ describe('PR 8B-2 — Workspace Trust Gate, Non-Windows Guard & Strict Zod Schem
     await expect(linuxMgr.armPairing(10)).rejects.toThrow(/only available on Windows/)
   })
 
-  it('enforces strict Zod validation on all remote host and extension IPC schemas', () => {
+  it('enforces strict Zod validation on all remote host and extension IPC schemas and rejects untrusted senders', async () => {
     expect(ssisRemoteHostSshConfigSchema.safeParse({ sshHost: '-oProxyCommand=id', sshPort: 22 }).success).toBe(false)
     expect(ssisRemoteHostSshConfigSchema.safeParse({ sshHost: 'win-01', sshUser: 'dev', sshPort: 22 }).success).toBe(true)
     expect(ssisRemoteHostPairSchema.safeParse({ transport: 'mtls', extraField: 1 }).success).toBe(false)
     expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ port: 99999 }).success).toBe(false)
+    expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: 'C:\\Windows\\System32\\cmd.exe' }).success).toBe(false)
+    expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: '\\\\attacker\\share\\Varia.SsisRemoteHost.exe' }).success).toBe(false)
+    expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: 'C:\\Program Files\\Varia\\Varia.SsisRemoteHost.exe' }).success).toBe(true)
+    expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: '--policy' }).success).toBe(false)
+    expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: 'NT AUTHORITY\\SYSTEM' }).success).toBe(false)
+    expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: 'CORP\\svc-ssis$' }).success).toBe(true)
+    expect(ssisLocalRemoteHostUninstallSchema.safeParse({ mode: 'userSession' }).success).toBe(true)
+    expect(ssisLocalRemoteHostUninstallSchema.safeParse({ mode: 'userSession', account: 'CORP\\u' }).success).toBe(false)
     expect(ssisRemoteExtInspectSchema.safeParse({ packageId: 'p1', targetKind: 'task', taskName: 'T1' }).success).toBe(true)
     expect(ssisRemoteExtApplySchema.safeParse({
       packageId: 'p1',
@@ -696,8 +738,8 @@ describe('PR 8B-2 — Workspace Trust Gate, Non-Windows Guard & Strict Zod Schem
       updates: [{ name: 'Bad', value: { nested: true } }]
     }).success).toBe(false)
 
-    // Verify IPC registration rejects untrusted sender
-    const handlers = new Map<string, (ev: unknown, arg: unknown) => Promise<unknown>>()
+    // L2: Actually invoke registered untrusted IPC handlers and assert fail-closed rejection.
+    const handlers = new Map<string, (ev: unknown, arg: unknown) => Promise<{ ok: boolean; error?: string }>>()
     const registry = new RemoteHostRegistry({ filePath: join(makeTempDir(), 'r.json'), cipher: testCipher() })
     registerSsisStudioRemoteHostsIpc({
       ipcMain: { handle: (ch, fn) => { handlers.set(ch, fn as never) } },
@@ -706,7 +748,295 @@ describe('PR 8B-2 — Workspace Trust Gate, Non-Windows Guard & Strict Zod Schem
       router: new SsisExecutionRouter(),
       localHostManager: new LocalWindowsRemoteHostManager({ platform: 'linux' })
     })
-    expect(handlers.has('varia:ssis-studio-remote-hosts-list')).toBe(true)
-    expect(handlers.has('varia:ssis-studio-local-remote-host-status')).toBe(true)
+    for (const ch of [
+      'varia:ssis-studio-remote-hosts-list',
+      'varia:ssis-studio-local-remote-host-status',
+      'varia:ssis-studio-local-remote-host-uninstall'
+    ]) {
+      const fn = handlers.get(ch)
+      expect(fn, ch).toBeDefined()
+      const res = await fn!({}, {})
+      expect(res).toEqual({ ok: false, error: 'Untrusted IPC sender.' })
+    }
+  })
+
+  it('enforces Round 1 security fixes: C1 executablePath, H1 account, H2 policy merge, M1 transport zeroing, M2 stderr scrub, H5 timeout, H7 password, L3 load quarantine', async () => {
+    // C1: Strict executable path validation
+    expect(isValidRemoteHostExecutablePath('C:\\Windows\\System32\\cmd.exe')).toBe(false)
+    expect(isValidRemoteHostExecutablePath('\\\\attacker\\share\\Varia.SsisRemoteHost.exe')).toBe(false)
+    expect(isValidRemoteHostExecutablePath('\\\\?\\C:\\Varia\\Varia.SsisRemoteHost.exe')).toBe(false)
+    expect(isValidRemoteHostExecutablePath('C:\\Varia\\Varia.SsisRemoteHost.exe:ads')).toBe(false)
+    expect(isValidRemoteHostExecutablePath('C:\\Varia\\..\\Varia.SsisRemoteHost.exe')).toBe(false)
+    expect(isValidRemoteHostExecutablePath('C:\\Program Files\\Varia\\Varia.SsisRemoteHost.exe')).toBe(true)
+
+    // H1: Strict service account validation
+    expect(isValidWindowsServiceAccount('--policy')).toBe(false)
+    expect(isValidWindowsServiceAccount('NT AUTHORITY\\SYSTEM')).toBe(false)
+    expect(isValidWindowsServiceAccount('LocalSystem')).toBe(false)
+    expect(isValidWindowsServiceAccount('CORP\\user name')).toBe(false)
+    expect(isValidWindowsServiceAccount('CORP\\svc-ssis$')).toBe(true)
+    expect(isValidWindowsServiceAccount('.\\local-etl')).toBe(true)
+    expect(isValidWindowsServiceAccount('etl@corp.local')).toBe(true)
+
+    // H2: AllowedRoots strict validation + policy merge preservation + M4 default enabled=false
+    expect(isValidAllowedRootPath('\\\\?\\C:\\ETL')).toBe(false)
+    expect(isValidAllowedRootPath('C:\\ETL\\foo:ads')).toBe(false)
+    expect(isValidAllowedRootPath('C:\\ETL\\..\\Windows')).toBe(false)
+    expect(isValidAllowedRootPath('C:\\ETL\\Staging')).toBe(true)
+
+    const dir = makeTempDir()
+    const policyPath = join(dir, 'remote-host.policy.json')
+    const statePath = join(dir, 'local-ui-state.json')
+    const fakeExe = join(dir, 'Varia.SsisRemoteHost.exe')
+    writeFileSync(fakeExe, 'MZ', 'utf8')
+    writeFileSync(policyPath, JSON.stringify({
+      bindAddress: '127.0.0.1',
+      port: 47921,
+      mode: 'userSession',
+      blockedTargetHosts: ['169.254.169.254'],
+      mappedUserSid: 'S-1-5-21-1001',
+      maxStagedPayloadBytes: 134217728,
+      idleTimeoutSeconds: 900,
+      allowPrivateTargetHosts: false,
+      ssisHostExecutablePath: 'C:\\Varia\\Varia.SsisHost.exe',
+      dataDirectory: dir,
+      allowedFileRoots: ['C:\\Legacy']
+    }), 'utf8')
+
+    const cliCalls: { file: string; args: readonly string[] }[] = []
+    const winMgr = new LocalWindowsRemoteHostManager({
+      platform: 'win32',
+      dataDir: dir,
+      stateFilePath: statePath,
+      defaultExecutablePaths: [fakeExe],
+      probeRunning: async () => false,
+      execFile: async (file, args) => {
+        cliCalls.push({ file, args })
+        return { stdout: JSON.stringify({ serverFingerprintSha256: 'a'.repeat(64), pairingArmed: false }), stderr: '' }
+      }
+    })
+
+    // M4: Default status has enabled=false when not registered/running
+    const initial = await winMgr.getStatus()
+    expect(initial.installed).toBe(true)
+    expect(initial.enabled).toBe(false)
+    expect(initial.running).toBe(false)
+
+    // C1: Reject arbitrary binary & non-existent paths in updatePolicy
+    await expect(winMgr.updatePolicy({ executablePath: 'C:\\Windows\\System32\\cmd.exe' })).rejects.toThrow()
+    // H2: Reject non-loopback bind without allowLanBind
+    await expect(winMgr.updatePolicy({ bindAddress: '10.0.0.5', allowLanBind: false })).rejects.toThrow(/Allow LAN/i)
+    // H2: Reject invalid allowedRoots
+    await expect(winMgr.updatePolicy({ allowedRoots: ['\\\\?\\C:\\ETL'] })).rejects.toThrow(/Invalid AllowedRoots/i)
+
+    // H2: Valid update preserves ALL admin-configured fields in remote-host.policy.json
+    await winMgr.updatePolicy({ port: 47922, allowedRoots: ['C:\\ETL\\Staging'] })
+    const savedPolicy = JSON.parse(readFileSync(policyPath, 'utf8')) as Record<string, unknown>
+    expect(savedPolicy.port).toBe(47922)
+    expect(savedPolicy.blockedTargetHosts).toEqual(['169.254.169.254'])
+    expect(savedPolicy.mappedUserSid).toBe('S-1-5-21-1001')
+    expect(savedPolicy.maxStagedPayloadBytes).toBe(134217728)
+    expect(savedPolicy.idleTimeoutSeconds).toBe(900)
+    expect(savedPolicy.allowPrivateTargetHosts).toBe(false)
+    expect(savedPolicy.ssisHostExecutablePath).toBe('C:\\Varia\\Varia.SsisHost.exe')
+    expect(savedPolicy.allowedFileRoots).toEqual(['C:\\Legacy'])
+
+    // H1: installMode rejects option injection & SYSTEM, accepts valid account, and sets enabled=true
+    await expect(winMgr.installMode('windowsService', '--policy')).rejects.toThrow()
+    await expect(winMgr.installMode('windowsService', 'NT AUTHORITY\\SYSTEM')).rejects.toThrow()
+    const installed = await winMgr.installMode('windowsService', 'CORP\\svc-ssis$')
+    expect(installed.enabled).toBe(true)
+    expect(cliCalls.some(c => c.args[0] === '--install-service' && c.args[2] === 'CORP\\svc-ssis$')).toBe(true)
+
+    // M1: Http2ProtocolTransport zeroes sensitive frame on sync write throw & runs onDispose only once
+    const fakeStream = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableEnded: false,
+      writableLength: 0,
+      rstCode: 0,
+      write: () => { throw new Error('sync write boom') },
+      end: () => {},
+      destroy: () => {}
+    })
+    const closeSessionSpy = vi.fn()
+    const fakeSession = Object.assign(new EventEmitter(), {
+      closed: false,
+      destroyed: false,
+      close: closeSessionSpy,
+      destroy: () => {}
+    })
+    const onDisposeSpy = vi.fn()
+    const h2Transport = new Http2ProtocolTransport({
+      stream: fakeStream as never,
+      session: fakeSession as never,
+      closeSessionOnEnd: true,
+      onDispose: onDisposeSpy
+    })
+    const sensitiveBuf = new Uint8Array([1, 2, 3, 4])
+    expect(() => h2Transport.write(sensitiveBuf, () => sensitiveBuf.fill(0))).toThrow('sync write boom')
+    expect([...sensitiveBuf]).toEqual([0, 0, 0, 0])
+    fakeStream.emit('error', new Error('stream err'))
+    fakeStream.emit('close')
+    fakeSession.emit('close')
+    expect(onDisposeSpy).toHaveBeenCalledTimes(1)
+    expect(closeSessionSpy).toHaveBeenCalledTimes(1)
+
+    // M2: SshTunnelRunner scrubs ANSI escape sequences & control chars from stderr
+    const badChild = Object.assign(new EventEmitter(), {
+      pid: 99123,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      kill: () => true
+    })
+    const scrubRunner = new SshTunnelRunner({
+      spawn: (() => {
+        setTimeout(() => {
+          badChild.stderr.emit('data', '\x1b[31mHost key verification failed\x07\x1b[0m\r\n')
+          badChild.exitCode = 255
+          badChild.emit('close', 255, null)
+        }, 10)
+        return badChild as never
+      }) as never,
+      allocateLocalPort: async () => 54329,
+      probeReady: async (_port, signal) => {
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+    })
+    await expect(scrubRunner.open({ sshHost: 'win-etl-01', remotePort: 47921 }))
+      .rejects.toThrow('SSH tunnel to win-etl-01 failed: Host key verification failed')
+
+    // H7: SsisRemoteExtensionEditorService forwards unlocked packagePassword from session
+    const seenParams: unknown[] = []
+    const router = new SsisExecutionRouter()
+    router.register({
+      targetId: 'remote:pw-test',
+      kind: 'remoteWindows',
+      label: 'Test Remote',
+      shortLabel: 'Test Remote',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:pw-test',
+        kind: 'remoteWindows',
+        label: 'Test Remote',
+        available: true,
+        os: 'win32',
+        arch: 'x64',
+        supports64Bit: true,
+        supports32Bit: false,
+        supportsDataViewers: true,
+        supportsWinForms: false,
+        remoteWinFormsModes: [],
+        ssisBands: ['16.0']
+      }),
+      runExecution: async () => { throw new Error('unused') },
+      resumeExecution: async () => { throw new Error('unused') },
+      stopExecution: async () => { throw new Error('unused') },
+      validatePackage: async () => { throw new Error('unused') },
+      inspectExtension: async params => {
+        seenParams.push(params)
+        return {
+          ok: true,
+          status: 'succeeded',
+          targetKind: 'task',
+          targetName: 'SecureTask',
+          reflectionMode: 'managedDts',
+          categories: ['General'],
+          properties: []
+        }
+      },
+      applyExtensionProperties: async params => {
+        seenParams.push(params)
+        return {
+          ok: true,
+          status: 'succeeded',
+          changed: false,
+          changedCount: 0,
+          validationOk: true,
+          diagnostics: [],
+          message: 'No changes.'
+        }
+      }
+    })
+    await router.selectTarget('remote:pw-test')
+    const pwEditor = new SsisRemoteExtensionEditorService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-enc',
+          projectId: 'proj-enc',
+          canonicalRoot: '/tmp/trusted',
+          canonicalPath: '/tmp/trusted/Enc.dtsx',
+          relativePath: 'Enc.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        getUnlockedProjectPassword: (pid: string) => pid === 'proj-enc' ? 'UnlockedSecret!42' : undefined,
+        invokeBackend: async () => ({ packageName: 'Enc', packageXml: '<DTS:Executable />', cleanGitMode: true }),
+        updatePackageMetadata: () => {}
+      } as never,
+      trust: { isTrusted: async () => true },
+      router
+    })
+    await pwEditor.inspect({ packageId: 'pkg-enc', targetKind: 'task', taskName: 'SecureTask' })
+    await pwEditor.apply({ packageId: 'pkg-enc', targetKind: 'task', taskName: 'SecureTask', updates: [{ name: 'Timeout', value: 30 }] })
+    expect(seenParams).toHaveLength(2)
+    expect((seenParams[0] as { packagePassword?: string }).packagePassword).toBe('UnlockedSecret!42')
+    expect((seenParams[1] as { packagePassword?: string }).packagePassword).toBe('UnlockedSecret!42')
+
+    // L3: RemoteHostRegistry.load() quarantines corrupt entries cleanly
+    const corruptPath = join(dir, 'corrupt-hosts.json')
+    writeFileSync(corruptPath, JSON.stringify({
+      version: 1,
+      hosts: [{ id: 'bad', encryptedPrivateKeyBase64: 'abc' }]
+    }), 'utf8')
+    const corruptReg = new RemoteHostRegistry({ filePath: corruptPath, cipher: testCipher() })
+    const loadedSnap = await corruptReg.load()
+    expect(loadedSnap.hosts).toHaveLength(0)
+
+    // H5: openRpcStream times out cleanly if remote peer stalls response headers
+    const stallCert = mintSelfSignedEcdsaCert('Stall Host')
+    const stallServer = trackServer(createSecureServer({
+      key: stallCert.keyPem,
+      cert: stallCert.certPem,
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      requestCert: false,
+      rejectUnauthorized: false
+    }))
+    stallServer.on('stream', (stream, headers) => {
+      const p = String(headers[':path'] ?? '')
+      if (p === '/v2/pair') {
+        const chunks: Buffer[] = []
+        stream.on('data', (c: Buffer) => chunks.push(c))
+        stream.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { csrPem: string }
+          const issued = stallCert.signPublicKeySpki(extractSpkiFromCsrPem(body.csrPem), 'stall-client')
+          stream.respond({ ':status': 200, 'content-type': 'application/json' })
+          stream.end(JSON.stringify({
+            ok: true,
+            clientCertPem: issued.certPem,
+            caCertPem: stallCert.certPem,
+            thumbprintSha256: normalizeSha256Fingerprint(new X509Certificate(issued.certPem).fingerprint256),
+            expiresAtUtc: new Date(Date.now() + 90 * 86_400_000).toISOString()
+          }))
+        })
+        return
+      }
+      if (p === '/v2/capabilities') {
+        stream.respond({ ':status': 200, 'content-type': 'application/json' })
+        stream.end(JSON.stringify({ os: 'windows', arch: 'x64', mode: 'userSession', ssisBands: [] }))
+        return
+      }
+      // Deliberately never respond to /v2/session to test H5 timeout!
+    })
+    await new Promise<void>(resolve => stallServer.listen(0, '127.0.0.1', resolve))
+    const stallPort = (stallServer.address() as { port: number }).port
+    const stallReg = new RemoteHostRegistry({ filePath: join(dir, 'stall.json'), cipher: testCipher() })
+    const stallHost = await stallReg.pairHost({
+      pairingUri: `varia-pair://127.0.0.1:${stallPort}?fp=${stallCert.fingerprintSha256}&token=SingleUseStallToken_123456`,
+      transport: 'mtls'
+    })
+    await expect(stallReg.openRpcStream(stallHost.id, '16.0', 250)).rejects.toThrow(/Timed out waiting for remote SSIS session handshake/)
   })
 })

@@ -222,5 +222,65 @@ WHERE dt &gt;= '2026-01-01'</QueryText>
             userKeyBlocked = true;
         }
         check(userKeyBlocked, "extensions.inspect fails closed on DPAPI UserKey ProtectionLevel=1");
+
+        // 7. H6: Deeply nested XML fails closed with SSIS_INVALID_PACKAGE (prevents StackOverflowException DoS).
+        var deepSb = new StringBuilder();
+        for (var i = 0; i < 150; i++) deepSb.Append("<a>");
+        for (var i = 0; i < 150; i++) deepSb.Append("</a>");
+        var deepBlocked = false;
+        try
+        {
+            ExtensionReflectionCore.Inspect(null, deepSb.ToString(), null, "16.0", "task", null, null, "T", null, null);
+        }
+        catch (RequestException ex) when (ex.Code == "SSIS_INVALID_PACKAGE")
+        {
+            deepBlocked = true;
+        }
+        check(deepBlocked, "H6: deeply nested XML (>128 depth) rejected with SSIS_INVALID_PACKAGE");
+
+        // 8. H6: Password-encrypted package fails closed on ApplyAndValidate without ManagedDTS (no plaintext XML fallback).
+        var encXml = sampleXml.Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"2\"");
+        var encBlocked = false;
+        try
+        {
+            ExtensionReflectionCore.ApplyAndValidate(
+                null,
+                encXml,
+                "secret-pw",
+                "16.0",
+                "task",
+                "{AAAA1111-1111-1111-1111-111111111111}",
+                null,
+                "Run BigQuery Extract",
+                null,
+                null,
+                new[] { new ExtensionPropertyUpdate("QueryText", "SELECT 2", false) });
+        }
+        catch (RequestException ex) when (ex.Code == "SSIS_RUNTIME_MISSING")
+        {
+            encBlocked = true;
+        }
+        check(encBlocked, "H6: encrypted package apply fails closed when ManagedDTS is unavailable");
+
+        // 9. M3: Non-leaf XML child element is NOT wiped by scalar InnerText write.
+        var nestedXml = sampleXml.Replace(
+            "</QueryText>",
+            "</QueryText><ComplexConfig><NestedKey>KeepMe</NestedKey></ComplexConfig>");
+        var nestedApply = ExtensionReflectionCore.ApplyAndValidate(
+            null,
+            nestedXml,
+            null,
+            "16.0",
+            "task",
+            "{AAAA1111-1111-1111-1111-111111111111}",
+            null,
+            "Run BigQuery Extract",
+            null,
+            null,
+            new[] { new ExtensionPropertyUpdate("ComplexConfig", "overwrite", false) });
+        check((bool)nestedApply["ok"]! == false, "M3: complex XML child element refuses scalar InnerText overwrite");
+        var nestedDiags = (List<object?>)nestedApply["diagnostics"]!;
+        check(nestedDiags.Count == 1 && (string)((Dictionary<string, object?>)nestedDiags[0]!)["code"]! == "EXT_PROP_COMPLEX_ELEMENT",
+            "M3: emits EXT_PROP_COMPLEX_ELEMENT diagnostic for nested XML element");
     }
 }

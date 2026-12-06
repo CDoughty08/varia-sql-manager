@@ -7,6 +7,7 @@ import {
   ssisLocalRemoteHostInstallSchema,
   ssisLocalRemoteHostPolicyUpdateSchema,
   ssisLocalRemoteHostRevokeSchema,
+  ssisLocalRemoteHostUninstallSchema,
   ssisRemoteExtApplySchema,
   ssisRemoteExtInspectSchema,
   ssisRemoteHostIdSchema,
@@ -151,7 +152,7 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
     }, 'Could not install local Windows Remote Execution Host.')
 
     register('varia:ssis-studio-local-remote-host-uninstall', arg => {
-      const { mode } = ssisLocalRemoteHostInstallSchema.parse(arg)
+      const { mode } = ssisLocalRemoteHostUninstallSchema.parse(arg)
       return localHostManager.uninstallMode(mode)
     }, 'Could not uninstall local Windows Remote Execution Host.')
   }

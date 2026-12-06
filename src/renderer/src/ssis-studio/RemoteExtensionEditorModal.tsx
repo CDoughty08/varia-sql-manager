@@ -214,6 +214,7 @@ export default function RemoteExtensionEditorModal({
   const [langOverrides, setLangOverrides] = useState<Record<string, SsisExtensionCodeLanguage>>({})
   const [diagnostics, setDiagnostics] = useState<readonly SsisExtensionApplyDiagnostic[]>([])
   const [statusMessage, setStatusMessage] = useState('')
+  const [statusTone, setStatusTone] = useState<'ok' | 'error' | null>(null)
   const [saving, setSaving] = useState(false)
 
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -239,12 +240,18 @@ export default function RemoteExtensionEditorModal({
 
   const setPropValue = (name: string, nextVal: string | number | boolean | undefined) => {
     setDraftValues(prev => ({ ...prev, [name]: nextVal }))
+    const meta = inspect.properties.find(p => p.name === name)
     setDirtyNames(prev => {
       const next = new Set(prev)
-      next.add(name)
+      if (meta?.isSensitive && meta.hasSecretValue && (nextVal === '' || nextVal === undefined)) {
+        next.delete(name)
+      } else {
+        next.add(name)
+      }
       return next
     })
     setStatusMessage('')
+    setStatusTone(null)
   }
 
   const handleSave = async () => {
@@ -268,15 +275,18 @@ export default function RemoteExtensionEditorModal({
     setSaving(true)
     setDiagnostics([])
     setStatusMessage('')
+    setStatusTone(null)
     try {
       const res = await onApply(updates)
       setDiagnostics(res.diagnostics)
       setStatusMessage(res.message)
+      setStatusTone(res.ok ? 'ok' : 'error')
       if (res.ok) {
         setDirtyNames(new Set())
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to apply extension property updates.')
+      setStatusTone('error')
     } finally {
       setSaving(false)
     }
@@ -383,10 +393,12 @@ export default function RemoteExtensionEditorModal({
           </div>)}
         </div>}
 
-        {statusMessage && diagnostics.length === 0 && <div className="ssis-rhost-banner is-ok" role="status">
-          <Icon name="pass" />
-          <span>{statusMessage}</span>
-        </div>}
+        {statusMessage && diagnostics.length === 0 && (statusTone === 'error'
+          ? <p className="connect-error" role="alert">{statusMessage}</p>
+          : <div className="ssis-rhost-banner is-ok" role="status">
+            <Icon name="pass" />
+            <span>{statusMessage}</span>
+          </div>)}
 
         {activeTab === 'Query & Script' && activeCodeProp && <div className="ssis-ext-code-section">
           {codeProps.length > 1 && <div className="ssis-ext-code-selector" role="group" aria-label="Code properties">
@@ -453,7 +465,15 @@ export default function RemoteExtensionEditorModal({
                       className="ui-field"
                       value={val === null || val === undefined ? '' : String(val)}
                       disabled={isBusy || prop.readOnly}
-                      onChange={e => setPropValue(prop.name, e.target.value === '' ? undefined : Number(e.target.value))}
+                      onChange={e => {
+                        const raw = e.target.value
+                        if (raw === '') {
+                          setPropValue(prop.name, undefined)
+                          return
+                        }
+                        const parsed = Number(raw)
+                        if (Number.isFinite(parsed)) setPropValue(prop.name, parsed)
+                      }}
                     />
                   ) : prop.editorKind === 'password' ? (
                     <input

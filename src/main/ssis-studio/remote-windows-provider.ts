@@ -50,6 +50,7 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
   private activeCleanup: (() => Promise<void>) | undefined
   private generation = 0
   private connecting: Promise<SsisHostConnection> | undefined
+  private connectingBand: SsisHostTargetBand | undefined
 
   constructor(
     private readonly hostId: string,
@@ -270,10 +271,6 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
     }
-    if (options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
-      await this.closeActive()
-    }
-
     const conn = await this.ensureConnected(options.targetBand)
     await conn.ready
     if (!conn.isMethodSupported(method)) {
@@ -290,49 +287,68 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
   }
 
   private async ensureConnected(targetBand?: SsisHostTargetBand): Promise<SsisHostConnection> {
-    if (this.connection && !this.connection.lost) return this.connection
-    if (this.connecting) return this.connecting
-
-    const openPromise = (async () => {
-      const generation = ++this.generation
-      const { session, stream, cleanup } = await this.registry.openRpcStream(this.hostId, targetBand)
-      const transport = new Http2ProtocolTransport({
-        stream,
-        session,
-        closeSessionOnEnd: true,
-        onDispose: () => { void cleanup().catch(() => {}) }
-      })
-      const conn = new SsisHostConnection(transport, generation, {
-        requiredMethods: REMOTE_REQUIRED_METHODS
-      })
-      this.connection = conn
-      this.activeBand = targetBand
-      this.activeCleanup = cleanup
-      conn.onLoss(() => {
-        if (this.connection === conn) {
-          this.connection = undefined
-          this.activeBand = undefined
-          const fn = this.activeCleanup
-          this.activeCleanup = undefined
-          if (fn) void fn().catch(() => {})
+    for (;;) {
+      if (this.connecting) {
+        if (targetBand === undefined || this.connectingBand === targetBand) {
+          return this.connecting
         }
-      })
-      try {
-        await conn.ready
-      } catch (err) {
-        await conn.close().catch(() => {})
-        await cleanup().catch(() => {})
-        const detail = err && typeof err === 'object' && 'detail' in err ? String((err as { detail: unknown }).detail) : 'Remote HELLO handshake failed.'
-        throw new SsisHostError('HOST_UNAVAILABLE', detail)
+        try { await this.connecting } catch { /* retry with requested band */ }
+        continue
       }
-      return conn
-    })()
 
-    this.connecting = openPromise
-    try {
-      return await openPromise
-    } finally {
-      if (this.connecting === openPromise) this.connecting = undefined
+      if (this.connection && !this.connection.lost) {
+        if (targetBand === undefined || this.activeBand === targetBand) {
+          return this.connection
+        }
+        await this.closeActive()
+        continue
+      }
+
+      this.connectingBand = targetBand
+      const openPromise = (async () => {
+        const generation = ++this.generation
+        const { session, stream, cleanup } = await this.registry.openRpcStream(this.hostId, targetBand)
+        const transport = new Http2ProtocolTransport({
+          stream,
+          session,
+          closeSessionOnEnd: true,
+          onDispose: () => { void cleanup().catch(() => {}) }
+        })
+        const conn = new SsisHostConnection(transport, generation, {
+          requiredMethods: REMOTE_REQUIRED_METHODS
+        })
+        this.connection = conn
+        this.activeBand = targetBand
+        this.activeCleanup = cleanup
+        conn.onLoss(() => {
+          if (this.connection === conn) {
+            this.connection = undefined
+            this.activeBand = undefined
+            const fn = this.activeCleanup
+            this.activeCleanup = undefined
+            if (fn) void fn().catch(() => {})
+          }
+        })
+        try {
+          await conn.ready
+        } catch (err) {
+          await conn.close().catch(() => {})
+          await cleanup().catch(() => {})
+          const detail = err && typeof err === 'object' && 'detail' in err ? String((err as { detail: unknown }).detail) : 'Remote HELLO handshake failed.'
+          throw new SsisHostError('HOST_UNAVAILABLE', detail)
+        }
+        return conn
+      })()
+
+      this.connecting = openPromise
+      try {
+        return await openPromise
+      } finally {
+        if (this.connecting === openPromise) {
+          this.connecting = undefined
+          this.connectingBand = undefined
+        }
+      }
     }
   }
 

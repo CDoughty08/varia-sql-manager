@@ -269,6 +269,80 @@ const sha256HexSchema = z.string().min(64).max(128).refine(
   'Must be a 64-character SHA-256 fingerprint.'
 )
 
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:\\/
+const WINDOWS_SERVICE_ACCOUNT = /^(?:[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+|\.\\[A-Za-z0-9._$-]+|[A-Za-z0-9._$-]+@[A-Za-z0-9._-]+)$/
+const FORBIDDEN_SYSTEM_ACCOUNTS = new Set([
+  'system',
+  'localsystem',
+  'nt authority\\system',
+  'nt authority\\localsystem',
+  '.\\system',
+  '.\\localsystem'
+])
+
+/** Rejects leading '-', control chars, double quotes, and trailing backslashes for OpenSSH file options. */
+export function isSafeSshFilePath(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > ssisRemoteHostLimits.maxPathChars) return false
+  if (trimmed.startsWith('-') || controlChars.test(trimmed)) return false
+  if (trimmed.includes('"') || trimmed.endsWith('\\')) return false
+  return true
+}
+
+/**
+ * Strictly validates an executable path for `Varia.SsisRemoteHost.exe`:
+ * - Rejects control chars, UNC (`\\...` / `//...`), Windows device paths (`\\?\` / `\\.\`),
+ *   NTFS Alternate Data Streams (`:` after drive letter), and `..` traversal segments.
+ * - Requires an absolute local Windows drive path (`C:\...`) whose exact basename is `Varia.SsisRemoteHost.exe`.
+ */
+export function isValidRemoteHostExecutablePath(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > ssisRemoteHostLimits.maxPathChars) return false
+  if (controlChars.test(trimmed)) return false
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false
+  if (!WINDOWS_DRIVE_PREFIX.test(trimmed)) return false
+  if (trimmed.slice(2).includes(':')) return false
+  if (trimmed.includes('/')) return false
+  const segments = trimmed.slice(3).split('\\')
+  if (segments.length === 0 || segments.some(seg => seg.length === 0 || seg === '.' || seg === '..')) return false
+  const base = segments[segments.length - 1]
+  return base.toLowerCase() === 'varia.ssisremotehost.exe'
+}
+
+/**
+ * Strictly validates a Windows Service Log On As account (`DOMAIN\user`, `.\user`, or `user@domain`),
+ * rejecting CLI option injection (`-`), whitespace/control chars, and `NT AUTHORITY\SYSTEM` / `LocalSystem`.
+ */
+export function isValidWindowsServiceAccount(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 256) return false
+  if (trimmed.startsWith('-') || /[\x00-\x1f\x7f\s]/.test(trimmed)) return false
+  if (FORBIDDEN_SYSTEM_ACCOUNTS.has(trimmed.toLowerCase())) return false
+  if (trimmed.toLowerCase().endsWith('\\system') || trimmed.toLowerCase().endsWith('\\localsystem')) return false
+  return WINDOWS_SERVICE_ACCOUNT.test(trimmed)
+}
+
+/**
+ * Strictly validates an `AllowedRoots` directory path on Windows:
+ * rejects control chars, UNC/device paths (`\\?\`, `\\.\`, `\\...`), NTFS ADS (`:` after drive letter),
+ * and `..` traversal segments; requires an absolute local Windows drive path (`C:\...`).
+ */
+export function isValidAllowedRootPath(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > ssisRemoteHostLimits.maxPathChars) return false
+  if (controlChars.test(trimmed)) return false
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false
+  if (!WINDOWS_DRIVE_PREFIX.test(trimmed)) return false
+  if (trimmed.slice(2).includes(':')) return false
+  const normalized = trimmed.replaceAll('/', '\\').replace(/\\+$/, '')
+  const rest = normalized.slice(3)
+  if (rest.length > 0) {
+    const segments = rest.split('\\')
+    if (segments.some(seg => seg.length === 0 || seg === '.' || seg === '..')) return false
+  }
+  return true
+}
+
 export const ssisRemoteHostSshConfigSchema = z.object({
   sshHost: z.string().min(1).max(ssisRemoteHostLimits.maxHostChars).refine(
     v => !v.trim().startsWith('-') && !/[\x00-\x1f\x7f\s]/.test(v.trim()),
@@ -280,11 +354,11 @@ export const ssisRemoteHostSshConfigSchema = z.object({
     'SSH user cannot start with "-" or contain whitespace/control characters.'
   ).optional(),
   identityFile: z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
-    v => !v.trim().startsWith('-') && !controlChars.test(v),
+    isSafeSshFilePath,
     'Invalid SSH identity file path.'
   ).optional(),
   knownHostsFile: z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
-    v => !v.trim().startsWith('-') && !controlChars.test(v),
+    isSafeSshFilePath,
     'Invalid SSH known_hosts file path.'
   ).optional()
 }).strict()
@@ -316,8 +390,14 @@ export const ssisLocalRemoteHostPolicyUpdateSchema = z.object({
   allowExecuteProcess: z.boolean().optional(),
   maxConcurrentRuns: z.number().int().min(1).max(16).optional(),
   maxRunDurationSeconds: z.number().int().min(1).max(86400).optional(),
-  allowedRoots: z.array(z.string().min(1).max(ssisRemoteHostLimits.maxPathChars)).max(ssisRemoteHostLimits.maxAllowedRoots).optional(),
-  executablePath: z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).optional()
+  allowedRoots: z.array(z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
+    isValidAllowedRootPath,
+    'AllowedRoots entries must be absolute local Windows drive paths without "..", device prefixes, or NTFS ADS.'
+  )).max(ssisRemoteHostLimits.maxAllowedRoots).optional(),
+  executablePath: z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
+    isValidRemoteHostExecutablePath,
+    'Executable path must be an absolute local Windows path ending in Varia.SsisRemoteHost.exe.'
+  ).optional()
 }).strict()
 
 export const ssisLocalRemoteHostArmPairSchema = z.object({
@@ -330,7 +410,14 @@ export const ssisLocalRemoteHostRevokeSchema = z.object({
 
 export const ssisLocalRemoteHostInstallSchema = z.object({
   mode: z.enum(ssisRemoteHostModes),
-  account: z.string().min(1).max(256).optional()
+  account: z.string().min(1).max(256).refine(
+    isValidWindowsServiceAccount,
+    'Service account must be a valid DOMAIN\\user, .\\user, or user@domain identity (SYSTEM/LocalSystem and leading "-" are refused).'
+  ).optional()
+}).strict()
+
+export const ssisLocalRemoteHostUninstallSchema = z.object({
+  mode: z.enum(ssisRemoteHostModes)
 }).strict()
 
 export const ssisRemoteExtInspectSchema = z.object({

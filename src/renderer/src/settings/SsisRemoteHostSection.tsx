@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   formatSha256Fingerprint,
   type SsisLocalRemoteHostPairingCode,
@@ -49,6 +49,21 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   const [newRoot, setNewRoot] = useState('')
   const [executablePath, setExecutablePath] = useState('')
 
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
+
   const hydrateFromStatus = useCallback((next: SsisLocalRemoteHostStatus) => {
     setStatus(next)
     setEnabled(next.enabled)
@@ -66,11 +81,13 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   }, [])
 
   const loadStatus = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     setError('')
     try {
       const fn = window.varia?.ssisStudio?.getLocalRemoteHostStatus
       if (!fn) {
+        if (!mountedRef.current || requestSeqRef.current !== seq) return
         setStatus({
           supported: platform === 'win32',
           reason: platform === 'win32' ? 'binary-missing' : 'windows-only',
@@ -99,15 +116,19 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         return
       }
       const res = await fn()
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
         setError(res.error)
       } else {
         hydrateFromStatus(res.value)
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not load Remote Execution Host status.')
     } finally {
-      setLoading(false)
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setLoading(false)
+      }
     }
   }, [hydrateFromStatus, platform])
 
@@ -133,6 +154,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       setError('Max run duration must be between 1 and 86,400 seconds.')
       return
     }
+    const seq = ++requestSeqRef.current
     setBusy(true)
     setError('')
     setNotice('')
@@ -151,6 +173,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         allowedRoots,
         ...(executablePath.trim() ? { executablePath: executablePath.trim() } : {})
       })
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
         setError(res.error)
       } else {
@@ -158,17 +181,25 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setNotice('Saved remote-host.policy.json cleanly.')
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not update policy.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setBusy(false)
+      }
     }
   }
 
   const handleInstallToggle = async (nextEnabled: boolean) => {
-    setEnabled(nextEnabled)
+    const previousEnabled = enabled
     const installFn = window.varia?.ssisStudio?.installLocalRemoteHost
     const uninstallFn = window.varia?.ssisStudio?.uninstallLocalRemoteHost
-    if (!status?.installed || (!installFn && !uninstallFn)) return
+    if (!status?.installed || (nextEnabled ? !installFn : !uninstallFn)) {
+      setEnabled(previousEnabled)
+      return
+    }
+    const seq = ++requestSeqRef.current
+    setEnabled(nextEnabled)
     setBusy(true)
     setError('')
     setNotice('')
@@ -176,7 +207,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       const res = nextEnabled
         ? await installFn!({ mode, ...(mode === 'windowsService' && serviceAccount.trim() ? { account: serviceAccount.trim() } : {}) })
         : await uninstallFn!(mode)
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
+        setEnabled(previousEnabled)
         setError(res.error)
       } else {
         hydrateFromStatus(res.value)
@@ -185,20 +218,26 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           : 'Disabled Varia.SsisRemoteHost auto-start.')
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+      setEnabled(previousEnabled)
       setError(err instanceof Error ? err.message : 'Host service update failed.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setBusy(false)
+      }
     }
   }
 
   const handleArmPairing = async () => {
     const fn = window.varia?.ssisStudio?.armLocalRemoteHostPairing
     if (!fn) return
+    const seq = ++requestSeqRef.current
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const res = await fn(10)
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
         setError(res.error)
       } else {
@@ -207,20 +246,25 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         await loadStatus()
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not generate pairing code.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) {
+        setBusy(false)
+      }
     }
   }
 
   const handleRevokeClient = async (thumbprint: string) => {
     const fn = window.varia?.ssisStudio?.revokeLocalRemoteHostClient
     if (!fn) return
+    const seq = ++requestSeqRef.current
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const res = await fn(thumbprint)
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
         setError(res.error)
       } else {
@@ -228,18 +272,27 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()} immediately.`)
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not revoke client.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setBusy(false)
+      }
     }
   }
 
   const copyText = async (value: string, key: 'uri' | 'fp') => {
     try {
       const res = await window.varia?.writeClipboardText(value)
-      if (!res?.ok) return
+      if (!res?.ok || !mountedRef.current) return
       setCopiedKey(key)
-      setTimeout(() => setCopiedKey(current => current === key ? null : current), 1800)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        if (mountedRef.current) {
+          setCopiedKey(current => current === key ? null : current)
+        }
+      }, 1800)
     } catch { /* ignore */ }
   }
 
@@ -301,7 +354,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           <Switch
             id="ssis-rhost-enable"
             checked={enabled}
-            disabled={busy}
+            disabled={busy || !status.installed}
             onChange={checked => void handleInstallToggle(checked)}
           />
         </div>

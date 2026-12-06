@@ -1559,6 +1559,7 @@ export default function SsisStudioShell({
         onClose={() => ssisStudio.closeRemoteHostsModal()}
       />}
       {studioState.remoteExtensionEditor && <RemoteExtensionEditorModal
+        key={`${studioState.remoteExtensionEditor.data.targetId}:${studioState.remoteExtensionEditor.data.inspect.targetKind}:${studioState.remoteExtensionEditor.data.inspect.targetName}`}
         data={studioState.remoteExtensionEditor.data}
         busy={studioState.busy}
         onApply={updates => ssisStudio.applyRemoteExtensionUpdates(updates)}

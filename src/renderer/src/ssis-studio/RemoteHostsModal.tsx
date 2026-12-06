@@ -114,7 +114,7 @@ export default function RemoteHostsModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
-    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy && !pairing) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !isBusy) {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -297,7 +297,8 @@ export default function RemoteHostsModal({
                     disabled={isBusy}
                     onClick={() => void runHostOp(item.id, async () => {
                       const res = await onTest(item.id)
-                      setLocalNotice(res.message)
+                      if (res.ok) setLocalNotice(res.message)
+                      else setLocalError(res.message)
                     })}
                   >
                     <Icon name={working ? 'loading' : 'plug'} spin={working} />

@@ -1,4 +1,5 @@
 import { gzipSync } from 'node:zlib'
+import { basename } from 'node:path'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import type {
@@ -24,6 +25,7 @@ export class SsisRemoteExtensionUntrustedError extends Error {
 
 export interface SsisRemoteExtensionEditorServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend' | 'updatePackageMetadata'>
+    & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword' | 'resolveConnectionProject'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router: SsisExecutionRouter
 }
@@ -56,31 +58,81 @@ export class SsisRemoteExtensionEditorService {
       throw new Error('No Windows or Remote SSIS execution host is available to inspect this extension. Pair a Remote Execution Host in SSIS Studio › Remote Execution Hosts.')
     }
 
-    const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
-      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-      rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
-    })
-
     const targetBand = targetBandFor(target.targetServerVersion)
     const caps = await this.deps.router.getProviderCapabilities(provider)
-    const xmlBytes = Buffer.from(readRes.packageXml, 'utf8')
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+
+    // For project-deployment packages when `buildValidationProjectStream` + staging are available,
+    // send `kind: 'project'` with `packageEntryName` so project-level parameters/connections resolve accurately.
+    let kind: 'package' | 'project' = 'package'
+    let packageEntryName: string | undefined
+    let payloadBytes: Buffer | undefined
+
+    if (target.projectId && this.deps.session.resolveConnectionProject && provider.stageSnapshot) {
+      try {
+        const proj = this.deps.session.resolveConnectionProject(target.projectId)
+        if (!proj.isStandalone) {
+          const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
+            rootPath: target.canonicalRoot,
+            projectPath: proj.canonicalPath,
+            packagePath: target.canonicalPath,
+            ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+            ...(target.projectKey ? { projectKey: target.projectKey } : {})
+          })
+          if (!streamMeta.chunked && streamMeta.ispacBase64) {
+            payloadBytes = Buffer.from(streamMeta.ispacBase64, 'base64')
+            kind = 'project'
+            packageEntryName = streamMeta.packageEntryName || basename(target.canonicalPath)
+          } else if (streamMeta.chunked && streamMeta.streamId && (streamMeta.chunkCount ?? 0) > 0) {
+            const chunks: Buffer[] = []
+            try {
+              for (let i = 0; i < (streamMeta.chunkCount ?? 0); i++) {
+                const part = await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
+                  streamId: streamMeta.streamId,
+                  chunkIndex: i
+                })
+                chunks.push(Buffer.from(part.dataBase64, 'base64'))
+              }
+              payloadBytes = Buffer.concat(chunks)
+              kind = 'project'
+              packageEntryName = streamMeta.packageEntryName || basename(target.canonicalPath)
+            } finally {
+              for (const c of chunks) c.fill(0)
+            }
+          }
+        }
+      } catch {
+        // Fall back to direct package XML inspection below.
+      }
+    }
+
+    if (!payloadBytes) {
+      const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+        ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+        rootPath: target.canonicalRoot,
+        packagePath: target.canonicalPath
+      })
+      payloadBytes = Buffer.from(readRes.packageXml, 'utf8')
+    }
+
     let stagedId: string | undefined
     let stagedGen: number | undefined
 
     try {
       let inspectResult
-      if (xmlBytes.byteLength > INLINE_THRESHOLD_BYTES && provider.stageSnapshot) {
-        const staged = await provider.stageSnapshot(xmlBytes, { kind: 'package', targetBand })
+      if ((kind === 'project' || payloadBytes.byteLength > INLINE_THRESHOLD_BYTES) && provider.stageSnapshot) {
+        const staged = await provider.stageSnapshot(payloadBytes, { kind, targetBand })
         stagedId = staged.stageId
         stagedGen = staged.generation
         inspectResult = await provider.inspectExtension({
           trusted: true,
-          kind: 'package',
+          kind,
           targetKind: input.targetKind,
           targetBand,
           stageId: staged.stageId,
+          ...(packageEntryName ? { packageEntryName } : {}),
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -93,7 +145,8 @@ export class SsisRemoteExtensionEditorService {
           kind: 'package',
           targetKind: input.targetKind,
           targetBand,
-          packageXmlBase64: xmlBytes.toString('base64'),
+          packageXmlBase64: payloadBytes.toString('base64'),
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -116,7 +169,7 @@ export class SsisRemoteExtensionEditorService {
       }
       throw error
     } finally {
-      xmlBytes.fill(0)
+      payloadBytes.fill(0)
     }
   }
 
@@ -140,6 +193,7 @@ export class SsisRemoteExtensionEditorService {
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
     const xmlBytes = Buffer.from(readRes.packageXml, 'utf8')
     let stagedId: string | undefined
     let stagedGen: number | undefined
@@ -156,6 +210,7 @@ export class SsisRemoteExtensionEditorService {
           targetKind: input.targetKind,
           targetBand,
           stageId: staged.stageId,
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -170,6 +225,7 @@ export class SsisRemoteExtensionEditorService {
           targetKind: input.targetKind,
           targetBand,
           packageXmlBase64: xmlBytes.toString('base64'),
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),

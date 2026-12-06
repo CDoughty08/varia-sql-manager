@@ -11293,8 +11293,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 20px;
 }
+.ssis-rhost-opts .options-row-controls:has(.ssis-rhost-path-input) {
+  flex: 1 1 420px;
+  max-width: 560px;
+  justify-content: flex-end;
+}
 .ssis-rhost-path-input {
-  width: min(460px, 100%);
+  width: min(520px, 100%);
+  min-width: 360px;
 }
 .ssis-rhost-roots {
   display: flex;

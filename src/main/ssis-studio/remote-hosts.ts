@@ -1,17 +1,22 @@
 import { execFile as execFileCb } from 'node:child_process'
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, timingSafeEqual } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { connect as http2Connect, type ClientHttp2Session, type ClientHttp2Stream, type SecureClientSessionOptions } from 'node:http2'
+import { connect as netConnect, isIP } from 'node:net'
 import { hostname as osHostname } from 'node:os'
 import { join } from 'node:path'
 import type { TLSSocket } from 'node:tls'
 import { promisify } from 'node:util'
 import {
+  isValidAllowedRootPath,
+  isValidRemoteHostExecutablePath,
+  isValidWindowsServiceAccount,
   normalizeSha256Fingerprint,
   parsePairingUri,
   remoteTargetIdForHost,
   ssisRemoteHostLimits,
+  ssisRemoteHostSshConfigSchema,
   type SsisLocalRemoteHostPairedClient,
   type SsisLocalRemoteHostPairingCode,
   type SsisLocalRemoteHostPolicy,
@@ -206,6 +211,10 @@ export function connectPinnedHttp2(options: PinnedHttp2ConnectOptions): Promise<
       done(err instanceof Error ? err : new Error(String(err)))
     })
 
+    session.once('close', () => {
+      done(new Error(`Remote SSIS host ${options.host}:${options.port} closed the TLS 1.3 connection during handshake.`))
+    })
+
     session.once('connect', (_sess, socket) => {
       try {
         verifyPinnedServerCert(socket as TLSSocket, options.serverFingerprintSha256)
@@ -398,6 +407,46 @@ function parseCapabilitiesPayload(raw: Record<string, unknown> | undefined): Ssi
   }
 }
 
+function isTlsClientCertRejectedError(error: unknown): boolean {
+  const parts: string[] = []
+  if (error instanceof Error) {
+    parts.push(error.message)
+    const code = (error as NodeJS.ErrnoException).code
+    if (typeof code === 'string') parts.push(code)
+    const cause = (error as { cause?: unknown }).cause
+    if (cause instanceof Error) {
+      parts.push(cause.message)
+      const causeCode = (cause as NodeJS.ErrnoException).code
+      if (typeof causeCode === 'string') parts.push(causeCode)
+    }
+  } else {
+    parts.push(String(error ?? ''))
+  }
+  const combined = parts.join(' ').toUpperCase()
+  return /BAD_CERTIFICATE|CERTIFICATE_UNKNOWN|UNKNOWN_CA|CERTIFICATE_REQUIRED|CERTIFICATE_REVOKED|TLSV13_ALERT_CERTIFICATE|TLSV1_ALERT_UNKNOWN_CA|SSLV3_ALERT_BAD_CERTIFICATE/.test(combined)
+}
+
+function validateStoredHostRecord(raw: unknown): StoredRemoteHostRecord | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.id !== 'string' || !rec.id.trim() || rec.id.length > ssisRemoteHostLimits.maxIdChars) return null
+  if (typeof rec.label !== 'string' || !rec.label.trim() || rec.label.length > ssisRemoteHostLimits.maxLabelChars) return null
+  if (typeof rec.host !== 'string' || !rec.host.trim() || rec.host.length > ssisRemoteHostLimits.maxHostChars) return null
+  if (typeof rec.port !== 'number' || !Number.isInteger(rec.port) || rec.port < 1 || rec.port > 65535) return null
+  if (rec.transport !== 'mtls' && rec.transport !== 'ssh-tunnel') return null
+  if (typeof rec.serverFingerprintSha256 !== 'string' || normalizeSha256Fingerprint(rec.serverFingerprintSha256).length !== 64) return null
+  if (typeof rec.clientCertPem !== 'string' || !rec.clientCertPem.includes('BEGIN CERTIFICATE')) return null
+  if (typeof rec.caCertPem !== 'string' || !rec.caCertPem.includes('BEGIN CERTIFICATE')) return null
+  if (typeof rec.encryptedPrivateKeyBase64 !== 'string' || rec.encryptedPrivateKeyBase64.length === 0) return null
+  if (typeof rec.clientThumbprintSha256 !== 'string' || normalizeSha256Fingerprint(rec.clientThumbprintSha256).length !== 64) return null
+  if (typeof rec.pairedAtUtc !== 'string' || typeof rec.certExpiresAtUtc !== 'string') return null
+  if (rec.transport === 'ssh-tunnel') {
+    const parsedSsh = ssisRemoteHostSshConfigSchema.safeParse(rec.ssh)
+    if (!parsedSsh.success) return null
+  }
+  return rec as unknown as StoredRemoteHostRecord
+}
+
 /**
  * Manages paired `Varia.SsisRemoteHost` profiles on disk (`userData/ssis-remote-hosts.json`),
  * protecting all client private keys strictly via the OS credential store (`SecretCipher`) and
@@ -433,12 +482,19 @@ export class RemoteHostRegistry {
         await quarantine(this.filePath).catch(() => {})
       } else if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
         const parsed = read.value as Partial<StoredRemoteHostsFile>
-        if (parsed.version === 1 && Array.isArray(parsed.hosts)) {
-          for (const rec of parsed.hosts) {
-            if (rec && typeof rec.id === 'string' && typeof rec.encryptedPrivateKeyBase64 === 'string') {
-              this.records.set(rec.id, rec)
-            }
+        if (parsed.version === 1 && Array.isArray(parsed.hosts) && parsed.hosts.length <= ssisRemoteHostLimits.maxHosts) {
+          let sawCorrupt = false
+          for (const rawRec of parsed.hosts) {
+            const valid = validateStoredHostRecord(rawRec)
+            if (valid) this.records.set(valid.id, valid)
+            else sawCorrupt = true
           }
+          if (sawCorrupt) {
+            await quarantine(this.filePath).catch(() => {})
+            await this.persist().catch(() => {})
+          }
+        } else {
+          await quarantine(this.filePath).catch(() => {})
         }
       }
     }
@@ -667,11 +723,15 @@ export class RemoteHostRegistry {
       }
     } catch (error) {
       const latencyMs = Math.max(1, this.now() - startMs)
-      const msg = error instanceof Error ? error.message : 'Could not reach remote execution host.'
+      const revoked = isTlsClientCertRejectedError(error)
+      const status: SsisRemoteHostStatus = revoked ? 'revoked' : 'offline'
+      const msg = revoked
+        ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
+        : (error instanceof Error ? error.message : 'Could not reach remote execution host.')
       if (this.records.has(hostId)) {
-        await this.updateHostStatus(hostId, 'offline', latencyMs, msg)
+        await this.updateHostStatus(hostId, status, latencyMs, msg)
       }
-      return { ok: false, hostId, latencyMs, status: 'offline', message: msg }
+      return { ok: false, hostId, latencyMs, status, message: msg }
     }
   }
 
@@ -679,7 +739,21 @@ export class RemoteHostRegistry {
   async probeCapabilities(hostId: string): Promise<SsisRemoteHostProfileView> {
     const startMs = this.now()
     const creds = await this.decryptCredentials(hostId)
-    const { session, cleanup } = await this.openAuthenticatedSession(creds)
+    let opened: { readonly session: ClientHttp2Session; readonly cleanup: () => Promise<void> }
+    try {
+      opened = await this.openAuthenticatedSession(creds)
+    } catch (error) {
+      const latencyMs = Math.max(1, this.now() - startMs)
+      const revoked = isTlsClientCertRejectedError(error)
+      const msg = revoked
+        ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
+        : (error instanceof Error ? error.message : 'Capability probe failed.')
+      if (this.records.has(hostId)) {
+        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg)
+      }
+      throw new Error(msg)
+    }
+    const { session, cleanup } = opened
     try {
       const res = await http2JsonRequest<Record<string, unknown>>(session, 'GET', '/v2/capabilities')
       const latencyMs = Math.max(1, this.now() - startMs)
@@ -710,9 +784,12 @@ export class RemoteHostRegistry {
       return this.getProfileView(hostId)!
     } catch (error) {
       const latencyMs = Math.max(1, this.now() - startMs)
-      const msg = error instanceof Error ? error.message : 'Capability probe failed.'
+      const revoked = isTlsClientCertRejectedError(error)
+      const msg = revoked
+        ? 'Client certificate was rejected or revoked by the remote host during TLS 1.3 handshake.'
+        : (error instanceof Error ? error.message : 'Capability probe failed.')
       if (this.records.has(hostId) && this.records.get(hostId)!.status !== 'revoked') {
-        await this.updateHostStatus(hostId, 'offline', latencyMs, msg)
+        await this.updateHostStatus(hostId, revoked ? 'revoked' : 'offline', latencyMs, msg)
       }
       throw error
     } finally {
@@ -785,7 +862,8 @@ export class RemoteHostRegistry {
    */
   async openRpcStream(
     hostId: string,
-    targetBand?: string
+    targetBand?: string,
+    timeoutMs = 15_000
   ): Promise<{
     readonly session: ClientHttp2Session
     readonly stream: ClientHttp2Stream
@@ -814,16 +892,32 @@ export class RemoteHostRegistry {
       accept: 'application/x-varia-protocol-v2'
     }, { endStream: false })
 
-    // Wait briefly for HTTP/2 response headers so 401/403/400 errors surface cleanly before Protocol v2 HELLO.
+    // Wait briefly for HTTP/2 response headers so 401/403/400/timeout/close errors surface cleanly before Protocol v2 HELLO.
     await new Promise<void>((resolve, reject) => {
       let done = false
       const settle = (err?: Error) => {
         if (done) return
         done = true
-        if (err) reject(err)
-        else resolve()
+        clearTimeout(timer)
+        stream.off('response', onResponse)
+        stream.off('error', onStreamError)
+        stream.off('close', onStreamClose)
+        session.off('error', onSessionError)
+        session.off('close', onSessionClose)
+        if (err) {
+          try { stream.destroy() } catch { /* ignore */ }
+          void cleanup().catch(() => {})
+          reject(err)
+        } else {
+          resolve()
+        }
       }
-      stream.once('response', headers => {
+
+      const timer = setTimeout(() => {
+        settle(new Error(`Timed out waiting for remote SSIS session handshake (${timeoutMs} ms).`))
+      }, timeoutMs)
+
+      const onResponse = (headers: Record<string, string | string[] | number | undefined>) => {
         const status = Number(headers[':status'] ?? 0)
         if (status === 200) {
           settle()
@@ -835,14 +929,27 @@ export class RemoteHostRegistry {
         if (status === 401 || status === 403) {
           void this.updateHostStatus(hostId, 'revoked', undefined, msg).catch(() => {})
         }
-        try { stream.destroy() } catch { /* ignore */ }
-        void cleanup()
         settle(new Error(msg))
-      })
-      stream.once('error', err => {
-        void cleanup()
+      }
+
+      const onStreamError = (err: unknown) => {
         settle(err instanceof Error ? err : new Error(String(err)))
-      })
+      }
+      const onStreamClose = () => {
+        settle(new Error('Remote SSIS session stream closed before response headers arrived.'))
+      }
+      const onSessionError = (err: unknown) => {
+        settle(err instanceof Error ? err : new Error(String(err)))
+      }
+      const onSessionClose = () => {
+        settle(new Error('Remote SSIS HTTP/2 session closed before response headers arrived.'))
+      }
+
+      stream.once('response', onResponse)
+      stream.once('error', onStreamError)
+      stream.once('close', onStreamClose)
+      session.once('error', onSessionError)
+      session.once('close', onSessionClose)
     })
 
     return { session, stream, cleanup }
@@ -954,8 +1061,36 @@ export class RemoteHostRegistry {
 export interface LocalWindowsRemoteHostManagerDeps {
   readonly platform?: NodeJS.Platform
   readonly dataDir?: string
+  readonly stateFilePath?: string
   readonly defaultExecutablePaths?: readonly string[]
   readonly execFile?: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  readonly probeRunning?: (host: string, port: number) => Promise<boolean>
+}
+
+interface PersistedLocalRemoteHostState {
+  readonly version: 1
+  readonly executablePath?: string
+  readonly enabled?: boolean
+}
+
+function isLoopbackBindAddress(addr: string): boolean {
+  const lower = addr.trim().toLowerCase()
+  return lower === '127.0.0.1' || lower === '::1' || lower === 'localhost'
+}
+
+function probeTcpReachable(host: string, port: number, timeoutMs = 150): Promise<boolean> {
+  return new Promise(resolve => {
+    const target = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host
+    const socket = netConnect({ host: target, port })
+    const finish = (ok: boolean) => {
+      socket.removeAllListeners()
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+    socket.setTimeout(timeoutMs, () => finish(false))
+  })
 }
 
 const DEFAULT_LOCAL_POLICY: SsisLocalRemoteHostPolicy = {
@@ -986,14 +1121,19 @@ export class LocalWindowsRemoteHostManager {
   private readonly platform: NodeJS.Platform
   private readonly dataDir: string
   private readonly policyPath: string
+  private readonly stateFilePath: string
   private readonly defaultExePaths: readonly string[]
   private readonly runCli: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  private readonly probeRunning: (host: string, port: number) => Promise<boolean>
   private customExePath?: string
+  private enabledState = false
+  private stateLoaded = false
 
   constructor(deps: LocalWindowsRemoteHostManagerDeps = {}) {
     this.platform = deps.platform ?? process.platform
     this.dataDir = deps.dataDir ?? defaultWindowsDataDir()
     this.policyPath = join(this.dataDir, 'remote-host.policy.json')
+    this.stateFilePath = deps.stateFilePath ?? join(this.dataDir, 'local-remote-host-ui.json')
     this.defaultExePaths = deps.defaultExecutablePaths ?? [
       join(this.dataDir, 'Varia.SsisRemoteHost.exe'),
       join(process.cwd(), 'artifacts', 'remote-host', 'Varia.SsisRemoteHost.exe')
@@ -1002,22 +1142,62 @@ export class LocalWindowsRemoteHostManager {
       const res = await execFileAsync(file, [...args], { windowsHide: true, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 })
       return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') }
     })
+    this.probeRunning = deps.probeRunning ?? ((host, port) => probeTcpReachable(host, port))
+  }
+
+  private async ensureStateLoaded(): Promise<void> {
+    if (this.stateLoaded) return
+    this.stateLoaded = true
+    const read = await readJsonFile(this.stateFilePath, 64 * 1024)
+    if (read.kind !== 'ok' || !read.value || typeof read.value !== 'object') return
+    const raw = read.value as Partial<PersistedLocalRemoteHostState>
+    if (raw.version !== 1) return
+    if (typeof raw.executablePath === 'string' && isValidRemoteHostExecutablePath(raw.executablePath)) {
+      this.customExePath = raw.executablePath.trim()
+    }
+    if (typeof raw.enabled === 'boolean') {
+      this.enabledState = raw.enabled
+    }
+  }
+
+  private async saveState(): Promise<void> {
+    const payload: PersistedLocalRemoteHostState = {
+      version: 1,
+      ...(this.customExePath ? { executablePath: this.customExePath } : {}),
+      enabled: this.enabledState
+    }
+    await writeJsonAtomic(this.stateFilePath, payload, 64 * 1024, 'Local remote host state exceeds size limit.', { mode: 0o600 })
+  }
+
+  private isRegularExeFile(candidate: string): boolean {
+    try {
+      return existsSync(candidate) && statSync(candidate).isFile()
+    } catch {
+      return false
+    }
   }
 
   private resolveExecutablePath(): string | undefined {
-    if (this.customExePath && existsSync(this.customExePath)) return this.customExePath
+    if (this.customExePath && isValidRemoteHostExecutablePath(this.customExePath) && this.isRegularExeFile(this.customExePath)) {
+      return this.customExePath
+    }
     for (const candidate of this.defaultExePaths) {
-      if (existsSync(candidate)) return candidate
+      if (this.isRegularExeFile(candidate)) return candidate
     }
     return undefined
   }
 
-  private async readPolicy(): Promise<SsisLocalRemoteHostPolicy> {
+  private async readRawPolicyObject(): Promise<Record<string, unknown>> {
     const read = await readJsonFile(this.policyPath, 256 * 1024)
-    if (read.kind !== 'ok' || !read.value || typeof read.value !== 'object') {
-      return DEFAULT_LOCAL_POLICY
+    if (read.kind !== 'ok' || !read.value || typeof read.value !== 'object' || Array.isArray(read.value)) {
+      return {}
     }
-    const raw = read.value as Record<string, unknown>
+    return { ...(read.value as Record<string, unknown>) }
+  }
+
+  private async readPolicy(): Promise<SsisLocalRemoteHostPolicy> {
+    const raw = await this.readRawPolicyObject()
+    if (Object.keys(raw).length === 0) return DEFAULT_LOCAL_POLICY
     return {
       bindAddress: typeof raw.bindAddress === 'string' && raw.bindAddress.trim() ? raw.bindAddress.trim() : DEFAULT_LOCAL_POLICY.bindAddress,
       port: typeof raw.port === 'number' && Number.isInteger(raw.port) ? raw.port : DEFAULT_LOCAL_POLICY.port,
@@ -1083,6 +1263,7 @@ export class LocalWindowsRemoteHostManager {
       }
     }
 
+    await this.ensureStateLoaded()
     const policy = await this.readPolicy()
     const { clients, revokedCount } = await this.readPairedClients()
     const exePath = this.resolveExecutablePath()
@@ -1102,6 +1283,9 @@ export class LocalWindowsRemoteHostManager {
       }
     }
 
+    const running = await this.probeRunning(policy.bindAddress, policy.port).catch(() => false)
+    const enabled = this.enabledState || running
+
     try {
       const args = existsSync(this.policyPath) ? ['--status', '--policy', this.policyPath] : ['--status']
       const { stdout } = await this.runCli(exePath, args)
@@ -1109,9 +1293,9 @@ export class LocalWindowsRemoteHostManager {
       const caps = parseCapabilitiesPayload(parsed.capabilities as Record<string, unknown> | undefined)
       return {
         supported: true,
-        enabled: true,
+        enabled,
         installed: true,
-        running: false,
+        running,
         executablePath: exePath,
         policyPath: this.policyPath,
         serverFingerprintSha256: typeof parsed.serverFingerprintSha256 === 'string' ? normalizeSha256Fingerprint(parsed.serverFingerprintSha256) : undefined,
@@ -1124,9 +1308,9 @@ export class LocalWindowsRemoteHostManager {
     } catch (error) {
       return {
         supported: true,
-        enabled: false,
+        enabled,
         installed: true,
-        running: false,
+        running,
         executablePath: exePath,
         policyPath: this.policyPath,
         pairingArmed: false,
@@ -1140,28 +1324,66 @@ export class LocalWindowsRemoteHostManager {
 
   async updatePolicy(input: SsisLocalRemoteHostPolicyUpdateInput): Promise<SsisLocalRemoteHostStatus> {
     if (this.platform !== 'win32') return this.getStatus()
-    if (input.executablePath) {
-      this.customExePath = input.executablePath.trim()
+    await this.ensureStateLoaded()
+
+    if (input.executablePath !== undefined) {
+      const candidate = input.executablePath.trim()
+      if (!isValidRemoteHostExecutablePath(candidate)) {
+        throw new Error('Executable path must be an absolute local Windows drive path whose filename is Varia.SsisRemoteHost.exe (UNC, device, ADS, and traversal paths are rejected).')
+      }
+      if (!this.isRegularExeFile(candidate)) {
+        throw new Error('Configured Varia.SsisRemoteHost.exe path does not point to an existing regular file.')
+      }
+      this.customExePath = candidate
+      await this.saveState()
     }
+
+    const existingRaw = await this.readRawPolicyObject()
     const current = await this.readPolicy()
+    const nextBind = input.bindAddress !== undefined ? input.bindAddress.trim() : current.bindAddress
+    const nextAllowLan = input.allowLanBind !== undefined ? input.allowLanBind : current.allowLanBind
+    if (isIP(nextBind) === 0 && nextBind.toLowerCase() !== 'localhost') {
+      throw new Error(`Invalid bindAddress '${nextBind}'. Must be a valid IPv4 or IPv6 address (default 127.0.0.1).`)
+    }
+    if (!isLoopbackBindAddress(nextBind) && !nextAllowLan) {
+      throw new Error('Binding to a non-loopback address requires explicitly enabling Allow LAN interface binding.')
+    }
+
+    const nextRoots = input.allowedRoots !== undefined
+      ? input.allowedRoots.map(r => r.trim()).filter(Boolean)
+      : current.allowedRoots
+    for (const root of nextRoots) {
+      if (!isValidAllowedRootPath(root)) {
+        throw new Error(`Invalid AllowedRoots entry '${root}'. Must be an absolute local Windows drive path without '..', device prefixes, or NTFS ADS.`)
+      }
+    }
+
     const next: SsisLocalRemoteHostPolicy = {
-      bindAddress: input.bindAddress !== undefined ? input.bindAddress.trim() : current.bindAddress,
+      bindAddress: nextBind,
       port: input.port !== undefined ? input.port : current.port,
       mode: input.mode !== undefined ? input.mode : current.mode,
-      allowLanBind: input.allowLanBind !== undefined ? input.allowLanBind : current.allowLanBind,
+      allowLanBind: nextAllowLan,
       allow32BitRuntime: input.allow32BitRuntime !== undefined ? input.allow32BitRuntime : current.allow32BitRuntime,
       allowRemoteWinForms: input.allowRemoteWinForms !== undefined ? input.allowRemoteWinForms : current.allowRemoteWinForms,
       allowExecuteProcess: input.allowExecuteProcess !== undefined ? input.allowExecuteProcess : current.allowExecuteProcess,
       maxConcurrentRuns: input.maxConcurrentRuns !== undefined ? input.maxConcurrentRuns : current.maxConcurrentRuns,
       maxRunDurationSeconds: input.maxRunDurationSeconds !== undefined ? input.maxRunDurationSeconds : current.maxRunDurationSeconds,
-      allowedRoots: input.allowedRoots !== undefined ? input.allowedRoots.map(r => r.trim()).filter(Boolean) : current.allowedRoots
+      allowedRoots: nextRoots
     }
+
+    // Preserve all unknown/admin-configured top-level fields (e.g. blockedTargetHosts, mappedUserSid, maxStagedPayloadBytes, etc.).
+    const merged: Record<string, unknown> = {
+      ...existingRaw,
+      ...next
+    }
+
     await mkdir(this.dataDir, { recursive: true })
-    await writeJsonAtomic(this.policyPath, next, 256 * 1024, 'Remote host policy exceeds size limit.', { mode: 0o600 })
+    await writeJsonAtomic(this.policyPath, merged, 256 * 1024, 'Remote host policy exceeds size limit.', { mode: 0o600 })
     return this.getStatus()
   }
 
   async armPairing(ttlMinutes = 10): Promise<SsisLocalRemoteHostPairingCode> {
+    await this.ensureStateLoaded()
     const exePath = this.requireWindowsExecutable()
     const args = ['--pair', '--ttl-minutes', String(Math.max(1, Math.min(60, ttlMinutes)))]
     if (existsSync(this.policyPath)) args.push('--policy', this.policyPath)
@@ -1177,6 +1399,7 @@ export class LocalWindowsRemoteHostManager {
   }
 
   async revokeClient(thumbprintSha256: string): Promise<SsisLocalRemoteHostStatus> {
+    await this.ensureStateLoaded()
     const exePath = this.requireWindowsExecutable()
     const normalized = normalizeSha256Fingerprint(thumbprintSha256)
     const args = ['--revoke-client', normalized]
@@ -1186,19 +1409,32 @@ export class LocalWindowsRemoteHostManager {
   }
 
   async installMode(mode: SsisRemoteHostMode, account?: string): Promise<SsisLocalRemoteHostStatus> {
+    await this.ensureStateLoaded()
     const exePath = this.requireWindowsExecutable()
-    const args: string[] = mode === 'windowsService'
-      ? ['--install-service', ...(account ? ['--account', account] : [])]
-      : ['--install-user-session']
+    let args: string[]
+    if (mode === 'windowsService') {
+      const trimmedAccount = (account ?? '').trim()
+      if (!trimmedAccount || !isValidWindowsServiceAccount(trimmedAccount)) {
+        throw new Error('Windows Service installation requires a valid DOMAIN\\user, .\\user, or user@domain account (NT AUTHORITY\\SYSTEM, LocalSystem, whitespace, and leading "-" are refused).')
+      }
+      args = ['--install-service', '--account', trimmedAccount]
+    } else {
+      args = ['--install-user-session']
+    }
     if (existsSync(this.policyPath)) args.push('--policy', this.policyPath)
     await this.runCli(exePath, args)
+    this.enabledState = true
+    await this.saveState()
     return this.getStatus()
   }
 
   async uninstallMode(mode: SsisRemoteHostMode): Promise<SsisLocalRemoteHostStatus> {
+    await this.ensureStateLoaded()
     const exePath = this.requireWindowsExecutable()
     const args = [mode === 'windowsService' ? '--uninstall-service' : '--uninstall-user-session']
     await this.runCli(exePath, args)
+    this.enabledState = false
+    await this.saveState()
     return this.getStatus()
   }
 

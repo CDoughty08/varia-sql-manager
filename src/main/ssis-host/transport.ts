@@ -82,7 +82,12 @@ export class StdioProtocolTransport implements ProtocolStreamTransport {
       onWritten?.()
       return
     }
-    this.child.stdin.write(frame, onWritten ? () => onWritten() : undefined)
+    try {
+      this.child.stdin.write(frame, onWritten ? () => onWritten() : undefined)
+    } catch (error) {
+      onWritten?.()
+      throw error
+    }
   }
 
   end(): void {
@@ -153,12 +158,14 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
     this.closed = new Promise<void>(resolve => { resolveClosed = resolve })
 
     const finish = (info: ProtocolTransportCloseInfo) => {
+      if (this.closedEmitted) return
+      this.closedEmitted = true
       resolveClosed()
       if (this.closeSessionOnEnd && this.session && !this.session.closed && !this.session.destroyed) {
         try { this.session.close() } catch { /* ignore */ }
       }
-      this.onDispose?.()
-      this.emitClose(info)
+      try { this.onDispose?.() } catch { /* ignore */ }
+      for (const listener of this.closeListeners.splice(0)) listener(info)
     }
 
     this.stream.on('error', (error: NodeJS.ErrnoException) => {
@@ -190,7 +197,12 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
       onWritten?.()
       return
     }
-    this.stream.write(frame, onWritten ? () => onWritten() : undefined)
+    try {
+      this.stream.write(frame, onWritten ? () => onWritten() : undefined)
+    } catch (error) {
+      onWritten?.()
+      throw error
+    }
   }
 
   end(): void {
@@ -222,11 +234,5 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
 
   onClose(listener: (info: ProtocolTransportCloseInfo) => void): void {
     this.closeListeners.push(listener)
-  }
-
-  private emitClose(info: ProtocolTransportCloseInfo): void {
-    if (this.closedEmitted) return
-    this.closedEmitted = true
-    for (const listener of this.closeListeners.splice(0)) listener(info)
   }
 }

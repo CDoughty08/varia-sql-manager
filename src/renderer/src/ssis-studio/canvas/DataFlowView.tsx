@@ -1854,6 +1854,28 @@ export default function DataFlowView({
             <span>Rename</span>
           </button>
         </>}
+        <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!workspaceTrusted || studioState.busy || !taskMeta}
+          title={workspaceTrusted ? 'Inspect and edit custom component properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
+          onClick={() => {
+            if (!taskMeta) return
+            void ssisStudio.openRemoteExtensionEditor({
+              packageId: packageGraph.packageId,
+              targetKind: 'component',
+              taskId: taskMeta.taskId,
+              taskRefId: taskMeta.taskRefId,
+              taskName: taskMeta.taskName,
+              componentId: selectedSingleComp.id,
+              componentName: selectedSingleComp.name
+            }).catch(() => {})
+          }}
+        >
+          <Icon name="code" />
+          <span>Edit Extension Properties…</span>
+        </button>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
           <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
           <span>Refresh Metadata</span>

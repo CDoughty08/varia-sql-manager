@@ -3325,17 +3325,20 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     await this.refreshExecutionTargets()
   }
 
+  private remoteExtInspectSeq = 0
+
   async openRemoteExtensionEditor(input: SsisRemoteExtInspectInput): Promise<void> {
     const fn = this.api.ssisStudio?.inspectRemoteExtension
     if (!fn) throw new Error('Custom extension inspection bridge is unavailable.')
+    const seq = ++this.remoteExtInspectSeq
     this.patch({ busy: true, error: '' })
     try {
       const data = unwrap(await fn(input))
-      if (!this.disposed) {
+      if (!this.disposed && this.remoteExtInspectSeq === seq) {
         this.patch({ busy: false, remoteExtensionEditor: { input, data } })
       }
     } catch (error) {
-      if (!this.disposed) {
+      if (!this.disposed && this.remoteExtInspectSeq === seq) {
         this.patch({ busy: false, error: error instanceof Error ? error.message : 'Could not inspect custom extension.' })
       }
       throw error
