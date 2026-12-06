@@ -496,6 +496,7 @@ export class MenuTargetService {
     const output = outputTarget(element)
     if (!output) return undefined
     if (output.view === 'messages' && element.closest(editorChrome)) return null
+    const jobDock = output.view === 'messages' ? element.closest('.messages-job-dock') : null
     const messagesEditor = output.view === 'messages' && element.closest('[data-messages-editor]') ? messagesEditorOf(output.element) : undefined
     // Keyboard menus open below the grid's active cell, else its first cell.
     const anchor = output.view !== 'messages' ? gridAnchor(output.element) ?? output.element.querySelector('.rg-c.is-act') ?? output.element.querySelector('.rg-c') ?? undefined : undefined
@@ -505,7 +506,13 @@ export class MenuTargetService {
     const column = cell?.column, row = output.row === undefined ? cell?.row : undefined
     const target = column === undefined && row === undefined ? output
       : { ...output, ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row, ...(cell?.partner ? { rowHasPartner: true } : {}) } : {}) }
-    return { target, element: output.element, ...(messagesEditor ? { onFocus: () => messagesEditor.focus() } : { focus: output.element }), ...(anchor ? { anchor } : {}) }
+    const dockFocus = jobDock ? element.closest<HTMLElement>(focusable) ?? undefined : undefined
+    const focusTarget = messagesEditor
+      ? { onFocus: () => messagesEditor.focus() }
+      : jobDock
+        ? (dockFocus && jobDock.contains(dockFocus) ? { focus: dockFocus } : {})
+        : { focus: output.element }
+    return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
   private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {

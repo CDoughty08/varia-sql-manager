@@ -104,7 +104,7 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
     liveGridFocus: !!element.closest('[data-live-probe]') && !element.closest('button, a, input, select, textarea'),
     searchHitsFocus: !!element.closest('[data-search-hits]'), planOutlineFocus: !!element.closest('[data-plan-outline]'),
     designerFocus: !!element.closest('[data-designer]'), queryBarFocus: !!element.closest('[data-query-bar]'), activityMonitorFocus: !!element.closest('[data-activity-monitor]'),
-    documentTabFocus: !!element.closest('[data-document-tab]'), peekFocus: !!element.closest('[data-peek-card]'), peekTabFocus: !!element.closest('[data-peek-tab]'), peekEditorFocus: !!element.closest(`[${peekEditorAttribute}]`), objectInspectorFocus: !!element.closest('[data-object-inspector]'), messagesFocus: !!element.closest('[data-output-view="messages"]') && !element.closest('.find-widget, .messages-job-dock'),
+    documentTabFocus: !!element.closest('[data-document-tab]'), peekFocus: !!element.closest('[data-peek-card]'), peekTabFocus: !!element.closest('[data-peek-tab]'), peekEditorFocus: !!element.closest(`[${peekEditorAttribute}]`), objectInspectorFocus: !!element.closest('[data-object-inspector]'), messagesFocus: !!element.closest('[data-output-view="messages"]') && !element.closest('.find-widget'),
     // The Results pane (not its Messages strip, which takes the query keys as the Messages pane does), or its overflow
     // picker, which is drawn over the page outside any pane.
     resultsFocus: (pane === 'results' && !element.closest('[data-messages-strip]') && !element.closest('[data-output-view="messages"]')) || !!element.closest('[data-results-picker]'),

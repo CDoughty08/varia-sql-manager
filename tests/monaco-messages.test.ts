@@ -6,7 +6,7 @@ import type { BigQueryJobSummary, MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { focusFacts } from '../src/renderer/src/core/contextkeys'
-import { outputTarget } from '../src/renderer/src/menus/targets'
+import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
@@ -98,11 +98,15 @@ function createFakeMonaco() {
     updateOptions(options: Record<string, unknown>) { Object.assign(this.lastOptions, options) }
     layoutCalls = 0
     layoutWidgetCalls = 0
+    viewportColumn = 96
     scrolledPos: { top: number; left: number; height: number } | null = { top: 0, left: 200, height: 19 }
+    lineTops: Record<number, number> = {}
     layout() { this.layoutCalls++ }
     focus() { this.focused = true }
-    getLayoutInfo() { return { height: 240, width: 800, contentLeft: 14, contentWidth: 786, verticalScrollbarWidth: 10 } }
+    getLayoutInfo() { return { height: 240, width: 800, contentLeft: 14, contentWidth: 786, verticalScrollbarWidth: 10, viewportColumn: this.viewportColumn } }
     getScrolledVisiblePosition() { return this.scrolledPos }
+    getScrollTop() { return this.scrollTop }
+    getTopForLineNumber(line: number) { return this.lineTops[line] ?? (line - 1) * 19 }
     getScrollHeight() { return this.scrollHeight }
     setScrollTop(value: number) { this.scrollTop = value }
     revealLineNearTop(line: number) { this.revealedLines.push(line) }
@@ -326,14 +330,21 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const spacerDeco = editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')
     expect(spacerDeco).toBeDefined()
     expect(spacerDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 2 })
+    expect((spacerDeco!.options as { after?: { content?: string } }).after?.content).toMatch(/^ \u00A0+$/)
     expect(editor.layoutWidgetCalls).toBeGreaterThan(0)
     const activeWidget = [...editor.widgets.values()][0]
     expect(activeWidget.getPosition()?.preference).toEqual([0])
-    // When an error line ends near the right edge, the widget moves to the blank wrapped spacer line (BELOW = 2) instead of clipping.
-    editor.scrolledPos = { top: 0, left: 760, height: 19 }
+    // When an error line ends near the right edge WITHOUT a wrapped blank visual line below it, getPosition stays inline (EXACT = 0) so it never floats over line N+1.
+    editor.scrollTop = 0
+    editor.scrolledPos = { top: 19, left: 760, height: 19 }
+    editor.lineTops = { 2: 19, 3: 38 }
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
+    // When Monaco actually wrapped the spacer onto a blank visual line inside line 2 (line 3 starts at 57, not 38), getPosition moves to BELOW = 2 cleanly.
+    editor.lineTops = { 2: 19, 3: 57 }
     expect(activeWidget.getPosition()?.preference).toEqual([2])
     expect(activeWidget.getDomNode().dataset.wrapped).toBe('true')
-    editor.scrolledPos = { top: 0, left: 200, height: 19 }
+    editor.scrolledPos = { top: 19, left: 200, height: 19 }
     expect(activeWidget.getPosition()?.preference).toEqual([0])
     expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
 
@@ -528,9 +539,20 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(compactDock.hasAttribute('data-compact')).toBe(true)
     expect(compactDock.textContent).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
 
-    // Focus inside .messages-job-dock does not set messagesFocus, and right-click outputTarget inside the dock reads DOM selection rather than Monaco selection.
+    // Focus inside .messages-job-dock stays within messagesFocus (so Ctrl+A runs output.selectAll instead of selecting the entire Electron window),
+    // while right-click outputTarget inside the dock reads DOM selection AND MenuTargetService.targetFor does not steal focus to Monaco.
     const dockTextEl = compactDock.querySelector('pre.msg')!
-    expect(focusFacts(dockTextEl, undefined).messagesFocus).toBe(false)
+    expect(focusFacts(dockTextEl, undefined).messagesFocus).toBe(true)
+    const targetService = new MenuTargetService()
+    const dockTextHit = targetService.targetFor(dockTextEl)
+    expect(dockTextHit?.target.kind).toBe('output')
+    expect(dockTextHit?.onFocus).toBeUndefined()
+    expect(dockTextHit?.focus).toBeUndefined()
+    const dockBtn = compactDock.querySelector<HTMLButtonElement>('button')!
+    const dockBtnHit = targetService.targetFor(dockBtn)
+    expect(dockBtnHit?.focus).toBe(dockBtn)
+    const editorHit = targetService.targetFor(fake.editors[0].domNode)
+    expect(editorHit?.onFocus).toBeTypeOf('function')
     const controller = messagesEditorOf(log)!
     controller.selectAll()
     expect(controller.selectedText()).toContain('(42 rows affected)')
@@ -731,11 +753,18 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(childrenToggle.getAttribute('aria-expanded')).toBe('false')
     expect(dock.querySelectorAll('.bq-job-child-row')).toHaveLength(0)
 
-    // Expanding Job details still opens cleanly even when child tables are collapsed.
+    // Expanding Job details opens directly below the card header (before script destination tables) so the header stays visible.
     const detailsBtn = [...dock.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Job details'))!
     act(() => { detailsBtn.click() })
-    expect(dock.querySelector('.bq-job-details')).not.toBeNull()
+    const detailsEl = dock.querySelector('.bq-job-details')!
+    const childrenSection = dock.querySelector('.bq-job-children')!
+    expect(detailsEl).not.toBeNull()
+    expect(detailsEl.compareDocumentPosition(childrenSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(detailsBtn.getAttribute('aria-expanded')).toBe('true')
+
+    // Neutral dock facts ("14 script tables", "14.00 GiB processed") carry no error tone.
+    const factEls = [...dock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(factEls.every(el => !el.hasAttribute('data-tone'))).toBe(true)
 
     // Collapsing the entire dock gives the Monaco log full height and triggers Monaco layout().
     const layoutsBeforeCollapse = fake.editors[0].layoutCalls
@@ -747,7 +776,14 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(dock.querySelector('.messages-job-dock-body')).toBeNull()
     expect(fake.editors[0].layoutCalls).toBeGreaterThan(layoutsBeforeCollapse)
 
-    // Compact MessagesStrip also shows the collapsible dock bar for heavy (>5) script tables.
+    // Compact MessagesStrip starts collapsed for heavy (>5) script tables so short strips keep error lines readable.
+    f.results.begin(doc.id, 'q-heavy-compact')
+    void f.results.finish(doc.id, 'q-heavy-compact', {
+      summary: {
+        ...summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Script warning', kind: 'error', line: 1 }] }),
+        job: heavyJob
+      }
+    })
     act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench,
@@ -756,7 +792,12 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     })
     const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
     expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(true)
     expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('14 script tables')
+    // Only the warning status segment carries warning tone; script tables and bytes remain neutral.
+    const warningFacts = [...compactDock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(warningFacts.find(el => el.textContent === 'completed with errors')?.getAttribute('data-tone')).toBe('warning')
+    expect(warningFacts.find(el => el.textContent?.includes('14 script tables'))?.hasAttribute('data-tone')).toBe(false)
   })
 
   it('supports multi-server BigQuery runs with 7 targets: dock summary, filter updates, keyboard splitter resize, and compact strip toggle', () => {
@@ -822,18 +863,27 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
       }))
     })
 
-    // 7 targets switches the filter bar to <select>, shows 7 BigQueryJobCards, and summarizes 6/7 succeeded · 1 failed in the dock bar.
+    // 7 targets switches the filter bar to <select>, shows 7 BigQueryJobCards, and colors ONLY the failure segment red.
     const select = host.querySelector<HTMLSelectElement>('select.messages-filter-select')!
     expect(select).not.toBeNull()
     const dock = host.querySelector<HTMLElement>('.messages-job-dock')!
     expect(dock.getAttribute('data-job-count')).toBe('7')
     expect(dock.querySelectorAll('[data-bq-job-card]')).toHaveLength(7)
     expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
-    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('6/7 succeeded · 1 failed')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('6/7 succeeded')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('1 failed')
+    const multiFacts = [...dock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(multiFacts.find(el => el.textContent === '1 failed')?.getAttribute('data-tone')).toBe('error')
+    expect(multiFacts.find(el => el.textContent === '6/7 succeeded')?.hasAttribute('data-tone')).toBe(false)
+    expect(multiFacts.find(el => el.textContent?.includes('processed'))?.hasAttribute('data-tone')).toBe(false)
 
-    // Keyboard resize on the dock splitter adjusts dock height and resets on Home, re-laying out Monaco.
+    // Keyboard resize on the dock splitter exposes full ARIA value attrs, adjusts dock height, and resets on Home.
     const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!
     expect(splitter.getAttribute('role')).toBe('separator')
+    expect(splitter.getAttribute('aria-controls')).toBe(dock.querySelector('.messages-job-dock-body')?.id)
+    expect(splitter.hasAttribute('aria-valuenow')).toBe(true)
+    expect(splitter.hasAttribute('aria-valuemin')).toBe(true)
+    expect(splitter.hasAttribute('aria-valuemax')).toBe(true)
     const layoutsBeforeResize = fake.editors[0].layoutCalls
     act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
     expect(dock.style.height).not.toBe('')
@@ -852,7 +902,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(fake.models[0].getValue()).toContain('Access Denied on restricted_gl')
     expect(fake.models[0].getValue()).not.toContain('Completed bq-project-1')
 
-    // Reset filter to 'all' and verify compact MessagesStrip with 7 targets shows the slim collapsible dock bar.
+    // Reset filter to 'all' and verify compact MessagesStrip with 7 targets defaults collapsed to the slim dock bar (1 click expands).
     act(() => {
       select.value = 'all'
       select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -865,7 +915,39 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     })
     const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
     expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(true)
     expect(compactDock.querySelector('.messages-job-dock-splitter')).toBeNull()
     expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
+    act(() => { compactDock.querySelector<HTMLButtonElement>('.messages-job-dock-toggle')!.click() })
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(false)
+    expect(compactDock.querySelector('.messages-job-dock-body')).not.toBeNull()
+
+    // Non-failed incomplete targets (e.g. cancelled) report ok/total succeeded + stopped warning, and childTables on a job with a destination are not double-counted.
+    const cancelledTab = {
+      ...multiTab,
+      queryId: 'q-multi-cancelled',
+      multi: {
+        ...multiTab.multi,
+        targets: multiTab.multi.targets.map((target, i) => ({
+          ...target,
+          phase: i === 2 ? 'cancelled' as const : 'succeeded' as const,
+          job: {
+            ...target.job,
+            childTables: i === 0 ? [{ resultIndex: 1, jobId: 'ignored', destination: target.job.destination }] : undefined
+          }
+        }))
+      }
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: cancelledTab })
+      }))
+    })
+    const cancelledBar = host.querySelector('.messages-job-dock-bar')!
+    expect(cancelledBar.textContent).toContain('6/7 succeeded')
+    expect(cancelledBar.textContent).toContain('1 stopped')
+    expect(cancelledBar.textContent).not.toContain('script table')
+    expect([...cancelledBar.querySelectorAll<HTMLElement>('.messages-job-dock-fact')].find(el => el.textContent === '1 stopped')?.getAttribute('data-tone')).toBe('warning')
   })
 })

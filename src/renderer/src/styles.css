@@ -2014,7 +2014,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .messages.messages-monaco { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .messages-editor-host { position: relative; flex: 1 1 0; min-height: 96px; min-width: 0; }
 .messages-strip .messages.messages-monaco { padding: 0; }
-.messages-strip .messages-editor-host { min-height: 48px; }
+.messages-strip .messages-editor-host { min-height: 44px; }
+.messages-strip .messages[data-has-jobs] .messages-editor-host { min-height: 20px; }
 .messages-monaco .monaco-editor,
 .messages-monaco .monaco-editor-background,
 .messages-monaco .monaco-editor .margin { background-color: var(--varia-panel-background); }
@@ -2032,20 +2033,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-message-source-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); border-color: var(--varia-resultsGrid-linkForeground); }
 .monaco-message-source-link:disabled { opacity: 0.45; cursor: not-allowed; }
 .monaco-message-source-link:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.messages-job-dock { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 58%; overflow: hidden; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 58%; overflow: hidden; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .messages-job-dock[data-compact] { max-height: 52%; }
 .messages-job-dock[data-collapsed] { flex: 0 0 auto; max-height: none; }
-.messages-job-dock-splitter { flex: 0 0 auto; height: 5px; margin-top: -1px; cursor: ns-resize; touch-action: none; background: transparent; }
-.messages-job-dock-splitter:hover, .messages-job-dock-splitter:focus-visible { background: var(--varia-focusBorder); outline: none; }
-.messages-job-dock-bar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 26px; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.messages-job-dock-splitter { position: absolute; top: 0; left: 0; right: 0; height: 5px; z-index: 3; cursor: row-resize; touch-action: none; background: transparent; }
+.messages-job-dock-splitter:hover, .messages-job-dock-splitter:focus-visible { background: var(--varia-sash-hoverBorder); outline: none; }
+.messages-job-dock-bar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 26px; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); overflow: hidden; }
 .messages-job-dock[data-collapsed] > .messages-job-dock-bar { border-bottom: 0; }
 .messages-job-dock[data-compact] > .messages-job-dock-bar { min-height: 22px; }
 .messages-job-dock-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; flex: 1 1 auto; height: 100%; padding: 2px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; overflow: hidden; }
 .messages-job-dock-toggle:hover { color: var(--varia-foreground); }
 .messages-job-dock-toggle:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .messages-job-dock-title { color: var(--varia-foreground); font-weight: 600; flex-shrink: 0; }
-.messages-job-dock-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.messages-job-dock-facts[data-errors] { color: var(--varia-errorForeground); }
+.messages-job-dock-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }
+.messages-job-dock-fact[data-tone="error"] { color: var(--varia-errorForeground); }
+.messages-job-dock-fact[data-tone="warning"] { color: var(--varia-warningForeground); }
 .messages-job-dock-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: 0 var(--varia-space-3) var(--varia-space-2); }
 .messages-job-dock-body > :first-child { margin-top: var(--varia-space-2); }
 .messages-job-dock[data-compact] > .messages-job-dock-body { gap: 2px; padding: var(--varia-space-1) var(--varia-space-3); }
@@ -2110,7 +2112,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-children-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px var(--varia-space-1); margin-left: calc(var(--varia-space-1) * -1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); cursor: pointer; }
 .bq-job-children-toggle:hover { background: var(--varia-button-secondaryHoverBackground); }
 .bq-job-children-toggle:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.bq-job-children-list { display: flex; flex-direction: column; max-height: 204px; overflow-y: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
+.bq-job-children-list { display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); overflow: hidden; }
 .bq-job-child-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .bq-job-child-row:first-child { border-top: 0; }
 .bq-job-child-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; flex: 1 1 260px; font-size: var(--varia-size-xs); }

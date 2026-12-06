@@ -281,6 +281,21 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
       </div>
     </div>
 
+    {expanded && <div id={detailsId} ref={detailsRef} className="bq-job-details">
+      <dl className="bq-job-facts">
+        {facts.map(fact => <div key={fact.label} className="bq-job-fact">
+          <dt>{fact.label}</dt>
+          <dd className={fact.mono ? 'bq-job-mono' : undefined}>{fact.value}</dd>
+        </div>)}
+        {job.labels && job.labels.length > 0 && <div className="bq-job-fact">
+          <dt>Labels</dt>
+          <dd className="bq-job-labels">
+            {job.labels.map(label => <span key={label.key} className="bq-job-label-chip">{label.key}={label.value}</span>)}
+          </dd>
+        </div>}
+      </dl>
+    </div>}
+
     {destination && <div className="bq-job-dest" data-expired={destExpired || undefined}>
       <div className="bq-job-dest-info">
         <div className="bq-job-dest-head">
@@ -400,21 +415,6 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
           </div>
         })}
       </div>}
-    </div>}
-
-    {expanded && <div id={detailsId} ref={detailsRef} className="bq-job-details">
-      <dl className="bq-job-facts">
-        {facts.map(fact => <div key={fact.label} className="bq-job-fact">
-          <dt>{fact.label}</dt>
-          <dd className={fact.mono ? 'bq-job-mono' : undefined}>{fact.value}</dd>
-        </div>)}
-        {job.labels && job.labels.length > 0 && <div className="bq-job-fact">
-          <dt>Labels</dt>
-          <dd className="bq-job-labels">
-            {job.labels.map(label => <span key={label.key} className="bq-job-label-chip">{label.key}={label.value}</span>)}
-          </dd>
-        </div>}
-      </dl>
     </div>}
     <div role="status" aria-live="polite" className="visually-hidden">{announcement}</div>
   </section>
