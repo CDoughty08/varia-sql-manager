@@ -456,8 +456,8 @@ interface Run {
   status: RunStatus
   sets: ResultSetEntry[]
   planSets: ResultSetEntry[]
-  /** The sets' keys, so a thousand sets open in linear time. */
-  readonly setKeys: Set<string>
+  /** Entry keys by set key (`generation:resultId`), so descriptor updates and source lookups stay O(1). */
+  readonly setKeys: Map<string, EntryKey>
   /** `sets` by entry key. */
   readonly entries: Map<EntryKey, ResultSetEntry>
   /** The highest number an entry of the run was given: a derived entry takes the next. */
@@ -753,7 +753,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.views.set(tabId, viewState)
     const run: Run = {
       tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
-      queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Set(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
+      queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
       completedBatches: 0, totalBatches: 0, view: multi ? 'results' : 'messages', manualView: false, strip: this.stripChoices.get(tabId) === true, stripManual: false,
       settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
@@ -804,15 +804,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const run = this.runs.get(tabId)
     if (!run || run.queryId !== queryId || run.status === 'closed') return
     const key = setKey({ generation: event.generation, resultId: event.resultId })
-    if (run.rolledBackIds.get(key) === event.rolledBackPreview) {
-      const current = run.sets.find(entry => setKey(entry.descriptor) === key)
-      if (!current || current.descriptor.rolledBackPreview === event.rolledBackPreview) return
-    }
+    const existingKey = run.setKeys.get(key)
+    const existing = existingKey !== undefined ? run.entries.get(existingKey) : undefined
+    if (run.rolledBackIds.get(key) === event.rolledBackPreview && (!existing || existing.descriptor.rolledBackPreview === event.rolledBackPreview)) return
     run.rolledBackIds.set(key, event.rolledBackPreview)
-    const index = run.sets.findIndex(entry => setKey(entry.descriptor) === key)
-    if (index >= 0) {
-      const existing = run.sets[index]
-      if (existing.descriptor.rolledBackPreview !== event.rolledBackPreview) {
+    if (existing && existing.descriptor.rolledBackPreview !== event.rolledBackPreview) {
+      const index = run.sets.indexOf(existing)
+      if (index >= 0) {
         const updated: ResultSetEntry = { ...existing, descriptor: { ...existing.descriptor, rolledBackPreview: event.rolledBackPreview } }
         if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
         run.sets[index] = updated
@@ -1276,7 +1274,6 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const key = setKey(descriptor)
     if (run.setKeys.has(key)) return false
     if (run.bare || run.status === 'running' || run.status === 'closed' || run.sets.length >= resultLimits.sets) { this.releaseDescriptor(descriptor); return false }
-    run.setKeys.add(key)
     if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
     // Numbered once, for its life, as a derived entry is. Its group is negative and never handed out again: a group's ordinal
     // is what highlights, the Column Profile, the focus, Pivot drafts and Compare follow into the next run, where the query's
@@ -1292,6 +1289,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     while (at > 0 && at < run.sets.length && group !== undefined && after(run.sets[at].key)) at++
     if (at <= 0) at = run.sets.length
     run.sets.splice(at, 0, entry)
+    run.setKeys.set(key, entry.key)
     run.entries.set(entry.key, entry)
     run.slots.set(entry.key, { view: 'table', group: ordinal, revision: 1, sources: [] })
     run.shape = undefined
@@ -1332,7 +1330,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (run.settledPublished) { run.settled = new Map(run.settled); run.settledPublished = false }
       run.settled.delete(setKey(old.descriptor))
     }
-    run.setKeys.add(setKey(descriptor))
+    run.setKeys.set(setKey(descriptor), key)
     // A name the query gave its result (and multi-server target/statement metadata) stays with it (the backend opens the rerun's set without them).
     const carried: ResultDescriptor = {
       ...descriptor,
@@ -1371,7 +1369,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  messages added after the run's, and what happened said. */
   private loaded(tabId: string, run: Run, summary: QueryResult): void {
     for (const descriptor of summary.resultSets) {
-      const entry = run.sets.find(set => set.descriptor.resultId === descriptor.resultId && set.descriptor.generation === descriptor.generation)
+      const entryKey = run.setKeys.get(setKey(descriptor))
+      const entry = entryKey !== undefined ? run.entries.get(entryKey) : undefined
       if (!entry) continue
       const revised = (descriptor.revision ?? 0) > (entry.handle.getSnapshot().revision ?? 0)
       this.client.applySummary({ ...summary, resultSets: [descriptor], planSets: [] })
@@ -1565,7 +1564,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         if (run.settledPublished) { run.settled = new Map(run.settled); run.settledPublished = false }
         run.settled.delete(setKey(old.descriptor))
       }
-      run.setKeys.add(setKey(nextDescriptor))
+      run.setKeys.set(setKey(nextDescriptor), combinedKey)
       const entry: ResultSetEntry = { ...old, descriptor: nextDescriptor, handle: this.client.open(nextDescriptor), label }
       if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
       run.sets[run.sets.indexOf(old)] = entry
@@ -2065,9 +2064,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const cell = `${set.key}:${row}:${column}`
     if (this.opening.has(cell)) return { opened: false }
     this.opening.add(cell)
+    let release: (() => void) | undefined
     try {
-      // Rows are the grid's: a sorted grid's are its view's positions.
-      const handle = (capturedPlan ? undefined : run?.sorts.get(set.key)?.view) ?? set.handle
+      // Rows are the grid's: a sorted grid's are its drawn view's positions, pinned across the read.
+      const view = capturedPlan || !run ? undefined : this.drawnView(run, set.key)
+      release = view ? this.holdView(tabId, set.key, view) : undefined
+      const handle = view ?? set.handle
       const value = await handle.getCell(row, column, { format: spec.kind === 'json' ? 'json' : 'xml' })
       // A value read for a result closed meanwhile opens nothing.
       if (this.disposed || !this.has(tabId, run, set) || value.isNull || value.error) return { opened: false }
@@ -2081,13 +2083,19 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (!this.has(tabId, run, set)) return { opened: false }
       return { opened: false, message: 'Could not open the value: ' + (error instanceof Error ? error.message : 'The value could not be read.') }
     }
-    finally { this.opening.delete(cell) }
+    finally { release?.(); this.opening.delete(cell) }
   }
 
   /** A grid's sort, while it has one. */
   sortOf(tabId: string, key: EntryKey): GridSort | undefined {
     const run = this.runs.get(tabId), set = this.entry(run, key)
     return set && run!.sorts.get(set.key)
+  }
+
+  /** The view the grid currently draws (undefined: its result's own order). */
+  drawnViewOf(tabId: string, key: EntryKey): ResultView | undefined {
+    const run = this.runs.get(tabId), set = this.entry(run, key)
+    return set ? this.drawnView(run!, set.key) : undefined
   }
 
   /**
@@ -2476,10 +2484,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const normalized: ResultDescriptor = rolledBack !== undefined && descriptor.rolledBackPreview !== rolledBack
       ? { ...descriptor, rolledBackPreview: rolledBack }
       : descriptor
-    if (run.setKeys.has(key)) {
-      const index = run.sets.findIndex(item => setKey(item.descriptor) === key)
-      if (index >= 0) {
-        const existing = run.sets[index]
+    const existingKey = run.setKeys.get(key)
+    if (existingKey !== undefined) {
+      const existing = run.entries.get(existingKey)
+      if (existing) {
         const nextLabel = this.entryLabel(run, normalized)
         const changed = existing.descriptor.rolledBackPreview !== normalized.rolledBackPreview
           || existing.descriptor.targetKey !== normalized.targetKey
@@ -2487,17 +2495,19 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
           || existing.descriptor.state !== normalized.state
           || existing.label !== nextLabel
         if (changed) {
-          const updated: ResultSetEntry = { ...existing, descriptor: { ...existing.descriptor, ...normalized }, ...nextLabel === undefined ? {} : { label: nextLabel } }
-          if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
-          run.sets[index] = updated
-          run.entries.set(updated.key, updated)
-          run.shape = undefined
+          const index = run.sets.indexOf(existing)
+          if (index >= 0) {
+            const updated: ResultSetEntry = { ...existing, descriptor: { ...existing.descriptor, ...normalized }, ...nextLabel === undefined ? {} : { label: nextLabel } }
+            if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
+            run.sets[index] = updated
+            run.entries.set(updated.key, updated)
+            run.shape = undefined
+          }
         }
       }
       return
     }
     if (run.sets.length >= resultLimits.sets) return
-    run.setKeys.add(key)
     const handle = this.client.open(normalized)
     if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
     // Sets arrive in order, so the place is almost always the end.
@@ -2508,6 +2518,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const entry: ResultSetEntry = { key: this.mint(), ordinal: normalized.index + 1, number: normalized.index + 1, descriptor: normalized, handle, ...label === undefined ? {} : { label } }
     run.numbered = Math.max(run.numbered, entry.number)
     run.sets.splice(at, 0, entry)
+    run.setKeys.set(key, entry.key)
     run.entries.set(entry.key, entry)
     run.slots.set(entry.key, { view: 'table', group: entry.ordinal, revision: 1, sources: [] })
     run.shape = undefined
@@ -2579,7 +2590,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (run?.setKeys.has(key)) return undefined
     const refuse = () => { void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {}); return undefined }
     if (!run || run.status === 'running' || run.status === 'closed' || sources.some(source => !run.setKeys.has(source))) return refuse()
-    const from = sources.map(source => run.sets.find(entry => setKey(entry.descriptor) === source)!)
+    const from = sources.map(source => run.entries.get(run.setKeys.get(source)!)!)
     const rolledBack = descriptor.rolledBackPreview || from.some(source => source.descriptor.rolledBackPreview || source.handle.getSnapshot().rolledBackPreview)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
     const view: ViewKind = effectiveDescriptor.kind === 'pivot' ? 'pivot' : 'comparison'
@@ -2596,13 +2607,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (replaced) return this.replaceSet(tabId, run, replaced, effectiveDescriptor, label, refs, o.pivot)
     }
     if (run.sets.length >= resultLimits.sets) return refuse()
-    run.setKeys.add(key)
     if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
     // Numbered once, for its life: an entry that goes before it does not renumber it, nor give its number to the next.
     const entry: ResultSetEntry = { key: this.mint(), number: ++run.numbered, descriptor: effectiveDescriptor, handle: this.client.open(effectiveDescriptor), label }
     // A group's Pivot stands directly under its Table; a comparison goes last, after the groups.
     const at = group === undefined ? run.sets.length : run.sets.findIndex(item => item.ordinal === group) + 1
     run.sets.splice(at, 0, entry)
+    run.setKeys.set(key, entry.key)
     run.entries.set(entry.key, entry)
     run.slots.set(entry.key, { view, ...group === undefined ? {} : { group }, revision: 1, sources: refs, ...o.pivot ? { pivot: o.pivot } : {}, ...view === 'comparison' ? { made: ++run.compared } : {} })
     run.shape = undefined
@@ -2645,7 +2656,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (run.settledPublished) { run.settled = new Map(run.settled); run.settledPublished = false }
       run.settled.delete(setKey(old.descriptor))
     }
-    run.setKeys.add(setKey(descriptor))
+    run.setKeys.set(setKey(descriptor), key)
     const entry: ResultSetEntry = { key, number: old.number, descriptor, handle: this.client.open(descriptor), label }
     if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
     run.sets[run.sets.indexOf(old)] = entry
@@ -2729,7 +2740,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const refuse = () => { void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {}); return undefined }
     if (!run || !old || run.status === 'running' || run.status === 'closed' || run.setKeys.has(setKey(descriptor)) || run.slots.get(key)?.view !== 'comparison'
       || sources.length !== 2 || sources.some(source => !run.setKeys.has(source))) return refuse()
-    const fromEntries = sources.map(source => run.sets.find(entry => setKey(entry.descriptor) === source)!)
+    const fromEntries = sources.map(source => run.entries.get(run.setKeys.get(source)!)!)
     const rolledBack = descriptor.rolledBackPreview || fromEntries.some(from => from.descriptor.rolledBackPreview || from.handle.getSnapshot().rolledBackPreview)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
     const refs = fromEntries.map((from, at): SourceRef => ({
