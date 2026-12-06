@@ -9,6 +9,7 @@ import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
+import { querySizeWarning } from './editor/size-warning'
 
 export interface SqlStatusItem { readonly label: string; readonly detail: string }
 export interface SqlStatusChip {
@@ -101,6 +102,9 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const isCrossFile = active.multiMode === 'cross' && active.crossView === 'file'
   const isBigQuery = !!bigQueryLanguage || (!!bigQueryIssues && !isCrossFile)
   const sqlSetting = isBigQuery ? 'textEditor.googleSql.dryRunDiagnostics' : 'textEditor.sql.errorChecking'
+  const sizeWarning = isQueryDocument(active) && caret.documentLength !== undefined
+    ? querySizeWarning({ documentChars: caret.documentLength, selectionChars: caret.selection?.length, crossEngine: active.multiMode === 'cross' })
+    : undefined
   return <span className="editor-status">
     <span className="editor-status-group editor-status-caret">
       <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
@@ -112,6 +116,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
       <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>
       <span className="editor-status-encoding" title="Encoding">{encoding}</span>
       {file?.readOnly && <span className="editor-status-readonly" title="The file is read-only: Save asks before overwriting it."><Icon name="lock" />Read-only</span>}
+      {sizeWarning && <span className="editor-status-size-warning" data-tone={sizeWarning.tone} title={sizeWarning.message}><Icon name={sizeWarning.tone === 'error' ? 'error' : 'warning'} />{sizeWarning.label}</span>}
     </span>
     {sqlChip && isQueryDocument(active) && <span className="editor-status-group editor-status-sql-group">
       <button ref={sqlTriggerRef} type="button" className="editor-status-sql editor-status-action" data-tone={sqlChip.tone}

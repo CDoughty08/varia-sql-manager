@@ -8,6 +8,11 @@
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
+- **Single-crash Copy details and Help › Copy Diagnostics:** The unexpected backend restart banner now offers **Copy details** after a single backend crash (not only after a crash loop), and **Help › Copy Diagnostics** copies a bounded in-memory report of backend diagnostics, main-process events, and sanitized renderer error stacks without writing to disk or capturing SQL text, object names, values, credentials, or connection strings.
+
+#### Query editor
+
+- **Query size warnings:** Query tabs and the editor status bar now display a non-intrusive warning when a script or current selection exceeds the 1,000,000-character execute limit (suggesting selecting a smaller range) or approaches/exceeds the 5,000,000-character (5 MB) save limit.
 
 #### Integration Services
 
@@ -18,6 +23,7 @@
 #### Workbench
 
 - **Linux keyring and AppArmor guidance:** Keyring notices and docs now explain starting Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6` on Linux window managers that Chromium does not auto-detect, and the Linux sandbox refusal now points to AppArmor user-namespace install notes instead of a nonexistent setuid package.
+- **Stricter drag-and-drop file guard:** Dragging files onto the window now allows only `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl`, and `.tsql` files outside Varia's user-data folder, standard credential directories (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`), and dotfiles, resolving symlinks before opening (File › Open and command-line launch remain unrestricted).
 
 #### Connections
 
@@ -45,6 +51,7 @@
 - **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
 - **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 - **Hot exit for oversized unsaved tabs:** Oversized unsaved tabs past the per-document character limit now fall back to the close prompt instead of failing to save the session and blocking window close, and close-time session capture avoids duplicate reads and large temporary memory allocations.
+- **In-place save fallback for hard-linked files and restricted folders:** Saving continues to use atomic temp-file replacement for normal files, and now falls back to a targeted in-place write when saving an existing writable hard-linked file (`nlink > 1`) or when temp-file creation is denied (`EACCES`/`EPERM`) on an existing writable file.
 
 #### Connections
 

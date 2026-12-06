@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (525)
+## Commands (526)
 
 ### File
 
@@ -626,6 +626,7 @@ keys it uses are listed below.
 | Restart to Update | `help.restartToUpdate` | — | — | — | `updateReady` | Help › Restart to Update |
 | Release Notes | `help.releaseNotes` | — | — | — | Always | Help › Release Notes |
 | Open Release Downloads | `help.openDownloads` | — | — | — | Always | — |
+| Copy Diagnostics | `help.copyDiagnostics` | — | — | — | Always | Help › Copy Diagnostics |
 
 ### Other
 
@@ -844,6 +845,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `2_updates` | Check for **U**pdates | `help.checkForUpdates` | Always |
 | `2_updates` | **R**estart to Update | `help.restartToUpdate` | Always |
 | `2_updates` | Release **N**otes | `help.releaseNotes` | Always |
+| `3_diagnostics` | Copy **D**iagnostics | `help.copyDiagnostics` | Always |
 | `z_about` | **A**bout Varia | `help.about` | Always |
 
 ### Context menus

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
+import { MainDiagnostics } from './diagnostics'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { ResultMemoryLimit } from './backend/result-memory'
@@ -33,7 +34,7 @@ import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema,
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptAgentKind } from '../shared/agent/kept'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
-import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, type SecondInstanceData } from './launch-files'
+import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, validateDroppedPath, type SecondInstanceData } from './launch-files'
 import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
@@ -118,6 +119,9 @@ import { bigQueryEmulatorEndpoint } from './backend/spawn-spec'
 // except for its own smoke tests on a throwaway profile, where it decrypts no saved password (sandbox-guard.ts).
 const smokeProfile = smokeDebuggingProfile({ packaged: app.isPackaged, env: process.env, commandLine: app.commandLine, defaultProfile: join(app.getPath('appData'), app.getName()), platform: process.platform })
 const remoteDebugging = stripRemoteDebugging(app.commandLine, app.isPackaged, smokeProfile)
+// Bounded in-memory fixed-format diagnostics (zero disk writes): never captures rejection messages or sensitive values.
+const diagnostics = new MainDiagnostics()
+process.on('unhandledRejection', reason => { diagnostics.recordUnhandledRejection(reason) })
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererDir = join(here, '../renderer')
 const windowIcon = windowIconPath({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: here })
@@ -546,9 +550,13 @@ function openError(error: unknown): string {
  * and the rest still open (File › Open's selection too). With `folder`, a folder is reported with it instead (a macOS
  * package the Open dialog returned).
  */
-function openPaths(paths: readonly string[], folder?: string): Promise<OpenedFiles> {
+const droppedPathPolicy = () => ({ userData: app.getPath('userData'), home: homedir(), env: process.env, platform: process.platform })
+function openPaths(paths: readonly string[], folderOrDropped?: string | ReadonlySet<string>): Promise<OpenedFiles> {
+  const folder = typeof folderOrDropped === 'string' ? folderOrDropped : undefined
+  const dropped = typeof folderOrDropped === 'string' ? undefined : folderOrDropped
   const targets = files.targets()
-  return openEach(paths, async path => {
+  return openEach(paths, async rawPath => {
+    const path = dropped?.has(rawPath) ? await validateDroppedPath(rawPath, droppedPathPolicy()) : rawPath
     const file = await openPath(path, targets)
     if (!file && folder) throw new Error(folder)
     return file
@@ -946,8 +954,13 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
       else if (response === 1) { closeApproved = true; window.close() }
     }, () => {})
   }
-  contents.on('render-process-gone', (_event, details) => { if (details.reason !== 'clean-exit') lost('event') })
-  const watchdog = new RendererWatchdog(contents, { alive: processAlive, gone: () => lost('watchdog') })
+  contents.on('render-process-gone', (_event, details) => {
+    if (details.reason !== 'clean-exit') {
+      diagnostics.recordRendererGone('event', details)
+      lost('event')
+    }
+  })
+  const watchdog = new RendererWatchdog(contents, { alive: processAlive, gone: () => { diagnostics.recordRendererGone('watchdog'); lost('watchdog') } })
   contents.on('did-start-navigation', details => {
     if (!details.isMainFrame || details.isSameDocument) return
     rendererLost = false
@@ -1139,6 +1152,7 @@ app.whenReady().then(async () => {
   // The Connect dialog's connect and Load databases, which its Stop cancels (a Microsoft Entra sign-in waits for the browser).
   const connectionRequests = new RendererRequests(backend, connectionRequestLimits, 'connection')
   backend.onState(state => {
+    diagnostics.recordBackendState(state)
     connectionOpen?.backendState(state)
     results.backendState(state)
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:backend-state', state)
@@ -1239,12 +1253,12 @@ app.whenReady().then(async () => {
     deliverLaunchFiles()
   })
   // The preload's drop listener sends the paths of files dropped on the window: trusted drops only, which page script
-  // can neither make nor read paths from.
+  // can neither make nor read paths from. Main still restricts drops to allowed extensions outside protected folders.
   ipcMain.on('varia:files-dropped', (event, value: unknown) => {
     if (!trusted(event)) return
     const dropped = droppedPathsSchema.safeParse(value)
     if (!dropped.success) return
-    launchFiles.add(dropped.data.filter(path => isAbsolute(path)))
+    launchFiles.add(dropped.data.filter(path => isAbsolute(path)), 'drop')
     deliverLaunchFiles()
   })
   // Only the live page can end a close: a page being unloaded (not ready since the reset) may still report its own.
@@ -1269,6 +1283,7 @@ app.whenReady().then(async () => {
   })
   handle('varia:updates-releases-page', () => shell.openExternal(releasesPageUrl))
   handle('varia:product-link', value => shell.openExternal(productLinkUrl(value)))
+  handle('varia:diagnostics-get', () => diagnostics.snapshot({ appVersion: app.getVersion(), backend: backend.diagnostics() }))
   // Invalid payloads are dropped: the menu keeps its last valid state, and every command re-checks enablement when it runs.
   ipcMain.on('varia:menu-state', (event, state: unknown) => { if (trusted(event)) menuBridge.applyState(state) })
   handle('varia:connections-load', async () => ({ ...await library.load(), windowsIdentity: process.platform === 'win32' ? [process.env.USERDOMAIN, userInfo().username].filter(Boolean).join('\\') : userInfo().username }))

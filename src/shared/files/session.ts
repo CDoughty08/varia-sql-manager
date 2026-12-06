@@ -14,6 +14,8 @@ export type KeptDocumentKind = DocumentKind | KeptAgentKind
  * close keeps the open text tabs in `<userData>/WorkbenchSession/session.json`, readable only by the user, instead of asking to
  * save them, and the next start reopens them. Only text and nonsecret connection targets: never results or live handles.
  */
+/** Maximum character length of a script accepted by `query.execute` / `query.executeMulti`. */
+export const maxScriptCharacters = 1_000_000
 /** Maximum character length each text document kind can keep in files, AutoRecover and hot exit. */
 export const documentMaxChars: Readonly<Record<DocumentKind, number>> = {
   sql: 5_000_000,

@@ -38,12 +38,19 @@ describe('BackendStateService', () => {
     service.receive(restarting(2, 'manual', 2))
     expect(service.getSnapshot().notice).toEqual({ unexpected: false, connections: 2, queries: 0 })
     service.receive({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd', lost: { generation: 3, reason: 'crash', connections: 1, queries: 1 } })
-    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 1 })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 1, details: 'd' })
     service.dismiss()
     expect(service.getSnapshot().notice).toBeUndefined()
     // A reload replaced the page that owned the connections; this page has nothing to reconnect.
     service.receive(restarting(4, 'reload', 2))
     expect(service.getSnapshot().notice).toBeUndefined()
+    // A single unexpected crash keeps its details across recovery, and late stderr updates them without double-counting.
+    service.receive({ status: 'restarting', generation: 5, retryInMs: 0, lost: { generation: 5, reason: 'crash', connections: 1, queries: 1 }, details: 'initial details' })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'initial details' })
+    service.receive({ status: 'ready', generation: 6, pid: 2, runtime: '.NET 11', platform: 'win32' })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'initial details' })
+    service.receive({ status: 'ready', generation: 6, pid: 2, runtime: '.NET 11', platform: 'win32', lastLoss: { generation: 5, details: 'updated stderr details' } })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'updated stderr details' })
   })
   it('marks the connections of every ended generation lost', () => {
     expect([readyBackend(2), { status: 'starting', generation: 2 }, { status: 'unresponsive', generation: 2, silentMs: 1 }, restarting(1, 'exit', 0)].map(state => liveGeneration(state as BackendState))).toEqual([2, 2, 2, 2])

@@ -2717,7 +2717,7 @@ terminal for live probes. Display login text is never identity proof.
 | --- | --- |
 | Status bar | "Starting SQL backend…", "Ready" (tooltip: runtime, SMO and SqlClient versions), "SQL backend not responding…", "Restarting SQL backend…", "SQL backend unavailable" |
 | Banner: not responding | "The SQL backend is not responding. You can keep waiting, or restart it; restarting closes all connections and rolls back uncommitted transactions." **Restart now** |
-| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory) **Reconnect…** **Dismiss** |
+| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory) **Reconnect…** **Copy details** **Dismiss** |
 | Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." **Reconnect…** **Dismiss** |
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |
@@ -2729,7 +2729,11 @@ terminal for live probes. Display login text is never identity proof.
 | Running placeholder | "Your query is running… {n} rows" |
 
 **Copy details** lists the generation, status, last loss and reason, exit code and signal, uptime, losses in the last
-120 s, the protocol, runtime and OS, and the stderr lines.
+120 s, the protocol, runtime and OS, and the stderr lines (offered on both failed banners and unexpected single-crash
+restart notices, updated if late stderr arrives after the process closes). **Help › Copy Diagnostics** combines that
+backend snapshot with bounded in-memory rings (64 entries each, zero disk writes) of main-process `unhandledRejection`,
+`render-process-gone` and unexpected backend-loss events plus renderer `onUnexpectedError` error names and sanitized
+stack frames (never messages, SQL text, object names, values, credentials, connection strings or user paths).
 
 ## Display formats
 
@@ -2802,7 +2806,11 @@ and reports that block skipped.
 - **Paths.** The renderer never names a file: main takes paths from its own dialogs, the command line, a second
   instance, macOS open-file, Recent Files and its own stored records, and the page uses opaque file ids. A drop is read
   in the preload's isolated world from trusted events only and sent on `varia:files-dropped` (not on `window.varia`);
-  main accepts at most 32 absolute paths to regular files, read as Open does (5 MB). Main also reopens paths it stored
+  main accepts at most 32 absolute paths to regular files, restricts dropped files (not File › Open or command-line
+  arguments) to `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl` and `.tsql` (case-insensitive), refuses dotfiles on both the
+  dropped name and its canonical `realpath`, and refuses canonical paths inside `userData` or standard credential
+  folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`, `CLOUDSDK_CONFIG`, `%APPDATA%\gcloud`), then reads
+  allowed files as Open does (5 MB). Main also reopens paths it stored
   in its profile (hot exit's session, an AutoRecover record's file, Recent Files). A packaged smoke run that keeps its
   debugging port (`VARIA_PACKAGED_SMOKE=1`) opens only paths its own dialogs returned in that run, refusing handed-in
   files (`launchFilesRefused`) and profile paths (`profilePathsRefused`): the session and AutoRecover stores hand out

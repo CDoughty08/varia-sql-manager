@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmod, chown, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, chown, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileCheckLimits, fileKinds, isReadOnly, protectedLinkRefused, saveDocument, saveFileError, saveFileSchema, SqlFileStore, type SavePrompts } from '../src/main/sql-files'
 import { replaceFile } from '../src/main/json-file'
@@ -1146,5 +1146,108 @@ describe('changes made outside', () => {
     const main = await readFile('src/main/index.ts', 'utf8')
     const saveHandler = main.slice(main.indexOf("handle('varia:files-save'"), main.indexOf("handle('varia:files-check'"))
     expect(saveHandler).toContain('throw new Error(saveFileError(error))')
+  })
+})
+
+describe('targeted in-place save fallback', () => {
+  it('keeps atomic temp-file rename as the default for normal single-link files', async () => {
+    const replace = vi.fn(replaceFile)
+    const store = new SqlFileStore({ replace })
+    const file = join(directory, 'single.sql')
+    await writeFile(file, 'SELECT 1')
+    const opened = await store.read(file)
+    await store.save('SELECT 2', opened.id)
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(await readFile(file, 'utf8')).toBe('SELECT 2')
+  })
+
+  it('writes hard-linked files in place to preserve nlink > 1 and inode across grow, shrink, and empty saves', async () => {
+    const replace = vi.fn(replaceFile)
+    const store = new SqlFileStore({ replace })
+    const original = join(directory, 'original.sql')
+    const hardlink = join(directory, 'hardlink.sql')
+    await writeFile(original, 'SELECT 1 -- initial content')
+    await link(original, hardlink)
+    const before = await stat(original, { bigint: true })
+    expect(before.nlink).toBe(2n)
+
+    const opened = await store.read(original)
+    await store.save('SELECT 2 -- longer replacement content with extra text', opened.id)
+    let after = await stat(original, { bigint: true })
+    let peer = await stat(hardlink, { bigint: true })
+    expect(replace).not.toHaveBeenCalled()
+    expect(after.nlink).toBe(2n)
+    expect(after.ino).toBe(before.ino)
+    expect(peer.ino).toBe(before.ino)
+    expect(await readFile(hardlink, 'utf8')).toBe('SELECT 2 -- longer replacement content with extra text')
+
+    // Shrinking truncates trailing bytes cleanly while preserving the hard link.
+    await store.save('SELECT 3', opened.id)
+    after = await stat(original, { bigint: true })
+    expect(after.nlink).toBe(2n)
+    expect(after.ino).toBe(before.ino)
+    expect(await readFile(original, 'utf8')).toBe('SELECT 3')
+    expect(await readFile(hardlink, 'utf8')).toBe('SELECT 3')
+
+    // Saving an empty file truncates to 0 bytes cleanly.
+    await store.save('', opened.id)
+    expect(await readFile(original, 'utf8')).toBe('')
+    expect((await stat(original, { bigint: true })).nlink).toBe(2n)
+  })
+
+  it('falls back to in-place write when temp-file creation fails with EACCES or EPERM on an existing writable file', async () => {
+    for (const code of ['EACCES', 'EPERM'] as const) {
+      const replace = vi.fn(replaceFile)
+      const openTemp = vi.fn(async () => { throw Object.assign(new Error(`${code}: create denied`), { code }) })
+      const store = new SqlFileStore({ replace, openTemp })
+      const file = join(directory, `denied-${code.toLowerCase()}.sql`)
+      await writeFile(file, 'SELECT 1 -- longer original content')
+      const before = await stat(file, { bigint: true })
+      const opened = await store.read(file)
+      const saved = await store.save('SELECT 2', opened.id)
+      const after = await stat(file, { bigint: true })
+      expect(openTemp).toHaveBeenCalledTimes(1)
+      expect(replace).not.toHaveBeenCalled()
+      expect(saved.readOnly).toBe(false)
+      expect(after.ino).toBe(before.ino)
+      expect(await readFile(file, 'utf8')).toBe('SELECT 2')
+      expect(await store.changedOnDisk(saved.id)).toBe(false)
+    }
+  })
+
+  it('never creates a new file in-place when temp-file creation fails, and never falls back on non-permission errors', async () => {
+    const openDenied = vi.fn(async () => { throw Object.assign(new Error('EACCES: create denied'), { code: 'EACCES' }) })
+    const storeDenied = new SqlFileStore({ openTemp: openDenied })
+    const missingFile = join(directory, 'brand-new.sql')
+    await expect(storeDenied.save('SELECT 1', undefined, missingFile)).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(stat(missingFile)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const openNoSpace = vi.fn(async () => { throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' }) })
+    const storeNoSpace = new SqlFileStore({ openTemp: openNoSpace })
+    const existing = join(directory, 'existing.sql')
+    await writeFile(existing, 'SELECT 1')
+    const opened = await storeNoSpace.read(existing)
+    await expect(storeNoSpace.save('SELECT 2', opened.id)).rejects.toMatchObject({ code: 'ENOSPC' })
+    expect(await readFile(existing, 'utf8')).toBe('SELECT 1')
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('falls back in a real read-only POSIX directory when the target file is writable', async () => {
+    const folder = join(directory, 'no-create')
+    const file = join(folder, 'query.sql')
+    await mkdir(folder)
+    await writeFile(file, 'SELECT 1 -- before')
+    await chmod(file, 0o644)
+    await chmod(folder, 0o555)
+    try {
+      const store = new SqlFileStore()
+      const opened = await store.read(file)
+      const before = await stat(file, { bigint: true })
+      await store.save('SELECT 2', opened.id)
+      const after = await stat(file, { bigint: true })
+      expect(after.ino).toBe(before.ino)
+      expect(await readFile(file, 'utf8')).toBe('SELECT 2')
+    } finally {
+      await chmod(folder, 0o755).catch(() => {})
+    }
   })
 })
