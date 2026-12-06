@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (570)
+## Commands (571)
 
 ### File
 
@@ -490,6 +490,7 @@ keys it uses are listed below.
 | Open Standalone .dtsx Package… | `ssisStudio.openStandalone` | — | — | — | `ssisStudioEnabled` | File › Open Standalone .dtsx Package… |
 | Close SSIS Solution | `ssisStudio.closeSolution` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | File › Close SSIS Solution; SSIS Solution Explorer context menu › Close Solution |
 | Manage Saved SSIS Passwords… | `ssisStudio.manageVault` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Saved Passwords…; SSIS Solution Explorer context menu › Manage Saved Passwords… |
+| Remote Execution Hosts… | `ssisStudio.manageRemoteHosts` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Remote Execution Hosts…; SSIS Solution Explorer context menu › Remote Execution Hosts… |
 | Load SSIS Project (not in the palette) | `ssisStudio.loadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Load Project |
 | Unload SSIS Project (not in the palette) | `ssisStudio.unloadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unload Project |
 | Unlock Encrypted SSIS Project… (not in the palette) | `ssisStudio.unlockProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unlock Project… |
@@ -860,6 +861,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | --- | --- | --- | --- |
 | `1_options` | **O**ptions… | `preferences.options` | Always |
 | `3_ssis` | SSIS Sa**v**ed Passwords… | `ssisStudio.manageVault` | Always |
+| `3_ssis` | SSIS **R**emote Execution Hosts… | `ssisStudio.manageRemoteHosts` | Always |
 
 #### Window (Alt+W)
 
@@ -1336,6 +1338,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
 | `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
+| `5_security` | Remote **E**xecution Hosts… | `ssisStudio.manageRemoteHosts` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)

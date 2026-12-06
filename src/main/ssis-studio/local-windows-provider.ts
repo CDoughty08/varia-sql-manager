@@ -53,7 +53,7 @@ export interface LocalWindowsHostLike {
     params: SsisHostMethods['ssisHost.connection.test']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']>
-  request<M extends 'ssisHost.metadata.refresh' | 'ssisHost.extensions.list'>(
+  request<M extends 'ssisHost.metadata.refresh' | 'ssisHost.extensions.list' | 'ssisHost.extensions.inspect' | 'ssisHost.extensions.applyAndValidate'>(
     method: M,
     params: SsisHostMethods[M]['params'],
     options?: SsisHostRequestOptions
@@ -254,6 +254,20 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.extensions.list']['result']> {
     return this.host.request('ssisHost.extensions.list', params, options)
+  }
+
+  inspectExtension(
+    params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']> {
+    return this.host.request('ssisHost.extensions.inspect', params, options)
+  }
+
+  applyExtensionProperties(
+    params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
+    return this.host.request('ssisHost.extensions.applyAndValidate', params, options)
   }
 
   cancel(generation: number, id: number, reason: CancelReason): void {

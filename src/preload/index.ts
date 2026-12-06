@@ -14,6 +14,7 @@ import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studi
 import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.ts'
 import type { SsisExecutionEvent } from '../shared/ssis-studio/execution.ts'
 import type { SsisExecutionTargetsSnapshot } from '../shared/ssis-studio/portability.ts'
+import type { SsisRemoteHostsSnapshot } from '../shared/ssis-studio/remote-hosts.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -384,6 +385,20 @@ const api: VariaApi = {
     analyzePortability: input => ipcRenderer.invoke('varia:ssis-studio-portability-analyze', input),
     previewTierBMigration: input => ipcRenderer.invoke('varia:ssis-studio-portability-preview-tier-b', input),
     applyTierBMigration: input => ipcRenderer.invoke('varia:ssis-studio-portability-apply-tier-b', input),
+    listRemoteHosts: () => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-list'),
+    pairRemoteHost: input => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-pair', input),
+    testRemoteHost: hostId => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-test', { hostId }),
+    probeRemoteHost: hostId => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-probe', { hostId }),
+    renewRemoteHostCert: hostId => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-renew', { hostId }),
+    removeRemoteHost: hostId => ipcRenderer.invoke('varia:ssis-studio-remote-hosts-remove', { hostId }),
+    getLocalRemoteHostStatus: () => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-status'),
+    updateLocalRemoteHostPolicy: input => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-update-policy', input),
+    armLocalRemoteHostPairing: ttlMinutes => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-arm-pairing', ttlMinutes !== undefined ? { ttlMinutes } : {}),
+    revokeLocalRemoteHostClient: thumbprintSha256 => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-revoke-client', { thumbprintSha256 }),
+    installLocalRemoteHost: input => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-install', input),
+    uninstallLocalRemoteHost: mode => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-uninstall', { mode }),
+    inspectRemoteExtension: input => ipcRenderer.invoke('varia:ssis-studio-remote-ext-inspect', input),
+    applyRemoteExtension: input => ipcRenderer.invoke('varia:ssis-studio-remote-ext-apply', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
@@ -409,6 +424,11 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisExecutionTargetsSnapshot) => callback(snapshot)
       ipcRenderer.on('varia:ssis-studio-execution-targets-changed', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-execution-targets-changed', listener) }
+    },
+    onRemoteHostsChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisRemoteHostsSnapshot) => callback(snapshot)
+      ipcRenderer.on('varia:ssis-studio-remote-hosts-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-remote-hosts-changed', listener) }
     },
     scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
     openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),

@@ -101,6 +101,94 @@ export interface SsisHostExtensionsListResult {
   readonly message?: string
 }
 
+export const ssisExtensionPropertyEditorKinds = [
+  'text',
+  'multiline',
+  'code',
+  'number',
+  'boolean',
+  'enum',
+  'password',
+  'readonly'
+] as const
+export type SsisExtensionPropertyEditorKind = typeof ssisExtensionPropertyEditorKinds[number]
+
+export const ssisExtensionCodeLanguages = [
+  'sql',
+  'googlesql',
+  'csharp',
+  'powershell',
+  'json',
+  'xml',
+  'expression',
+  'plaintext'
+] as const
+export type SsisExtensionCodeLanguage = typeof ssisExtensionCodeLanguages[number]
+
+export interface SsisExtensionPropertyLayoutHint {
+  readonly tab?: string
+  readonly section?: string
+  readonly order?: number
+  readonly rowSpan?: number
+  readonly controlHint?: string
+}
+
+export interface SsisExtensionPropertyDescriptor {
+  readonly name: string
+  readonly displayName: string
+  readonly category: string
+  readonly description?: string
+  readonly clrType: string
+  readonly editorKind: SsisExtensionPropertyEditorKind
+  readonly codeLanguage?: SsisExtensionCodeLanguage
+  readonly value?: string | number | boolean
+  readonly readOnly: boolean
+  readonly isSensitive: boolean
+  readonly hasSecretValue?: boolean
+  readonly isCustomProperty?: boolean
+  readonly expressionSupported?: boolean
+  readonly standardValues?: readonly string[]
+  readonly standardValuesExclusive?: boolean
+  readonly multiline?: boolean
+  readonly layoutHint?: SsisExtensionPropertyLayoutHint
+}
+
+export interface SsisExtensionInspectResult {
+  readonly ok: boolean
+  readonly status: 'succeeded' | 'failed' | 'unsupported'
+  readonly targetKind: 'task' | 'component'
+  readonly targetName: string
+  readonly creationName?: string
+  readonly typeName?: string
+  readonly uiTypeName?: string
+  readonly usesAceCodeEditor?: boolean
+  readonly reflectionMode: 'managedDts' | 'xmlFallback'
+  readonly categories: readonly string[]
+  readonly properties: readonly SsisExtensionPropertyDescriptor[]
+  readonly warnings?: readonly string[]
+  readonly message?: string
+  readonly code?: string
+}
+
+export interface SsisExtensionApplyDiagnostic {
+  readonly code: string
+  readonly severity: 'error' | 'warning' | 'info'
+  readonly message: string
+  readonly propertyName?: string
+}
+
+export interface SsisExtensionApplyResult {
+  readonly ok: boolean
+  readonly status: 'succeeded' | 'failed' | 'unsupported'
+  readonly changed: boolean
+  readonly changedCount: number
+  readonly updatedXml?: string
+  readonly validationOk: boolean
+  readonly diagnostics: readonly SsisExtensionApplyDiagnostic[]
+  readonly message: string
+  readonly code?: string
+}
+
 export interface SsisHostMethods {
   'ssisHost.probe': {
     params: Record<string, never>
@@ -356,6 +444,47 @@ export interface SsisHostMethods {
     }
     result: SsisHostExtensionsListResult
   }
+  'ssisHost.extensions.inspect': {
+    params: {
+      readonly trusted: boolean
+      readonly kind?: 'package' | 'project'
+      readonly targetKind: 'task' | 'component'
+      readonly targetBand?: SsisHostTargetBand
+      readonly stageId?: string
+      readonly packageXmlBase64?: string
+      readonly packageEntryName?: string
+      readonly packagePassword?: string
+      readonly taskId?: string
+      readonly taskRefId?: string
+      readonly taskName?: string
+      readonly componentId?: string
+      readonly componentName?: string
+    }
+    result: SsisExtensionInspectResult
+  }
+  'ssisHost.extensions.applyAndValidate': {
+    params: {
+      readonly trusted: boolean
+      readonly kind?: 'package' | 'project'
+      readonly targetKind: 'task' | 'component'
+      readonly targetBand?: SsisHostTargetBand
+      readonly stageId?: string
+      readonly packageXmlBase64?: string
+      readonly packageEntryName?: string
+      readonly packagePassword?: string
+      readonly taskId?: string
+      readonly taskRefId?: string
+      readonly taskName?: string
+      readonly componentId?: string
+      readonly componentName?: string
+      readonly updates: readonly {
+        readonly name: string
+        readonly value?: string | number | boolean
+        readonly isSensitive?: boolean
+      }[]
+    }
+    result: SsisExtensionApplyResult
+  }
 }
 
 export type SsisHostMethod = keyof SsisHostMethods
@@ -390,7 +519,9 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.exec.stop': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.exec.viewerControl': { kind: 'unary', deadlineMs: 10_000 },
   'ssisHost.exec.validate': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
-  'ssisHost.extensions.list': { kind: 'unary', deadlineMs: 30_000 }
+  'ssisHost.extensions.list': { kind: 'unary', deadlineMs: 30_000 },
+  'ssisHost.extensions.inspect': { kind: 'unary', deadlineMs: 45_000, sensitive: true, sensitiveResponse: true },
+  'ssisHost.extensions.applyAndValidate': { kind: 'unary', deadlineMs: 60_000, sensitive: true, sensitiveResponse: true }
 }
 
 /** Every method Varia.SsisHost must announce in its HELLO frame. */

@@ -1894,6 +1894,16 @@ export const commandCatalog = {
       { menu: 'ssisExplorer.context', group: '5_security', order: 2, title: 'Manage Saved Passwords…', mnemonic: 'm', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project'" }
     ]
   },
+  'ssisStudio.manageRemoteHosts': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Remote Execution Hosts…', category: 'Integration Services', icon: 'remote',
+    keywords: ['ssis', 'remote', 'host', 'mtls', 'ssh', 'tunnel', 'pair', 'windows', 'execution'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [
+      { menu: 'tools', group: '3_ssis', order: 2, title: 'SSIS Remote Execution Hosts…', mnemonic: 'r' },
+      { menu: 'ssisExplorer.context', group: '5_security', order: 3, title: 'Remote Execution Hosts…', mnemonic: 'e', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project'" }
+    ]
+  },
   'ssisStudio.loadProject': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Load SSIS Project', category: 'Integration Services', icon: 'refresh', palette: false,

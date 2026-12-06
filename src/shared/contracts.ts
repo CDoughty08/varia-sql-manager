@@ -50,6 +50,20 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type {
+  SsisLocalRemoteHostPairingCode,
+  SsisLocalRemoteHostPolicyUpdateInput,
+  SsisLocalRemoteHostStatus,
+  SsisRemoteExtApplyInput,
+  SsisRemoteExtInspectInput,
+  SsisRemoteExtensionApplyResponse,
+  SsisRemoteExtensionInspectResponse,
+  SsisRemoteHostMode,
+  SsisRemoteHostPairInput,
+  SsisRemoteHostProfileView,
+  SsisRemoteHostsSnapshot,
+  SsisRemoteHostTestResult
+} from './ssis-studio/remote-hosts.ts'
+import type {
   SsisCreateProjectInput,
   SsisHostStatusView,
   SsisPickedFolder,
@@ -1774,12 +1788,27 @@ export interface SsisStudioApi {
   analyzePortability?(input: SsisPortabilityAnalyzeInput): Promise<ApiResult<SsisPortabilityReport>>
   previewTierBMigration?(input: SsisTierBMigrationPreviewInput): Promise<ApiResult<SsisTierBMigrationPreview>>
   applyTierBMigration?(input: SsisTierBMigrationApplyInput): Promise<ApiResult<SsisTierBMigrationApplyResult>>
+  listRemoteHosts?(): Promise<ApiResult<SsisRemoteHostsSnapshot>>
+  pairRemoteHost?(input: SsisRemoteHostPairInput): Promise<ApiResult<SsisRemoteHostProfileView>>
+  testRemoteHost?(hostId: string): Promise<ApiResult<SsisRemoteHostTestResult>>
+  probeRemoteHost?(hostId: string): Promise<ApiResult<SsisRemoteHostProfileView>>
+  renewRemoteHostCert?(hostId: string): Promise<ApiResult<SsisRemoteHostProfileView>>
+  removeRemoteHost?(hostId: string): Promise<ApiResult<{ readonly removed: boolean }>>
+  getLocalRemoteHostStatus?(): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  updateLocalRemoteHostPolicy?(input: SsisLocalRemoteHostPolicyUpdateInput): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  armLocalRemoteHostPairing?(ttlMinutes?: number): Promise<ApiResult<SsisLocalRemoteHostPairingCode>>
+  revokeLocalRemoteHostClient?(thumbprintSha256: string): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  installLocalRemoteHost?(input: { readonly mode: SsisRemoteHostMode; readonly account?: string }): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  uninstallLocalRemoteHost?(mode: SsisRemoteHostMode): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  inspectRemoteExtension?(input: SsisRemoteExtInspectInput): Promise<ApiResult<SsisRemoteExtensionInspectResponse>>
+  applyRemoteExtension?(input: SsisRemoteExtApplyInput): Promise<ApiResult<SsisRemoteExtensionApplyResponse>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
   onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
   onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
   onExecutionTargetsChanged?(callback: (snapshot: SsisExecutionTargetsSnapshot) => void): () => void
+  onRemoteHostsChanged?(callback: (snapshot: SsisRemoteHostsSnapshot) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>

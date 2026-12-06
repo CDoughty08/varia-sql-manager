@@ -1,0 +1,548 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import {
+  ssisExtensionCodeLanguages,
+  type SsisExtensionApplyDiagnostic,
+  type SsisExtensionCodeLanguage,
+  type SsisExtensionPropertyDescriptor
+} from '../../../shared/ssis-host/methods'
+import type { SsisRemoteExtensionInspectResponse } from '../../../shared/ssis-studio/remote-hosts'
+import { typeScale } from '../../../shared/theme/metrics'
+import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { editorFontFamily } from '../fonts'
+import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import Switch from '../kit/Switch'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
+import { trapFocus } from '../trap-focus'
+
+export interface RemoteExtensionEditorModalProps {
+  readonly data: SsisRemoteExtensionInspectResponse
+  readonly busy: boolean
+  readonly onApply: (updates: readonly {
+    readonly name: string
+    readonly value?: string | number | boolean
+    readonly isSensitive?: boolean
+  }[]) => Promise<{
+    readonly ok: boolean
+    readonly message: string
+    readonly diagnostics: readonly SsisExtensionApplyDiagnostic[]
+  }>
+  readonly onClose: () => void
+}
+
+const LANGUAGE_LABELS: Readonly<Record<SsisExtensionCodeLanguage, string>> = {
+  sql: 'T-SQL',
+  googlesql: 'GoogleSQL',
+  csharp: 'C#',
+  powershell: 'PowerShell',
+  json: 'JSON',
+  xml: 'XML',
+  expression: 'SSIS Expression',
+  plaintext: 'Plain Text'
+}
+
+interface MonacoExtensionCodePaneProps {
+  readonly property: SsisExtensionPropertyDescriptor
+  readonly value: string
+  readonly language: SsisExtensionCodeLanguage
+  readonly onChange: (next: string) => void
+  readonly onLanguageChange: (lang: SsisExtensionCodeLanguage) => void
+}
+
+function MonacoExtensionCodePane({
+  property,
+  value,
+  language,
+  onChange,
+  onLanguageChange
+}: MonacoExtensionCodePaneProps) {
+  const workbench = useOptionalWorkbench()
+  const monacoApi = workbench?.monaco
+  const editorOptionsService = workbench?.editorOptions
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
+  const modelRef = useRef<Monaco.editor.ITextModel | null>(null)
+  const applyingExternal = useRef(false)
+  const latestOnChange = useRef(onChange)
+  latestOnChange.current = onChange
+  const latestValue = useRef(value)
+  latestValue.current = value
+  const latestLanguage = useRef(language)
+  latestLanguage.current = language
+
+  useEffect(() => {
+    const container = hostRef.current
+    if (!container || !monacoApi?.editor || typeof monacoApi.editor.create !== 'function') return
+
+    const uri = monacoApi.Uri.parse(`varia-ext://property/${encodeURIComponent(property.name)}/${crypto.randomUUID()}`)
+    const monacoLang = latestLanguage.current === 'expression' ? 'plaintext' : latestLanguage.current
+    const model = monacoApi.editor.createModel(latestValue.current, monacoLang, uri)
+    modelRef.current = model
+
+    const baseOpts = editorOptionsService?.monacoOptions
+      ? editorOptionsService.monacoOptions()
+      : { fontSize: typeScale.sm.size, lineHeight: typeScale.sm.line }
+
+    const editor = monacoApi.editor.create(container, {
+      ...baseOpts,
+      model,
+      theme: 'varia',
+      fontFamily: editorFontFamily,
+      readOnly: property.readOnly,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      wordWrap: 'on',
+      lineNumbers: 'on',
+      renderLineHighlight: 'line',
+      contextmenu: false
+    })
+    editorRef.current = editor
+
+    const sub = model.onDidChangeContent(() => {
+      if (applyingExternal.current) return
+      latestOnChange.current(model.getValue())
+    })
+
+    return () => {
+      sub.dispose()
+      editor.dispose()
+      model.dispose()
+      editorRef.current = null
+      modelRef.current = null
+    }
+  }, [monacoApi, editorOptionsService, property.name, property.readOnly])
+
+  useEffect(() => {
+    const model = modelRef.current
+    if (!model || !monacoApi?.editor) return
+    const monacoLang = language === 'expression' ? 'plaintext' : language
+    try { monacoApi.editor.setModelLanguage(model, monacoLang) } catch { /* ignore */ }
+  }, [language, monacoApi])
+
+  useEffect(() => {
+    const model = modelRef.current
+    if (!model) return
+    if (model.getValue() !== value) {
+      applyingExternal.current = true
+      try { model.setValue(value) } finally { applyingExternal.current = false }
+    }
+  }, [value])
+
+  const hasMonaco = Boolean(monacoApi?.editor && typeof monacoApi.editor.create === 'function')
+
+  return <div className="ssis-ext-code-pane" data-testid="ssis-ext-monaco-pane">
+    <div className="ssis-ext-code-head">
+      <div className="ssis-ext-code-title">
+        <Icon name="code" />
+        <strong>{property.displayName}</strong>
+        {property.layoutHint?.controlHint && <span className="options-badge">{property.layoutHint.controlHint}</span>}
+      </div>
+      <div className="ssis-ext-code-tools">
+        <label className="ssis-ext-lang-picker">
+          <span>Language</span>
+          <select
+            className="ui-field"
+            aria-label={`Code language for ${property.displayName}`}
+            value={language}
+            onChange={e => onLanguageChange(e.target.value as SsisExtensionCodeLanguage)}
+          >
+            {ssisExtensionCodeLanguages.map(lang => <option key={lang} value={lang}>{LANGUAGE_LABELS[lang]}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+    {property.description && <p className="ssis-ext-code-desc">{property.description}</p>}
+    {hasMonaco
+      ? <div ref={hostRef} className="ssis-ext-monaco-host" aria-label={`Monaco editor for ${property.displayName}`} />
+      : <textarea
+          className="ui-field ssis-ext-code-fallback"
+          aria-label={`Code editor for ${property.displayName}`}
+          value={value}
+          readOnly={property.readOnly}
+          rows={10}
+          onChange={e => onChange(e.target.value)}
+        />}
+  </div>
+}
+
+/**
+ * Tier 1 Reflected Custom Extension Editor modal (`RemoteExtensionEditorModal`).
+ * Renders reflected categories/tabs, typed property controls, Monaco code editor for query/script/expression
+ * and `Ace.CodeEditor` fields, validation diagnostics, and the disabled Tier 2 WinForms escape hatch with tooltip.
+ */
+export default function RemoteExtensionEditorModal({
+  data,
+  busy,
+  onApply,
+  onClose
+}: RemoteExtensionEditorModalProps) {
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
+  const [returnFocus] = useState(focusToReturn)
+  const { inspect } = data
+
+  const codeProps = useMemo(
+    () => inspect.properties.filter(p => p.editorKind === 'code'),
+    [inspect.properties]
+  )
+  const nonCodeProps = useMemo(
+    () => inspect.properties.filter(p => p.editorKind !== 'code'),
+    [inspect.properties]
+  )
+
+  const tabs = useMemo(() => {
+    const set = new Set<string>()
+    if (codeProps.length > 0) set.add('Query & Script')
+    for (const p of nonCodeProps) {
+      set.add(p.layoutHint?.tab || p.category || 'Properties')
+    }
+    return [...set]
+  }, [codeProps.length, nonCodeProps])
+
+  const [activeTab, setActiveTab] = useState<string>(() => tabs[0] ?? 'Properties')
+  const [activeCodePropName, setActiveCodePropName] = useState<string>(() => codeProps[0]?.name ?? '')
+  const [filterText, setFilterText] = useState('')
+  const [draftValues, setDraftValues] = useState<Record<string, string | number | boolean | undefined>>(() => {
+    const initial: Record<string, string | number | boolean | undefined> = {}
+    for (const p of inspect.properties) initial[p.name] = p.value
+    return initial
+  })
+  const [dirtyNames, setDirtyNames] = useState<Set<string>>(() => new Set())
+  const [langOverrides, setLangOverrides] = useState<Record<string, SsisExtensionCodeLanguage>>({})
+  const [diagnostics, setDiagnostics] = useState<readonly SsisExtensionApplyDiagnostic[]>([])
+  const [statusMessage, setStatusMessage] = useState('')
+  const [statusTone, setStatusTone] = useState<'ok' | 'error' | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const [saveBtnEl, setSaveBtnEl] = useState<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    saveBtnEl?.focus()
+  }, [saveBtnEl])
+
+  const close = () => {
+    onClose()
+    returnFocusTo(returnFocus)
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    trapFocus(event)
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy && !saving) {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+  }
+
+  const setPropValue = (name: string, nextVal: string | number | boolean | undefined) => {
+    setDraftValues(prev => ({ ...prev, [name]: nextVal }))
+    const meta = inspect.properties.find(p => p.name === name)
+    setDirtyNames(prev => {
+      const next = new Set(prev)
+      if (meta?.isSensitive && meta.hasSecretValue && (nextVal === '' || nextVal === undefined)) {
+        next.delete(name)
+      } else {
+        next.add(name)
+      }
+      return next
+    })
+    setStatusMessage('')
+    setStatusTone(null)
+  }
+
+  const handleSave = async () => {
+    const updates = [...dirtyNames]
+      .map(name => {
+        const meta = inspect.properties.find(p => p.name === name)
+        if (!meta || meta.readOnly) return null
+        return {
+          name,
+          ...(draftValues[name] !== undefined ? { value: draftValues[name] } : {}),
+          ...(meta.isSensitive ? { isSensitive: true } : {})
+        }
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+
+    if (updates.length === 0) {
+      close()
+      return
+    }
+
+    setSaving(true)
+    setDiagnostics([])
+    setStatusMessage('')
+    setStatusTone(null)
+    try {
+      const res = await onApply(updates)
+      setDiagnostics(res.diagnostics)
+      setStatusMessage(res.message)
+      setStatusTone(res.ok ? 'ok' : 'error')
+      if (res.ok) {
+        setDirtyNames(new Set())
+      }
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to apply extension property updates.')
+      setStatusTone('error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const activeCodeProp = codeProps.find(p => p.name === activeCodePropName) ?? codeProps[0]
+  const normalizedFilter = filterText.trim().toLowerCase()
+
+  const visibleTabProperties = useMemo(() => {
+    const base = activeTab === 'Query & Script'
+      ? nonCodeProps.filter(p => p.category === 'Query & Script' || p.layoutHint?.tab === 'Query & Script')
+      : nonCodeProps.filter(p => (p.layoutHint?.tab || p.category || 'Properties') === activeTab)
+    if (!normalizedFilter) return base
+    return base.filter(p =>
+      p.name.toLowerCase().includes(normalizedFilter)
+      || p.displayName.toLowerCase().includes(normalizedFilter)
+      || (p.description?.toLowerCase().includes(normalizedFilter) ?? false)
+    )
+  }, [activeTab, nonCodeProps, normalizedFilter])
+
+  // Group visible properties by category/section.
+  const groupedProps = useMemo(() => {
+    const map = new Map<string, SsisExtensionPropertyDescriptor[]>()
+    for (const p of visibleTabProperties) {
+      const sec = p.layoutHint?.section || p.category || 'General'
+      const list = map.get(sec) ?? []
+      list.push(p)
+      map.set(sec, list)
+    }
+    return [...map.entries()]
+  }, [visibleTabProperties])
+
+  // Approved Tier 2 WinForms Escape Hatch tooltip (ALWAYS disabled in PR 8B-2!).
+  const tier2WinFormsTooltip = data.remoteWinFormsModes.length > 0
+    ? 'Remote WinForms streaming arrives in PR 8B-3'
+    : 'Requires User-Session mode or Windows Server RDS RemoteApp'
+
+  const isBusy = busy || saving
+
+  return <DialogWindow kind="ssisRemoteExtEditor" title={`Edit Extension: ${inspect.targetName}`} onClose={() => { if (!isBusy) close() }}>
+    <div
+      ref={dialogRef}
+      className="connection-modal ssis-modal ssis-ext-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-ext-title"
+      data-testid="ssis-remote-ext-modal"
+      onKeyDown={onKeyDown}
+    >
+      <DialogHeading
+        id="ssis-ext-title"
+        title={inspect.targetName}
+        icon="ssis-host"
+        closeLabel="Close Custom Extension Editor"
+        disabled={isBusy}
+        onClose={close}
+      />
+
+      <div className="ssis-ext-banner">
+        <div className="ssis-ext-banner-meta">
+          <span className="ssis-rhost-pill is-ok">{data.targetLabel}</span>
+          <span className="options-badge">{inspect.reflectionMode === 'managedDts' ? 'ManagedDTS Reflection' : 'XML Reflection'}</span>
+          {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
+          {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
+        </div>
+        <div className="ssis-ext-banner-search">
+          <Icon name="search" />
+          <input
+            type="search"
+            className="ui-field"
+            placeholder="Filter properties..."
+            aria-label="Filter extension properties"
+            value={filterText}
+            onChange={e => setFilterText(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">
+        {tabs.map(tab => <button
+          key={tab}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === tab}
+          className={`ssis-rhosts-tab${activeTab === tab ? ' is-active' : ''}`}
+          onClick={() => setActiveTab(tab)}
+        >
+          <Icon name={tab === 'Query & Script' ? 'code' : tab === 'Security' ? 'shield' : 'settings-gear'} />
+          <span>{tab}</span>
+        </button>)}
+      </div>
+
+      <div className="connection-scroll ssis-modal-body ssis-ext-body">
+        {inspect.warnings && inspect.warnings.length > 0 && <div className="ssis-rhost-banner is-info" role="note">
+          <Icon name="info" />
+          <span>{inspect.warnings.join(' ')}</span>
+        </div>}
+
+        {diagnostics.length > 0 && <div className="ssis-ext-diags" role="alert">
+          {diagnostics.map((d, i) => <div key={`${d.code}-${i}`} className={`ssis-ext-diag-row is-${d.severity}`}>
+            <Icon name={d.severity === 'error' ? 'error' : d.severity === 'warning' ? 'warning' : 'info'} />
+            <strong>{d.propertyName ? `${d.propertyName}: ` : ''}</strong>
+            <span>{d.message}</span>
+          </div>)}
+        </div>}
+
+        {statusMessage && diagnostics.length === 0 && (statusTone === 'error'
+          ? <p className="connect-error" role="alert">{statusMessage}</p>
+          : <div className="ssis-rhost-banner is-ok" role="status">
+            <Icon name="pass" />
+            <span>{statusMessage}</span>
+          </div>)}
+
+        {activeTab === 'Query & Script' && activeCodeProp && <div className="ssis-ext-code-section">
+          {codeProps.length > 1 && <div className="ssis-ext-code-selector" role="group" aria-label="Code properties">
+            {codeProps.map(cp => <button
+              key={cp.name}
+              type="button"
+              className="chip"
+              aria-pressed={activeCodeProp.name === cp.name}
+              onClick={() => setActiveCodePropName(cp.name)}
+            >
+              {cp.displayName}
+            </button>)}
+          </div>}
+
+          <MonacoExtensionCodePane
+            property={activeCodeProp}
+            value={String(draftValues[activeCodeProp.name] ?? '')}
+            language={langOverrides[activeCodeProp.name] ?? activeCodeProp.codeLanguage ?? 'sql'}
+            onChange={next => setPropValue(activeCodeProp.name, next)}
+            onLanguageChange={lang => setLangOverrides(prev => ({ ...prev, [activeCodeProp.name]: lang }))}
+          />
+        </div>}
+
+        {groupedProps.map(([section, props]) => <section key={section} className="ssis-ext-section" role="group" aria-label={section}>
+          <h4 className="options-category">{section}</h4>
+          <div className="ssis-ext-prop-grid">
+            {props.map(prop => {
+              const val = draftValues[prop.name]
+              const isDirty = dirtyNames.has(prop.name)
+              const fieldId = `ssis-ext-prop-${prop.name}`
+              return <div key={prop.name} className={`ssis-ext-prop-row${isDirty ? ' is-dirty' : ''}`}>
+                <div className="ssis-ext-prop-meta">
+                  <div className="ssis-ext-prop-title">
+                    <label htmlFor={fieldId}>{prop.displayName}</label>
+                    {prop.isSensitive && <span className="options-badge">Sensitive</span>}
+                    {prop.expressionSupported && <span className="options-badge">fx</span>}
+                    {prop.readOnly && <span className="options-badge">Read-Only</span>}
+                  </div>
+                  {prop.description && <p className="ssis-ext-prop-desc">{prop.description}</p>}
+                </div>
+
+                <div className="ssis-ext-prop-control">
+                  {prop.editorKind === 'boolean' ? (
+                    <Switch
+                      id={fieldId}
+                      checked={Boolean(val)}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={checked => setPropValue(prop.name, checked)}
+                    />
+                  ) : prop.editorKind === 'enum' && prop.standardValues ? (
+                    <select
+                      id={fieldId}
+                      className="ui-field"
+                      value={String(val ?? '')}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={e => setPropValue(prop.name, e.target.value)}
+                    >
+                      {prop.standardValues.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                  ) : prop.editorKind === 'number' ? (
+                    <input
+                      id={fieldId}
+                      type="number"
+                      className="ui-field"
+                      value={val === null || val === undefined ? '' : String(val)}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={e => {
+                        const raw = e.target.value
+                        if (raw === '') {
+                          setPropValue(prop.name, undefined)
+                          return
+                        }
+                        const parsed = Number(raw)
+                        if (Number.isFinite(parsed)) setPropValue(prop.name, parsed)
+                      }}
+                    />
+                  ) : prop.editorKind === 'password' ? (
+                    <input
+                      id={fieldId}
+                      type="password"
+                      className="ui-field"
+                      placeholder={prop.hasSecretValue ? 'Secret stored (enter new value to replace)' : 'Enter secret value'}
+                      value={typeof val === 'string' ? val : ''}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={e => setPropValue(prop.name, e.target.value)}
+                    />
+                  ) : prop.editorKind === 'multiline' ? (
+                    <textarea
+                      id={fieldId}
+                      className="ui-field"
+                      rows={3}
+                      value={String(val ?? '')}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={e => setPropValue(prop.name, e.target.value)}
+                    />
+                  ) : (
+                    <input
+                      id={fieldId}
+                      type="text"
+                      className="ui-field"
+                      value={String(val ?? '')}
+                      disabled={isBusy || prop.readOnly}
+                      onChange={e => setPropValue(prop.name, e.target.value)}
+                    />
+                  )}
+                </div>
+              </div>
+            })}
+          </div>
+        </section>)}
+      </div>
+
+      <DialogFooter
+        leading={<span className="ssis-ext-tier2-wrap" title={tier2WinFormsTooltip}>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled
+            aria-disabled="true"
+            title={tier2WinFormsTooltip}
+            data-testid="ssis-ext-tier2-winforms-btn"
+          >
+            <Icon name="window" />
+            <span>Open Native WinForms Editor…</span>
+          </button>
+          <span className="ssis-ext-tier2-note">{tier2WinFormsTooltip}</span>
+        </span>}
+        status={dirtyNames.size > 0 ? <span className="options-staged">{dirtyNames.size} unsaved {dirtyNames.size === 1 ? 'change' : 'changes'}</span> : undefined}
+        trailing={<>
+          <button
+            ref={setSaveBtnEl}
+            type="button"
+            className="ui-button primary"
+            disabled={isBusy}
+            data-testid="ssis-ext-save-btn"
+            onClick={() => void handleSave()}
+          >
+            <Icon name={saving ? 'loading' : 'save'} spin={saving} />
+            <span>{saving ? 'Validating...' : 'Save & Validate'}</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={close}>Close</button>
+        </>}
+      />
+    </div>
+  </DialogWindow>
+}

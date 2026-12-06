@@ -627,7 +627,12 @@ describe('IPC validation', () => {
       })
       .sort()
     expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
-    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual([
+      'ssisHost.dpapi.unprotect',
+      'ssisHost.extensions.applyAndValidate',
+      'ssisHost.extensions.inspect',
+      'ssisHost.winforms.open'
+    ])
   })
   it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
     const ssisStudioMethods = [

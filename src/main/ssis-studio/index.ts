@@ -124,6 +124,7 @@ export {
 export {
   LocalCrossPlatformPreviewProvider,
   SsisExecutionRouter,
+  createRoutedSsisHostTransport,
   type ISsisExecutionProvider,
   type SsisExecutionRouterOptions
 } from './execution-router'
@@ -139,3 +140,39 @@ export {
   type SsisPortabilityServiceDeps,
   type SsisStudioPortabilityIpcDeps
 } from './portability'
+export {
+  SshTunnelRunner,
+  SshTunnelValidationError,
+  allocateEphemeralLoopbackPort,
+  buildHardenedSshArgs,
+  buildScrubbedSshEnv,
+  resolveDefaultSshBinary,
+  type ActiveSshTunnel,
+  type SshTunnelConfig,
+  type SshTunnelRunnerDeps
+} from './ssh-tunnel'
+export {
+  LocalWindowsRemoteHostManager,
+  RemoteHostRegistry,
+  connectPinnedHttp2,
+  generateEcdsaP256KeyAndCsr,
+  verifyPinnedServerCert,
+  type DecryptedRemoteHostCredentials,
+  type LocalWindowsRemoteHostManagerDeps,
+  type PinnedHttp2ConnectOptions,
+  type RemoteHostRegistryDeps
+} from './remote-hosts'
+export {
+  REMOTE_REQUIRED_METHODS,
+  RemoteWindowsExecutionProvider
+} from './remote-windows-provider'
+export {
+  SsisRemoteExtensionEditorService,
+  SsisRemoteExtensionUntrustedError,
+  type SsisRemoteExtensionEditorServiceDeps
+} from './remote-extension-editor'
+export {
+  registerSsisStudioRemoteHostsIpc,
+  syncRemoteHostsToRouter,
+  type SsisStudioRemoteHostsIpcDeps
+} from './remote-hosts-ipc'

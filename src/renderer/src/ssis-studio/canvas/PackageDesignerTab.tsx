@@ -2035,6 +2035,7 @@ export default function PackageDesignerTab({
       portabilityOpen={portabilityOpen}
       onSelectTarget={handleSelectExecutionTarget}
       onRefreshTargets={handleRefreshExecutionTargets}
+      onManageRemoteHosts={() => ssisStudio.openRemoteHostsModal()}
       onTogglePortability={() => setPortabilityOpen(v => !v)}
     />
 
@@ -2130,6 +2131,25 @@ export default function PackageDesignerTab({
         >
           <Icon name="ssis-dataflow" />
           <span>Open Data Flow</span>
+        </button>}
+        {!selectedSingleExec.isContainer && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!projectTrusted || studioState.busy}
+          title={projectTrusted ? 'Inspect and edit custom extension properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
+          onClick={() => {
+            void ssisStudio.openRemoteExtensionEditor({
+              packageId,
+              targetKind: 'task',
+              taskId: selectedSingleExec.dtsId || selectedSingleExec.id,
+              taskRefId: selectedSingleExec.refId,
+              taskName: selectedSingleExec.objectName
+            }).catch(() => {})
+          }}
+        >
+          <Icon name="code" />
+          <span>Edit Extension Properties…</span>
         </button>}
         {!selectedSingleExec.isContainer && <button
           type="button"

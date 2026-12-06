@@ -22,7 +22,9 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.winforms.open",
         "ssisHost.metadata.refresh",
         "ssisHost.exec.run",
-        "ssisHost.exec.validate"
+        "ssisHost.exec.validate",
+        "ssisHost.extensions.inspect",
+        "ssisHost.extensions.applyAndValidate"
     };
 
     private readonly Dictionary<string, ISsisHostHandler> handlers = new(StringComparer.Ordinal);
@@ -59,6 +61,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new ExecutionViewerControlHandler());
         Register(new ValidateHandler(StageStore, RuntimeLoader, AdapterEmitter));
         Register(new ExtensionDiscoveryHandler(dtsLocator, RuntimeLoader));
+        Register(new ExtensionInspectHandler(StageStore, RuntimeLoader));
+        Register(new ExtensionApplyHandler(StageStore, RuntimeLoader));
     }
 
     public StageStore StageStore { get; }

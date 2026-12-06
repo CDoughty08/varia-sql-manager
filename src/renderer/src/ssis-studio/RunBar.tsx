@@ -68,6 +68,7 @@ export interface RunBarProps {
   readonly portabilityOpen?: boolean
   readonly onSelectTarget?: (targetId: string) => void
   readonly onRefreshTargets?: () => void
+  readonly onManageRemoteHosts?: () => void
   readonly onTogglePortability?: () => void
 }
 
@@ -176,6 +177,7 @@ export default function RunBar({
   portabilityOpen = false,
   onSelectTarget,
   onRefreshTargets,
+  onManageRemoteHosts,
   onTogglePortability
 }: RunBarProps) {
   const isActive = status === 'starting' || status === 'paused' || status === 'running'
@@ -514,6 +516,23 @@ export default function RunBar({
             </div>}
           </button>
         })}
+
+        {onManageRemoteHosts && <div className="ssis-port-target-menu-footer">
+          <button
+            type="button"
+            role="menuitem"
+            className="ui-button ssis-port-manage-remote-btn"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={() => {
+              setTargetMenuOpen(false)
+              onManageRemoteHosts()
+            }}
+          >
+            <Icon name="remote" />
+            <span>Manage Remote Execution Hosts…</span>
+          </button>
+        </div>}
       </div>}
     </div>}
 

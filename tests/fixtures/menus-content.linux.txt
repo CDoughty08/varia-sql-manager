@@ -150,6 +150,7 @@ Tools
   &Options…  ++++
   ---
   SSIS Sa&ved Passwords…  ++++
+  SSIS &Remote Execution Hosts…  ++++
 Window
   &Object Explorer  F8  ++++
   Query &Editor  ++++

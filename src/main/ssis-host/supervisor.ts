@@ -4,6 +4,8 @@ import { basename } from 'node:path'
 import { z } from 'zod'
 import { PROTOCOL_VERSION, limits as wire, type CancelReason } from '../../shared/ipc/wire/protocol'
 import {
+  ssisExtensionCodeLanguages,
+  ssisExtensionPropertyEditorKinds,
   ssisHostDeadlineFor,
   ssisHostDpapiLimits,
   ssisHostStageLimits,
@@ -250,6 +252,95 @@ const extensionsListResultSchema = z.object({
   message: z.string().max(1024).optional()
 }).strict()
 
+const extensionPropertyLayoutHintSchema = z.object({
+  tab: z.string().max(128).optional(),
+  section: z.string().max(128).optional(),
+  order: z.number().int().min(0).max(10_000).optional(),
+  rowSpan: z.number().int().min(1).max(32).optional(),
+  controlHint: z.string().max(128).optional()
+}).strict()
+
+const extensionPropertyDescriptorSchema = z.object({
+  name: z.string().min(1).max(260),
+  displayName: z.string().min(1).max(260),
+  category: z.string().min(1).max(128),
+  description: z.string().max(2048).optional(),
+  clrType: z.string().min(1).max(256),
+  editorKind: z.enum(ssisExtensionPropertyEditorKinds),
+  codeLanguage: z.enum(ssisExtensionCodeLanguages).optional(),
+  value: z.union([z.string().max(1_000_000), z.number(), z.boolean()]).optional(),
+  readOnly: z.boolean(),
+  isSensitive: z.boolean(),
+  hasSecretValue: z.boolean().optional(),
+  isCustomProperty: z.boolean().optional(),
+  expressionSupported: z.boolean().optional(),
+  standardValues: z.array(z.string().max(512)).max(256).optional(),
+  standardValuesExclusive: z.boolean().optional(),
+  multiline: z.boolean().optional(),
+  layoutHint: extensionPropertyLayoutHintSchema.optional()
+}).strict()
+
+export const extensionsInspectResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  targetKind: z.enum(['task', 'component']),
+  targetName: z.string().max(260),
+  creationName: z.string().max(512).optional(),
+  typeName: z.string().max(512).optional(),
+  uiTypeName: z.string().max(512).optional(),
+  usesAceCodeEditor: z.boolean().optional(),
+  reflectionMode: z.enum(['managedDts', 'xmlFallback']),
+  categories: z.array(z.string().min(1).max(128)).max(128),
+  properties: z.array(extensionPropertyDescriptorSchema).max(512),
+  warnings: z.array(z.string().max(2048)).max(128).optional(),
+  message: z.string().max(4096).optional(),
+  code: z.string().max(64).optional()
+}).strict()
+
+const extensionApplyDiagnosticSchema = z.object({
+  code: z.string().min(1).max(64),
+  severity: z.enum(['error', 'warning', 'info']),
+  message: z.string().max(4096),
+  propertyName: z.string().max(260).optional()
+}).strict()
+
+export const extensionsApplyResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  changed: z.boolean(),
+  changedCount: z.number().int().min(0).max(512),
+  updatedXml: z.string().max(16 * 1024 * 1024).optional(),
+  validationOk: z.boolean(),
+  diagnostics: z.array(extensionApplyDiagnosticSchema).max(512),
+  message: z.string().max(4096),
+  code: z.string().max(64).optional()
+}).strict()
+
+export function validateSsisHostResult<M extends SsisHostMethod>(method: M, value: unknown): SsisHostMethods[M]['result'] {
+  const schema = method === 'ssisHost.probe' ? probeResultSchema
+    : method === 'ssisHost.stage.begin' ? stageBeginResultSchema
+      : method === 'ssisHost.stage.chunk' ? stageChunkResultSchema
+        : method === 'ssisHost.stage.commit' ? stageCommitResultSchema
+          : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
+            : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
+              : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
+                : method === 'ssisHost.connection.test' ? connectionTestResultSchema
+                  : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
+                    : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
+                      : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
+                        : method === 'ssisHost.exec.run' ? execRunResultSchema
+                          : method === 'ssisHost.exec.resume' ? execResumeResultSchema
+                            : method === 'ssisHost.exec.validate' ? execValidateResultSchema
+                              : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
+                                : method === 'ssisHost.extensions.inspect' ? extensionsInspectResultSchema
+                                  : method === 'ssisHost.extensions.applyAndValidate' ? extensionsApplyResultSchema
+                                    : method === 'ssisHost.exec.viewerControl' ? execViewerControlResultSchema
+                                      : execStopResultSchema
+  const parsed = schema.safeParse(value)
+  if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
+  return parsed.data as SsisHostMethods[M]['result']
+}
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -491,6 +582,24 @@ export class SsisHostSupervisor {
     return this.request('ssisHost.exec.validate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
+  /** Reflects custom task or component properties headlessly for the Tier 1 Extension Editor (sensitive wire-zeroed). */
+  async inspectExtension(
+    params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.extensions.inspect', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
+  /** Applies Tier 1 Extension Editor property updates and validates headlessly in Varia.SsisHost (sensitive wire-zeroed). */
+  async applyExtensionProperties(
+    params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.extensions.applyAndValidate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
   async request<M extends SsisHostMethod>(
     method: M,
     params: SsisHostMethods[M]['params'],
@@ -671,26 +780,7 @@ export class SsisHostSupervisor {
   }
 
   private validateResult(method: SsisHostMethod, value: unknown): unknown {
-    const schema = method === 'ssisHost.probe' ? probeResultSchema
-      : method === 'ssisHost.stage.begin' ? stageBeginResultSchema
-        : method === 'ssisHost.stage.chunk' ? stageChunkResultSchema
-          : method === 'ssisHost.stage.commit' ? stageCommitResultSchema
-            : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
-              : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
-                : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
-                  : method === 'ssisHost.connection.test' ? connectionTestResultSchema
-                    : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
-                      : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
-                        : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
-                          : method === 'ssisHost.exec.run' ? execRunResultSchema
-                            : method === 'ssisHost.exec.resume' ? execResumeResultSchema
-                              : method === 'ssisHost.exec.validate' ? execValidateResultSchema
-                                : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
-                                  : method === 'ssisHost.exec.viewerControl' ? execViewerControlResultSchema
-                                    : execStopResultSchema
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
-    return parsed.data
+    return validateSsisHostResult(method, value)
   }
 
   private details(status: string): string {
