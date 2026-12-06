@@ -172,7 +172,7 @@ public sealed class SsisEngineExecutor
 
             // Evaluate package-level property expressions dynamically before execution.
             var pkgPropOverrides = state.EvaluatePropertyExpressions(package.PropertyExpressions, state.RootScope);
-            var pkgMaxErrors = ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaximumErrorCount", defaultValue: 1);
+            var pkgMaxErrors = ReadMaxErrorCount(pkgPropOverrides, package.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = effectiveOptions.MaxConcurrentExecutablesOverride
                 ?? ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaxConcurrentExecutables", package.MaxConcurrentExecutables ?? -1);
 
@@ -534,7 +534,7 @@ public sealed class SsisEngineExecutor
             await FireEventHandlersAsync("OnPreExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
             preExecuteFired = true;
 
-            var maxErrors = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaximumErrorCount", defaultValue: 1);
+            var maxErrors = ReadMaxErrorCount(propOverrides, exec.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaxConcurrentExecutables", defaultValue: -1);
 
             if (IsSequenceContainer(exec))
@@ -1499,6 +1499,32 @@ public sealed class SsisEngineExecutor
         SsisExecutionStatus.Cancelled => "cancelled",
         _ => "failed",
     };
+
+    private static int ReadMaxErrorCount(
+        IReadOnlyDictionary<string, SsisValue>? overrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs,
+        int defaultValue)
+    {
+        if (overrides is not null && overrides.TryGetValue("MaximumErrorCount", out var ov) && !ov.IsNull)
+        {
+            if (int.TryParse(ov.FormatDisplay(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedOv))
+            {
+                return parsedOv;
+            }
+        }
+        foreach (var pair in unknownAttrs)
+        {
+            if (pair.Key.LocalName.Equals("MaxErrorCount", StringComparison.OrdinalIgnoreCase)
+                || pair.Key.LocalName.Equals("MaximumErrorCount", StringComparison.OrdinalIgnoreCase))
+            {
+                if (int.TryParse(pair.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAttr))
+                {
+                    return parsedAttr;
+                }
+            }
+        }
+        return defaultValue;
+    }
 
     private static int ReadIntProperty(
         IReadOnlyDictionary<string, SsisValue>? propOverrides,

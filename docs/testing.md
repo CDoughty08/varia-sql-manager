@@ -266,7 +266,19 @@ from start to exit:
   `win-x64`) for both Script Tasks and Data Flow Script Components, verified end-to-end across `DTExec`, `Varia.SsisHost`,
   and live `SSISDB` with full scratch folder and temp cleanup in `finally`. `SsisScriptMatrix` is registered in
   `LiveGroups.Excluded` and skips cleanly with exit 0 when `VARIA_TEST_SSIS_MATRIX=1` is unset so CI live shards are
-  unaffected. docs/integration-services.md records what is verified.
+  unaffected. `VARIA_TEST_SSIS_PARITY=1` (opt-in via `node scripts/ssis-engine-parity-live.mjs`, `-- --ssis-engine-parity-checks`,
+  or `-- --live-suite SsisEngineParity`) runs the `Varia.Ssis.Engine` vs. live Windows `DTExec` (`15.0`/`16.0`/`17.0`,
+  auto-detected, or overridden via `VARIA_TEST_DTEXEC_PATH`) differential parity suite (`SsisEngineParityLiveChecks`)
+  against SQL Server 2022 or 2025 in an isolated temporary `VariaScratch_…` database dropped in `finally`, verifying
+  exact equivalence across Control Flow (precedence constraints, loops, `Execute SQL Task` parameters/result sets,
+  `OnError`/`Propagate`), Data Flow Core (`Derived Column` `#{LineageId}`, `DT_NUMERIC(38,10)`, Windows-1252 `DT_STR`,
+  `DATEPART`, `TOKEN`, `Conditional Split`, `Data Conversion`, `Copy Column`, `Character Map`, `Audit`, `Row Count`,
+  `SqlBulkCopy` `KeepNulls`), `Sort` (forced encrypted `SpillBuffer`), `Aggregate`, `Merge Join`, diamond
+  `Multicast → Union All`, `Lookup` (`FullCache` ordinal vs. `NoCache` SQL collation) + `RD_RedirectRow`, and Flat File
+  Windows-1252 byte-for-byte output. Without `VARIA_TEST_SSIS_PARITY=1` (and on Linux/macOS CI), `-- --ssis-engine-parity-checks`
+  and the `SsisEngineParity` offline suite run deterministic engine-only self-parity fixtures with zero SQL Server or
+  `DTExec` dependency, while `SsisEngineParity` stays in `LiveGroups.Excluded` so CI live shards are unaffected.
+  docs/integration-services.md records what is verified.
 - **SQL Server Agent.** `VARIA_TEST_SQL_AGENT=1` (set by CI's live job and, for a container with Agent enabled, the
   session hook) runs the Agent live suites: they wait for Agent to come up (Agent XPs on and an Agent session; it starts
   after the container's health check), up to `agentLimits.agentUpWaitMs`, and fail if it never does; without the variable

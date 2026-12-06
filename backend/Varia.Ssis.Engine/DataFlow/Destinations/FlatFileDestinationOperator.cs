@@ -21,6 +21,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
 
         var overwrite = context.GetBoolProperty("Overwrite", true);
         var headerText = context.GetProperty("Header");
+        var escapeQualifier = context.GetBoolProperty("EscapeQualifier", true);
 
         var dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -52,7 +53,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
 
             if (spec.ColumnNamesInFirstDataRow)
             {
-                var headerLine = FormatHeaderLine(spec, mappings);
+                var headerLine = FormatHeaderLine(spec, mappings, escapeQualifier);
                 await writer.WriteAsync(headerLine).ConfigureAwait(false);
                 await writer.WriteAsync(spec.RowDelimiter).ConfigureAwait(false);
             }
@@ -63,7 +64,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
             cancellationToken.ThrowIfCancellationRequested();
             for (var r = 0; r < batch.RowCount; r++)
             {
-                var line = FormatDataRow(spec, batch, r, mappings);
+                var line = FormatDataRow(spec, batch, r, mappings, escapeQualifier);
                 await writer.WriteAsync(line).ConfigureAwait(false);
                 if (spec.Format != FlatFileFormatKind.FixedWidth || !string.IsNullOrEmpty(spec.RowDelimiter))
                 {
@@ -79,14 +80,14 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
 
     private static string FormatHeaderLine(
         FlatFileFormatSpec spec,
-        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
+        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings,
+        bool escapeQualifier)
     {
         var sb = new StringBuilder();
         for (var i = 0; i < mappings.Count; i++)
         {
             var colSpec = i < spec.Columns.Count ? spec.Columns[i] : null;
             var colName = colSpec is not null ? colSpec.Name : mappings[i].DestinationColumn;
-            var isLast = i == mappings.Count - 1;
             if (spec.Format == FlatFileFormatKind.Delimited)
             {
                 if (i > 0)
@@ -96,11 +97,8 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
                         : spec.ColumnDelimiter;
                     sb.Append(prevDelim);
                 }
-                var effectiveDelim = (!isLast && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
-                    ? colSpec.ColumnDelimiter
-                    : spec.ColumnDelimiter;
                 var qualify = colSpec?.TextQualified ?? !string.IsNullOrEmpty(spec.TextQualifier);
-                sb.Append(ApplyQualifier(colName, qualify ? spec.TextQualifier : string.Empty, forceQualify: false, effectiveDelim, spec.RowDelimiter));
+                sb.Append(ApplyQualifier(colName, qualify ? spec.TextQualifier : string.Empty, escapeQualifier));
             }
             else if (spec.Format == FlatFileFormatKind.FixedWidth || (spec.Format == FlatFileFormatKind.RaggedRight && i < mappings.Count - 1))
             {
@@ -119,7 +117,8 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
         FlatFileFormatSpec spec,
         PipelineBatch batch,
         int row,
-        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
+        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings,
+        bool escapeQualifier)
     {
         var sb = new StringBuilder();
         for (var i = 0; i < mappings.Count; i++)
@@ -142,11 +141,8 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
                     sb.Append(prevDelim);
                 }
 
-                var effectiveDelim = (!isLast && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
-                    ? colSpec.ColumnDelimiter
-                    : spec.ColumnDelimiter;
                 var qualify = colSpec?.TextQualified ?? !string.IsNullOrEmpty(spec.TextQualifier);
-                sb.Append(ApplyQualifier(formatted, qualify ? spec.TextQualifier : string.Empty, forceQualify: false, effectiveDelim, spec.RowDelimiter));
+                sb.Append(ApplyQualifier(formatted, qualify ? spec.TextQualifier : string.Empty, escapeQualifier));
             }
             else if (spec.Format == FlatFileFormatKind.FixedWidth || (spec.Format == FlatFileFormatKind.RaggedRight && !isLast))
             {
@@ -161,17 +157,15 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
         return sb.ToString();
     }
 
-    private static string ApplyQualifier(string value, string qualifier, bool forceQualify, string colDelim, string rowDelim)
+    private static string ApplyQualifier(string value, string qualifier, bool escapeQualifier)
     {
         if (string.IsNullOrEmpty(qualifier)) return value;
-        var needsQuote = forceQualify
-            || value.Contains(qualifier, StringComparison.Ordinal)
-            || (!string.IsNullOrEmpty(colDelim) && value.Contains(colDelim, StringComparison.Ordinal))
-            || value.Contains('\r')
-            || value.Contains('\n')
-            || (!string.IsNullOrEmpty(rowDelim) && value.Contains(rowDelim, StringComparison.Ordinal));
-        if (!needsQuote) return value;
-        return qualifier + value.Replace(qualifier, qualifier + qualifier, StringComparison.Ordinal) + qualifier;
+        // SSIS Flat File Destination unconditionally wraps every TextQualified=True column (headers and data,
+        // including empty strings) in TextQualifier, doubling embedded qualifiers only when EscapeQualifier=true.
+        var body = escapeQualifier
+            ? value.Replace(qualifier, qualifier + qualifier, StringComparison.Ordinal)
+            : value;
+        return qualifier + body + qualifier;
     }
 
     private static string PadOrTrimFixed(string value, int width)

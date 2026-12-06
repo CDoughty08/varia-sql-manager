@@ -98,7 +98,12 @@ public sealed class LookupOperator : IPipelineOperator
         var copyCols = ExtractCopyColumns(context, matchSchema);
 
         var primaryInputDef = context.Component.Inputs.FirstOrDefault();
-        var errDisp = PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
+        var matchOutDef = context.Component.Outputs.FirstOrDefault(o =>
+            !o.IsErrorOut && !o.Name.Contains("No Match", StringComparison.OrdinalIgnoreCase));
+        var matchErrDispRaw = matchOutDef?.UnknownAttributes
+            .FirstOrDefault(a => a.Key.LocalName.Equals("errorRowDisposition", StringComparison.OrdinalIgnoreCase)).Value;
+        var errDisp = PipelineTypeConverter.ParseDisposition(
+            !string.IsNullOrWhiteSpace(matchErrDispRaw) ? matchErrDispRaw : primaryInputDef?.ErrorRowDisposition);
 
         var (conn, isRetained, _) = await context.OpenDbConnectionAsync("OleDbConnection", cancellationToken).ConfigureAwait(false);
         try

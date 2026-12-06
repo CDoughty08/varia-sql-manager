@@ -15,6 +15,7 @@ public sealed class DtsxVariable
     public bool ReadOnly { get; set; }
     public bool RaiseChangedEvent { get; set; }
     public int DataType { get; set; } = 8; // BSTR / String
+    public string? DataSubType { get; set; }
     public string Value { get; set; } = string.Empty;
     public bool Sensitive { get; set; }
     public string? Salt { get; set; }
@@ -848,6 +849,7 @@ public static class DtsxSerializer
                 if (child.Name == SsisNamespaces.Dts + "VariableValue")
                 {
                     variable.DataType = TryParseInt(child.Attribute(SsisNamespaces.Dts + "DataType")?.Value) ?? 8;
+                    variable.DataSubType = child.Attribute(SsisNamespaces.Dts + "DataSubType")?.Value;
                     if (ParseBool(child.Attribute(SsisNamespaces.Dts + "Sensitive")?.Value))
                     {
                         variable.Sensitive = true;
@@ -899,6 +901,10 @@ public static class DtsxSerializer
             var valueEl = new XElement(
                 SsisNamespaces.Dts + "VariableValue",
                 new XAttribute(SsisNamespaces.Dts + "DataType", v.DataType.ToString(CultureInfo.InvariantCulture)));
+            if (!string.IsNullOrEmpty(v.DataSubType))
+            {
+                valueEl.Add(new XAttribute(SsisNamespaces.Dts + "DataSubType", v.DataSubType));
+            }
 
             if (v.Sensitive && stripSensitive)
             {
@@ -924,6 +930,10 @@ public static class DtsxSerializer
                         valueEl.Value = v.Value;
                     }
                 }
+            }
+            else if (v.RawEncryptedElement is not null)
+            {
+                valueEl.Add(new XElement(v.RawEncryptedElement));
             }
             else
             {

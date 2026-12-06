@@ -234,7 +234,9 @@ public sealed class CharacterMapOperator : IPipelineOperator
         {
             foreach (var ic in primaryIn.InputColumns)
             {
-                var flags = ParseFlags(PipelineOperatorContext.GetColumnProperty(ic, "MappingFlags"));
+                var flags = ParseFlags(
+                    PipelineOperatorContext.GetColumnProperty(ic, "MapFlags")
+                    ?? PipelineOperatorContext.GetColumnProperty(ic, "MappingFlags"));
                 if (flags == 0) continue;
                 if (inputSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var srcOrd)
                     && outSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var dstOrd))
@@ -250,7 +252,9 @@ public sealed class CharacterMapOperator : IPipelineOperator
         {
             foreach (var oc in primaryOut.OutputColumns)
             {
-                var flags = ParseFlags(PipelineOperatorContext.GetColumnProperty(oc, "MappingFlags"));
+                var flags = ParseFlags(
+                    PipelineOperatorContext.GetColumnProperty(oc, "MapFlags")
+                    ?? PipelineOperatorContext.GetColumnProperty(oc, "MappingFlags"));
                 var srcRef = PipelineOperatorContext.GetColumnProperty(oc, "InputColumnLineageID");
                 if (flags == 0 || string.IsNullOrWhiteSpace(srcRef)) continue;
                 var normalized = DataConversionOperator.UnwrapLineageSyntax(srcRef);
