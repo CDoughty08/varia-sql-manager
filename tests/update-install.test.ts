@@ -47,6 +47,8 @@ describe('installTargetFor', () => {
     expect(installTargetFor(facts({ env: { PORTABLE_EXECUTABLE_FILE: portable } }))).toEqual({ kind: 'portable', downloadDir: join(dir, 'usb'), privateDir: false })
     const image = join(dir, 'apps', 'Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage')
     expect(installTargetFor(facts({ platform: 'linux', execPath: '/tmp/.mount_Varia/varia-sql-manager', env: { APPIMAGE: image } }))).toEqual({ kind: 'appimage', downloadDir: join(dir, 'apps'), privateDir: false })
+    // A Linux .deb install (no APPIMAGE) cannot self-update and points to Open Release Downloads.
+    expect(installTargetFor(facts({ platform: 'linux', execPath: '/opt/Varia SQL Manager/varia-sql-manager' }))).toMatchObject({ kind: 'unsupported' })
     expect(installTargetFor(facts({ platform: 'linux', execPath: '/opt/varia/varia-sql-manager' }))).toMatchObject({ kind: 'unsupported' })
     // macOS builds are not code signed: they say a release exists and point to the releases page, nothing more.
     expect(installTargetFor(facts({ platform: 'darwin', execPath: '/Applications/Varia SQL Manager.app/Contents/MacOS/Varia SQL Manager' }))).toMatchObject({ kind: 'unsupported' })
@@ -119,48 +121,49 @@ describe('applyUpdate', () => {
     const current = join(dir, 'a', 'Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'), staged = join(dir, 'a', '.Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage.update')
     await writeFile(current, 'old')
     await writeFile(staged, 'new')
-    return { current, staged, renamed: join(dir, 'a', 'Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage') }
+    return { current, staged }
   }
-  it('replaces the AppImage, renaming it when its name carried the old version, once the new one has started', async () => {
-    const { current, staged, renamed } = await appImage()
+  it('replaces the AppImage in place at $APPIMAGE (matching Windows Portable), even when its name carries the old version', async () => {
+    const { current, staged } = await appImage()
     const { calls, spawn } = confirmingSpawn()
     await applyUpdate('appimage', staged, '1.1.0', { env: { APPIMAGE: current, APPDIR: '/tmp/.mount', ARGV0: 'x', OWD: dir, HOME: '/home/u' }, currentVersion: '1.0.0', spawn })
-    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage'])
-    expect(await readFile(renamed, 'utf8')).toBe('new')
-    expect(calls).toEqual([{ command: renamed, args: [], env: { HOME: '/home/u' }, detached: true }])
-    // A name without the version (the user renamed it) is kept.
+    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'])
+    expect(await readFile(current, 'utf8')).toBe('new')
+    expect(calls).toEqual([{ command: current, args: [], env: { HOME: '/home/u' }, detached: true }])
+    // A name without the version (the user renamed it) is also replaced in place.
     const plain = join(dir, 'a', 'varia.AppImage')
     await writeFile(plain, 'old')
     await writeFile(staged, 'newer')
     await applyUpdate('appimage', staged, '1.2.0', { env: { APPIMAGE: plain }, currentVersion: '1.1.0', spawn })
     expect(await readFile(plain, 'utf8')).toBe('newer')
-    expect((await readdir(join(dir, 'a'))).sort()).toEqual(['Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage', 'varia.AppImage'])
+    expect((await readdir(join(dir, 'a'))).sort()).toEqual(['Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage', 'varia.AppImage'])
   })
   // Confirmation arrives after the wait began, through the folder's watch: a broken watch would wait out the whole window
   // (the default, far past the test's timeout) instead. AppImages run only on Linux, whose watch (inotify) sees every change
   // once watch() returns; macOS's (FSEvents) can miss one made just after it starts, so it is not tested there.
   it.skipIf(process.platform === 'darwin')('notices a confirmation that comes after the new AppImage started, and an exit after it is still a success', async () => {
-    const { current, staged, renamed } = await appImage()
+    const { current, staged } = await appImage()
     await applyUpdate('appimage', staged, '1.1.0', { env: { APPIMAGE: current }, currentVersion: '1.0.0', spawn: confirmingSpawn(true).spawn })
-    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage'])
+    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'])
+    expect(await readFile(current, 'utf8')).toBe('new')
     await writeFile(join(dir, 'a', 'varia.AppImage'), 'old')
     await writeFile(staged, 'newer')
     await applyUpdate('appimage', staged, '1.2.0', { env: { APPIMAGE: join(dir, 'a', 'varia.AppImage') }, currentVersion: '1.1.0', spawn: confirmingSpawn(false, 0).spawn })
     expect(await readFile(join(dir, 'a', 'varia.AppImage'), 'utf8')).toBe('newer')
-    expect(await readFile(renamed, 'utf8')).toBe('new')
+    expect(await readFile(current, 'utf8')).toBe('new')
   })
   // Linked, the AppImage is never missing from its place, so a crash mid-swap leaves a working copy under the user's name;
   // `fsLink.linked` tells the two ways apart.
   it('keeps the previous AppImage as a hard link, and moves it aside only where links are not possible', async () => {
     for (const fail of [undefined, Object.assign(new Error('EPERM'), { code: 'EPERM' })]) {
       fsLink.fail = fail
-      const { current, staged, renamed } = await appImage()
+      const { current, staged } = await appImage()
       let during: string[] = []
       const { spawn } = fakeSpawn()
       const watching = ((...args: Parameters<NonNullable<ApplyHost['spawn']>>) => { during = readdirSync(join(dir, 'a')).sort(); return spawn(...args) }) as NonNullable<ApplyHost['spawn']>
       await applyUpdate('appimage', staged, '1.1.0', { env: { APPIMAGE: current }, currentVersion: '1.0.0', spawn: watching, confirmMs: 10 })
-      expect(during, String(fail)).toEqual(['.Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage.old', 'Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage'])
-      expect(await readFile(replacedAppImage(renamed), 'utf8')).toBe('old')
+      expect(during, String(fail)).toEqual(['.Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage.old', 'Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'])
+      expect(await readFile(replacedAppImage(current), 'utf8')).toBe('old')
       // The same name: replaced in one rename, and put back the same way.
       const plain = join(dir, 'a', 'varia.AppImage')
       await writeFile(plain, 'old')
@@ -174,21 +177,21 @@ describe('applyUpdate', () => {
     }
   })
   it('installs over an AppImage that was moved or deleted while it ran, as there is nothing to keep', async () => {
-    const { current, staged, renamed } = await appImage()
+    const { current, staged } = await appImage()
     await rm(current)
     const { calls, spawn } = fakeSpawn()
     await applyUpdate('appimage', staged, '1.1.0', { env: { APPIMAGE: current }, currentVersion: '1.0.0', spawn })
-    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage'])
-    expect(await readFile(renamed, 'utf8')).toBe('new')
-    expect(calls.map(call => call.command)).toEqual([renamed])
+    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'])
+    expect(await readFile(current, 'utf8')).toBe('new')
+    expect(calls.map(call => call.command)).toEqual([current])
   })
   it('keeps the previous AppImage until a later start removes it when the new one never says it started', async () => {
-    const { current, staged, renamed } = await appImage()
+    const { current, staged } = await appImage()
     await applyUpdate('appimage', staged, '1.1.0', { env: { APPIMAGE: current }, currentVersion: '1.0.0', spawn: fakeSpawn().spawn, confirmMs: 10 })
-    expect(await readFile(renamed, 'utf8')).toBe('new')
-    expect(await readFile(replacedAppImage(renamed), 'utf8')).toBe('old')
-    await removeReplaced('appimage', { APPIMAGE: renamed })
-    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.1.0-linux-x86_64.AppImage'])
+    expect(await readFile(current, 'utf8')).toBe('new')
+    expect(await readFile(replacedAppImage(current), 'utf8')).toBe('old')
+    await removeReplaced('appimage', { APPIMAGE: current })
+    expect(await readdir(join(dir, 'a'))).toEqual(['Varia-SQL-Manager-1.0.0-linux-x86_64.AppImage'])
   })
   // A new image that cannot run (a broken download, a library the system lacks such as libfuse) must not leave the user without Varia.
   it('puts the previous AppImage back when the new one cannot start or stops before it has started', async () => {

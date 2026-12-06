@@ -130,31 +130,31 @@ internal sealed partial class ExplorerService
         var context = new RowContext(catalog, profile, null, request.Object);
         var gate = gates.GetOrAdd(request.ConnectionId, _ => new SemaphoreSlim(Options.PerConnection));
         await gate.WaitAsync(token);
-        // The listing's own budget once it holds its slots, as every other listing has (AgentReader sets no command timeout).
+        // The listing's own budget once it holds its per-connection slot, as every other listing has (AgentReader sets no command timeout).
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            await total.WaitAsync(token);
-            try
+            budget.CancelAfter(Options.Budget);
+            await using var connection = host.Connection(request.ConnectionId, null);
+            await OpenBoundedAsync(connection, budget.Token);
+            using var globalLease = await globalGate.WaitAsync(request.ConnectionId, budget.Token);
+            var (results, errors) = await (Options.AgentReader ?? new AgentReader()).ReadAsync(connection, CatalogSql.Prologue, [AgentSql.ErrorLogs], (_, _) => null, budget.Token);
+            // Where xp_enumerrorlogs returns no list (SQL Server on Linux), the current log still exists: Current alone.
+            if (errors is [{ Code: "NOT_SUPPORTED" }])
             {
-                budget.CancelAfter(Options.Budget);
-                await using var connection = host.Connection(request.ConnectionId, null);
-                await host.OpenAsync(connection, budget.Token);
-                var (results, errors) = await (Options.AgentReader ?? new AgentReader()).ReadAsync(connection, CatalogSql.Prologue, [AgentSql.ErrorLogs], (_, _) => null, budget.Token);
-                // Where xp_enumerrorlogs returns no list (SQL Server on Linux), the current log still exists: Current alone.
-                if (errors is [{ Code: "NOT_SUPPORTED" }])
-                {
-                    nodes.Add(AgentListings.ErrorLog(context, 0, null));
-                    return new(nodes, 0, Total: nodes.Count);
-                }
-                if (errors.Count > 0) return new(nodes, 0, Error: AgentListings.From(errors[0]));
-                var logs = results[AgentSql.ErrorLogs.Id];
-                foreach (var row in logs.Rows.Select(row => (Archive: Convert.ToInt32(logs.Value(row, "Archive #"), CultureInfo.InvariantCulture), Date: logs.Value(row, "Date"))).OrderBy(row => row.Archive))
-                    nodes.Add(AgentListings.ErrorLog(context, row.Archive, row.Date));
-                // Agent keeps at most 99 archives, far under the read's cap.
+                nodes.Add(AgentListings.ErrorLog(context, 0, null));
                 return new(nodes, 0, Total: nodes.Count);
             }
-            finally { total.Release(); }
+            if (errors.Count > 0) return new(nodes, 0, Error: AgentListings.From(errors[0]));
+            var logs = results[AgentSql.ErrorLogs.Id];
+            foreach (var row in logs.Rows.Select(row => (Archive: Convert.ToInt32(logs.Value(row, "Archive #"), CultureInfo.InvariantCulture), Date: logs.Value(row, "Date"))).OrderBy(row => row.Archive))
+                nodes.Add(AgentListings.ErrorLog(context, row.Archive, row.Date));
+            // Agent keeps at most 99 archives, far under the read's cap.
+            return new(nodes, 0, Total: nodes.Count);
+        }
+        catch (TimeoutException)
+        {
+            return new(nodes, 0, Error: ExplorerErrors.Create("TIMEOUT", Subject(request), null));
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && budget.IsCancellationRequested && !token.IsCancellationRequested)
         {

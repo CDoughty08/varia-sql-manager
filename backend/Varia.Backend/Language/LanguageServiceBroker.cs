@@ -15,12 +15,22 @@ internal interface ILanguageServiceProvider : IDisposable
     Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token) => Task.FromResult<IDisposable?>(null);
     Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline) =>
         PrepassAsync(request, kind, token);
+    Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline, string? textFingerprint) =>
+        PrepassAsync(request, kind, token, remainingDeadline);
     Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token);
     Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) => CompleteAsync(request, token);
+    Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass, string? textFingerprint) =>
+        CompleteAsync(request, token, prepass);
     Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token);
     Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) => HoverAsync(request, token);
+    Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass, string? textFingerprint) =>
+        HoverAsync(request, token, prepass);
     Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token);
+    Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token, string? textFingerprint) =>
+        DiagnosticsAsync(request, token);
     Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token);
+    Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token, string? textFingerprint) =>
+        RefreshAsync(request, token);
     Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token);
     Task ForgetConnectionAsync(string connectionId);
     void Reset();
@@ -95,14 +105,14 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         return result;
     }
     internal Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) =>
-        RequestAsync(request, token, (provider, prepass, requestToken) => provider.CompleteAsync(request, requestToken, prepass),
+        RequestAsync(request, token, (provider, prepass, fingerprint, requestToken) => provider.CompleteAsync(request, requestToken, prepass, fingerprint),
             prepassKind: LanguagePrepassKind.Completion);
     internal Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, TimeSpan? remainingDeadline = null) =>
-        RequestAsync(request, token, (provider, prepass, requestToken) => provider.HoverAsync(request, requestToken, prepass),
+        RequestAsync(request, token, (provider, prepass, fingerprint, requestToken) => provider.HoverAsync(request, requestToken, prepass, fingerprint),
             prepassKind: LanguagePrepassKind.Hover, remainingDeadline: remainingDeadline);
     internal Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token) =>
         RequestAsync(new(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0)), token,
-            (provider, _, requestToken) => provider.DiagnosticsAsync(request, requestToken), background: true);
+            (provider, _, fingerprint, requestToken) => provider.DiagnosticsAsync(request, requestToken, fingerprint), background: true);
     internal Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)
     {
         ValidateId(request.DocumentId);
@@ -123,19 +133,19 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
             // Queue under the gate: subsequent completion/hover requests cannot overtake the refresh. Requests
             // already queued before the epoch changed are discarded when they reach their document gate.
             var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
-            return RequestAsync(document, token, (provider, _, refreshToken) => provider.RefreshAsync(request, refreshToken));
+            return RequestAsync(document, token, (provider, _, fp, refreshToken) => provider.RefreshAsync(request, refreshToken, fp), precomputedFingerprint: fingerprint);
         }
     }
 
-    private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, IDisposable?, CancellationToken, Task<T>> run,
-        bool background = false, LanguagePrepassKind? prepassKind = null, TimeSpan? remainingDeadline = null)
+    private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, IDisposable?, string?, CancellationToken, Task<T>> run,
+        bool background = false, LanguagePrepassKind? prepassKind = null, TimeSpan? remainingDeadline = null, string? precomputedFingerprint = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         ValidateId(request.DocumentId);
         if (request.Context is null || request.Context.ProviderId is null || !providers.TryGetValue(request.Context.ProviderId, out var provider))
             throw new RequestException("INVALID_PARAMS", "This database language provider is not installed.");
-        var fingerprint = TextFingerprint(request.Text);
+        var fingerprint = precomputedFingerprint ?? TextFingerprint(request.Text);
         Binding binding;
         Binding? bound = null;
         Binding? prepassRegistered = null;
@@ -247,7 +257,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
             {
                 // Run the provider's pre-pass outside gate, binding.Serial and binding.Foreground so cold-tier waits
                 // never block other requests on the document or preempt background analysis while waiting.
-                prepassState = await provider.PrepassAsync(request, prepassKind.Value, deadline.Token, remainingDeadline);
+                prepassState = await provider.PrepassAsync(request, prepassKind.Value, deadline.Token, remainingDeadline, fingerprint);
                 lock (gate)
                 {
                     UnregisterPrepassLocked(ref prepassRegistered, ref prepassConnectionId, deadline);
@@ -308,7 +318,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 binding.Provider = provider;
                 binding.TouchedProviders.Add(provider);
             }
-            var result = await run(provider, prepassState, deadline.Token);
+            var result = await run(provider, prepassState, fingerprint, deadline.Token);
             if (background) deadline.Token.ThrowIfCancellationRequested();
             return result;
         }
@@ -477,7 +487,8 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     }
 
     // Providers own their document budget; stale-request checks must not retain another full copy of every buffer.
-    private static string? TextFingerprint(string? text) => text is null ? null : Convert.ToBase64String(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
+    internal static string ComputeTextFingerprint(string text) => Convert.ToBase64String(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
+    private static string? TextFingerprint(string? text) => text is null ? null : ComputeTextFingerprint(text);
 
     public void Dispose()
     {

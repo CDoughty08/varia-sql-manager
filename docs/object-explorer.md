@@ -674,8 +674,8 @@ connection leaves the tree read-only; reconnect and open View Dependencies again
 | `pageSize` | 2,000 | Rows per page, and the largest page a request may ask for |
 | `folderCap` | 100,000 | Children a folder loads before it stops and suggests a filter |
 | `nodeBudget` | 250,000 | Nodes held in the renderer before collapsed folders are evicted |
-| `inFlightPerConnection` | 4 | Loads in flight per server (renderer and backend) |
-| `inFlightTotal` | 8 | Loads in flight in total (renderer and backend) |
+| `inFlightPerConnection` | 4 | Loads in flight per server (renderer and backend); each server with none running is guaranteed at least 1 slot |
+| `inFlightTotal` | 8 | Shared loads in flight in total (renderer and backend); idle servers may overflow up to 2× (16) so unreachable servers cannot starve healthy ones (backend opens run outside this gate with a 15 s connect bound) |
 | `queuePerConnection` | 512 | Queued loads per server |
 | `cancelBatch` | 256 | Request ids per cancellation |
 | `siblingLoads` | 50 | Folders `*` (expand siblings) loads at once |

@@ -26,7 +26,7 @@ export interface InstallTarget {
 /**
  * The installed (NSIS) build has electron-builder's uninstaller beside it, named after the executable (both come from
  * electron-builder.yml's productName, which the packaged package.json lacks, so app.getName() is the npm name); the portable build's launcher names itself in
- * PORTABLE_EXECUTABLE_FILE; an AppImage's runtime sets APPIMAGE. Anything else (an unpacked folder, a development run)
+ * PORTABLE_EXECUTABLE_FILE; an AppImage's runtime sets APPIMAGE. Anything else (a Linux `.deb` install, an unpacked folder, a development run)
  * cannot update itself, and neither can a macOS build: it is not code signed, so it only points to the releases page.
  */
 export function installTargetFor(facts: LaunchFacts): InstallTarget {
@@ -127,10 +127,11 @@ export function relaunchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  *   per-machine, then starts Varia (`--force-run`);
  * - the portable executable is swapped: Windows lets a running file be renamed, so the old one becomes `.old` (removed
  *   at the next start) and the new one takes its name, then starts;
- * - the AppImage is replaced (renamed to the new version when its name carried the old one), then starts; the previous
- *   one stays beside it, hidden, until the new one has started, and is put back when the new one cannot start or exits first.
+ * - the AppImage is replaced in place at `$APPIMAGE` (matching Windows Portable, so desktop entries, dock favorites,
+ *   symlinks and AppImage launchers stay valid), then starts; the previous one stays beside it, hidden, until the new
+ *   one has started, and is put back when the new one cannot start or exits first.
  */
-export async function applyUpdate(kind: InstallKind, file: string, version: string, host: ApplyHost): Promise<void> {
+export async function applyUpdate(kind: InstallKind, file: string, _version: string, host: ApplyHost): Promise<void> {
   if (kind === 'nsis') return launch(host, file, ['--updated', '/S', '--force-run'], relaunchEnv(host.env))
   if (kind === 'portable') {
     const target = host.env.PORTABLE_EXECUTABLE_FILE
@@ -144,9 +145,7 @@ export async function applyUpdate(kind: InstallKind, file: string, version: stri
   if (kind === 'appimage') {
     const current = host.env.APPIMAGE
     if (!current) throw new Error('The AppImage is unknown.')
-    const name = basename(current)
-    const target = name.includes(host.currentVersion) ? join(dirname(current), name.replace(host.currentVersion, version)) : current
-    const previous = replacedAppImage(target)
+    const previous = replacedAppImage(current)
     await rm(previous, { force: true })
     // A hard link keeps the previous image without the AppImage ever missing from its place; a filesystem without links
     // moves it aside instead. Moved or deleted while Varia ran, there is nothing to keep, so it installs as it is.
@@ -156,18 +155,16 @@ export async function applyUpdate(kind: InstallKind, file: string, version: stri
       return 'moved' as const
     })
     if (kept === 'gone') {
-      await rename(file, target)
-      return launch(host, target, [], relaunchEnv(host.env))
+      await rename(file, current)
+      return launch(host, current, [], relaunchEnv(host.env))
     }
-    try { await rename(file, target) } catch (error) {
+    try { await rename(file, current) } catch (error) {
       await (kept === 'moved' ? rename(previous, current) : rm(previous, { force: true })).catch(() => {})
       throw error
     }
-    if (kept === 'linked' && target !== current) await rm(current, { force: true }).catch(() => {})
-    try { await launchConfirmed(host, target, relaunchEnv(host.env), previous) } catch (error) {
+    try { await launchConfirmed(host, current, relaunchEnv(host.env), previous) } catch (error) {
       try {
         await rename(previous, current)
-        if (target !== current) await rm(target, { force: true })
       } catch { /* the error below still says the update failed */ }
       throw error
     }

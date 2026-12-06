@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url'
 export const manifestLimits = { assetBytes: 1_073_741_824, nameChars: 128, assets: 64, legacyAssets: 32 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const archOf = { x64: 'x64', x86_64: 'x64', arm64: 'arm64', aarch64: 'arm64' }
+const archOf = { x64: 'x64', x86_64: 'x64', amd64: 'x64', arm64: 'arm64', aarch64: 'arm64' }
 
 /** The kind and architecture of one of electron-builder's file names (electron-builder.yml), or undefined. */
 export function classifyAsset(name, version) {
@@ -25,6 +25,7 @@ export function classifyAsset(name, version) {
     [new RegExp(`${prefix}Windows-(x64|arm64)-Portable\\.exe$`), 'win-portable'],
     [new RegExp(`${prefix}win-(x64|arm64)\\.zip$`), 'win-zip'],
     [new RegExp(`${prefix}linux-(x86_64|aarch64|arm64)\\.AppImage$`), 'linux-appimage'],
+    [new RegExp(`${prefix}linux-(amd64|x64|arm64)\\.deb$`), 'linux-deb'],
     [new RegExp(`${prefix}mac-(arm64|x64)\\.dmg$`), 'mac-dmg'],
     [new RegExp(`${prefix}mac-(arm64|x64)\\.zip$`), 'mac-zip']
   ]

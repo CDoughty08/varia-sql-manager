@@ -16,7 +16,7 @@ import { SsisProjectVault } from './ssis-project-vault'
 import { GitDiffRunner, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
-import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
+import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
@@ -1323,11 +1323,16 @@ app.whenReady().then(async () => {
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
   const searchIndexKeys = new SearchIndexKeyStore(join(app.getPath('userData'), searchIndexKeyFile), secretCipher)
+  const storeFolder = indexStoreFolder(app.getPath('userData'), {
+    defaultUserData: join(app.getPath('appData'), app.getName()), platform: process.platform, env: process.env, homeDir: homedir(),
+    customUserDataDir: app.commandLine.hasSwitch('user-data-dir')
+  })
+  const legacyStoreFolder = legacyIndexStoreFolder(app.getPath('userData'), storeFolder, process.platform)
   indexStore = new IndexStoreConfig({
     request: (params, generation) => backend.request('explorer.indexStore.configure', params, { generation }),
     onState: listener => backend.onState(listener), state: () => backend.state,
     settings: () => indexSettingsRead && !indexStoreSettingKeys.some(key => settings.wasReset(key)) ? indexStoreSettings(settings.current()) : undefined,
-    folder: indexStoreFolder(app.getPath('userData')), keys: searchIndexKeys
+    folder: storeFolder, ...legacyStoreFolder ? { legacyFolder: legacyStoreFolder } : {}, keys: searchIndexKeys
   })
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
   const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged() }
@@ -1615,7 +1620,7 @@ app.whenReady().then(async () => {
     }
     try {
       const validated = validateRequest(method, params)
-      if (closeApproved && (['connections.connect', 'connections.databases', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      if (closeApproved && (['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
       if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
       if (method === 'connections.connect') {
@@ -1638,6 +1643,19 @@ app.whenReady().then(async () => {
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Backend request failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
+        return { ok: true, value: outcome.value }
+      }
+      if (method === 'connections.changePassword') {
+        if (!connectionOpen) throw new Error('The connection owner is unavailable.')
+        const outcome = await connectionOpen.changePassword(validated as RpcMethods['connections.changePassword']['params'], context, async (params, signal) => {
+          const requestId = randomUUID(), load = connectionRequests.begin(requestId)
+          const cancel = () => { connectionRequests.cancel([requestId]) }
+          signal.addEventListener('abort', cancel, { once: true })
+          if (signal.aborted) cancel()
+          try { return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result'] }
+          finally { signal.removeEventListener('abort', cancel); load.end() }
+        })
+        if (!outcome.ok) return { ...failure(outcome.error, 'Password change failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
         return { ok: true, value: outcome.value }
       }
       // BigQuery before connecting: main adds the credential material the renderer never holds.

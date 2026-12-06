@@ -77,7 +77,7 @@ Renderer (sandboxed)                          Main                              
 
 - **Unary methods** use `ipcRenderer.invoke('varia:request')`: `trusted()`, strict zod (`requestSchemas`), and `ApiResult`
   results with an error `code`.
-- **Connect context.** `connections.connect` and `.databases` take an optional fourth argument, a strict `ConnectContext`:
+- **Connect context.** `connections.connect`, `.databases` and `.changePassword` take an optional fourth argument, a strict `ConnectContext`:
   history `profileId`, `remember`, `requestId` (for Stop), optional durable `targetId`, `setsEnvironment`, the target's
   `expectedPrincipal` and exact opaque `credential` revision, `credentialIntent` (`preserve` or `update-credentials`) and
   `credentialPolicy` (`preserve`, `remember` or `forget`). Any other method with a context fails `Invalid request.`.
@@ -87,9 +87,11 @@ Renderer (sandboxed)                          Main                              
   - Main returns `ConnectionInfo.authentication` only from the actual server login, validates the expected account
     before saving anything, and disposes a mismatched handle.
   - An injected saved-binding login refusal carries `credentialRejected: true`; successful forgetting adds
-    `passwordForgotten: true`. SQL 18456 states 2, 5 and 8 are credential rejection; ambiguous state 1 suppresses queued
-    replays but keeps ciphertext. Grant failures and unavailable databases neither suppress other targets nor erase
-    secrets. Entra rejection is AADSTS50126 or 7000215 only.
+    `passwordForgotten: true`. SQL 18456 persists a nonsecret `rejected` flag on that saved-password revision in
+    `mssql-saved-passwords.json` (keeping its ciphertext intact) and suppresses startup auto-reconnect replays across
+    restarts until fresh typed sign-in proof or a password update clears it; Connect shows a notice when opening a
+    profile whose saved credential is rejected. Grant failures and unavailable databases neither suppress other targets
+    nor mark or erase secrets. Entra rejection is AADSTS50126 or 7000215 only and erases the saved secret.
   - Main's bounded `ConnectionAuthenticationGuard` keeps nonsecret authentication pins independently of checkpoint
     acknowledgement. Disk restore seeds them; hot-exit/reload snapshots project options, principal and credential
     references from the pins, so a forged snapshot cannot redirect an established target. The reuse owner calls
@@ -169,7 +171,7 @@ an array is an error. The C# writer produces identical bytes (`tests/fixtures/ip
 
 The backend transcodes REQUEST params to a `JsonElement` and results from System.Text.Json output (`JsonBridge`), so STJ
 records with `UnmappedMemberHandling.Disallow` still reject unknown members; JSON integers beyond ±(2⁵³ − 1) become
-float64. **Sensitive requests** (`connections.connect`, `.databases`, `.preview`, `ssis.execute` with Create Catalog's
+float64. **Sensitive requests** (`connections.connect`, `.databases`, `.changePassword`, `.preview`, `ssis.execute` with Create Catalog's
 encryption password, `actions.execute` whose `secrets` carries New Login's password; `actions.script` refuses `secrets`
 in main and the backend) are encoded into buffers zeroed after use on both sides (the source strings cannot be zeroed).
 Main zeroes methods whose `methodPolicies` entry is `sensitive`, the backend those in `SqlService.SensitiveMethods`
@@ -239,6 +241,7 @@ noted where it matters.
 | `system.health` | invoke | unary | control | 10 s |
 | `connections.connect` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server: (connect timeout, default 15) + 30 s, + 180 s for Entra MFA's browser sign-in; 0 means none. BigQuery: 45 s (15 s non-interactive). Sensitive. Takes either engine's options. A failed open carries error `details`. |
 | `connections.databases` | invoke; `cancelConnectionRequests` | unary | metadata | 45 s, + 180 s for Entra MFA. Sensitive. Failed open carries `details`. BigQuery: the project's datasets with `location?` ([BigQuery](bigquery.md#datasets)); main adds `credential`. |
+| `connections.changePassword` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server only: (connect timeout, default 15) + 30 s. Sensitive. Runs `SqlConnection.ChangePassword` for SQL authentication (`options`, `newPassword` 1 – 128 chars), updating the remembered password when `remember` is requested, and answers `{ changed: true }`. Failed calls carry error `details`. |
 | `connections.discover` | invoke | unary | metadata | 45 s |
 | `connections.preview` | invoke | unary | metadata | 10 s. Sensitive. |
 | `connections.disconnect` | invoke | unary | control | 30 s; answered locally `{ disconnected: false }` for a lost connection or failed backend. A BigQuery handle ends its idle sessions and answers `failedAborts?` ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)) |
@@ -261,7 +264,7 @@ noted where it matters.
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
-| `query.executeMulti` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 60` s (`transaction` mode defaults `timeoutSeconds: 0` to a 300 s safety timeout). Runs one SQL script across 1 – 32 homogeneous targets (`transaction` / `fireAndForget`) or paired `{ sqlserver, bigquery }` scripts (`crossEngineReadOnly`) |
+| `query.executeMulti` | invoke, events on the port | unary with EVENTs | query | none; backstop `waves × timeoutSeconds + margin` s (0 when `timeoutSeconds` is 0; clamped to `2^31 - 1` ms), where `margin` is 120 s in `transaction` mode (covering 30 s pre-flight, 30 s prepare, 30 s commit, and 30 s guard) and 60 s otherwise, and `waves` is `targets.length` for `sequential`, `1` for `transaction` (all targets run in parallel, bounded by the 64-ephemeral-connection cap), and `ceil(targets.length / 8)` otherwise (`transaction` mode defaults `timeoutSeconds: 0` to a 300 s per-target safety timeout, and pre-flight has its own bounded 30 s timeout, capped by `timeoutSeconds` when shorter). Runs one SQL script across 1 – 32 homogeneous targets (`transaction` / `fireAndForget`) or paired `{ sqlserver, bigquery }` scripts (`crossEngineReadOnly`) |
 | `query.cancel` | invoke | unary | control | 10 s. `detach: true` (BigQuery) leaves the job running: the request answers status `detached` and the job holds the tab's session; SQL Server refuses it with `UNSUPPORTED_PROVIDER` |
 | `query.attach` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only. Re-attaches a tab to a job by reference ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)); events, summary, session map and stamping as `query.execute`'s; Stop is `query.cancel` |
 | `results.remoteQuery` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only; Stop is `query.cancel` ([Remote results](#remote-results)) |
@@ -410,9 +413,11 @@ Notes:
    read (`SettingsStore.onDidLoad`). A failed request is not re-sent: a value set while it was in flight, the generation's
    recovery from unresponsive, the next change or the next launch sends a new one.
 
-4. `explorer.indexStore.configure { mode, folder, limitMiB, key? }`: how the saved Search Objects index stands
-   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` is a
-   full path of at most 2,048 characters whose last part is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
+4. `explorer.indexStore.configure { mode, folder, limitMiB, key?, keyReset?, legacyFolder? }`: how the saved Search Objects index stands
+   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` (and
+   optional `legacyFolder`, when the default store moved from `userData/SearchIndex` to the OS cache root so the backend
+   can clean up an unlocked legacy store under `IndexDbLock`) is a full path of at most 2,048 characters whose last part
+   is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
    bytes in base64 (44 characters), present exactly when the mode is `encrypted` (the files' key) or `clearText` (a
    value that only names files). Anything else is `INVALID_PARAMS`, checked in zod (`indexStoreConfigureSchema`) and in
    C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `mode` may
@@ -1442,10 +1447,10 @@ statistics and the row-size bar use these; nothing re-reads SQL Server.
 ## Messages
 
 The summary's `messages` and the `messages` events carry `MessageEntry { text, kind: 'info' | 'print' | 'server' |
-'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (1,000 entries, 1,000,000 characters); the summary is authoritative. Past the caps,
+'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (20,000 entries, 4,000,000 characters, 1,000,000 characters per entry, and 4 MiB estimated wire bytes); the summary is authoritative. Past the caps,
 "Messages were truncated by the display limit; …" marks the cut, and up to 20 more error entries (each ≤ 16,384
 characters) are kept, so the error, cancel or timeout that stopped a script still shows. An event carries at most 1,000
-entries; a summary at most 1,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
+entries (under `eventBody`, 256 KiB); a summary at most 20,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
 entry gets one added by the renderer.
 
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like
@@ -2638,7 +2643,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Result sets kept per query | 1 – 1,000 (default 10) | zod and backend |
 | Rows stored per query | 0 – 2,147,483,647 (0 = budget only) | zod and backend |
 | Result budget | `clamp(available memory / 4, 256 MiB, 16 GiB)`, or the Options limit up to three quarters of memory; 50 % per query; none under high system memory load | backend |
-| Messages | 1,000 entries / 1,000,000 characters, then up to 20 more errors; error text 16,384 characters | backend |
+| Messages | 20,000 entries / 4,000,000 characters / 4 MiB estimated wire bytes (1,000,000 characters per entry; 1,000 entries per streaming event), then up to 20 more errors; error text 16,384 characters | backend |
 | Descriptors per summary | 8 MiB (bounded per set by names, types and 120 bytes per column) | backend |
 | FOR XML / FOR JSON value | `maxDocumentChars` (default 2,097,152; 1 – 4,194,304 characters), the rest marks it truncated | zod and backend |
 | Row sizes a request | `results.rowBytes`: 1 – 16,384 rows (`rowSizes.maxRows`) | zod and backend |
@@ -3074,7 +3079,8 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   of a scattered view of 400,000 packed W1 rows and reports the memory a tile allocates and the full collections
   (`node.roomPool.*`; about 0.2 MB and none with the room pool, 23 to 33 MB and one every tile or two without it).
 - **The e2e run** reads every row through `window.__variaResults` in the built app (four windows in flight), watching the
-  UI thread for long tasks and frame gaps, and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
+  UI thread for long tasks and frame gaps, measures main event-loop p99 delay during a ~64 MiB Copy (`ResultsJobHost.copy`
+  decode, join, and clipboard write; report only), and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
   `--live` stores a million W1-like rows from SQL Server with `maxRows: 0`, then 200,000 rows each holding a small xml
   value, and times 200 executions of `SELECT 1` in a warm tab.
 - **The grid run** (`scripts/grid-bench.mjs`) drives the built app in a 1600 × 1000 window on the fake backend's
@@ -3085,8 +3091,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   `--live` copies 100,000 rows and saves a million as CSV from SQL Server, comparing the text with the query's rows.
 - **The startup run** (`scripts/startup-bench.mjs`) launches the built app six times on one profile and times the last
   five from main process creation to the query editor and to the status bar naming the backend, then samples the process
-  tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Report only; part of the daily
-  desktop benchmarks, not CI's.
+  tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Runs under `xvfb-run` in Linux CI
+  (`bench-linux`) with floors enforced on `startup.readyMs`, `startup.idle.totalMb` and `startup.result.backendPerStored`,
+  and report-only in the daily desktop benchmarks.
 
 | Metric | Target | Floor (Linux CI) | Measured, 4 CPUs | Measured, 2 CPUs |
 | --- | --- | --- | --- | --- |
@@ -3132,6 +3139,7 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | First 100-row window of a stored result | ≤ 50 ms | ≤ 250 ms | 17 – 21 ms | 20 ms |
 | UI long tasks over 50 ms during W1 | 0 | ≤ 2 | 0 | 0 |
 | Largest animation-frame gap during W1 | ≤ 50 ms | ≤ 300 ms | 17 – 33 ms | 133 ms |
+| Main event-loop delay during ~64 MiB Copy (join + clipboard write), p99 | ≤ 50 ms | reported only | – | – |
 | Live: 1,000,000 W1-like rows ingested and stored | ≥ 300,000 rows/s | ≥ 75,000 rows/s | 280,000 – 298,000 rows/s | 280,000 rows/s |
 | Live: 200,000 rows with a small xml cell ingested and stored | ≥ 200,000 cells/s | ≥ 25,000 cells/s | 156,000 cells/s (Windows, 24 CPUs, local SQL Server 2025) | not measured |
 | Live: first 100-row window after `resultSet.opened` | ≤ 50 ms | ≤ 250 ms | 45 – 103 ms | 102 ms |
@@ -3166,11 +3174,11 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Grid: UI long tasks over 50 ms in the measured segments / the longest | 0 / ≤ 50 ms | reported / ≤ 250 ms | 32 / 101 ms | 18 / 70 ms |
 | Grid, live: Ctrl+A, Ctrl+C of 100,000 × 8 rows → clipboard (16.7 MB) | ≤ 1.5 s | ≤ 6 s | 0.57 – 0.81 s | 0.61 s |
 | Grid, live: Save Results As CSV, 1,000,000 × 8 rows (172 MB) | ≤ 3 s | ≤ 15 s | 1.5 – 2.0 s | 1.5 s |
-| Startup: main process created → query editor in the page / status bar names the backend / both, median of 5 | ≤ 1,000 / 1,000 / 1,000 ms | reported only | 639 – 649 / 678 – 689 / 678 – 689 ms (Windows, 24 CPUs) | not measured |
-| Memory, idle: working set of the whole tree / of Electron's processes / private bytes of the tree | ≤ 750 / 650 / 400 MB | reported only | 692 / 612 / 368 MB: main 190, renderer 172, GPU 150, utility 101, backend 62 (Windows, 24 CPUs) | not measured |
+| Startup: main process created → query editor in the page / status bar names the backend / both, median of 5 | ≤ 1,000 / 1,000 / 1,000 ms | reported / reported / ≤ 5,000 ms | 639 – 649 / 678 – 689 / 678 – 689 ms (Windows, 24 CPUs) | not measured |
+| Memory, idle: working set of the whole tree / of Electron's processes / private bytes of the tree | ≤ 750 / 650 / 400 MB | ≤ 2,000 MB / reported / reported | 692 / 612 / 368 MB: main 190, renderer 172, GPU 150, utility 101, backend 62 (Windows, 24 CPUs) | not measured |
 | Memory, idle: renderer / .NET backend with no connection open | ≤ 200 / 100 MB | reported only | 170 – 172 / 62 – 70 MB (Windows, 24 CPUs) | not measured |
 | Memory: renderer growth per empty query tab, 20 opened | ≤ 1 MB | reported only | 0.64 – 0.73 MB (Windows, 24 CPUs) | not measured |
-| Memory: backend growth holding 500,000 W1 rows (109 MB of pages) / that growth ÷ page bytes | ≤ 150 MB / 1.3 | reported only | 133 – 134 MB / 1.22 – 1.23 (Windows, 24 CPUs) | not measured |
+| Memory: backend growth holding 500,000 W1 rows (109 MB of pages) / that growth ÷ page bytes | ≤ 150 MB / 1.3 | reported / ≤ 2.5 | 133 – 134 MB / 1.22 – 1.23 (Windows, 24 CPUs) | not measured |
 | Memory: renderer growth after every one of those rows was read once / working set of the tree then | ≤ 220 / 1,100 MB | reported only | 187 – 203 / 1,067 MB (Windows, 24 CPUs; the worker's heap is not collected first) | not measured |
 
 Measured in a shared Linux container (Xeon at 2.1 GHz, Node 24, .NET 10, SQL Server 2022 in Docker) with 4 CPUs and

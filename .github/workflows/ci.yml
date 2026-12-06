@@ -369,7 +369,7 @@ jobs:
     if: needs.scope.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     # Room for every timed step below (tests/ci-workflow.test.ts) plus the setup before them.
-    timeout-minutes: 50
+    timeout-minutes: 55
     env:
       VARIA_TEST_SQL_SERVER: localhost
       VARIA_TEST_SQL_USER: sa
@@ -410,13 +410,14 @@ jobs:
         run: node scripts/ci-docker.mjs wait-sql --name varia-sql
       - name: IPC benchmarks
         # Floors are enforced on Linux only; the table goes to the job summary.
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           VARIA_BENCH_BACKEND: artifacts/bench-backend/Varia.Backend
         run: |
           npm run bench
           xvfb-run -a -s "-screen 0 1600x1000x24" npm run bench:e2e -- --live
           xvfb-run -a -s "-screen 0 1600x1000x24" npm run bench:grid -- --live
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run bench:startup
           node scripts/check-bench.mjs --enforce
       - name: Upload IPC benchmark results
         if: always()

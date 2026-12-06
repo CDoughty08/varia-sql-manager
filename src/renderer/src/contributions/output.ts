@@ -1,6 +1,7 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { beginCopy } from '../grid/copy-generation'
+import { messagesEditorOf } from '../results/messages-editor-registry'
 import { outputPaneIds } from '../../../shared/layouts'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -450,14 +451,22 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const target = targetOf(args)
         if (target?.view === 'live') return !!target.live?.hasRows()
         if (target?.view === 'grid') { const shown = grid(target); return !!shown && shown.rows > 0 && shown.columns > 0 }
+        if (target?.view === 'messages') {
+          const editor = messagesEditorOf(target.element)
+          if (editor) return editor.hasText()
+        }
         return !!target?.element.textContent
       },
       run: args => {
         const target = targetOf(args)
         if (target?.view === 'live') { if (target.live?.hasRows()) target.live.selectAll() }
         else if (target?.view === 'grid') { const shown = grid(target); if (shown) results.selectAll(shown.tabId, shown.key) }
-        // Messages keep text selection; Chromium's Select All would select the whole window.
-        else if (target) target.element.ownerDocument.getSelection()?.selectAllChildren(target.element)
+        // Messages keep text selection (through Monaco when mounted); Chromium's Select All would select the whole window.
+        else if (target) {
+          const editor = target.view === 'messages' ? messagesEditorOf(target.element) : undefined
+          if (editor) editor.selectAll()
+          else target.element.ownerDocument.getSelection()?.selectAllChildren(target.element)
+        }
       }
     }),
     // Saved, or applied for this session when the save fails (SettingsService.choose); a choice already on turns the marks off.

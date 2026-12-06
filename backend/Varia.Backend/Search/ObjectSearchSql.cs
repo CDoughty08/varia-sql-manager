@@ -15,9 +15,20 @@ internal static class ObjectSearchSql
     /// <summary>Browsing's own prologue: READ UNCOMMITTED, LOCK_TIMEOUT 5000, DEADLOCK_PRIORITY LOW.</summary>
     public const string Prologue = CatalogSql.Prologue;
 
-    /// <summary>Online databases the login may open, but tempdb and snapshots (which repeat their source), by name.</summary>
+    /// <summary>Online databases the login may open for bulk indexing, excluding tempdb, snapshots (which repeat their source),
+    /// AUTO_CLOSE databases (opening them would wake them) and SINGLE_USER databases (opening them would compete for the single
+    /// session), by name. RESTRICTED_USER (user_access = 2) stays included so DBAs still index it. CASE guards HAS_DBACCESS so
+    /// SQL Server never evaluates it on an excluded row.</summary>
     public const string Databases = "SELECT d.name FROM sys.databases AS d WHERE d.state = 0 AND d.database_id <> 2 AND d.source_database_id IS NULL"
-        + " AND HAS_DBACCESS(d.name) = 1 ORDER BY d.name;";
+        + " AND d.is_auto_close_on = 0 AND d.user_access <> 1"
+        + " AND CASE WHEN d.is_auto_close_on = 0 AND d.user_access <> 1 THEN HAS_DBACCESS(d.name) ELSE 0 END = 1 ORDER BY d.name;";
+
+    /// <summary>Online databases excluded from bulk indexing because AUTO_CLOSE is enabled or access is SINGLE_USER (excluding
+    /// tempdb and snapshots), by name, without calling HAS_DBACCESS so AUTO_CLOSE databases are not woken and SINGLE_USER slots
+    /// are not contested. Manual per-database Refresh still checks them directly.</summary>
+    public const string ExcludedDatabases = "SELECT d.name, d.is_auto_close_on, d.user_access FROM sys.databases AS d"
+        + " WHERE d.state = 0 AND d.database_id <> 2 AND d.source_database_id IS NULL"
+        + " AND (d.is_auto_close_on = 1 OR d.user_access = 1) ORDER BY d.name;";
 
     /// <summary>Runs @stmt in @db, whose name reaches T-SQL only through QUOTENAME.</summary>
     public const string ModuleCall = "DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';\nEXEC @module @stmt;";
@@ -446,11 +457,12 @@ internal static class ObjectSearchSql
     {
         var problems = new List<string>();
         var hashed = new HashSet<string>(OnlyLiterals.Concat(HashLiterals), StringComparer.Ordinal);
-        var texts = new List<string> { Databases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), AgentBatch(false), AgentBatch(true), SsisBatch(false), SsisBatch(true) };
+        var texts = new List<string> { Databases, ExcludedDatabases, ResourceFingerprint, ModuleCall, ModuleCallIds, Listing, ResourceObjects(true), Server(true, true), AgentBatch(false), AgentBatch(true), SsisBatch(false), SsisBatch(true) };
         for (var band = ExplorerCatalog.MinBand; band <= ExplorerCatalog.MaxBand; band++)
         {
             var render = new SqlRender(band);
             problems.AddRange(CatalogSql.Lint(Databases, render, list: false, mayCheckAccess: true).Select(problem => "databases " + problem));
+            problems.AddRange(CatalogSql.Lint(ExcludedDatabases, render, list: false, mayCheckAccess: false).Select(problem => "excluded databases " + problem));
             foreach (var definitions in new[] { false, true })
             {
                 foreach (var children in new[] { false, true })

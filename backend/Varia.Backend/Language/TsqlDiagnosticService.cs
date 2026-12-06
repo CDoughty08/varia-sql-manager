@@ -5,9 +5,9 @@ namespace Varia.Backend.Language;
 
 /// <summary>In-process T-SQL syntax and catalog-binding diagnostic engine backed by ScriptDom (<see cref="TSql180Parser"/>)
 /// and Search Objects' <see cref="IndexLookup"/>. Works offline/disconnected, on Microsoft Entra ID, and while indexing
-/// (syntax-only while building, full catalog binding once a database is Ready/Partial), using the shared 32 MB
-/// reserved-stack <see cref="TsqlScopeReader.RunOnParseThread{T}"/> worker and bounded-syntax guards so pathological
-/// inputs can never overflow the stack or crash the backend.</summary>
+/// (syntax-only while building, full catalog binding once a database is Ready/Partial), using the dedicated 32 MB
+/// reserved-stack <see cref="TsqlScopeReader.RunOnBackgroundParseThread{T}"/> worker and bounded-syntax guards so pathological
+/// inputs can never overflow the stack, crash the backend, or block foreground completion/hover/definition parses.</summary>
 internal static class TsqlDiagnosticService
 {
     private const int MaxScriptTokens = 1_000_000;
@@ -102,7 +102,7 @@ internal static class TsqlDiagnosticService
                 continue;
             }
 
-            var parseErrors = TsqlScopeReader.RunOnParseThread(() =>
+            var parseErrors = TsqlScopeReader.RunOnBackgroundParseThread(() =>
             {
                 var parsed = parser.Parse(batchTokens, out var errors);
                 if (errors.Count == 0 && parsed is TSqlScript script)

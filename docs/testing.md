@@ -31,6 +31,9 @@ rules.
     worker threads; docs/ipc.md's "Worker threads measured".
   - `--result-work-bench [--rows N] [--runs N] [--only name,name]`: a pivot's Distinct Count, Compare Results and a
     column's distinct values past the coded limit, stage by stage, on synthetic results (4,000,000 rows by default).
+  - `--analysis-scaling-bench [--rows 1000000,5000000,10000000] [--budget-gib 4] [--pack] [--only sort,diff]`:
+    measures sort and diff wall-clock time versus working-memory `TOO_LARGE` refusals across rising row counts (and
+    their ratio to the 120 s per-method deadline) so any future deadline scaling is evidence-based.
   - `--index-verify-bench <server> <database> [runs]`: the object index's fingerprint, listing and post-read check on one
     database, Integrated authentication, read only (docs/object-search.md's Cost of the checks; a database of 300,000
     objects, such as a marked `VariaScratch_bench300k`).

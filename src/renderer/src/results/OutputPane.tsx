@@ -178,7 +178,7 @@ export function OutputViewSync({ tabId }: { tabId: string }) {
  * a few lines of messages (`fits`); the user's open or close holds for the run. Open, it takes at most what the stack leaves
  * (and 40 % of the pane), never less than a few lines.
  */
-function MessagesStrip({ tabId, tab, fits, maxHeight }: { tabId: string; tab: TabResults; fits: boolean; maxHeight?: number }) {
+function MessagesStrip({ tabId, tab, fits, maxHeight, visible }: { tabId: string; tab: TabResults; fits: boolean; maxHeight?: number; visible: boolean }) {
   const { results } = useWorkbench()
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
@@ -192,7 +192,7 @@ function MessagesStrip({ tabId, tab, fits, maxHeight }: { tabId: string; tab: Ta
       <span className="messages-strip-facts" data-errors={summary.errors > 0 || undefined}> · {summary.text}</span>
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
-    {open && <MessagesView id={id} tabId={tabId} tab={tab} firstError />}
+    {open && <MessagesView id={id} tabId={tabId} tab={tab} firstError visible={visible} />}
   </div>
 }
 
@@ -406,10 +406,10 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
             {compareOpen && shown && tab.sets.length > 0 && visible[pane] && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
-          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} />}
+          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={visible[pane]} />}
         </> : pane === 'plan' ? plans.length > 0 || livePlan ? visible.plan && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={visible.plan} order={tab.summary?.planOrder} live={livePlan} />
           : <EmptyState className="output-empty" icon="execution-plan" detail="A plan appears here when the query returns one, as SET SHOWPLAN_XML ON and SET STATISTICS XML ON do." />
-          : <MessagesView tabId={tabId} tab={tab} />}
+          : <MessagesView tabId={tabId} tab={tab} visible={visible[pane]} />}
       </div>}
   </section>
 }

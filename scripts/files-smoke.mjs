@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import electronPath from 'electron'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { codePageName, legacyCodePage } from '../src/main/text-encoding.ts'
-import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'files-profile-'))
@@ -48,7 +48,7 @@ async function stubDialogs() {
 const queue = (key, ...values) => application.evaluate((_, [name, items]) => { globalThis.variaFiles[name].push(...items) }, [key, values])
 const prompts = () => application.evaluate(() => globalThis.variaFiles.prompts.splice(0))
 const saveDialogs = () => application.evaluate(() => globalThis.variaFiles.saveDialogs)
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const tabs = () => documentTabs(page).getByRole('tab')
 const activeTab = () => activeDocument(page)
 /**

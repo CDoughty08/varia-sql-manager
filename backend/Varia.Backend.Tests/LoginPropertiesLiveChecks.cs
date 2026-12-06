@@ -261,12 +261,22 @@ internal static class LoginPropertiesLiveChecks
         var must = await actions.ExecuteAsync(Properties(login, new(CheckExpiration: true, Password: new(false, false, true)), identity, new(fifth)), CancellationToken.None);
         var mustSignIn = await SignIn(login, fifth);
         var mustLock = await actions.LoginLockFactsAsync(info.Id, login, CancellationToken.None);
-        // A new password (the policy may keep a history) clears it.
+        // Self-service ChangePassword at login clears MUST_CHANGE and lets the login sign in with the new password.
+        var selfChanged = Remember(NewPassword());
+        var selfChange = await Call<ChangePasswordResult>("connections.changePassword",
+            new ChangePasswordArgs(live("master") with { Authentication = "sql", Username = login, Password = fifth, Database = "master" }, selfChanged));
+        var afterSelfChangeLock = await actions.LoginLockFactsAsync(info.Id, login, CancellationToken.None);
+        var afterSelfChangeSignIn = await SignIn(login, selfChanged);
+        check(must.Error is null && Steps(must) == "done:Change the login's options, done:Change the password" && mustSignIn == 18488 && mustLock.MustChange
+            && selfChange.Changed && !afterSelfChangeLock.MustChange && afterSelfChangeSignIn == 0,
+            "User must change password sets MUST_CHANGE (18488), and connections.changePassword clears it so the login signs in: " + Steps(must) + " " + mustSignIn + " -> " + afterSelfChangeSignIn);
+        // Admin password reset also clears MUST_CHANGE on a login without needing the old password.
+        var mustAgainPassword = Remember(NewPassword());
+        var mustAgain = await actions.ExecuteAsync(Properties(login, new(Password: new(false, false, true)), identity, new(mustAgainPassword)), CancellationToken.None);
         var current = Remember(NewPassword());
         var reset = await actions.ExecuteAsync(Properties(login, new(Password: new(false, false, false)), identity, new(current)), CancellationToken.None);
-        check(must.Error is null && Steps(must) == "done:Change the login's options, done:Change the password" && mustSignIn == 18488 && mustLock.MustChange
-            && reset.Error is null && !(await actions.LoginLockFactsAsync(info.Id, login, CancellationToken.None)).MustChange && await SignIn(login, current) == 0,
-            "User must change password sets MUST_CHANGE after the policy options, and a new password clears it: " + Steps(must) + " " + mustSignIn);
+        check(mustAgain.Error is null && reset.Error is null && !(await actions.LoginLockFactsAsync(info.Id, login, CancellationToken.None)).MustChange && await SignIn(login, current) == 0,
+            "an admin password reset also clears MUST_CHANGE: " + Steps(reset));
 
         // A server role dropped, and the user unmapped (DROP USER, bound to the login's SID); Script warns of the DROP USER. The user
         // owns the schema OK created for it, so SQL Server refuses its DROP USER (15138), as in SSMS, after the role step completed.
