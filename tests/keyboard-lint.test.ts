@@ -33,11 +33,34 @@ describe('keyboard lint', () => {
       for (const legacy of ['bindFileShortcuts', 'bindQueryActions', 'fileShortcut', 'menuShortcut', 'shared/shortcuts']) expect(source.includes(legacy), `${file} uses ${legacy}`).toBe(false)
     }
   })
-  it('keeps the menu layer above everything else', () => {
+  it('keeps the menu layer above everything else and enforces clean overlay z-index hierarchy', () => {
     // Menus open over the docking guides, the quick input, and dialogs (text fields in dialogs have menus).
     const css = readFileSync(join(renderer, 'src', 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const layers = [...css.matchAll(/([^{}]+)\{[^{}]*?z-index:\s*(\d+)/g)].map(([, selector, value]) => [selector.trim(), Number(value)] as const)
+    const zOf = (selector: string) => layers.find(([name]) => name === selector)?.[1]
     expect(layers.filter(([, value]) => value >= 30000)).toEqual([['.menu-layer', 30000]])
     expect(layers.length).toBeGreaterThan(3)
+    // M17: Monaco overflow widgets stay below toasts, interactive popovers, and docking guides; toasts never obscure bottom-right popovers.
+    const overflow = zOf('.editor-overflow-widgets.monaco-editor')!
+    const toasts = zOf('.toast-layer')!
+    const guides = zOf('.docking-guides')!
+    const quickInput = zOf('.quick-input')!
+    const modal = zOf('.modal-backdrop')!
+    const menu = zOf('.menu-layer')!
+    expect(overflow).toBeLessThan(toasts)
+    for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.bigquery-session-popover']) {
+      const z = zOf(popover)!
+      expect(z, popover).toBeGreaterThan(toasts)
+      expect(z, popover).toBeLessThan(guides)
+    }
+    expect(guides).toBeLessThan(quickInput)
+    expect(quickInput).toBeLessThan(modal)
+    expect(modal).toBeLessThan(menu)
+    // M28: GPU-composited progress bar transition (no layout-thrashing width transition) and no full-viewport backdrop-filter readback.
+    expect(css).toMatch(/\.step-list-fill\s*\{[^}]*transition:\s*transform\b/)
+    expect(css).not.toMatch(/\.step-list-fill\s*\{[^}]*transition:\s*width\b/)
+    expect(css).not.toMatch(/backdrop-filter:\s*blur\(/)
+    // H30: BigQuery account row reserves vertical space during the 250 ms idle debounce so the form never jumps.
+    expect(css).toMatch(/\.bq-account\s*\{[^}]*min-height:/)
   })
 })

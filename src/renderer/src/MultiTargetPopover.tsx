@@ -710,16 +710,27 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
     return choices.length ? choices : [row.database || 'master']
   }
 
-  const renderSection = (provider: ProviderId, heading: string, sectionRows: readonly PopoverRow[]) => {
-    const activeCount = sectionRows.filter(row => row.enabled || row.detached).length
-    const detachedCount = sectionRows.filter(row => row.detached).length
+  const renderSection = (provider: ProviderId, heading: string, sectionRows: readonly PopoverRow[], allSectionRows: readonly PopoverRow[]) => {
+    const filtered = filter.trim().length > 0
+    const shownActive = sectionRows.filter(row => row.enabled || row.detached).length
+    const totalActive = allSectionRows.filter(row => row.enabled || row.detached).length
+    const totalDetached = allSectionRows.filter(row => row.detached).length
+    const hiddenActive = totalActive - shownActive
     const isBigQuery = provider === 'bigquery'
+    const baseSummary = `${totalActive} of ${allSectionRows.length} selected`
+    const details: string[] = []
+    if (filtered) details.push(`${shownActive} shown`)
+    if (totalDetached > 0) details.push(`${totalDetached} detached`)
+    const summaryText = details.length > 0 ? `${baseSummary} (${details.join(', ')})` : baseSummary
+    const summaryTitle = hiddenActive > 0
+      ? `${hiddenActive} selected ${hiddenActive === 1 ? 'target is' : 'targets are'} hidden by the current filter and will still execute.`
+      : undefined
     return <div className="multi-target-section" key={provider} data-provider={provider}>
       <div className="multi-target-section-head">
         <Icon name={isBigQuery ? 'bigquery' : 'server'} />
         <span className="multi-target-section-title">{heading}</span>
-        <span className="multi-target-section-count">
-          {detachedCount > 0 ? `${activeCount} of ${sectionRows.length} selected (${detachedCount} detached)` : `${activeCount} of ${sectionRows.length} selected`}
+        <span className="multi-target-section-count" title={summaryTitle}>
+          {summaryText}
         </span>
       </div>
       {sectionRows.length === 0
@@ -796,6 +807,8 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
     </div>
   }
 
+  const allSqlRows = rows.filter(row => row.provider === 'sqlserver')
+  const allBqRows = rows.filter(row => row.provider === 'bigquery')
   const sqlRows = filteredRows.filter(row => row.provider === 'sqlserver')
   const bqRows = filteredRows.filter(row => row.provider === 'bigquery')
   const visibleSwatches = summary.colors.map(color => theme.accent(color)).filter((color): color is string => !!color).slice(0, 5)
@@ -862,11 +875,11 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
         <div className="multi-target-popover-body">
           {locked && <div className="multi-target-notice" role="status">Targets are locked while this query is executing.</div>}
           {isCross ? <>
-            {renderSection('sqlserver', 'SQL Server (Transact-SQL)', sqlRows)}
-            {renderSection('bigquery', 'BigQuery (GoogleSQL)', bqRows)}
+            {renderSection('sqlserver', 'SQL Server (Transact-SQL)', sqlRows, allSqlRows)}
+            {renderSection('bigquery', 'BigQuery (GoogleSQL)', bqRows, allBqRows)}
           </> : tabProvider === 'bigquery'
-            ? renderSection('bigquery', 'Connected BigQuery Projects', bqRows)
-            : renderSection('sqlserver', 'Connected SQL Servers', sqlRows)}
+            ? renderSection('bigquery', 'Connected BigQuery Projects', bqRows, allBqRows)
+            : renderSection('sqlserver', 'Connected SQL Servers', sqlRows, allSqlRows)}
         </div>
         <div className="multi-target-popover-foot">
           <span className="multi-target-popover-hint">

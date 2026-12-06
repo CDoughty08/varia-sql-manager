@@ -532,13 +532,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }, [])
   useEffect(() => {
     if (!formElement || focusedInitial.current) return
-    if (changePasswordPrompt && !loaded) return
+    if ((changePasswordPrompt || fresh.current) && !loaded) return
     focusedInitial.current = true
+    const activeEl = formElement.ownerDocument.activeElement
+    if (activeEl && activeEl !== formElement && formElement.contains(activeEl)) return
     const selector = changePasswordPrompt
       ? (formElement.querySelector('#connect-current-password') ? '#connect-current-password' : '#connect-new-password')
-      : initial.provider === 'bigquery' ? '#connect-bq-project' : '#connect-server'
+      : isBigQuery ? '#connect-bq-project' : '#connect-server'
     formElement.querySelector<HTMLInputElement>(selector)?.focus()
-  }, [formElement, initial.provider, changePasswordPrompt, loaded])
+  }, [formElement, isBigQuery, changePasswordPrompt, loaded])
   useEffect(() => () => returnFocusBeside(returnFocus, '[data-connect-dialog]', () => documents.focusActive()), [returnFocus, documents])
 
   // Track dialog width for safe rail clamping and responsive stacking inside resized OS window.
@@ -1457,7 +1459,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const fixActions: ErrorAction[] = fix === 'trust' ? [{ label: retry === 'test' ? 'Trust server certificate and test' : retry === 'save' ? 'Trust server certificate and save' : trustLabel, disabled: !loaded, run: () => trustAndRetry(retry) }] : []
   // The error sits at Connect, above the footer, in a region of its own that scrolls when the details are long: keep it in view there.
   useEffect(() => { if (error) failureBox.current?.scrollIntoView({ block: 'nearest' }) }, [error])
-  const matches = (text: string) => text.toLowerCase().includes(filter.toLowerCase())
+  const filterQuery = filter.trim().toLowerCase()
+  const matches = (text: string) => !filterQuery || text.toLowerCase().includes(filterQuery)
+  const matchingProjects = bigQueryLists.projects.filter(project => matches(`${project.id} ${project.friendlyName ?? ''}`))
+  const matchingServers = servers.filter(server => matches(server.server))
   const filtered = library.profiles.filter(profile => matches([profile.options.displayName, profile.options.server, profile.options.database, profile.options.username].join(' ')))
   // Both engines' entries, each list by recency where it has one.
   const rows: HistoryRow[] = [...filtered.map(sql => ({ sql })), ...bigQueryLibrary.profiles.filter(profile => matches(bigQueryRowText(profile))).map(profile => ({ bigQuery: profile }))]
@@ -1651,16 +1656,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             {tab === 'browse' && isBigQuery ? <>
               <div className="browse-toolbar"><span>Google Cloud projects</span><button className="ui-button" data-control-variant="secondary" type="button" disabled={bigQueryLists.projectsBusy || locked || !bigQueryReady(bigQuery) && !bigQueryCredentialReady(bigQuery)} onClick={() => void bigQueryLists.loadProjects()}>Refresh</button></div>
               {bigQueryLists.projectsBusy && <p className="connection-empty">Loading projects…</p>}
-              {bigQueryLists.projects.filter(project => matches(`${project.id} ${project.friendlyName ?? ''}`)).map(project => <button type="button" className="discovered-server" disabled={locked} key={project.id} onClick={() => { bigQueryUpdate({ project: project.id, ...project.id !== bigQuery.project ? { dataset: undefined } : {} }); setBigQuerySelectedId(undefined) }}><Icon name="project" /><span>{project.id}</span><small>{project.friendlyName}</small></button>)}
+              {matchingProjects.map(project => <button type="button" className="discovered-server" disabled={locked} key={project.id} onClick={() => { bigQueryUpdate({ project: project.id, ...project.id !== bigQuery.project ? { dataset: undefined } : {} }); setBigQuerySelectedId(undefined) }}><Icon name="project" /><span>{project.id}</span><small>{project.friendlyName}</small></button>)}
               {!bigQueryLists.projectsBusy && !bigQueryLists.projects.length && <p className="connection-empty">{bigQueryCredentialReady(bigQuery) ? 'No projects listed. You can type a project id.' : 'Choose the credential to list its projects.'}</p>}
+              {!bigQueryLists.projectsBusy && bigQueryLists.projects.length > 0 && matchingProjects.length === 0 && <p className="connection-empty">No matching projects.</p>}
               {bigQueryLists.projectsNote && <p className="field-note">{bigQueryLists.projectsNote}</p>}
               {bigQueryLists.account.state === 'ok' && bigQueryLists.projects.length > 0 && <p className="field-note">Projects visible to {bigQueryLists.account.account.account}.</p>}
             </> : tab === 'history' ? <><details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, 'No favorite connections')}</details>{savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}<details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, 'No recent connections')}</details></> : <>
               <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
               {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
                 {browseBusy && <p className="connection-empty">Discovering {scope} servers…</p>}
-                {servers.filter(server => matches(server.server)).map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => changeServer(server.server, { database: '', password: '', displayName: '' })}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
+                {matchingServers.map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => changeServer(server.server, { database: '', password: '', displayName: '' })}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
                 {!browseBusy && !servers.length && <p className="connection-empty">No servers found. You can type a server name.</p>}
+                {!browseBusy && servers.length > 0 && matchingServers.length === 0 && <p className="connection-empty">No matching servers.</p>}
                 {browseNote && <p className="field-note">{browseNote}</p>}
               </>}
             </>}

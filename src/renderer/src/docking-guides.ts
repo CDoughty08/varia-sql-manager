@@ -77,6 +77,9 @@ export function landingRect(rect: Rect, position: Position): Rect {
   return { x: rect.x + (position === 'right' ? rect.width / 2 : 0), y: rect.y + (position === 'bottom' ? rect.height / 2 : 0),
     width: rect.width / (horizontal ? 2 : 1), height: rect.height / (horizontal ? 1 : 2) }
 }
+function sameRect(a: Rect | undefined, b: Rect): boolean {
+  return a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
 function bounds(element: HTMLElement): Rect { const box = element.getBoundingClientRect(); return { x: box.x, y: box.y, width: box.width, height: box.height } }
 function place(element: HTMLElement, rect: Rect) { Object.assign(element.style, { left: rect.x + 'px', top: rect.y + 'px', width: rect.width + 'px', height: rect.height + 'px' }) }
 function glyph(position: Position, edge: boolean) {
@@ -96,7 +99,12 @@ export class DockingGuides implements PositionResolver {
   private readonly layer: HTMLDivElement
   private readonly preview: HTMLDivElement
   private readonly compass: HTMLDivElement
+  private readonly pool: { readonly position: Position; readonly edge: boolean; readonly element: HTMLElement }[] = []
+  private compassAttached = false
   private cells: { cell: GuideCell; element: HTMLElement }[] = []
+  private activeCell: HTMLElement | null = null
+  private lastCompassRect?: Rect
+  private moveFrame = 0
   private source: IDockviewPanel | DockviewGroupPanel | null = null
   private sourceIds = new Set<string>()
   private target: DockviewGroupPanel | null = null
@@ -138,17 +146,31 @@ export class DockingGuides implements PositionResolver {
     this.compass = this.doc.createElement('div')
     this.layer.className = 'docking-guides'; this.layer.hidden = true; this.layer.setAttribute('aria-hidden', 'true')
     this.preview.className = 'docking-preview'; this.preview.hidden = true
-    this.compass.className = 'docking-compass'
+    this.compass.className = 'docking-compass'; this.compass.hidden = true
+    // Pre-create the 9 guide cells (and parse their SVG glyphs) once; attach them only while this compass is visible
+    // so multiple DockingGuides instances in one document never expose duplicate guide cells while idle.
+    for (const edge of [false, true]) for (const position of directions) {
+      if (edge && position === 'center') continue
+      const element = this.doc.createElement('span')
+      element.className = 'docking-guide-cell'
+      element.dataset.guidePosition = position
+      element.dataset.guideScope = edge ? 'workspace' : 'panel'
+      element.title = position === 'center' ? 'Tab into this panel' : 'Dock ' + position + (edge ? ' of workspace' : ' of panel')
+      element.innerHTML = glyph(position, edge)
+      this.pool.push({ position, edge, element })
+    }
     this.layer.append(this.preview, this.compass); this.doc.body.append(this.layer)
     this.disposables.push(api.onWillDragPanel(event => this.start(event.panel, event.nativeEvent)),
       api.onWillDragGroup(event => this.start(event.group, event.nativeEvent)),
       api.onWillShowOverlay(event => {
+        this.flushPendingMove()
         if (!this.source && 'pointerId' in event.nativeEvent) { event.preventDefault(); return }
         const hit = this.hit(event.nativeEvent.clientX, event.nativeEvent.clientY)
         const guided = this.source && (hit || event.kind === 'content' || event.kind === 'edge')
         if (guided && (!hit || event.position !== hit.position || (hit.edge ? !event.edge : event.group !== this.target || event.kind !== 'content'))) event.preventDefault()
       }),
       api.onWillDrop(event => {
+        this.flushPendingMove()
         if (!this.source && 'pointerId' in event.nativeEvent) event.preventDefault()
         else {
           const hit = this.hit(event.nativeEvent.clientX, event.nativeEvent.clientY)
@@ -245,18 +267,37 @@ export class DockingGuides implements PositionResolver {
   private owns(event: PointerEvent) { return this.pointerId === undefined || event.pointerId === this.pointerId }
   private pointerCancelled = (event: PointerEvent) => { if (this.owns(event)) this.cancel() }
   private blurred = () => { if ((this.source && this.pendingEnd === undefined) || this.external) this.cancel() }
-  private move = (event: PointerEvent) => {
-    if (!this.source || !this.owns(event) || this.pendingEnd !== undefined) return
-    // Recover if the release happened outside the page and never reached our listeners.
-    if ((event.buttons & 1) === 0) { this.cancel(); return }
-    this.point = { x: event.clientX, y: event.clientY }
-    this.screen = { x: event.screenX, y: event.screenY }
+  private cancelMoveFrame(): void {
+    if (!this.moveFrame) return
+    this.view.cancelAnimationFrame(this.moveFrame)
+    this.moveFrame = 0
+  }
+  private flushPendingMove(): void {
+    if (!this.moveFrame) return
+    this.cancelMoveFrame()
+    this.flushMove()
+  }
+  private flushMove(): void {
+    if (this.disposed || !this.source || this.pendingEnd !== undefined) return
     const outside = this.isOutsideViewport(this.point)
     if (!outside) this.cursorFresh = false
     this.refresh()
     this.refreshRemote()
     if (outside && this.crossWindow && this.snapshot?.mixedDpi && this.useOsCursor) {
       this.pollMixedDpi(!this.cursorFresh)
+    }
+  }
+  private move = (event: PointerEvent) => {
+    if (!this.source || !this.owns(event) || this.pendingEnd !== undefined) return
+    // Recover if the release happened outside the page and never reached our listeners.
+    if ((event.buttons & 1) === 0) { this.cancel(); return }
+    this.point = { x: event.clientX, y: event.clientY }
+    this.screen = { x: event.screenX, y: event.screenY }
+    if (!this.moveFrame) {
+      this.moveFrame = this.view.requestAnimationFrame(() => {
+        this.moveFrame = 0
+        this.flushMove()
+      })
     }
   }
   private key = (event: KeyboardEvent) => {
@@ -303,15 +344,29 @@ export class DockingGuides implements PositionResolver {
       this.failed(error)
     }
   }
+  private clearActiveCell(): void {
+    if (!this.activeCell) return
+    this.activeCell.classList.remove('active')
+    this.activeCell = null
+  }
+  private hideCompass(): void {
+    this.clearActiveCell()
+    this.compass.hidden = true
+    if (this.compassAttached) {
+      this.compass.replaceChildren()
+      this.compassAttached = false
+    }
+    this.cells = []
+    this.lastCompassRect = undefined
+  }
   private refresh() {
     this.preview.hidden = true
     this.emptyTarget = false
     const rootRect = bounds(this.root)
-    if ((!this.source && !this.external) || !contains(rootRect, this.point.x, this.point.y)) { this.layer.hidden = true; this.cells = []; this.target = null; return }
+    if ((!this.source && !this.external) || !contains(rootRect, this.point.x, this.point.y)) { this.layer.hidden = true; this.hideCompass(); this.target = null; return }
     if (this.external && this.api.groups.length === 0) {
       this.target = null
-      this.cells = []
-      this.compass.replaceChildren()
+      this.hideCompass()
       this.emptyTarget = true
       this.layer.hidden = false
       place(this.preview, rootRect)
@@ -327,28 +382,37 @@ export class DockingGuides implements PositionResolver {
     }
     this.target ??= candidates[0] ?? null
     // Keep the compass attached to the hovered destination, even while crossing its cells.
-    if (!this.target) { this.layer.hidden = true; this.cells = []; return }
+    if (!this.target) { this.layer.hidden = true; this.hideCompass(); return }
     this.layer.hidden = false
+    this.compass.hidden = false
+    if (!this.compassAttached) {
+      this.compass.append(...this.pool.map(item => item.element))
+      this.compassAttached = true
+    }
     const rect = bounds(this.target.element)
-    this.cells = guideCells(rect).map(cell => {
-      const element = this.doc.createElement('span')
-      element.className = 'docking-guide-cell'; element.dataset.guidePosition = cell.position
-      element.dataset.guideScope = cell.edge ? 'workspace' : 'panel'
-      element.title = cell.position === 'center' ? 'Tab into this panel' : 'Dock ' + cell.position + (cell.edge ? ' of workspace' : ' of panel')
-      element.innerHTML = glyph(cell.position, cell.edge); place(element, cell)
-      this.compass.append(element)
-      return { cell, element }
-    })
-    // Replace in one operation: the guide never intercepts the pointer drag.
-    this.compass.replaceChildren(...this.cells.map(item => item.element))
+    if (!sameRect(this.lastCompassRect, rect) || this.cells.length === 0) {
+      const nextCells = guideCells(rect)
+      this.cells = nextCells.map((cell, index) => {
+        const element = this.pool[index].element
+        place(element, cell)
+        return { cell, element }
+      })
+      this.lastCompassRect = rect
+    }
     const hit = this.cells.find(({ cell }) => contains(cell, this.point.x, this.point.y))
+    const nextActive = hit?.element ?? null
+    if (nextActive !== this.activeCell) {
+      this.activeCell?.classList.remove('active')
+      nextActive?.classList.add('active')
+      this.activeCell = nextActive
+    }
     if (hit) {
-      hit.element.classList.add('active')
       place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position))
       this.preview.hidden = false
     }
   }
   resolve(args: PositionResolverArgs) {
+    this.flushPendingMove()
     if (!this.source) return null
     const hit = this.hit(args.event.clientX, args.event.clientY)
     if (!hit || !args.zones.has(hit.position)) return null
@@ -361,6 +425,7 @@ export class DockingGuides implements PositionResolver {
   }
   private end = (event: PointerEvent) => {
     if (!this.source || !this.owns(event) || this.pendingEnd !== undefined) return
+    this.cancelMoveFrame()
     // The release can carry the final position even when no move was delivered there.
     this.point = { x: event.clientX, y: event.clientY }
     this.screen = { x: event.screenX, y: event.screenY }
@@ -498,6 +563,7 @@ export class DockingGuides implements PositionResolver {
     const active = !!this.source || this.external
     const remote = this.remoteTarget
     this.remoteTarget = undefined
+    this.cancelMoveFrame()
     clearTimeout(this.pendingEnd); this.pendingEnd = undefined
     clearTimeout(this.mixedDpiTimer); this.mixedDpiTimer = undefined
     this.external = false
@@ -509,7 +575,7 @@ export class DockingGuides implements PositionResolver {
     this.cursorFresh = false
     this.mixedDpiInFlight = false
     this.mixedDpiPending = false
-    this.source = null; this.cells = []; this.target = null; this.compass.replaceChildren(); this.layer.hidden = true; this.preview.hidden = true
+    this.source = null; this.target = null; this.hideCompass(); this.layer.hidden = true; this.preview.hidden = true
     if (active) {
       try { this.dragEnded() } catch (error) { this.failed(error) }
     }

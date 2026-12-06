@@ -2404,4 +2404,55 @@ describe('Round 6 Editor Surfaces regressions', () => {
     await act(async () => { btn.click() })
     expect(documents.get(tab.id)!.multiTargets!.map(t => t.database)).toEqual(['SalesDB', 'SalesDB'])
   })
+
+  it('M10: reports total selected targets vs shown targets in MultiTargetPopover when filter hides selected rows', async () => {
+    const { connections, documents, databaseList, mount } = uiFixture()
+    const dbMap = new Map<string, readonly DatabaseInfo[]>()
+    const names = ['Prod-East', 'Prod-West', 'Staging-1', 'Dev-1', 'Dev-2', 'QA-1', 'QA-2', 'Archive-1', 'Archive-2']
+    names.forEach((name, index) => {
+      const id = `sql-${index + 1}`
+      addSqlConnection(connections, id, name, { database: 'master' })
+      dbMap.set(id, [{ name: 'master', isSystem: true, isSnapshot: false }])
+    })
+    vi.spyOn(databaseList, 'getSnapshot').mockReturnValue(dbMap)
+    vi.spyOn(databaseList, 'reload').mockResolvedValue()
+
+    const tab = documents.openMultiQuery({
+      mode: 'same',
+      targets: [
+        { connectionId: 'sql-1', provider: 'sqlserver', database: 'master', enabled: true },
+        { connectionId: 'sql-2', provider: 'sqlserver', database: 'master', enabled: true },
+        { connectionId: 'sql-3', provider: 'sqlserver', database: 'master', enabled: true }
+      ]
+    })
+
+    const { host } = await mount(createElement(MultiTargetPopover, { tabId: tab.id }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
+
+    const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
+    const countEl = () => dialog.querySelector<HTMLElement>('.multi-target-section-count')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+
+    // Unfiltered: exact total count without "(X shown)".
+    expect(countEl().textContent).toBe('3 of 9 selected')
+    expect(countEl().title).toBe('')
+
+    // Filter to "Dev": 0 shown selected, but all 3 off-filter selected targets are still reported with warning tooltip.
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(filterInput, 'Dev')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(countEl().textContent).toBe('3 of 9 selected (0 shown)')
+    expect(countEl().title).toContain('3 selected targets are hidden by the current filter')
+
+    // Filter to "Prod-East": 1 shown selected out of 3 total selected (2 hidden).
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(filterInput, 'Prod-East')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(countEl().textContent).toBe('3 of 9 selected (1 shown)')
+    expect(countEl().title).toContain('2 selected targets are hidden by the current filter')
+  })
 })

@@ -391,4 +391,46 @@ describe('Connect dialog: BigQuery', () => {
     // A live connection with these settings follows what Save named at once.
     expect(connectedWith).toHaveBeenLastCalledWith(expect.objectContaining({ costPrompt: true, costThreshold: 0 }), true)
   })
+  it('focuses #connect-bq-project directly without jumping from #connect-server when fresh dialog loads BigQuery as last used (H30)', async () => {
+    const recentBq: BigQueryConnectionProfile = {
+      id: id(20),
+      options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' },
+      favorite: false, lastConnected: '2026-11-12T10:00:00.000Z'
+    }
+    const view = await mount({ bigQuery: [recentBq], sqlLastConnected: '2026-11-10T10:00:00.000Z' })
+    expect(view.$('#connect-bq-project')).not.toBeNull()
+    expect(document.activeElement).toBe(view.$('#connect-bq-project'))
+  })
+  it('trims Browse filters and shows explicit empty states when filter excludes all projects or servers (M9)', async () => {
+    const view = await mount({ initial: { provider: 'bigquery', project: '', authentication: 'gcloud' } })
+    await view.click('Browse')
+    // Wait for projects to populate via Refresh.
+    await view.click('Refresh')
+    expect(view.host.querySelectorAll('.discovered-server').length).toBeGreaterThan(0)
+    // Leading/trailing whitespace is trimmed when filtering BigQuery projects.
+    await view.set('.connection-filter', '  varia-alpha  ')
+    const matchedProjects = [...view.host.querySelectorAll<HTMLButtonElement>('.discovered-server')].map(el => el.textContent)
+    expect(matchedProjects).toHaveLength(1)
+    expect(matchedProjects[0]).toContain('varia-alpha')
+    // Non-matching filter renders explicit empty state instead of blank space.
+    await view.set('.connection-filter', '   no-such-project   ')
+    expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
+    expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching projects.')
+
+    // SQL Server Browse: trims filter and shows "No matching servers." when all discovered servers are filtered out.
+    const discover = vi.fn(async () => ({
+      ok: true as const,
+      value: { servers: [{ server: 'SQL-LOCAL-01', version: '16.0', scope: 'local' as const }, { server: 'SQL-DEV-02', version: '16.0', scope: 'local' as const }] }
+    }))
+    ;(window.varia as unknown as { discoverServers: typeof discover }).discoverServers = discover
+    await view.click('SQL Server')
+    await view.set('.connection-filter', '')
+    await view.click('Refresh')
+    expect(discover).toHaveBeenCalled()
+    await view.set('.connection-filter', '  sql-local  ')
+    expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(1)
+    await view.set('.connection-filter', '  no-such-server  ')
+    expect(view.host.querySelectorAll('.discovered-server')).toHaveLength(0)
+    expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching servers.')
+  })
 })
