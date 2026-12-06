@@ -2,6 +2,7 @@ import { multiQueryTargetStatuses, type BigQuerySessionInfo, type ConnectionInfo
 import type { JobsWithoutTabReview, RestoredJob } from '../../../shared/bigquery/jobs'
 import type { BigQueryPreviewTarget } from '../../../shared/bigquery/objects'
 import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
+import type { QueryParseResult } from '../../../shared/query-parse'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../../shared/providers'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
@@ -29,7 +30,7 @@ export interface RunningQuery {
   /** Pre-dispatch gate (multi-target dry-runs or prompts): nothing sent to the backend yet; Cancel stops locally. */
   readonly gated?: true
   readonly startedAt: number
-  readonly kind?: 'estimate' | 'attach' | 'preview'
+  readonly kind?: 'estimate' | 'parse' | 'attach' | 'preview'
   readonly estimateMode?: EstimatedPlanMode
   readonly jobId?: string
   /** A re-attach to a finished job, which only reads its results. */
@@ -80,7 +81,7 @@ export interface QueryState {
   /** A Reset of the BigQuery session's defaults in flight: Reset waits for it rather than sending another. */
   readonly resettingBigQuery?: true
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string } }
-export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
+export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
 const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
 const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
@@ -445,7 +446,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const entry = planned === 'leaveCommit' || planned === 'leaveRollback' ? 'leave' : planned
     if (this.disposed || (entry !== 'leave' && entry !== 'cancelJob')) return
     const ids = this.heldJobIds(tabId), state = this.getSnapshot()[tabId]
-    const running = !!state?.running && state.running.kind !== 'estimate'
+    const running = !!state?.running && state.running.kind !== 'estimate' && state.running.kind !== 'parse'
     if (running) this.forgotten.add(state!.running!.queryId)
     if (state?.jobs) { const { jobs: _jobs, ...rest } = state; this.update(tabId, rest) }
     const key = this.documents.get(tabId)?.jobKey ?? this.jobKeys.get(tabId)
@@ -521,7 +522,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const state = this.getSnapshot()[id]
     // A run still in its estimate or cost prompt sent nothing: the prompt stops it like any query.
     // Preview Rows reads a table without a job: it is stopped like any query.
-    if (state?.running && state.running.kind !== 'estimate' && state.running.kind !== 'preview' && !state.running.finished && !this.isGated(id)) return true
+    if (state?.running && state.running.kind !== 'estimate' && state.running.kind !== 'parse' && state.running.kind !== 'preview' && !state.running.finished && !this.isGated(id)) return true
     // A finished job's reference waits only for its results: nothing to cancel or leave running.
     const jobs = (state?.jobs ?? []).filter(job => job.state === 'running')
     if (!jobs.length) return false
@@ -959,6 +960,51 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.runs.set(tabId, run)
     return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
   }
+  /** Runs SQL Server syntax-only parse (`SET PARSEONLY ON`) on an isolated connection without touching the tab's session. */
+  parse(tabId = this.documents.getSnapshot().activeId): Promise<void> {
+    const document = this.documents.get(tabId)
+    if (!this.canExecute(tabId) || !document || !isQueryDocument(document) || document.multiMode || !document.connectionId) return Promise.resolve()
+    const connection = this.getConnection(document.connectionId)
+    if (!connection || connection.providerId === 'bigquery') return Promise.resolve()
+    this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+    const run = this.runParse(tabId)
+    this.runs.set(tabId, run)
+    return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
+  }
+  private async runParse(tabId: string): Promise<void> {
+    const document = this.documents.get(tabId)
+    if (!document || !document.connectionId) return
+    const connectionId = document.connectionId
+    const { sql, startLine } = this.documents.getExecuteText(tabId)
+    if (!sql.trim()) return
+    const requestId = crypto.randomUUID(), previous = this.getSnapshot()[tabId]
+    const revision = this.documents.revision(tabId)
+    this.sources.set(tabId, { queryId: requestId, revision })
+    this.update(tabId, { ...previous, running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'parse' }, error: undefined })
+    this.results.begin(tabId, requestId, undefined, { parseOnly: true })
+    this.events.emit({ type: 'query.outputSelected', tabId, view: 'messages' })
+    let result: QueryParseResult | undefined, error: string | undefined, code: ErrorCode | undefined
+    try {
+      if (!this.api.parseQuery) throw new Error('This SQL backend does not support query parsing.')
+      const response = await this.api.parseQuery({ connectionId, sessionId: tabId, database: document.database, sql, startLine, requestId })
+      if (response.ok) result = response.value
+      else { error = response.error; code = response.code }
+    } catch (failure) { error = errorText(failure) }
+    if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== requestId) return
+    if (result) {
+      await this.results.finish(tabId, requestId, { parse: result })
+      if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== requestId) return
+      const current = this.getSnapshot()[tabId]
+      const firstError = result.status === 'completed' ? undefined : result.messages.find(entry => entry.kind === 'error')?.text
+      this.update(tabId, { ...current, running: undefined, error: firstError })
+    } else {
+      await this.results.finish(tabId, requestId, { error, code })
+      if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== requestId) return
+      const current = this.getSnapshot()[tabId]
+      this.update(tabId, { ...current, running: undefined, error })
+    }
+    this.events.emit({ type: 'query.outputSelected', tabId, view: 'messages' })
+  }
   /** Shares only the tab's busy/cancel lifecycle. Estimates neither begin result streaming nor replace stored grids. */
   estimate(tabId = this.documents.getSnapshot().activeId, mode: EstimatedPlanMode = 'isolated'): Promise<void> {
     const document = this.documents.get(tabId)
@@ -1267,7 +1313,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   async prepareSessions(action: SessionAction, tabIds: readonly string[], connectingTo?: { readonly bigQuery: boolean }): Promise<PreparedSessions | undefined> {
     const candidates = tabIds.flatMap(id => {
       const document = this.documents.get(id), operation = this.getSnapshot()[id]?.running
-      const estimating = operation?.kind === 'estimate' && operation.estimateMode !== 'session', running = !!operation && !estimating
+      const estimating = (operation?.kind === 'estimate' && operation.estimateMode !== 'session') || operation?.kind === 'parse', running = !!operation && !estimating
       const multi = !!document?.multiMode
       // Multi-server tabs use ephemeral per-run sessions (no persistent idle transactions, no detachable BigQuery jobs):
       // running multi-target tabs are always prompted as ordinary executing queries and cancelled via query.cancel.
@@ -1302,7 +1348,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     for (const tab of candidates.filter(candidate => candidate.holding)) {
       const state = this.getSnapshot()[tab.id], held = this.heldJobIds(tab.id), jobIds = held.slice(0, sessionPromptLimits.jobIds)
       // A job it does not run is one left running (detached) or held after a failed run, or a restored one not re-attached yet.
-      const following = tab.running && !!state?.running && state.running.kind !== 'preview' && state.running.kind !== 'estimate' && !this.isGated(tab.id), estimateBytes = following ? state.running!.estimateBytes : undefined
+      const following = tab.running && !!state?.running && state.running.kind !== 'preview' && state.running.kind !== 'estimate' && state.running.kind !== 'parse' && !this.isGated(tab.id), estimateBytes = following ? state.running!.estimateBytes : undefined
       const connectionOf = this.documents.get(tab.id)?.connectionId, live = connectionOf ? this.getConnection(connectionOf) : undefined, heldHere = this.heldHere.get(tab.id)
       const inSession = (job: TabJob) => job.detached || !!live && !!heldHere?.has(this.attachKey(job, live))
       tab.job = { elapsedMs: tab.running && tab.operation ? Math.max(0, this.now() - tab.operation.startedAt) : 0, ...following ? {} : state?.jobs?.some(job => job.state === 'running') && state.jobs.filter(job => job.state === 'running').every(inSession) ? { detached: true as const } : { unattached: true as const }, ...estimateBytes !== undefined ? { estimateBytes } : {}, ...jobIds.length ? { jobIds } : {}, ...held.length > jobIds.length ? { moreJobIds: held.length - jobIds.length } : {} }

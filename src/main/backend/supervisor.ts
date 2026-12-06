@@ -71,7 +71,7 @@ export interface RequestOptions extends Pick<SendOptions, 'stream' | 'credit'> {
 }
 
 const connectResultSchema = z.object({ id: z.string().min(1).max(128) }).loose()
-const idOf = (params: unknown, key: 'connectionId' | 'sessionId' | 'queryId'): string | undefined => {
+const idOf = (params: unknown, key: 'connectionId' | 'sessionId' | 'queryId' | 'requestId'): string | undefined => {
   const value = params !== null && typeof params === 'object' ? (params as Record<string, unknown>)[key] : undefined
   return typeof value === 'string' ? value : undefined
 }
@@ -207,7 +207,11 @@ export class BackendSupervisor {
       this.sessions.set(sessionId, connection.generation)
       if (this.sessions.size > maxSessions) this.sessions.delete(this.sessions.keys().next().value!)
     }
-    const queryId = method === 'query.execute' || method === 'query.executeMulti' || method === 'query.attach' || method === 'results.remoteQuery' ? idOf(params, 'queryId') : undefined
+    const queryId = method === 'query.execute' || method === 'query.executeMulti' || method === 'query.attach' || method === 'results.remoteQuery'
+      ? idOf(params, 'queryId')
+      : method === 'query.parse' || method === 'plans.estimate'
+        ? idOf(params, 'requestId')
+        : undefined
     if (queryId !== undefined) {
       this.queries.delete(queryId)
       this.queries.set(queryId, connection.generation)

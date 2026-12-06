@@ -36,7 +36,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.status", "language.complete", "language.hover", "language.diagnostics", "language.refresh", "language.close", "language.definition",
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
-        "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.cancel", "query.session.close", "query.session.state",
+        "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state",
         "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
@@ -595,7 +595,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// copies and exports take one of 16 result slots.</summary>
     public RequestLane LaneOf(string method) => method switch
     {
-        "query.execute" or "query.executeMulti" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
+        "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
         "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
@@ -739,6 +739,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "tables.columns" => await ColumnsAsync(Read<TableArgs>(parameters, json), Token(context)),
         "query.execute" => await ExecuteAsync(Read<QueryArgs>(parameters, json), context),
         "query.executeMulti" => await ExecuteMultiAsync(Read<QueryMultiArgs>(parameters, json), context),
+        "query.parse" => await ParseAsync(Read<QueryParseArgs>(parameters, json), context),
         "plans.parse" => PlanParser.Read(Read<PlanParseArgs>(parameters, json), Token(context)),
         "plans.estimate" => await EstimateAsync(Read<EstimatedPlanArgs>(parameters, json), context),
         "query.cancel" => Cancel(Read<CancelArgs>(parameters, json)),

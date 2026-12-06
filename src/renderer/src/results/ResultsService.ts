@@ -372,6 +372,10 @@ export interface TabResults {
   readonly multi?: MultiRunState
   /** Authoritative multi-server completion summary once the run settles. */
   readonly multiSummary?: QueryMultiResult
+  /** Elapsed duration and completion timestamp for a `query.parse` run (no result sets). */
+  readonly parseSummary?: { readonly elapsedMs: number; readonly completedAt: string }
+  /** True for `query.parse` (`SET PARSEONLY ON`): status and announcements say parsing/parsed, never executed. */
+  readonly parseOnly?: true
   /** True when a multi-server run's virtual Summary tab is active. */
   readonly activeSummary?: true
   /** Combined result entries whose underlying server results changed (e.g. closed, loaded into memory, or re-run) and can be rebuilt or closed. */
@@ -510,6 +514,8 @@ interface Run {
   /** Multi-server / cross-engine run state. */
   multi?: MultiRunState
   multiSummary?: QueryMultiResult
+  parseSummary?: { readonly elapsedMs: number; readonly completedAt: string }
+  parseOnly?: true
   /** True when a multi-server run's virtual Summary view is active. */
   activeSummary: boolean
   /** `rolledBackPreview` flags received via `resultSet.meta`, keyed by `setKey`, so out-of-order arrivals still apply. */
@@ -758,7 +764,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
       completedBatches: 0, totalBatches: 0, view: multi ? 'results' : 'messages', manualView: false, strip: this.stripChoices.get(tabId) === true, stripManual: false,
-      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, notes: [], loads: new Map(),
+      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
     }
     run.subscription = this.client.onQueryEvent(queryId, event => {
@@ -851,7 +857,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!run || run.queryId !== queryId || run.status !== 'running') return
     run.subscription?.dispose()
     run.subscription = undefined
-    const { summary, multiSummary } = end
+    const { summary, multiSummary, parse } = end
     // Switches the summary carried, and those whose own announcement the run's end now replaces, said with the run's end
     // (one announcement replaces another).
     let switchNotes: string[] = this.unheardSwitches.get(tabId) ?? []
@@ -962,8 +968,18 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       run.totalBatches = summary.totalBatches
       run.summary = summary
       run.status = runStatus(summary)
+    } else if (parse) {
+      run.messages = parse.messages.slice(0, resultLimits.messages)
+      run.messagesTruncated = parse.messagesTruncated
+      run.completedBatches = parse.completedBatches
+      run.totalBatches = parse.totalBatches
+      run.parseSummary = { elapsedMs: parse.elapsedMs, completedAt: parse.completedAt }
+      run.status = parse.status
     } else {
-      run.status = end.code === 'BACKEND_LOST' ? 'lost' : 'failed'
+      run.status = end.code === 'BACKEND_LOST' ? 'lost'
+        : run.parseOnly && end.code === 'CANCELLED' ? 'cancelled'
+        : run.parseOnly && end.code === 'TIMEOUT' ? 'timedOut'
+        : 'failed'
       run.error = end.error ?? 'The query failed.'
       if (run.multi) {
         const targets = run.multi.targets.map(target => terminalMultiTargetPhases.has(target.phase) ? target : { ...target, phase: 'failed' as const })
@@ -981,7 +997,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!run.manualView) run.view = run.sets.length || hasMultiSummary(run) ? 'results' : run.status === 'completed' && run.planSets.length ? 'plan' : discardedSets(run) ? 'results' : 'messages'
     // A screen reader hears why there are no sets, as the Results view's notice shows it; focus does not move there.
     const discarded = discardedSets(run)
-    this.announce(tabId, completionSentence(run.status, run.sets.length, this.totalRows(run))
+    this.announce(tabId, completionSentence(run.status, run.sets.length, this.totalRows(run), run.parseOnly)
       + (discarded ? ` ${formatCount(discarded)} ${plural(discarded, 'result set')} ${discarded === 1 ? 'was' : 'were'} read and not kept: Discard results after execution is on.` : '')
       + switchNotes.map(note => ' ' + note).join(''))
     let retaining: Promise<void> | undefined
@@ -3315,6 +3331,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       jobNotice: run.jobNotice, sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
+      ...run.parseSummary ? { parseSummary: run.parseSummary } : {},
+      ...run.parseOnly ? { parseOnly: true as const } : {},
       ...run.activeSummary && hasMultiSummary(run) ? { activeSummary: true as const } : {},
       ...run.staleCombined.size ? { staleCombined: run.staleCombined } : {},
       ...run.combineWarnings.size ? { combineWarnings: run.combineWarnings } : {},

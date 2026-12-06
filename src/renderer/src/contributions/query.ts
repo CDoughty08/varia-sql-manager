@@ -97,6 +97,10 @@ export function queryContribution(
     }),
     // A results strip's Stop query and a split group's query bar name their own tab; menus, keys and the classic toolbar cancel the active one.
     commands.register('query.cancel', { run: args => queries.cancel(args?.tabId) }),
+    commands.register('query.parse', {
+      when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },
+      run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.parse(args?.tabId) }
+    }),
     commands.register('query.estimatePlan', {
       when: args => executesAttached(args?.tabId),
       run: args => { if (executesAttached(args?.tabId)) return queries.estimate(args?.tabId) }

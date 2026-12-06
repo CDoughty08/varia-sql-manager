@@ -6,7 +6,7 @@ import { multiQueryTargetStatuses } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { RunStatus } from './ResultsService'
-import { endedStatus, formatCount, formatElapsed, plural, statusLeads } from './status'
+import { endedStatus, formatCount, formatElapsed, parseStatusLeads, plural, statusLeads } from './status'
 
 /** `providerId` 'bigquery': the server is the project, the login the Google account the connection verified, and the
  *  database the default dataset. */
@@ -24,6 +24,8 @@ export interface QueryStatusRun {
   readonly status: RunStatus; readonly startedAt: number; readonly rowsRead: number; readonly summary?: { readonly status: Exclude<RunStatus, 'running' | 'lost' | 'closed'>; readonly elapsedMs: number }
   /** When a run without a summary ended, and how a run whose results were closed had ended (ResultsService). */
   readonly endedAt?: number; readonly closedFrom?: Exclude<RunStatus, 'running' | 'closed'>
+  /** Parse-only run (`query.parse`): uses parse wording and elapsed duration without row counts. */
+  readonly parseOnly?: true; readonly parseSummary?: { readonly elapsedMs: number; readonly completedAt: string }
 }
 export interface QueryStatusInput {
   readonly connection?: QueryStatusConnection
@@ -194,10 +196,11 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const live = connection && !connection.lost && !connection.disconnected ? connection : undefined
   // A closed run keeps the sentence of how it ended; one the backend lost reads as failed.
   const ended = bar && run && !input.running ? endedStatus(run.status, run.closedFrom ?? run.summary?.status) : undefined
+  const leads = run?.parseOnly ? parseStatusLeads : statusLeads
   let tone: QueryStatusTone, icon: QueryStatusIcon, text: string
-  if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = statusLeads.running }
+  if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = leads.running }
   else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.' }
-  else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? statusLeads.failed : statusLeads[ended] }
+  else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? leads.failed : leads[ended] }
   else if (live) { tone = 'ready'; icon = 'plug'; text = 'Connected.' }
   else { tone = 'disconnected'; icon = 'debug-disconnect'; text = 'Disconnected.' }
 
@@ -212,12 +215,12 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   // Before a first run, as in SSMS, a connected query shows 00:00:00 and 0 rows.
   const timed = bar && (!!run || !!live), mode = settings['textEditor.statusBar.executionTime']
   if (timed && mode !== 'none') {
-    const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
+    const elapsed = !run ? 0 : input.running ? input.now - run.startedAt : run.summary?.elapsedMs ?? run.parseSummary?.elapsedMs ?? Math.max(0, (run.endedAt ?? input.now) - run.startedAt)
     // End is the time of day the last run ended; a run still going shows how long it has taken.
     if (mode === 'end' && run && !input.running) segments.push({ key: 'time', label: 'End time', text: (input.formatTime ?? (time => new Date(time).toLocaleTimeString()))(run.startedAt + elapsed) })
     else segments.push({ key: 'time', label: 'Elapsed time', text: formatElapsed(elapsed) })
   }
-  if (timed && settings['textEditor.statusBar.showRowCount']) {
+  if (timed && !run?.parseOnly && settings['textEditor.statusBar.showRowCount']) {
     const rows = run?.rowsRead ?? 0
     segments.push({ key: 'rows', label: 'Rows', text: `${formatCount(rows)} ${plural(rows, 'row')}` })
   }

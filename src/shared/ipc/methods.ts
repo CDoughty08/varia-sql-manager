@@ -137,6 +137,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
     backstopMs: params => params.timeoutSeconds === 0 ? 0 : Math.min((multiQueryWaves(params) * params.timeoutSeconds + multiQueryMarginSeconds(params)) * 1000, maxTimerMs),
     ...both
   },
+  // ParseCapture: SQL Server SET PARSEONLY ON on an isolated connection; 30 s parse budget inside this 35 s deadline.
+  'query.parse': { kind: 'unary', lane: 'query', deadlineMs: 35_000 },
   'query.cancel': { ...control, ...both },
   // A re-attached BigQuery job runs like a query, as long as BigQuery takes; Stop is query.cancel.
   'query.attach': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: () => 0, providers: ['bigquery'] },
