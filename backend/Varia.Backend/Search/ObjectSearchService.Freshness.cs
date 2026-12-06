@@ -93,17 +93,20 @@ internal sealed partial class ObjectSearchService
             if (everywhere)
             {
                 MarkLocked(state, ServerScope);
-                foreach (var name in KnownNamesLocked(state)) MarkLocked(state, name);
+                foreach (var name in KnownNamesLocked(state))
+                    if (!state.Excluded.ContainsKey(name)) MarkLocked(state, name);
             }
             ILookup<string, string>? known = null;
             foreach (var database in databases)
             {
                 var key = database ?? ServerScope;
+                if (key.Length > 0 && state.Excluded.ContainsKey(key)) continue;
                 if (key.Length == 0 || state.Index.Get(key) is not null || state.Listed.Contains(key)) MarkLocked(state, key);
                 else
                 {
                     known ??= KnownNamesLocked(state).ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
-                    foreach (var name in known[key]) MarkLocked(state, name);
+                    foreach (var name in known[key])
+                        if (!state.Excluded.ContainsKey(name)) MarkLocked(state, name);
                 }
             }
         }
@@ -597,7 +600,7 @@ internal sealed partial class ObjectSearchService
                 }
                 foreach (var gone in targets.Where(name => name.Length > 0 && !listed.Contains(name) && !explicitResolved.Contains(name)))
                 {
-                    if (!excludedMap.ContainsKey(gone)) state.SqlStale.Remove(gone);
+                    state.SqlStale.Remove(gone);
                     state.Due.Remove(gone);
                 }
                 foreach (var oldEx in previousExcluded.Keys)

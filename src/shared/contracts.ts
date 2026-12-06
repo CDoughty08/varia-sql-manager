@@ -1038,7 +1038,7 @@ export interface NetworkMethods {
  *  (Clear Saved Search Indexes). `explorer.index.setMemoryLimit` applies Tools › Options' `objectExplorer.search.memoryLimitMiB`
  *  (512 to 16,384 MiB) to the running backend immediately. */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true; legacyFolder?: string }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
   'explorer.index.setMemoryLimit': { params: { limitMiB: number }; result: { limitBytes: number } }
 }

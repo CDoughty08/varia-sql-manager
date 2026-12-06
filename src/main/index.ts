@@ -9,7 +9,7 @@ import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
-import { cleanupLegacyIndexStore, IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
+import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
@@ -1177,12 +1177,12 @@ app.whenReady().then(async () => {
     defaultUserData: join(app.getPath('appData'), app.getName()), platform: process.platform, env: process.env, homeDir: homedir(),
     customUserDataDir: app.commandLine.hasSwitch('user-data-dir')
   })
-  void cleanupLegacyIndexStore(app.getPath('userData'), storeFolder)
+  const legacyStoreFolder = legacyIndexStoreFolder(app.getPath('userData'), storeFolder, process.platform)
   indexStore = new IndexStoreConfig({
     request: (params, generation) => backend.request('explorer.indexStore.configure', params, { generation }),
     onState: listener => backend.onState(listener), state: () => backend.state,
     settings: () => indexSettingsRead && !indexStoreSettingKeys.some(key => settings.wasReset(key)) ? indexStoreSettings(settings.current()) : undefined,
-    folder: storeFolder, keys: searchIndexKeys
+    folder: storeFolder, ...legacyStoreFolder ? { legacyFolder: legacyStoreFolder } : {}, keys: searchIndexKeys
   })
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
   const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged() }

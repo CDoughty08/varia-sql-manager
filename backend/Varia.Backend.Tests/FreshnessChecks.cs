@@ -1242,7 +1242,31 @@ internal static class FreshnessChecks
             && ageCheck.Status.Skipped.Select(s => s.Database).SequenceEqual(["BothDb"]),
             "stale check of other databases keeps manually-refreshed excluded databases held without re-opening or re-skipping them");
 
-        // 4. Transition: BothDb becomes normal (MULTI_USER + AUTO_CLOSE OFF) -> next check picks it up automatically and clears its skip; a dropped excluded DB loses its skip.
+        // 4. DDL marks (explicit and everywhere: true) skip excluded databases, even when manually refreshed and held, so no permanently stuck SqlStale mark can accumulate.
+        search.MarkSqlStale(id, "AutoCloseDb");
+        search.MarkSqlStale(id, "SingleUserDb");
+        search.MarkSqlStaleIn(id, [], everywhere: true);
+        var staleAfterDdl = search.SqlStaleOf(id);
+        check(!staleAfterDdl.Contains("AutoCloseDb") && !staleAfterDdl.Contains("SingleUserDb") && !staleAfterDdl.Contains("BothDb")
+            && staleAfterDdl.Contains("Sales") && staleAfterDdl.Contains("RestrictedDb"),
+            $"DDL stale marks (explicit and everywhere) skip excluded databases ({string.Join(",", staleAfterDdl)})");
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(search.SqlStaleOf(id).Count == 0 && search.IndexStatus(new(id)).Status.Stale is null,
+            "after checking normal DDL-marked databases, no stale count remains from excluded databases");
+
+        // 5. Transition to excluded: a DDL-marked database that becomes AUTO_CLOSE/SINGLE_USER before CheckSqlAsync loses its SqlStale mark (no permanently stuck stale badge).
+        search.MarkSqlStale(id, "Sales");
+        bulkNames.Remove("Sales");
+        excluded.Add(new("Sales", AutoClose: true, SingleUser: false));
+        var afterBecameExcluded = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(search.SqlStaleOf(id).Count == 0 && afterBecameExcluded.Status.Stale is null,
+            $"a DDL-marked database that transitions to AUTO_CLOSE/SINGLE_USER clears its SqlStale mark on CheckSqlAsync (stale={afterBecameExcluded.Status.Stale})");
+        // Restore Sales to normal for subsequent transition checks.
+        excluded.RemoveAll(e => e.Name == "Sales");
+        bulkNames.Add("Sales");
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true, CheckAll: true), CancellationToken.None);
+
+        // 6. Transition from excluded: BothDb becomes normal (MULTI_USER + AUTO_CLOSE OFF) -> next check picks it up automatically and clears its skip; a dropped excluded DB loses its skip.
         bulkNames.Add("BothDb");
         excluded.RemoveAll(e => e.Name == "BothDb");
         excluded.Add(new("TempExcluded", AutoClose: true, SingleUser: false));

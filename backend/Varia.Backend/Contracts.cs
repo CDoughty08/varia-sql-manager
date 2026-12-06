@@ -34,7 +34,7 @@ internal sealed record IdentityArgs;
 /// the mode is encrypted (the files' key) or clearText (a value that only names files). LimitMiB is the disk limit, 64 to
 /// 262,144. KeyReset, only true and only with encrypted, says main made a new key because the old one could no longer be read.
 /// The request is sensitive: its frame is zeroed once written.</summary>
-internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null);
+internal sealed record IndexStoreConfigureArgs(string Mode, string Folder, int? LimitMiB, string? Key = null, bool? KeyReset = null, string? LegacyFolder = null);
 /// <summary>The saved index as the Memory panel shows it: Mode is encrypted, clearText, disabled, noKeyStore, unavailable (the
 /// folder cannot be used), heldElsewhere, damaged or noEngine; Files is the units with a saved generation (a name kept from the
 /// file-per-unit store) and Bytes what they store; LimitBytes is the disk limit; PagesBytes is the database's pages in use
