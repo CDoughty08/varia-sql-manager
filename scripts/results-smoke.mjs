@@ -2759,7 +2759,7 @@ try {
   await expect(sorting).toHaveCount(0)
   await expect(operationNotice(page)).toHaveText('Sort cancelled. The grid kept its previous order.')
   await expect(header('clipped')).not.toHaveAttribute('aria-sort', /./)
-  await expect(grid()).not.toHaveAttribute('aria-busy', /./)
+  await expect(grid()).toHaveAttribute('aria-busy', 'false')
   await rm(holdSort)
   await header('maybe').hover()
   await sortButton('maybe').click()
