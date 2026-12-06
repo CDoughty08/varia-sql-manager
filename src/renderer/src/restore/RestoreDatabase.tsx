@@ -288,7 +288,7 @@ function RunPanel({ state, run, service }: { readonly state: RestoreState; reado
       {running && <span className="restore-run-overall">
         <span>about {overall} %</span>
         <span className="step-list-progress" role="progressbar" aria-label={`Restoring ${run.database}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={overall} aria-valuetext={`About ${overall} percent`}>
-          <span className="step-list-fill" style={{ width: `${overall}%` }} />
+          <span className="step-list-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(100, overall)) / 100})` }} />
         </span>
       </span>}
     </div>

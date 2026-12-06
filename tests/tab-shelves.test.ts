@@ -39,8 +39,8 @@ function fixture(pinnedCount = 6, unpinnedCount = 6, restoredRows = { pinned: 1,
   element.append(header, content)
   header.append(list)
   list.style.setProperty('--varia-documentTab', '36px')
-  Object.defineProperty(list, 'clientWidth', { get: () => size.width })
-  Object.defineProperty(element, 'clientHeight', { get: () => size.height })
+  Object.defineProperty(list, 'clientWidth', { configurable: true, get: () => size.width })
+  Object.defineProperty(element, 'clientHeight', { configurable: true, get: () => size.height })
   list.getBoundingClientRect = () => new DOMRect(20, 100, size.width, parseFloat(list.style.height) || 36)
   const nodes = new Map(tabs.map(tab => {
     const node = document.createElement('div'), content = document.createElement('div')
@@ -893,5 +893,56 @@ describe('editor group tab shelves', () => {
       act(() => { root.unmount() })
       host.remove()
     }
+  })
+
+  it('batches geometric reads before style writes in refresh() and ignores inner tab mutations (dirty dots / spinners)', () => {
+    const view = fixture(4, 6)
+    view.resize(338, 288)
+    view.layout.setRows(true, 1)
+    view.layout.setRows(false, 2)
+    // Spy on clientHeight reads vs style.left/top writes during a full refresh with both visible and overflow tabs.
+    const events: string[] = []
+    const origHeightDesc = Object.getOwnPropertyDescriptor(view.group.element, 'clientHeight')
+    Object.defineProperty(view.group.element, 'clientHeight', {
+      configurable: true,
+      get: () => { events.push('read:clientHeight'); return view.size.height }
+    })
+    const trackedNodes = [...view.nodes.values()]
+    const spies = trackedNodes.map(node => vi.spyOn(node, 'toggleAttribute').mockImplementation((name, force) => {
+      events.push('write:attr')
+      return Element.prototype.toggleAttribute.call(node, name, force)
+    }))
+    try {
+      view.layout.refresh()
+      const firstWrite = events.findIndex(e => e.startsWith('write:'))
+      const lastRead = events.findLastIndex(e => e.startsWith('read:'))
+      expect(firstWrite).toBeGreaterThan(0)
+      expect(lastRead).toBeLessThan(firstWrite)
+      expect(events.filter(e => e === 'read:clientHeight')).toHaveLength(1)
+    } finally {
+      spies.forEach(s => s.mockRestore())
+      if (origHeightDesc) Object.defineProperty(view.group.element, 'clientHeight', origHeightDesc)
+    }
+
+    // Mutating inner tab elements (e.g., dirty dot or spinner span inside [data-tab-id]) does not schedule a layout refresh.
+    frames.clear()
+    const tabContent = view.nodes.get('p1')!.querySelector<HTMLElement>('[data-tab-id]')!
+    const dirtyDot = document.createElement('span')
+    dirtyDot.className = 'dirty-dot'
+    tabContent.append(dirtyDot)
+    dirtyDot.remove()
+    // Allow MutationObserver microtasks to deliver.
+    return Promise.resolve().then(() => {
+      expect(frames.size).toBe(0)
+      // Adding a new .dv-tab child directly under the list DOES schedule a single rAF layout refresh.
+      const added = document.createElement('div')
+      added.className = 'dv-tab'
+      view.list.append(added)
+      return Promise.resolve().then(() => {
+        expect(frames.size).toBe(1)
+        added.remove()
+        flushFrames()
+      })
+    })
   })
 })
