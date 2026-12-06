@@ -137,14 +137,17 @@ describe('QuickInput across popout and main windows (H55)', () => {
       root.render(createElement(WorkbenchProvider, { workbench, children: createElement(QuickInput) }))
     })
 
-    // Closed popout anchor must NOT portal into the closed popout document; falls back to main document.
+    // Closed popout anchor must NOT portal into the closed popout document; falls back to main document with default CSS placement.
     await act(async () => {
       quickInput.show({ ariaLabel: 'Search', placeholder: 'Search', noun: 'items', items: [{ id: 'a', label: 'Alpha' }], anchor: closedAnchor, onDidAccept: () => {} })
     })
     expect(popout.doc.body.querySelector('.quick-input')).toBeNull()
-    expect(document.body.querySelector('.quick-input')).not.toBeNull()
+    const closedFallback = document.body.querySelector<HTMLElement>('.quick-input')!
+    expect(closedFallback).not.toBeNull()
+    expect(closedFallback.style.top).toBe('')
+    expect(closedFallback.style.left).toBe('')
 
-    // Disconnected anchor in an open popout must also fall back to the active document.
+    // Disconnected anchor in an open popout must also fall back to the active document with no inline anchored placement.
     ;(popout.win as { closed: boolean }).closed = false
     closedAnchor.remove()
     await act(async () => { quickInput.hide('cancel') })
@@ -152,6 +155,9 @@ describe('QuickInput across popout and main windows (H55)', () => {
       quickInput.show({ ariaLabel: 'Search', placeholder: 'Search', noun: 'items', items: [{ id: 'b', label: 'Beta' }], anchor: closedAnchor, onDidAccept: () => {} })
     })
     expect(popout.doc.body.querySelector('.quick-input')).toBeNull()
-    expect(document.body.querySelector('.quick-input')).not.toBeNull()
+    const detachedFallback = document.body.querySelector<HTMLElement>('.quick-input')!
+    expect(detachedFallback).not.toBeNull()
+    expect(detachedFallback.style.top).toBe('')
+    expect(detachedFallback.style.left).toBe('')
   })
 })

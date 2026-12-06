@@ -43,6 +43,8 @@ const liveAnchorDocument = (anchor: QuickInputView['anchor']): Document | undefi
   if (!doc || !doc.defaultView || doc.defaultView.closed) return undefined
   return doc
 }
+const isAnchorLiveOn = (anchor: QuickInputView['anchor'], surface: Document): anchor is NonNullable<QuickInputView['anchor']> =>
+  !!anchor && anchor.isConnected !== false && (!anchor.ownerDocument || liveAnchorDocument(anchor) === surface)
 
 export default function QuickInput() {
   const { quickInput } = useWorkbench()
@@ -105,9 +107,10 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
   // Opened from the header's search box, the widget drops down from it, centred on it and kept inside the window.
   useLayoutEffect(() => {
     const { anchor } = view, element = root.current
-    if (!anchor || !element) { setPlacement(undefined); return }
+    if (!isAnchorLiveOn(anchor, surface) || !element) { setPlacement(undefined); return }
     const host = element.ownerDocument.defaultView ?? window
     const place = () => {
+      if (!isAnchorLiveOn(anchor, surface)) { setPlacement(undefined); return }
       const box = anchor.getBoundingClientRect(), width = element.offsetWidth
       const left = Math.min(Math.max(windowMargin, (box.left + box.right - width) / 2), host.innerWidth - width - windowMargin)
       // Whole pixels keep its text and icons sharp.
@@ -163,7 +166,8 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
     </div>
   })
 
-  return <div ref={root} className="quick-input" role="dialog" aria-label={view.title ?? view.ariaLabel} style={placement ? { left: placement.left, right: 'auto', top: placement.top, margin: 0 } : undefined}
+  const activePlacement = isAnchorLiveOn(view.anchor, surface) ? placement : undefined
+  return <div ref={root} className="quick-input" role="dialog" aria-label={view.title ?? view.ariaLabel} style={activePlacement ? { left: activePlacement.left, right: 'auto', top: activePlacement.top, margin: 0 } : undefined}
     // Clicks inside the widget keep focus in the input (rows accept on click); the input itself still places the caret.
     onMouseDown={event => { if (event.target !== input.current) event.preventDefault() }}>
     {view.title && <div className="quick-input-title">{view.title}</div>}
