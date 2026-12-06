@@ -118,6 +118,28 @@ const winFormsBringToFrontResultSchema = z.object({
   hasWindow: z.boolean()
 }).strict()
 
+export const winFormsInputResultSchema = z.object({
+  accepted: z.boolean(),
+  active: z.boolean(),
+  screenX: z.number().int().optional(),
+  screenY: z.number().int().optional()
+}).strict()
+
+export const winFormsClipboardResultSchema = z.object({
+  ok: z.boolean(),
+  active: z.boolean(),
+  action: z.enum(['get', 'set']),
+  text: z.string().max(256 * 1024).optional(),
+  truncated: z.boolean().optional()
+}).strict()
+
+export const winFormsResizeResultSchema = z.object({
+  resized: z.boolean(),
+  active: z.boolean(),
+  width: z.number().int().min(1).max(3840),
+  height: z.number().int().min(1).max(2160)
+}).strict()
+
 const refreshedHostColumnSchema = z.object({
   name: z.string().min(1).max(260),
   lineageId: z.string().max(1024).optional(),
@@ -327,7 +349,10 @@ export function validateSsisHostResult<M extends SsisHostMethod>(method: M, valu
                 : method === 'ssisHost.connection.test' ? connectionTestResultSchema
                   : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
                     : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
-                      : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
+                      : method === 'ssisHost.winforms.input' ? winFormsInputResultSchema
+                        : method === 'ssisHost.winforms.clipboard' ? winFormsClipboardResultSchema
+                          : method === 'ssisHost.winforms.resize' ? winFormsResizeResultSchema
+                            : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
                         : method === 'ssisHost.exec.run' ? execRunResultSchema
                           : method === 'ssisHost.exec.resume' ? execResumeResultSchema
                             : method === 'ssisHost.exec.validate' ? execValidateResultSchema
@@ -535,6 +560,33 @@ export class SsisHostSupervisor {
   ): Promise<SsisHostMethods['ssisHost.winforms.bringToFront']['result']> {
     if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
     return this.request('ssisHost.winforms.bringToFront', params, options)
+  }
+
+  /** Forwards remote mouse/keyboard input to an active Tier 2A streamed WinForms session (off-STA, sensitive request). */
+  async sendWinFormsInput(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.input', params, options)
+  }
+
+  /** Explicit clipboard get/set bridge for an active Tier 2A streamed WinForms session (off-STA, sensitive req & resp). */
+  async winFormsClipboard(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.clipboard', params, options)
+  }
+
+  /** Synchronizes viewport resize into an active Tier 2A streamed WinForms session (off-STA). */
+  async resizeWinForms(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.resize', params, options)
   }
 
   /** Runs an SSIS package, single container, or Ctrl+Click partial subset strictly in memory inside Varia.SsisHost. */

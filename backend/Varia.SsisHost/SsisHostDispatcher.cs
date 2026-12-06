@@ -20,6 +20,8 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         "ssisHost.dpapi.unprotect",
         "ssisHost.connection.test",
         "ssisHost.winforms.open",
+        "ssisHost.winforms.input",
+        "ssisHost.winforms.clipboard",
         "ssisHost.metadata.refresh",
         "ssisHost.exec.run",
         "ssisHost.exec.validate",
@@ -40,6 +42,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         AdapterEmitter = new DynamicAdapterEmitter();
         StaDispatcher = staDispatcher;
         ModalTracker = new WinFormsModalTracker();
+        StreamSessions = new RemoteWinFormsSessionRegistry();
         WindowFocus = windowFocus ?? new Win32WindowFocus();
         ExecutionRegistry = new ExecutionRegistry();
         ownedDisposables.Add(ExecutionRegistry);
@@ -52,8 +55,11 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
         Register(new DpapiProtectHandler());
         Register(new DpapiUnprotectHandler());
         Register(new ConnectionTestHandler(RuntimeLoader));
-        Register(new WinFormsOpenHandler(StageStore, RuntimeLoader, AdapterEmitter, () => StaDispatcher, ModalTracker, WindowFocus));
+        Register(new WinFormsOpenHandler(StageStore, RuntimeLoader, AdapterEmitter, () => StaDispatcher, ModalTracker, WindowFocus, StreamSessions));
         Register(new WinFormsBringToFrontHandler(ModalTracker, WindowFocus));
+        Register(new WinFormsInputHandler(StreamSessions));
+        Register(new WinFormsClipboardHandler(StreamSessions, () => StaDispatcher));
+        Register(new WinFormsResizeHandler(StreamSessions));
         Register(new MetadataRefreshHandler(StageStore, RuntimeLoader));
         Register(new ExecutionRunHandler(StageStore, RuntimeLoader, AdapterEmitter, ExecutionRegistry));
         Register(new ExecutionResumeHandler(ExecutionRegistry));
@@ -70,6 +76,7 @@ internal sealed class SsisHostDispatcher : ISsisHostDispatcher
     public DynamicAdapterEmitter AdapterEmitter { get; }
     public StaDispatcher? StaDispatcher { get; }
     public WinFormsModalTracker ModalTracker { get; }
+    public RemoteWinFormsSessionRegistry StreamSessions { get; }
     public IWin32WindowFocus WindowFocus { get; }
     public ExecutionRegistry ExecutionRegistry { get; }
 

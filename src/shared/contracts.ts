@@ -64,6 +64,17 @@ import type {
   SsisRemoteHostTestResult
 } from './ssis-studio/remote-hosts.ts'
 import type {
+  SsisRemoteWinFormsClipboardInput,
+  SsisRemoteWinFormsClipboardResult,
+  SsisRemoteWinFormsEvent,
+  SsisRemoteWinFormsInputCommand,
+  SsisRemoteWinFormsInputResult,
+  SsisRemoteWinFormsOpenInput,
+  SsisRemoteWinFormsOpenResult,
+  SsisRemoteWinFormsResizeInput,
+  SsisRemoteWinFormsResizeResult
+} from './ssis-studio/remote-winforms.ts'
+import type {
   SsisCreateProjectInput,
   SsisHostStatusView,
   SsisPickedFolder,
@@ -1802,6 +1813,11 @@ export interface SsisStudioApi {
   uninstallLocalRemoteHost?(mode: SsisRemoteHostMode): Promise<ApiResult<SsisLocalRemoteHostStatus>>
   inspectRemoteExtension?(input: SsisRemoteExtInspectInput): Promise<ApiResult<SsisRemoteExtensionInspectResponse>>
   applyRemoteExtension?(input: SsisRemoteExtApplyInput): Promise<ApiResult<SsisRemoteExtensionApplyResponse>>
+  openRemoteWinForms?(input: SsisRemoteWinFormsOpenInput): Promise<ApiResult<SsisRemoteWinFormsOpenResult>>
+  sendRemoteWinFormsInput?(input: SsisRemoteWinFormsInputCommand): Promise<ApiResult<SsisRemoteWinFormsInputResult>>
+  remoteWinFormsClipboard?(input: SsisRemoteWinFormsClipboardInput): Promise<ApiResult<SsisRemoteWinFormsClipboardResult>>
+  resizeRemoteWinForms?(input: SsisRemoteWinFormsResizeInput): Promise<ApiResult<SsisRemoteWinFormsResizeResult>>
+  cancelRemoteWinForms?(sessionId: string): Promise<ApiResult<{ readonly cancelled: boolean }>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
@@ -1809,6 +1825,7 @@ export interface SsisStudioApi {
   onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
   onExecutionTargetsChanged?(callback: (snapshot: SsisExecutionTargetsSnapshot) => void): () => void
   onRemoteHostsChanged?(callback: (snapshot: SsisRemoteHostsSnapshot) => void): () => void
+  onRemoteWinFormsEvent?(callback: (event: SsisRemoteWinFormsEvent) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>

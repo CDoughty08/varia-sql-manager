@@ -45,6 +45,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       'ssisHost.dpapi.unprotect',
       'ssisHost.extensions.applyAndValidate',
       'ssisHost.extensions.inspect',
+      'ssisHost.winforms.clipboard',
       'ssisHost.winforms.open'
     ])
 

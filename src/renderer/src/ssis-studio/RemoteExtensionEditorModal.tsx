@@ -7,6 +7,7 @@ import {
   type SsisExtensionPropertyDescriptor
 } from '../../../shared/ssis-host/methods'
 import type { SsisRemoteExtensionInspectResponse } from '../../../shared/ssis-studio/remote-hosts'
+import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
 import { typeScale } from '../../../shared/theme/metrics'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -29,6 +30,7 @@ export interface RemoteExtensionEditorModalProps {
     readonly message: string
     readonly diagnostics: readonly SsisExtensionApplyDiagnostic[]
   }>
+  readonly onOpenNativeWinForms?: (mode: SsisRemoteWinFormsMode) => void
   readonly onClose: () => void
 }
 
@@ -177,6 +179,7 @@ export default function RemoteExtensionEditorModal({
   data,
   busy,
   onApply,
+  onOpenNativeWinForms,
   onClose
 }: RemoteExtensionEditorModalProps) {
   const workbench = useOptionalWorkbench()
@@ -319,10 +322,17 @@ export default function RemoteExtensionEditorModal({
     return [...map.entries()]
   }, [visibleTabProperties])
 
-  // Approved Tier 2 WinForms Escape Hatch tooltip (ALWAYS disabled in PR 8B-2!).
-  const tier2WinFormsTooltip = data.remoteWinFormsModes.length > 0
-    ? 'Remote WinForms streaming arrives in PR 8B-3'
-    : 'Requires User-Session mode or Windows Server RDS RemoteApp'
+  // Settled UX decision: enabled when host advertises interactive WinForms modes (User-Session or verified RDS RemoteApp);
+  // disabled with exact explanatory tooltip on Session 0 / policy-disabled hosts.
+  const preferredWinFormsMode: SsisRemoteWinFormsMode | undefined = data.remoteWinFormsModes.includes('embedded-stream')
+    ? 'embedded-stream'
+    : data.remoteWinFormsModes[0]
+  const canOpenTier2WinForms = Boolean(preferredWinFormsMode && onOpenNativeWinForms)
+  const tier2WinFormsTooltip = preferredWinFormsMode === 'embedded-stream'
+    ? `Stream native WinForms UI from ${data.targetLabel} (User-Session)`
+    : preferredWinFormsMode === 'rdp-remoteapp'
+      ? `Launch native WinForms UI via Windows Server RDS RemoteApp on ${data.targetLabel}`
+      : 'Requires User-Session mode or Windows Server RDS RemoteApp'
 
   const isBusy = busy || saving
 
@@ -512,21 +522,22 @@ export default function RemoteExtensionEditorModal({
       </div>
 
       <DialogFooter
-        leading={<span className="ssis-ext-tier2-wrap" title={tier2WinFormsTooltip}>
+        leading={<div className="ssis-ext-tier2-wrap" title={tier2WinFormsTooltip}>
           <button
             type="button"
             className="ui-button"
             data-control-variant="secondary"
-            disabled
-            aria-disabled="true"
+            disabled={!canOpenTier2WinForms || isBusy}
+            aria-disabled={!canOpenTier2WinForms || isBusy ? 'true' : undefined}
             title={tier2WinFormsTooltip}
             data-testid="ssis-ext-tier2-winforms-btn"
+            onClick={() => { if (preferredWinFormsMode && onOpenNativeWinForms) onOpenNativeWinForms(preferredWinFormsMode) }}
           >
             <Icon name="window" />
             <span>Open Native WinForms Editor…</span>
           </button>
           <span className="ssis-ext-tier2-note">{tier2WinFormsTooltip}</span>
-        </span>}
+        </div>}
         status={dirtyNames.size > 0 ? <span className="options-staged">{dirtyNames.size} unsaved {dirtyNames.size === 1 ? 'change' : 'changes'}</span> : undefined}
         trailing={<>
           <button

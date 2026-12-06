@@ -35,6 +35,7 @@ public static class Program
         RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
         RunSuite("ConnectionTestHandler & ExecutionHandler remote-host policy (TOCTOU-free DNS-SSRF, IPv4-mapped, AllowedRoots & junction escape)", () => ConnectionTestChecks.Run(Check));
         RunSuite("WinFormsHostHandler (IDtsTaskUI/IDtsComponentUI, TypeBuilder IServiceProvider, STA/MTA isolation, bringToFront)", () => WinFormsHostChecks.Run(Check));
+        RunSuite("RemoteWinFormsChecks (Tier 2A Session 0/locked refusal, <=192 KiB PNG/JPEG tiles, negative multi-monitor/DPI, sensitive flags, Tier 2B pipe round-trip)", () => RemoteWinFormsChecks.Run(Check));
         RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ExecutionHandler (in-memory subset disable, single container, Pause-at-Start PIDs, CANCEL, bounded burst queue)", () => ExecutionHandlerChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("ExecutionPerfSpan (sub-50ms coalesced timestamps, loop aggregation, 2,000-span cap, rowsPerSec, BuildOutcome)", () => ExecutionPerfSpanChecks.Run(Check));

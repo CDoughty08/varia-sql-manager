@@ -247,6 +247,10 @@ export interface SsisHostMethods {
       readonly taskName?: string
       readonly componentId?: string
       readonly componentName?: string
+      readonly stream?: boolean
+      readonly viewportWidth?: number
+      readonly viewportHeight?: number
+      readonly clientDpiScale?: number
     }
     result: {
       readonly changed: boolean
@@ -265,6 +269,54 @@ export interface SsisHostMethods {
       readonly focused: boolean
       readonly active: boolean
       readonly hasWindow: boolean
+    }
+  }
+  'ssisHost.winforms.input': {
+    params: {
+      readonly sessionId: string
+      readonly kind: 'mouseMove' | 'mouseDown' | 'mouseUp' | 'mouseWheel' | 'keyDown' | 'keyUp' | 'textInput'
+      readonly x?: number
+      readonly y?: number
+      readonly button?: 'left' | 'right' | 'middle'
+      readonly deltaY?: number
+      readonly keyCode?: number
+      readonly text?: string
+      readonly ctrl?: boolean
+      readonly alt?: boolean
+      readonly shift?: boolean
+    }
+    result: {
+      readonly accepted: boolean
+      readonly active: boolean
+      readonly screenX?: number
+      readonly screenY?: number
+    }
+  }
+  'ssisHost.winforms.clipboard': {
+    params: {
+      readonly sessionId: string
+      readonly action: 'get' | 'set'
+      readonly text?: string
+    }
+    result: {
+      readonly ok: boolean
+      readonly active: boolean
+      readonly action: 'get' | 'set'
+      readonly text?: string
+      readonly truncated?: boolean
+    }
+  }
+  'ssisHost.winforms.resize': {
+    params: {
+      readonly sessionId: string
+      readonly width: number
+      readonly height: number
+    }
+    result: {
+      readonly resized: boolean
+      readonly active: boolean
+      readonly width: number
+      readonly height: number
     }
   }
   'ssisHost.metadata.refresh': {
@@ -511,8 +563,11 @@ export const ssisHostMethodPolicies: { readonly [M in SsisHostMethod]: SsisHostM
   'ssisHost.dpapi.protect': { kind: 'unary', deadlineMs: 10_000, sensitive: true },
   'ssisHost.dpapi.unprotect': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true },
   'ssisHost.connection.test': { kind: 'unary', deadlineMs: 45_000, sensitive: true },
-  'ssisHost.winforms.open': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveResponse: true },
+  'ssisHost.winforms.open': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveResponse: true, sensitiveEvents: true },
   'ssisHost.winforms.bringToFront': { kind: 'unary', deadlineMs: 5_000 },
+  'ssisHost.winforms.input': { kind: 'unary', deadlineMs: 5_000, sensitive: true },
+  'ssisHost.winforms.clipboard': { kind: 'unary', deadlineMs: 10_000, sensitive: true, sensitiveResponse: true },
+  'ssisHost.winforms.resize': { kind: 'unary', deadlineMs: 5_000 },
   'ssisHost.metadata.refresh': { kind: 'unary', deadlineMs: 60_000, sensitive: true },
   'ssisHost.exec.run': { kind: 'unary', deadlineMs: 0, sensitive: true, sensitiveEvents: true },
   'ssisHost.exec.resume': { kind: 'unary', deadlineMs: 10_000 },

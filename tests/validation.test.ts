@@ -631,6 +631,7 @@ describe('IPC validation', () => {
       'ssisHost.dpapi.unprotect',
       'ssisHost.extensions.applyAndValidate',
       'ssisHost.extensions.inspect',
+      'ssisHost.winforms.clipboard',
       'ssisHost.winforms.open'
     ])
   })

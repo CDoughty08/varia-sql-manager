@@ -33,6 +33,8 @@ public sealed class MtlsHostServer : IAsyncDisposable
     private readonly RemoteSessionBridge sessionBridge;
     private readonly RemoteAuditLogger audit;
     private readonly IHostEnvironmentProbe? envProbe;
+    private readonly RemoteAppSessionService remoteAppService;
+    private readonly bool ownsRemoteAppService;
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
 
     private WebApplication? app;
@@ -42,14 +44,27 @@ public sealed class MtlsHostServer : IAsyncDisposable
         PairingService pairingService,
         RemoteSessionBridge sessionBridge,
         RemoteAuditLogger audit,
-        IHostEnvironmentProbe? envProbe = null)
+        IHostEnvironmentProbe? envProbe = null,
+        RemoteAppSessionService? remoteAppService = null)
     {
         this.policy = policy ?? throw new ArgumentNullException(nameof(policy));
         this.pairingService = pairingService ?? throw new ArgumentNullException(nameof(pairingService));
         this.sessionBridge = sessionBridge ?? throw new ArgumentNullException(nameof(sessionBridge));
         this.audit = audit ?? throw new ArgumentNullException(nameof(audit));
         this.envProbe = envProbe;
+        if (remoteAppService is not null)
+        {
+            this.remoteAppService = remoteAppService;
+            ownsRemoteAppService = false;
+        }
+        else
+        {
+            this.remoteAppService = new RemoteAppSessionService(policy, audit, envProbe);
+            ownsRemoteAppService = true;
+        }
     }
+
+    public RemoteAppSessionService RemoteAppSessions => remoteAppService;
 
     public Uri? BoundUri { get; private set; }
 
@@ -88,6 +103,7 @@ public sealed class MtlsHostServer : IAsyncDisposable
             throw new InvalidOperationException("MtlsHostServer is already started.");
 
         app = BuildApplication(useWindowsService);
+        remoteAppService.StartPipeListenerIfSupported();
         await app.StartAsync(ct).ConfigureAwait(false);
 
         var server = app.Services.GetRequiredService<IServer>();
@@ -191,6 +207,9 @@ public sealed class MtlsHostServer : IAsyncDisposable
 
         webApp.MapPost("/v2/rpc", HandleRpcStreamAsync);
         webApp.MapPost("/v2/session", HandleRpcStreamAsync);
+
+        webApp.MapPost("/v2/winforms/remoteapp/sessions", HandleRemoteAppCreateSessionAsync);
+        webApp.MapPost("/v2/winforms/remoteapp/await", HandleRemoteAppAwaitSessionAsync);
     }
 
     private async Task HandlePairAsync(HttpContext context)
@@ -329,6 +348,97 @@ public sealed class MtlsHostServer : IAsyncDisposable
             context.RequestAborted).ConfigureAwait(false);
     }
 
+    private async Task HandleRemoteAppCreateSessionAsync(HttpContext context)
+    {
+        var maxBodyFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (maxBodyFeature is not null && !maxBodyFeature.IsReadOnly)
+            maxBodyFeature.MaxRequestBodySize = RemoteAppSessionService.MaxSessionRequestBytes;
+
+        var cert = context.Connection.ClientCertificate!;
+        var thumb = PairingService.GetSha256Thumbprint(cert);
+        var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+        var body = await ReadJsonBodyAsync<RemoteAppSessionCreateRequest>(context).ConfigureAwait(false);
+        if (body is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(new { ok = false, error = "INVALID_BODY", message = "Invalid JSON RemoteApp session payload." }, JsonOptions).ConfigureAwait(false);
+            return;
+        }
+
+        var outcome = remoteAppService.CreateSession(thumb, remoteIp, body);
+        context.Response.StatusCode = outcome.HttpStatusCode;
+        if (outcome.Succeeded)
+        {
+            await context.Response.WriteAsJsonAsync(new
+            {
+                ok = true,
+                sessionId = outcome.SessionId,
+                expiresAtUtc = outcome.ExpiresAtUtc,
+                rdpHost = outcome.RdpHost,
+                rdpPort = outcome.RdpPort,
+                remoteAppAlias = outcome.RemoteAppAlias,
+                pipeName = outcome.PipeName
+            }, JsonOptions).ConfigureAwait(false);
+        }
+        else
+        {
+            await context.Response.WriteAsJsonAsync(new
+            {
+                ok = false,
+                error = outcome.ErrorCode,
+                message = outcome.ErrorMessage
+            }, JsonOptions).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleRemoteAppAwaitSessionAsync(HttpContext context)
+    {
+        var cert = context.Connection.ClientCertificate!;
+        var thumb = PairingService.GetSha256Thumbprint(cert);
+        var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+        var body = await ReadJsonBodyAsync<RemoteAppSessionAwaitRequest>(context).ConfigureAwait(false);
+        if (body is null || string.IsNullOrWhiteSpace(body.SessionId))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(new { ok = false, error = "INVALID_BODY", message = "sessionId is required." }, JsonOptions).ConfigureAwait(false);
+            return;
+        }
+
+        var outcome = await remoteAppService.AwaitSessionAsync(
+            thumb,
+            remoteIp,
+            body.SessionId,
+            body.TimeoutSeconds,
+            context.RequestAborted).ConfigureAwait(false);
+
+        if (context.RequestAborted.IsCancellationRequested) return;
+        context.Response.StatusCode = outcome.HttpStatusCode;
+        if (outcome.Succeeded)
+        {
+            await context.Response.WriteAsJsonAsync(new
+            {
+                ok = true,
+                changed = outcome.Changed,
+                cancelled = outcome.Cancelled,
+                dialogResult = outcome.DialogResult,
+                updatedXml = outcome.UpdatedXml,
+                warnings = outcome.Warnings,
+                errors = outcome.Errors
+            }, JsonOptions).ConfigureAwait(false);
+        }
+        else
+        {
+            await context.Response.WriteAsJsonAsync(new
+            {
+                ok = false,
+                error = outcome.ErrorCode,
+                message = outcome.ErrorMessage
+            }, JsonOptions).ConfigureAwait(false);
+        }
+    }
+
     private static async Task<T?> ReadJsonBodyAsync<T>(HttpContext context) where T : class
     {
         using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
@@ -346,5 +456,7 @@ public sealed class MtlsHostServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);
+        if (ownsRemoteAppService)
+            await remoteAppService.DisposeAsync().ConfigureAwait(false);
     }
 }

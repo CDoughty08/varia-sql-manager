@@ -14,6 +14,7 @@ const committedStages = new Map()
 const abortedIds = []
 const activeExecutions = new Map()
 let activeWinFormsSessionId = null
+let mockClipboardText = 'SELECT 1 AS MockRemoteClip'
 let generation = 0
 let helloSent = false
 
@@ -178,6 +179,39 @@ function handleRequest(id, envelope) {
         })
         return
       }
+      if (params.stream) {
+        const sid = params.sessionId ?? 'stream-session'
+        activeWinFormsSessionId = sid
+        const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+        send(FrameKind.EVENT, id, 0, {
+          type: 'winforms.sessionReady',
+          sessionId: sid,
+          width: params.viewportWidth ?? 800,
+          height: params.viewportHeight ?? 600,
+          dpi: 96,
+          dpiScale: 1,
+          virtualOriginX: 0,
+          virtualOriginY: 0,
+          hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+        })
+        send(FrameKind.EVENT, id, 0, {
+          type: 'winforms.frame',
+          sessionId: sid,
+          seq: 1,
+          fullFrame: true,
+          width: params.viewportWidth ?? 800,
+          height: params.viewportHeight ?? 600,
+          dpi: 96,
+          dpiScale: 1,
+          virtualOriginX: 0,
+          virtualOriginY: 0,
+          tiles: [{ x: 0, y: 0, width: 1, height: 1, format: 'png', dataBase64: tinyPngBase64 }]
+        })
+        if (mode === 'winforms-stream-hold') {
+          return
+        }
+        activeWinFormsSessionId = null
+      }
       const updatedXml = xml.replace('</DTS:Executable>', '<!-- winforms-edited --></DTS:Executable>')
       respondOk(id, {
         changed: true,
@@ -193,6 +227,36 @@ function handleRequest(id, envelope) {
         focused: active,
         active,
         hasWindow: active
+      })
+      return
+    }
+    case 'ssisHost.winforms.input': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      respondOk(id, {
+        accepted: active,
+        active,
+        screenX: Math.round(params?.x ?? 0),
+        screenY: Math.round(params?.y ?? 0)
+      })
+      return
+    }
+    case 'ssisHost.winforms.clipboard': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      if (params?.action === 'set') {
+        if (active && typeof params.text === 'string') mockClipboardText = params.text
+        respondOk(id, { ok: active, active, action: 'set' })
+      } else {
+        respondOk(id, { ok: active, active, action: 'get', ...(active ? { text: mockClipboardText, truncated: false } : {}) })
+      }
+      return
+    }
+    case 'ssisHost.winforms.resize': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      respondOk(id, {
+        resized: active,
+        active,
+        width: params?.width ?? 800,
+        height: params?.height ?? 600
       })
       return
     }

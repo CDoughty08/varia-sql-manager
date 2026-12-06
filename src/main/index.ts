@@ -13,7 +13,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
+import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -225,6 +225,7 @@ let scriptLangStopped = false
 let scriptBuildsStopped = false
 let remoteHostsStopped = false
 let ssisRemoteHostRegistry: RemoteHostRegistry | undefined
+let ssisRemoteWinFormsClient: RemoteWinFormsClient | undefined
 let ssisExecutionRouterRef: SsisExecutionRouter | undefined
 let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
@@ -1260,6 +1261,16 @@ app.whenReady().then(async () => {
     trust: ssisTrust,
     router: ssisExecutionRouter
   })
+  const ssisRemoteWinForms = new RemoteWinFormsClient({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    router: ssisExecutionRouter,
+    registry: remoteHostRegistry,
+    onEvent: event => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-winforms-event', event)
+    }
+  })
+  ssisRemoteWinFormsClient = ssisRemoteWinForms
   void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
   ssisConnections = new SsisConnectionsService({
@@ -1331,7 +1342,8 @@ app.whenReady().then(async () => {
       registry: remoteHostRegistry,
       router: ssisExecutionRouter,
       localHostManager: localRemoteHostManager,
-      extensionEditor: ssisRemoteExtensionEditor
+      extensionEditor: ssisRemoteExtensionEditor,
+      remoteWinForms: ssisRemoteWinForms
     },
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
@@ -2227,6 +2239,9 @@ app.on('will-quit', event => {
         ...(ssisExecutionRouterRef?.listProviders().filter(p => p.kind === 'remoteWindows').map(p => p.stop?.()) ?? []),
         ssisRemoteHostRegistry?.tunnels.closeAll()
       ]).then(() => {})
+      : undefined,
+    stopRemoteWinForms: !remoteHostsStopped && ssisRemoteWinFormsClient
+      ? () => ssisRemoteWinFormsClient!.cleanupAll()
       : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),

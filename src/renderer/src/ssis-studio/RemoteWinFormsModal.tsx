@@ -1,0 +1,626 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
+import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
+import type {
+  SsisRemoteWinFormsClipboardInput,
+  SsisRemoteWinFormsClipboardResult,
+  SsisRemoteWinFormsEvent,
+  SsisRemoteWinFormsInputCommand,
+  SsisRemoteWinFormsInputResult,
+  SsisRemoteWinFormsResizeInput,
+  SsisRemoteWinFormsResizeResult,
+  SsisRemoteWinFormsTile
+} from '../../../shared/ssis-studio/remote-winforms'
+import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
+import { trapFocus } from '../trap-focus'
+
+export interface RemoteWinFormsSessionView {
+  readonly sessionId: string
+  readonly mode: SsisRemoteWinFormsMode
+  readonly availableModes: readonly SsisRemoteWinFormsMode[]
+  readonly targetLabel: string
+  readonly targetName: string
+  readonly status: 'connecting' | 'streaming' | 'remoteapp-waiting' | 'locked' | 'completed' | 'error'
+  readonly width: number
+  readonly height: number
+  readonly dpi: number
+  readonly dpiScale: number
+  readonly virtualOriginX: number
+  readonly virtualOriginY: number
+  readonly frameCount: number
+  readonly hostDesktopVisibleWarning: string
+  readonly rdpHost?: string
+  readonly rdpPort?: number
+  readonly remoteAppAlias?: string
+  readonly rdpExpiresAtUtc?: string
+  readonly rdpClientCommand?: string
+  readonly statusMessage?: string
+  readonly errorMessage?: string
+  readonly pendingTiles: readonly SsisRemoteWinFormsTile[]
+  readonly tilesRevision: number
+}
+
+export interface RemoteWinFormsModalProps {
+  readonly session: RemoteWinFormsSessionView
+  readonly onSendInput: (cmd: SsisRemoteWinFormsInputCommand) => Promise<SsisRemoteWinFormsInputResult>
+  readonly onClipboard: (input: SsisRemoteWinFormsClipboardInput) => Promise<SsisRemoteWinFormsClipboardResult>
+  readonly onResize: (input: SsisRemoteWinFormsResizeInput) => Promise<SsisRemoteWinFormsResizeResult>
+  readonly onSwitchMode?: (mode: SsisRemoteWinFormsMode) => void
+  readonly onCancel: () => Promise<void>
+  readonly onClose: () => void
+}
+
+/** Decodes a base64 tile string into a Uint8Array without using `data:` URLs (strict Electron CSP safe). */
+export function decodeBase64TileBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64)
+  const buf = new ArrayBuffer(binary.length)
+  const bytes = new Uint8Array(buf)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+/**
+ * Renders one PNG/JPEG tile onto a 2D `<canvas>` strictly via `createImageBitmap(new Blob(...))`,
+ * complying with Varia's Electron CSP without `blob:` or `data:` `<img>` URLs.
+ */
+export async function drawTileToCanvas(
+  ctx: CanvasRenderingContext2D,
+  tile: SsisRemoteWinFormsTile
+): Promise<boolean> {
+  const bytes = decodeBase64TileBytes(tile.dataBase64)
+  const mime = tile.format === 'jpeg' ? 'image/jpeg' : 'image/png'
+  const blob = new Blob([bytes], { type: mime })
+  if (typeof createImageBitmap !== 'function') return false
+  const bitmap = await createImageBitmap(blob)
+  try {
+    ctx.drawImage(bitmap, tile.x, tile.y, tile.width, tile.height)
+    return true
+  } finally {
+    bitmap.close()
+  }
+}
+
+/** Reduces an incoming `SsisRemoteWinFormsEvent` into the active `RemoteWinFormsSessionView`. */
+export function applyRemoteWinFormsEvent(
+  current: RemoteWinFormsSessionView,
+  event: SsisRemoteWinFormsEvent
+): RemoteWinFormsSessionView {
+  if (event.sessionId !== current.sessionId) return current
+  switch (event.type) {
+    case 'winforms.sessionReady':
+      return {
+        ...current,
+        status: 'streaming',
+        width: event.width,
+        height: event.height,
+        dpi: event.dpi,
+        dpiScale: event.dpiScale,
+        virtualOriginX: event.virtualOriginX,
+        virtualOriginY: event.virtualOriginY,
+        hostDesktopVisibleWarning: event.hostDesktopVisibleWarning,
+        statusMessage: `Streaming native WinForms UI (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
+      }
+    case 'winforms.frame':
+      return {
+        ...current,
+        status: 'streaming',
+        width: event.width,
+        height: event.height,
+        dpi: event.dpi,
+        dpiScale: event.dpiScale,
+        virtualOriginX: event.virtualOriginX,
+        virtualOriginY: event.virtualOriginY,
+        frameCount: current.frameCount + 1,
+        pendingTiles: event.tiles,
+        tilesRevision: current.tilesRevision + 1
+      }
+    case 'winforms.desktopLocked':
+      return {
+        ...current,
+        status: 'locked',
+        errorMessage: event.reason
+      }
+    case 'winforms.remoteAppLaunched':
+      return {
+        ...current,
+        status: 'remoteapp-waiting',
+        rdpHost: event.rdpHost,
+        rdpPort: event.rdpPort,
+        remoteAppAlias: event.remoteAppAlias,
+        rdpExpiresAtUtc: event.expiresAtUtc,
+        rdpClientCommand: event.clientCommand,
+        statusMessage: `Launched native RDS RemoteApp (${event.remoteAppAlias}) on ${event.rdpHost}:${event.rdpPort}.`
+      }
+    case 'winforms.sessionClosed':
+      return {
+        ...current,
+        status: event.error ? 'error' : 'completed',
+        statusMessage: event.changed
+          ? 'Changes saved from native WinForms editor.'
+          : event.message ?? (event.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.'),
+        ...(event.error ? { errorMessage: event.error } : {})
+      }
+  }
+}
+
+function mouseButtonName(button: number): 'left' | 'right' | 'middle' {
+  if (button === 2) return 'right'
+  if (button === 1) return 'middle'
+  return 'left'
+}
+
+/**
+ * Tier 2 Remote WinForms Escape Hatch Modal (`RemoteWinFormsModal`):
+ * - Tier 2A (`embedded-stream`): CSP-compliant `createImageBitmap(new Blob(...))` `<canvas>` player,
+ *   explicit interactive-host desktop visibility warning banner, explicit copy/paste clipboard bar,
+ *   pointer/wheel/keyboard forwarding, and debounced ResizeObserver viewport sync.
+ * - Tier 2B (`rdp-remoteapp`): Verified Windows Server RDS RemoteApp handoff status view showing
+ *   hardened `.rdp` redirection lock-down and mTLS `.dtsx` XML await state.
+ */
+export default function RemoteWinFormsModal({
+  session,
+  onSendInput,
+  onClipboard,
+  onResize,
+  onSwitchMode,
+  onCancel,
+  onClose
+}: RemoteWinFormsModalProps) {
+  const workbench = useOptionalWorkbench()
+  const platform = workbench?.platform ?? 'win32'
+  const [returnFocus] = useState(focusToReturn)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const lastMoveSentRef = useRef(0)
+
+  const [clipboardDraft, setClipboardDraft] = useState('')
+  const [clipboardStatus, setClipboardStatus] = useState('')
+  const [clipboardBusy, setClipboardBusy] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+
+  // Paint incoming PNG/JPEG tiles via `createImageBitmap(new Blob(...))` whenever tilesRevision advances.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || session.mode !== 'embedded-stream' || session.pendingTiles.length === 0) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    let cancelled = false
+    void (async () => {
+      for (const tile of session.pendingTiles) {
+        if (cancelled) return
+        try {
+          await drawTileToCanvas(ctx, tile)
+        } catch {
+          // Ignore transient decode failure on partial/cancelled frames.
+        }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [session.mode, session.tilesRevision, session.pendingTiles])
+
+  // Debounced ResizeObserver sync for Tier 2A viewport resizing.
+  useEffect(() => {
+    if (session.mode !== 'embedded-stream' || session.status !== 'streaming') return
+    const container = viewportRef.current
+    if (!container || typeof ResizeObserver === 'undefined') return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const observer = new ResizeObserver(entries => {
+      const rect = entries[0]?.contentRect
+      if (!rect) return
+      const nextW = Math.max(320, Math.min(3840, Math.round(rect.width)))
+      const nextH = Math.max(240, Math.min(2160, Math.round(rect.height)))
+      if (Math.abs(nextW - session.width) < 16 && Math.abs(nextH - session.height) < 16) return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        void onResize({ sessionId: session.sessionId, width: nextW, height: nextH }).catch(() => {})
+      }, 180)
+    })
+    observer.observe(container)
+    return () => {
+      if (timer) clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [session.mode, session.status, session.sessionId, session.width, session.height, onResize])
+
+  const close = useCallback(() => {
+    onClose()
+    returnFocusTo(returnFocus)
+  }, [onClose, returnFocus])
+
+  const handleCancelAndClose = useCallback(async () => {
+    if (cancelling) return
+    setCancelling(true)
+    try {
+      if (session.status === 'connecting' || session.status === 'streaming' || session.status === 'remoteapp-waiting') {
+        await onCancel().catch(() => {})
+      }
+    } finally {
+      setCancelling(false)
+      close()
+    }
+  }, [cancelling, session.status, onCancel, close])
+
+  const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    trapFocus(event)
+    if (closesDialogWindow(event, platform)) {
+      event.preventDefault()
+      event.stopPropagation()
+      void handleCancelAndClose()
+    }
+  }
+
+  const canvasCoords = (event: MouseEvent<HTMLCanvasElement>): { x: number; y: number } => {
+    const canvas = canvasRef.current
+    if (!canvas) return { x: 0, y: 0 }
+    const rect = canvas.getBoundingClientRect()
+    const scaleX = rect.width > 0 ? session.width / rect.width : 1
+    const scaleY = rect.height > 0 ? session.height / rect.height : 1
+    return {
+      x: Math.max(0, Math.min(session.width, (event.clientX - rect.left) * scaleX)),
+      y: Math.max(0, Math.min(session.height, (event.clientY - rect.top) * scaleY))
+    }
+  }
+
+  const handleCanvasMouseMove = (event: MouseEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    const now = Date.now()
+    if (now - lastMoveSentRef.current < 32) return
+    lastMoveSentRef.current = now
+    const { x, y } = canvasCoords(event)
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'mouseMove',
+      x,
+      y,
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCanvasMouseDown = (event: MouseEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    canvasRef.current?.focus()
+    const { x, y } = canvasCoords(event)
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'mouseDown',
+      x,
+      y,
+      button: mouseButtonName(event.button),
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCanvasMouseUp = (event: MouseEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    const { x, y } = canvasCoords(event)
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'mouseUp',
+      x,
+      y,
+      button: mouseButtonName(event.button),
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCanvasWheel = (event: WheelEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    event.preventDefault()
+    const { x, y } = canvasCoords(event)
+    const deltaY = event.deltaY < 0 ? 120 : -120
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'mouseWheel',
+      x,
+      y,
+      deltaY,
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCanvasKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    if (event.key === 'Tab') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      void onSendInput({
+        sessionId: session.sessionId,
+        kind: 'textInput',
+        text: event.key,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey
+      }).catch(() => {})
+      return
+    }
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'keyDown',
+      keyCode: event.keyCode || event.which || 0,
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCanvasKeyUp = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    if (session.status !== 'streaming') return
+    if (event.key === 'Tab') return
+    event.preventDefault()
+    event.stopPropagation()
+    void onSendInput({
+      sessionId: session.sessionId,
+      kind: 'keyUp',
+      keyCode: event.keyCode || event.which || 0,
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      shift: event.shiftKey
+    }).catch(() => {})
+  }
+
+  const handleCopyFromRemote = async () => {
+    setClipboardBusy(true)
+    setClipboardStatus('')
+    try {
+      const res = await onClipboard({ sessionId: session.sessionId, action: 'get' })
+      if (res.ok) {
+        const text = res.text ?? ''
+        setClipboardDraft(text)
+        try { await navigator.clipboard?.writeText(text) } catch { /* sandbox fallback keeps text in explicit input */ }
+        setClipboardStatus(res.truncated ? 'Copied from remote host (truncated to 256 KiB).' : 'Copied text from remote host clipboard.')
+      } else {
+        setClipboardStatus('Remote clipboard is currently unavailable.')
+      }
+    } catch (err) {
+      setClipboardStatus(err instanceof Error ? err.message : 'Failed to read remote clipboard.')
+    } finally {
+      setClipboardBusy(false)
+    }
+  }
+
+  const handlePasteToRemote = async () => {
+    setClipboardBusy(true)
+    setClipboardStatus('')
+    try {
+      const res = await onClipboard({ sessionId: session.sessionId, action: 'set', text: clipboardDraft })
+      setClipboardStatus(res.ok ? 'Sent text to remote host clipboard (press Ctrl+V inside the dialog).' : 'Could not update remote host clipboard.')
+    } catch (err) {
+      setClipboardStatus(err instanceof Error ? err.message : 'Failed to send clipboard text.')
+    } finally {
+      setClipboardBusy(false)
+    }
+  }
+
+  const isActive = session.status === 'connecting' || session.status === 'streaming' || session.status === 'remoteapp-waiting'
+  const statusPillClass = session.status === 'streaming' || session.status === 'completed'
+    ? 'is-ok'
+    : session.status === 'locked' || session.status === 'error'
+      ? 'is-err'
+      : 'is-warn'
+  const statusPillLabel = session.status === 'streaming'
+    ? 'Live Stream'
+    : session.status === 'remoteapp-waiting'
+      ? 'RemoteApp Active'
+      : session.status === 'connecting'
+        ? 'Connecting…'
+        : session.status === 'locked'
+          ? 'Host Desktop Locked'
+          : session.status === 'completed'
+            ? 'Completed'
+            : 'Error'
+
+  return <DialogWindow
+    kind="ssisRemoteWinForms"
+    title={`Remote WinForms Editor — ${session.targetName}`}
+    onClose={() => { void handleCancelAndClose() }}
+  >
+    <div
+      className="connection-modal ssis-modal ssis-rwf-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-rwf-title"
+      data-testid="ssis-remote-winforms-modal"
+      onKeyDown={onDialogKeyDown}
+    >
+      <DialogHeading
+        id="ssis-rwf-title"
+        title={`Native WinForms: ${session.targetName}`}
+        icon="window"
+        closeLabel="Close Remote WinForms Editor"
+        disabled={cancelling}
+        onClose={() => { void handleCancelAndClose() }}
+      />
+
+      <div className="ssis-rwf-topbar">
+        <div className="ssis-rwf-meta">
+          <span className={`ssis-rhost-pill ${statusPillClass}`} data-testid="ssis-rwf-status-pill">{statusPillLabel}</span>
+          <span className="options-badge">{session.targetLabel}</span>
+          <span className="options-badge">
+            {session.mode === 'embedded-stream' ? 'Tier 2A · PNG Tiles ≤ 192 KiB' : 'Tier 2B · Verified RDS RemoteApp'}
+          </span>
+          {session.mode === 'embedded-stream' && <span className="options-badge">
+            {session.width}×{session.height} · {Math.round(session.dpiScale * 100)}% DPI
+          </span>}
+          {session.mode === 'embedded-stream' && session.frameCount > 0 && <span className="options-badge" data-testid="ssis-rwf-frame-count">
+            {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
+          </span>}
+        </div>
+        {session.availableModes.length > 1 && onSwitchMode && <div className="ssis-rwf-mode-switch" role="group" aria-label="Remote WinForms transport mode">
+          {session.availableModes.map(mode => <button
+            key={mode}
+            type="button"
+            className={`chip${session.mode === mode ? ' is-selected' : ''}`}
+            aria-pressed={session.mode === mode}
+            disabled={cancelling}
+            onClick={() => onSwitchMode(mode)}
+          >
+            {mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp'}
+          </button>)}
+        </div>}
+      </div>
+
+      {session.mode === 'embedded-stream' && <div className="ssis-rwf-warning" role="alert" data-testid="ssis-rwf-desktop-warning">
+        <Icon name="warning" />
+        <span>{session.hostDesktopVisibleWarning}</span>
+      </div>}
+
+      {session.errorMessage && <div className="ssis-rwf-error" role="alert" data-testid="ssis-rwf-error">
+        <Icon name="error" />
+        <span>{session.errorMessage}</span>
+      </div>}
+
+      {session.mode === 'embedded-stream' ? <>
+        <div className="ssis-rwf-clipboard-bar" data-testid="ssis-rwf-clipboard-bar">
+          <div className="ssis-rwf-clipboard-label">
+            <Icon name="shield" />
+            <span>Explicit Clipboard Bridge</span>
+          </div>
+          <input
+            type="text"
+            className="ui-field ssis-rwf-clipboard-input"
+            aria-label="Explicit remote clipboard buffer"
+            placeholder="Paste text here to send to remote host, or click Copy from Host…"
+            value={clipboardDraft}
+            disabled={clipboardBusy || session.status !== 'streaming'}
+            onChange={e => setClipboardDraft(e.target.value)}
+          />
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={clipboardBusy || session.status !== 'streaming'}
+            data-testid="ssis-rwf-clipboard-get"
+            onClick={() => void handleCopyFromRemote()}
+          >
+            <Icon name="copy" />
+            <span>Copy from Host</span>
+          </button>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={clipboardBusy || session.status !== 'streaming' || clipboardDraft.length === 0}
+            data-testid="ssis-rwf-clipboard-set"
+            onClick={() => void handlePasteToRemote()}
+          >
+            <Icon name="insert" />
+            <span>Send to Host</span>
+          </button>
+        </div>
+        {clipboardStatus && <div className="ssis-rwf-clipboard-status" role="status">{clipboardStatus}</div>}
+
+        <div ref={viewportRef} className="ssis-rwf-stage" data-testid="ssis-rwf-canvas-stage">
+          <canvas
+            ref={canvasRef}
+            className="ssis-rwf-canvas"
+            width={session.width}
+            height={session.height}
+            tabIndex={0}
+            aria-label={`Remote WinForms surface for ${session.targetName}`}
+            data-testid="ssis-rwf-canvas"
+            onMouseMove={handleCanvasMouseMove}
+            onMouseDown={handleCanvasMouseDown}
+            onMouseUp={handleCanvasMouseUp}
+            onWheel={handleCanvasWheel}
+            onKeyDown={handleCanvasKeyDown}
+            onKeyUp={handleCanvasKeyUp}
+            onContextMenu={e => e.preventDefault()}
+          />
+          {session.status === 'connecting' && <div className="ssis-rwf-overlay">
+            <Icon name="loading" spin />
+            <span>Opening native WinForms editor on {session.targetLabel}…</span>
+          </div>}
+        </div>
+      </> : <div className="connection-scroll ssis-modal-body ssis-rwf-remoteapp-body" data-testid="ssis-rwf-remoteapp-panel">
+        <div className="ssis-rwf-remoteapp-card">
+          <div className="ssis-rwf-remoteapp-head">
+            <Icon name="remote" />
+            <div>
+              <h3>Verified Windows Server RDS RemoteApp Handoff</h3>
+              <p>
+                An atomically single-use RemoteApp session was allocated over pinned TLS 1.3 mTLS and bound to your
+                mapped Windows user SID over an ACL&apos;d local Named Pipe.
+              </p>
+            </div>
+          </div>
+
+          <div className="ssis-rwf-remoteapp-grid">
+            <div className="ssis-rwf-kv">
+              <span>RDS Host</span>
+              <code>{session.rdpHost ? `${session.rdpHost}:${session.rdpPort ?? 3389}` : session.targetLabel}</code>
+            </div>
+            <div className="ssis-rwf-kv">
+              <span>RemoteApp Alias</span>
+              <code>{session.remoteAppAlias ?? 'VariaSsisHost'}</code>
+            </div>
+            <div className="ssis-rwf-kv">
+              <span>RDP Client Launcher</span>
+              <code>{session.rdpClientCommand ?? (platform === 'darwin' ? 'Windows App' : platform === 'linux' ? 'xfreerdp3' : 'mstsc.exe')}</code>
+            </div>
+            <div className="ssis-rwf-kv">
+              <span>Session Expiry</span>
+              <code>{session.rdpExpiresAtUtc ? new Date(session.rdpExpiresAtUtc).toLocaleTimeString() : '60 s single-use'}</code>
+            </div>
+          </div>
+
+          <div className="ssis-rhost-banner is-info" role="note">
+            <Icon name="shield" />
+            <span>
+              Hardened temporary <code>.rdp</code> posture: Drives, Printers, Clipboard, COM ports, and Smart Cards
+              redirection are forced OFF (<code>0600</code> inside a <code>0700</code> temp folder, unlinked automatically
+              on exit or within 30 s). Click <strong>OK</strong> or <strong>Cancel</strong> inside the native RemoteApp
+              dialog to return updated package XML over mTLS HTTP/2.
+            </span>
+          </div>
+
+          {session.statusMessage && <div className="ssis-rhost-banner is-ok" role="status">
+            <Icon name={isActive ? 'loading' : 'pass'} spin={isActive} />
+            <span>{session.statusMessage}</span>
+          </div>}
+        </div>
+      </div>}
+
+      <DialogFooter
+        leading={<span className="ssis-rwf-footer-note">
+          {session.mode === 'embedded-stream'
+            ? 'Click OK or Cancel inside the streamed WinForms dialog to save or discard changes.'
+            : 'Mutated .dtsx XML streams back over mTLS HTTP/2 with sensitive buffers zeroed.'}
+        </span>}
+        trailing={<>
+          {isActive && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={cancelling}
+            data-testid="ssis-rwf-cancel-btn"
+            onClick={() => void handleCancelAndClose()}
+          >
+            <span>{cancelling ? 'Cancelling…' : 'Cancel Session'}</span>
+          </button>}
+          {!isActive && <button
+            type="button"
+            className="ui-button primary"
+            data-testid="ssis-rwf-close-btn"
+            onClick={close}
+          >
+            <span>Done</span>
+          </button>}
+        </>}
+      />
+    </div>
+  </DialogWindow>
+}

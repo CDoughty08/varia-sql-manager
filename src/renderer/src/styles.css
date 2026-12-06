@@ -11676,10 +11676,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 
 /* Tier 1 Reflected Custom Extension Editor Modal */
-.ssis-ext-modal {
+.connection-modal.ssis-ext-modal {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  width: min(960px, calc(100vw - 48px));
+  height: min(720px, calc(100vh - 48px));
 }
 .ssis-ext-banner {
   display: flex;
@@ -11846,9 +11847,194 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-ext-tier2-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
+}
+.ssis-ext-tier2-wrap > .ui-button {
+  flex: none;
+  white-space: nowrap;
 }
 .ssis-ext-tier2-note {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  line-height: 1.3;
+}
+
+/* PR 8B-3 — Tier 2 Remote WinForms Escape Hatch Modal (2A PNG-Tile Stream & 2B RDS RemoteApp) */
+.connection-modal.ssis-rwf-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(1040px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 48px));
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+}
+.ssis-rwf-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-rwf-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ssis-rwf-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ssis-rwf-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-statusPill-warningForeground);
+  background: var(--varia-statusPill-warningBackground);
+  border-bottom: 1px solid var(--varia-warningForeground);
+}
+.ssis-rwf-warning .codicon,
+.ssis-rwf-warning svg {
+  color: var(--varia-warningForeground);
+  flex: none;
+}
+.ssis-rwf-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-banner-errorForeground);
+  background: var(--varia-banner-errorBackground);
+  border-bottom: 1px solid var(--varia-errorForeground);
+}
+.ssis-rwf-clipboard-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rwf-clipboard-bar > .ui-button {
+  flex: none;
+  white-space: nowrap;
+}
+.ssis-rwf-clipboard-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+}
+.ssis-rwf-clipboard-input {
+  flex: 1 1 auto;
+  min-width: 160px;
+}
+.ssis-rwf-clipboard-status {
+  padding: 4px 14px;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-rwf-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 360px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 12px;
+  background: var(--varia-editor-background);
+}
+.ssis-rwf-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+  outline: none;
+  cursor: default;
+}
+.ssis-rwf-canvas:focus-visible {
+  border-color: var(--varia-focusBorder);
+  box-shadow: 0 0 0 1px var(--varia-focusBorder);
+}
+.ssis-rwf-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: var(--varia-size-sm);
+  color: var(--varia-foreground);
+  background: var(--varia-editorWidget-background);
+}
+.ssis-rwf-remoteapp-body {
+  padding: 16px;
+}
+.ssis-rwf-remoteapp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-editor-background);
+}
+.ssis-rwf-remoteapp-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.ssis-rwf-remoteapp-head h3 {
+  margin: 0 0 4px 0;
+  font-size: var(--varia-size-md);
+  font-weight: 600;
+}
+.ssis-rwf-remoteapp-head p {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rwf-remoteapp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 10px;
+}
+.ssis-rwf-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rwf-kv span {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+.ssis-rwf-kv code {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-foreground);
+}
+.ssis-rwf-footer-note {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
 }

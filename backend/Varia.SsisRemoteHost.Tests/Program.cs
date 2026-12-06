@@ -25,6 +25,7 @@ public static class Program
         await RunSuiteAsync("Kestrel TLS 1.3 + HTTP/2 mTLS per-connection allowlist, fail-closed middleware & instant revocation without restart", CheckKestrelMtlsAndRevocationAsync);
         await RunSuiteAsync("RemoteSessionBridge frame-aware Protocol v2 proxy, 4 MiB cap, MaxConcurrentRuns, AllowedRoots, sensitive zeroing & idle timeout", CheckSessionBridgeAsync);
         await RunSuiteAsync("CapabilityProber Session 0 vs interactive user-session & RDS RemoteApp reporting", CheckCapabilityProberAsync);
+        await RunSuiteAsync("RemoteAppSessionService (Tier 2B RDS/TSAppAllowList gating, mTLS /v2/winforms/remoteapp/*, atomic single-use, 60s expiry, exact user-SID Named Pipe)", () => RemoteAppSessionChecks.RunAsync(Check, (act, desc) => CheckThrows<PolicyValidationException>(act, desc)));
         await RunSuiteAsync("ServiceInstaller opt-in commands & NT AUTHORITY\\SYSTEM hard-refusal", CheckServiceInstallerAsync);
         await RunSuiteAsync("RemoteAuditLogger structured JSONL & strict zero-secret verification", CheckAuditLoggerAsync);
         await RunSuiteAsync("CLI Program (--pair, --status, --revoke-client, --serve SYSTEM refusal)", CheckCliEntrypointAsync);
