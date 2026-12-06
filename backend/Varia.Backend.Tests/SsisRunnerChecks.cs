@@ -654,6 +654,74 @@ static class SsisRunnerChecks
                 catch (RunnerRequestException rex) { wrongPwCode = rex.Code; }
                 check(wrongPwCode == RunnerErrorCodes.InvalidPassword, $"H2 RPC exec.validate maps wrong password to SSIS_INVALID_PASSWORD (got {wrongPwCode})");
 
+                // M1-R2: Standalone ProtectionLevel=2 encrypted ONLY via inline Salt=/IV= attributes (no <EncryptedData> tag).
+                var saltBytes = new byte[16];
+                var ivBytes = new byte[16];
+                RandomNumberGenerator.Fill(saltBytes);
+                RandomNumberGenerator.Fill(ivBytes);
+                var derivedKey = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(encPass), saltBytes, 1000, HashAlgorithmName.SHA1, 32);
+                var innerPlainElement = """<DTS:VariableValue xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:DataType="8" DTS:Sensitive="1">AttrOnlyPlaintextSecret!</DTS:VariableValue>""";
+                byte[] attrCipherBytes;
+                using (var aes = Aes.Create())
+                {
+                    aes.Key = derivedKey;
+                    aes.IV = ivBytes;
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = PaddingMode.PKCS7;
+                    attrCipherBytes = aes.EncryptCbc(Encoding.UTF8.GetBytes(innerPlainElement), ivBytes, PaddingMode.PKCS7);
+                }
+                var attrOnlyXml = $$"""
+                    <?xml version="1.0"?>
+                    <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+                      DTS:ExecutableType="Microsoft.Package"
+                      DTS:ObjectName="AttrEncPkg"
+                      DTS:DTSID="{00000000-0000-0000-0000-000000000099}"
+                      DTS:ProtectionLevel="2">
+                      <DTS:Variables>
+                        <DTS:Variable DTS:Namespace="User" DTS:ObjectName="SecretVal" DTS:Sensitive="1" DTS:DTSID="{99999999-0000-0000-0000-000000000001}">
+                          <DTS:VariableValue DTS:Salt="{{Convert.ToBase64String(saltBytes)}}" DTS:IV="{{Convert.ToBase64String(ivBytes)}}" DTS:Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc">{{Convert.ToBase64String(attrCipherBytes)}}</DTS:VariableValue>
+                        </DTS:Variable>
+                      </DTS:Variables>
+                      <DTS:Executables>
+                        <DTS:Executable DTS:CreationName="Microsoft.ExpressionTask" DTS:ExecutableType="Microsoft.ExpressionTask"
+                          DTS:ObjectName="NoopExpr" DTS:refId="Package\NoopExpr" DTS:DTSID="{99999999-0000-0000-0000-000000000002}">
+                          <DTS:ObjectData>
+                            <ExpressionTask Expression="@[User::SecretVal] = &quot;ok&quot;" xmlns="www.microsoft.com/sqlserver/dts/tasks/expressiontask" />
+                          </DTS:ObjectData>
+                        </DTS:Executable>
+                      </DTS:Executables>
+                    </DTS:Executable>
+                    """;
+                check(!attrOnlyXml.Contains("EncryptedData", StringComparison.Ordinal)
+                    && attrOnlyXml.Contains("Salt=", StringComparison.OrdinalIgnoreCase)
+                    && attrOnlyXml.Contains("IV=", StringComparison.OrdinalIgnoreCase),
+                    "M1-R2 fixture uses inline Salt=/IV= attributes with zero <EncryptedData> tags");
+
+                var decryptedAttrXml = RpcModeHandler.DecryptPackageXmlIfNeeded(attrOnlyXml, encPass);
+                check(decryptedAttrXml.Contains("AttrOnlyPlaintextSecret!", StringComparison.Ordinal)
+                    && !decryptedAttrXml.Contains("Salt=", StringComparison.OrdinalIgnoreCase),
+                    "M1-R2 DecryptPackageXmlIfNeeded decrypts inline Salt=/IV= attribute-encrypted ProtectionLevel=2 XML");
+
+                var attrRunObj = await handler.DispatchAsync("ssisHost.exec.run", JsonSerializer.SerializeToElement(new
+                {
+                    trusted = true,
+                    runId = "m1-r2-attr-enc",
+                    kind = "package",
+                    scope = "package",
+                    packageXmlBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(attrOnlyXml)),
+                    packagePassword = encPass,
+                    targetBand = "16.0",
+                }), ctx).ConfigureAwait(false);
+                check(((Dictionary<string, object?>)attrRunObj)["ok"] is true,
+                    "M1-R2 RPC exec.run decrypts and executes inline Salt=/IV= attribute-encrypted package");
+
+                var attrOnlyPath = Path.Combine(tempDir, "AttrEncOnly.dtsx");
+                await File.WriteAllTextAsync(attrOnlyPath, attrOnlyXml).ConfigureAwait(false);
+                var exitAttrNoPw = await CliModeRunner.RunAsync(["run", attrOnlyPath], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+                check(exitAttrNoPw == CliModeRunner.ExitBlocker, $"M1-R2 CLI missing password on inline Salt=/IV= package returns exit 2 (got {exitAttrNoPw})");
+                var exitAttrOk = await CliModeRunner.RunAsync(["run", attrOnlyPath, "--password-stdin", "--json"], new StringWriter(), new StringWriter(), new StringReader(encPass + "\n")).ConfigureAwait(false);
+                check(exitAttrOk == CliModeRunner.ExitSuccess, $"M1-R2 CLI with --password-stdin decrypts and executes inline Salt=/IV= package with exit 0 (got {exitAttrOk})");
+
                 // M3: Pre-try rejection aborts caller's stageId cleanly (zero leaked reserved bytes).
                 var stageBytes = Encoding.UTF8.GetBytes(BuildControlFlowPackageXml());
                 var beginRes = (Dictionary<string, object?>)await handler.DispatchAsync("ssisHost.stage.begin", JsonSerializer.SerializeToElement(new

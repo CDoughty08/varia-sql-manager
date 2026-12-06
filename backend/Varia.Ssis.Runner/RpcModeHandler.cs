@@ -843,9 +843,16 @@ public sealed class RpcModeHandler : IDisposable
         return result;
     }
 
-    internal static string DecryptPackageXmlIfNeeded(string packageXml, string? packagePassword)
+    public static string DecryptPackageXmlIfNeeded(string packageXml, string? packagePassword)
     {
-        if (string.IsNullOrEmpty(packagePassword) || !packageXml.Contains("EncryptedData", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(packagePassword))
+        {
+            return packageXml;
+        }
+        var hasEncryptedData = packageXml.Contains("EncryptedData", StringComparison.Ordinal);
+        var hasInlineSaltIv = packageXml.Contains("Salt=", StringComparison.OrdinalIgnoreCase)
+            && packageXml.Contains("IV=", StringComparison.OrdinalIgnoreCase);
+        if (!hasEncryptedData && !hasInlineSaltIv)
         {
             return packageXml;
         }
