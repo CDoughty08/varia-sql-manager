@@ -1,7 +1,20 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+const jsonWrites = vi.hoisted(() => ({ count: 0, active: 0 }))
+vi.mock('../src/main/json-file', async original => {
+  const actual = await original<typeof import('../src/main/json-file')>()
+  return {
+    ...actual,
+    writeJsonAtomic: async (...args: Parameters<typeof actual.writeJsonAtomic>) => {
+      jsonWrites.count++
+      jsonWrites.active++
+      try { return await actual.writeJsonAtomic(...args) }
+      finally { jsonWrites.active-- }
+    }
+  }
+})
 import { JobRecordStore, noteJobConnection, profileDeleteJobs, type JobEventInput } from '../src/main/job-records'
 import type { JobRecord } from '../src/shared/bigquery/jobs'
 import { jobLimits, jobRecordsFileSchema, queryAttachParamsSchema } from '../src/shared/bigquery/jobs'
@@ -348,5 +361,22 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     await dropOnly.flush()
     expect(dropOnly.list()).toEqual([])
     expect((await onDisk(directory)).records).toEqual([])
+  })
+
+  it('performs a single write with no trailing disk write after flush() when record() precedes load()', async () => {
+    const directory = await folder()
+    const seed = new JobRecordStore(directory)
+    await seed.load()
+    seed.record(keyA, job('varia_old', 'running'))
+    await seed.flush()
+
+    jsonWrites.count = 0
+    jsonWrites.active = 0
+    const second = new JobRecordStore(directory)
+    second.record(keyB, job('varia_new', 'running'))
+    await second.flush()
+    expect(jsonWrites.active).toBe(0)
+    expect(jsonWrites.count).toBe(1)
+    expect((await onDisk(directory)).records.map(record => record.jobId).sort()).toEqual(['varia_new', 'varia_old'])
   })
 })

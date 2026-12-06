@@ -35,6 +35,8 @@ export class JobRecordStore {
   private queue: Promise<void> = Promise.resolve()
   // A write is queued and has not taken its snapshot yet: later changes ride on it.
   private writeQueued = false
+  /** True while `persist()` is awaiting `load()`, so `load()` does not chain a duplicate write. */
+  private persistAwaitingLoad = false
   private held: ReadonlySet<string> = new Set()
   /** The file was read (or found missing): only then may a write replace it. */
   private readable = false
@@ -87,7 +89,7 @@ export class JobRecordStore {
       this.records = [...kept, ...this.records]
       this.trim()
       this.readable = true
-      if (kept.length !== parsed.data.records.length || fresh.size) this.persist()
+      if (!this.persistAwaitingLoad && (kept.length !== parsed.data.records.length || fresh.size)) this.persist()
     })()
     loading.then(() => {}, () => { if (this.loaded === loading) this.loaded = undefined })
     return loading
@@ -182,10 +184,15 @@ export class JobRecordStore {
     if (apply) for (const drop of deferred) drop()
   }
 
-  /** Waits for any in-flight read and every write queued so far (quit, tests). */
+  /** Waits until every in-flight read and every write queued (including writes chained during load) have finished. */
   async flush(): Promise<void> {
-    if (this.loaded) await this.loaded.catch(() => {})
-    await this.queue
+    for (;;) {
+      const loading = this.loaded
+      const queued = this.queue
+      if (loading) await loading.catch(() => {})
+      await queued
+      if (this.loaded === loading && this.queue === queued) return
+    }
   }
 
   private expire(records: readonly JobRecord[]): JobRecord[] {
@@ -214,7 +221,10 @@ export class JobRecordStore {
     this.writeQueued = true
     this.queue = this.queue.then(async () => {
       this.writeQueued = false
-      if (!this.readable) await this.load()
+      if (!this.readable) {
+        this.persistAwaitingLoad = true
+        try { await this.load() } finally { this.persistAwaitingLoad = false }
+      }
       // Taken when the write runs, after the read merged the file's records in.
       const snapshot = { version: 1 as const, records: this.records.map(record => ({ ...record })) }
       await mkdir(this.dir, { recursive: true, mode: 0o700 })

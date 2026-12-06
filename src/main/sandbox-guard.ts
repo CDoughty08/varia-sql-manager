@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
 /** Chromium's switches that open the DevTools protocol to another program, which the fuses (RunAsNode, `--inspect`) do not cover. */
 export const remoteDebuggingSwitches = ['remote-debugging-port', 'remote-debugging-pipe'] as const
@@ -14,11 +14,25 @@ function stripExtendedDrivePrefix(path: string, platform: NodeJS.Platform): stri
   return platform === 'win32' ? path.replace(/^\\\\\?\\([A-Za-z]:[\\/])/, '$1') : path
 }
 
+function isLink(path: string): boolean | null {
+  try { return lstatSync(path).isSymbolicLink() }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? false : null
+  }
+}
+
 /**
  * Resolves `target` through symlinks, junctions and Windows 8.3 short names by canonicalizing its deepest existing
- * ancestor and re-attaching any non-existent suffix. Returns null on unexpected filesystem errors (fail closed).
+ * ancestor and re-attaching any non-existent suffix. Refuses dangling symlinks/junctions along the path and unexpected
+ * filesystem errors (fail closed).
  */
-function canonicalPath(target: string, realpath: (path: string) => string, platform: NodeJS.Platform): string | null {
+function canonicalPath(
+  target: string,
+  realpath: (path: string) => string,
+  checkLink: (path: string) => boolean | null,
+  platform: NodeJS.Platform
+): string | null {
   const resolved = resolve(target)
   const tail: string[] = []
   let current = resolved
@@ -29,19 +43,13 @@ function canonicalPath(target: string, realpath: (path: string) => string, platf
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+      // A dangling symlink/junction fails realpath with ENOENT; fail closed so a link to a not-yet-created profile never slips past.
+      if (checkLink(current) !== false) return null
       const parent = dirname(current)
       if (parent === current) return resolved
       tail.push(basename(current))
       current = parent
     }
-  }
-}
-
-function isLeafSymlink(path: string): boolean | null {
-  try { return lstatSync(path).isSymbolicLink() }
-  catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    return code === 'ENOENT' || code === 'ENOTDIR' ? false : null
   }
 }
 
@@ -62,6 +70,7 @@ export function smokeDebuggingProfile(options: {
   defaultProfile: string
   platform: NodeJS.Platform
   realpath?: (path: string) => string
+  isSymlink?: (path: string) => boolean | null
 }): string | null {
   const { commandLine } = options
   if (!options.packaged || options.env[packagedSmokeVariable] !== '1') return null
@@ -69,16 +78,15 @@ export function smokeDebuggingProfile(options: {
   const profile = commandLine.hasSwitch('user-data-dir') ? commandLine.getSwitchValue('user-data-dir') : ''
   if (!profile || !isAbsolute(profile) || /^[\\/]{2}/.test(profile)) return null
   const resolvedProfile = resolve(profile)
-  if (!options.realpath) {
-    const leafLink = isLeafSymlink(resolvedProfile)
-    if (leafLink !== false) return null
-  }
+  const checkLink = options.isSymlink ?? (options.realpath ? () => false : isLink)
+  if (checkLink(resolvedProfile) !== false) return null
   const realpath = options.realpath ?? realpathSync.native
-  const canonicalProfile = canonicalPath(resolvedProfile, realpath, options.platform)
-  const canonicalDefault = canonicalPath(options.defaultProfile, realpath, options.platform)
+  const canonicalProfile = canonicalPath(resolvedProfile, realpath, checkLink, options.platform)
+  const canonicalDefault = canonicalPath(options.defaultProfile, realpath, checkLink, options.platform)
   if (!canonicalProfile || !canonicalDefault || /^[\\/]{2}/.test(canonicalProfile)) return null
   const fold = (path: string) => options.platform === 'linux' ? path : path.toLowerCase()
-  const withSep = (path: string) => path.endsWith('/') || path.endsWith('\\') ? path : path + sep
+  const platformSep = options.platform === 'win32' ? '\\' : '/'
+  const withSep = (path: string) => path.endsWith('/') || path.endsWith('\\') ? path : path + platformSep
   const overlaps = (a: string, b: string) => a === b || a.startsWith(withSep(b)) || b.startsWith(withSep(a))
   if (overlaps(fold(canonicalProfile), fold(canonicalDefault)) || overlaps(fold(resolvedProfile), fold(resolve(options.defaultProfile)))) return null
   return canonicalProfile

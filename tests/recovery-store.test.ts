@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from '
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from '../src/main/recovery-store'
+import { writePageRecovery } from '../src/main/recovery-write'
 import { SettingsStore } from '../src/main/settings-store'
 import { writeJsonAtomic } from '../src/main/json-file'
 import { SqlFileStore } from '../src/main/sql-files'
@@ -389,19 +390,65 @@ describe('registering a recovered query\'s file', () => {
     expect(listed.some(entry => entry.id === badV2Id)).toBe(false)
   })
 
-  it('captures file registration before awaiting settings and rechecks pageGeneration before writing (index.ts)', async () => {
+  it('preserves file path and baseline across reload reset, and skips writes once a replacement page commits or close is approved', async () => {
+    const store = new RecoveryStore(folder)
+    const sqlPath = join(directory, 'query.sql')
+    await writeFile(sqlPath, 'SELECT 1')
+    const oldFiles = new SqlFileStore()
+    const opened = await oldFiles.read(sqlPath)
+    let pageGeneration = 1
+    let pageFiles = oldFiles
+    let closeApproved = false
+    // Reload begins: resetRendererState replaces `files`, while `pageFiles` and `pageGeneration` stay on the outgoing page until `did-navigate`.
+    let resolveSettings!: (enabled: boolean) => void
+    const pendingSettings = new Promise<boolean>(done => { resolveSettings = done })
+    const item = query({ fileId: opened.id, text: 'SELECT 2' })
+    const duringReload = writePageRecovery(store, item, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => pendingSettings,
+      closeApproved: () => closeApproved
+    })
+    resolveSettings(true)
+    expect(await duringReload).toBe(true)
+    await store.list(2)
+    const recovered = await store.take(item.id, 2)
+    expect(recovered.path).toBe(opened.path)
+    expect(recovered.fileSha256).toMatch(/^[0-9a-f]{64}$/)
+
+    // Replacement page commits (`did-navigate`) while settings.load() is still pending -> stale write is dropped and creates no orphan.
+    let resolveStale!: (enabled: boolean) => void
+    const staleItem = query({ fileId: opened.id, text: 'SELECT 3' })
+    const staleWrite = writePageRecovery(store, staleItem, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => new Promise<boolean>(done => { resolveStale = done }),
+      closeApproved: () => closeApproved
+    })
+    pageGeneration = 2
+    pageFiles = new SqlFileStore()
+    resolveStale(true)
+    expect(await staleWrite).toBe(false)
+    expect(await records()).not.toContain(`${staleItem.id}.json`)
+
+    // Close approved while settings.load() is pending -> write is skipped.
+    let resolveClosing!: (enabled: boolean) => void
+    const closingItem = query({ text: 'SELECT 4' })
+    const closingWrite = writePageRecovery(store, closingItem, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => new Promise<boolean>(done => { resolveClosing = done }),
+      closeApproved: () => closeApproved
+    })
+    closeApproved = true
+    resolveClosing(true)
+    expect(await closingWrite).toBe(false)
+    expect(await records()).not.toContain(`${closingItem.id}.json`)
+
+    // Wired in main: `did-navigate` advances `pageFiles` alongside `pageGeneration`, and `varia:recovery-write` uses `writePageRecovery` with `pageFiles`.
     const main = await readFile(join(resolve('src'), 'main', 'index.ts'), 'utf8')
-    const start = main.indexOf("handle('varia:recovery-write'")
-    const end = main.indexOf("handle('varia:recovery-discard'", start)
-    expect(start).toBeGreaterThan(-1)
-    const block = main.slice(start, end)
-    const fileLookup = block.indexOf('const file = request.fileId ? files.sessionFile(request.fileId) : undefined')
-    const settingsLoad = block.indexOf('await settings.load()')
-    const genCheck = block.indexOf('generation !== pageGeneration')
-    const writeCall = block.indexOf('await recovery.write(')
-    expect(fileLookup).toBeGreaterThan(-1)
-    expect(fileLookup).toBeLessThan(settingsLoad)
-    expect(genCheck).toBeGreaterThan(settingsLoad)
-    expect(genCheck).toBeLessThan(writeCall)
+    expect(main).toContain("contents.on('did-navigate', () => { pageGeneration = rendererGeneration; pageFiles = files })")
+    expect(main).toContain('await writePageRecovery(recovery, request, {')
+    expect(main).toContain('pageFiles: () => pageFiles,')
   })
 })

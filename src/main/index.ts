@@ -65,6 +65,7 @@ import { ShortcutStore, shortcutHandlers } from './shortcut-store'
 import { effectiveRules } from '../shared/commands/effective'
 import { toPlatform } from '../shared/commands/keybindings'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from './recovery-store'
+import { writePageRecovery } from './recovery-write'
 import { migrateProfile, profileFiles } from './profile-migration'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
@@ -164,6 +165,8 @@ let rendererGeneration = 0
 // The generation of the page the main frame shows. A reload's reset moves `rendererGeneration` as navigation starts, but
 // the page being replaced runs until the next one commits, and what it sends then (an AutoRecover write) is still its own.
 let pageGeneration = 0
+// The outgoing page's file registrations until `did-navigate` commits its replacement (resetRendererState replaces `files` earlier).
+let pageFiles = files
 // Restart SQL Backend while one is pending (a double-click on the banner's Restart) shares it.
 let restarting: Promise<boolean> | undefined
 // The answer to "Workbench not responding", while it waits or shows; repeated closes share it.
@@ -226,6 +229,9 @@ const closeBlockedMethods = new Set([
   'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects',
   'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery'
 ])
+function assertOpenForMethod(method: string): void {
+  if (closeApproved && closeBlockedMethods.has(method)) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+}
 // Main asked the page to close (a quit or the window's close button) and the page has not said that its close ended
 // without closing. A page that reloads or crashes first cannot finish it, so it goes to the next page.
 let closePending = false
@@ -936,7 +942,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   contents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument && rendererLoaded && details.url === contents.getURL()) resetRendererState({ replacePage: true })
   })
-  contents.on('did-navigate', () => { pageGeneration = rendererGeneration })
+  contents.on('did-navigate', () => { pageGeneration = rendererGeneration; pageFiles = files })
   // The renderer blocks unload only while queries are unsaved or servers are connected. This reload waits; the prompt
   // takes its turn after any open dialog, and Reload starts it again, allowed this time.
   contents.on('will-prevent-unload', event => {
@@ -1372,7 +1378,11 @@ app.whenReady().then(async () => {
       const cancel = () => { connectionRequests.cancel([requestId]) }
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      try { return await validateOpenedConnection(await backend.request('connections.connect', await withBigQueryCredential(params) as ConnectionOptions, { generation, onSent: load.sent }), generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation })) }
+      try {
+        const payload = await withBigQueryCredential(params) as ConnectionOptions
+        assertOpenForMethod('connections.connect')
+        return await validateOpenedConnection(await backend.request('connections.connect', payload, { generation, onSent: load.sent }), generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }))
+      }
       finally { signal.removeEventListener('abort', cancel); load.end() }
     },
     close: handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }),
@@ -1644,11 +1654,14 @@ app.whenReady().then(async () => {
     }
     try {
       const validated = validateRequest(method, params)
-      if (closeApproved && closeBlockedMethods.has(method)) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      assertOpenForMethod(method)
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
-      if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
+      if (usesNetworkRoutes(method, validated)) {
+        await networkProxy.ensure()
+        assertOpenForMethod(method)
+      }
       if (method === 'connections.connect') {
-        if (closeApproved) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+        assertOpenForMethod(method)
         if (!connectionOpen) throw new Error('The connection owner is unavailable.')
         // Either engine: BigQuery's credential material is added when the owner sends it (withBigQueryCredential).
         const outcome = await connectionOpen.connect(validated as ProviderConnectionOptions, context)
@@ -1663,7 +1676,11 @@ app.whenReady().then(async () => {
           const cancel = () => { connectionRequests.cancel([requestId]) }
           signal.addEventListener('abort', cancel, { once: true })
           if (signal.aborted) cancel()
-          try { return validateResult('connections.databases', await backend.request('connections.databases', await withBigQueryCredential(params) as ConnectionOptions, { onSent: load.sent })) }
+          try {
+            const payload = await withBigQueryCredential(params) as ConnectionOptions
+            assertOpenForMethod('connections.databases')
+            return validateResult('connections.databases', await backend.request('connections.databases', payload, { onSent: load.sent }))
+          }
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Backend request failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
@@ -1676,7 +1693,10 @@ app.whenReady().then(async () => {
           const cancel = () => { connectionRequests.cancel([requestId]) }
           signal.addEventListener('abort', cancel, { once: true })
           if (signal.aborted) cancel()
-          try { return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result'] }
+          try {
+            assertOpenForMethod('connections.changePassword')
+            return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result']
+          }
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Password change failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
@@ -1687,6 +1707,7 @@ app.whenReady().then(async () => {
         const params = validated as RpcMethods['bigquery.projects']['params']
         // The account line reads itself as the dialog's fields change, so only Browse (bigquery.projects) may ask about a federation token file.
         const credential = await bigQueryCredentials.material(params, { interactive: method === 'bigquery.projects' })
+        assertOpenForMethod(method)
         return { ok: true, value: validateResult(method, await backend.request(method, { ...params, credential })) }
       }
 
@@ -1760,6 +1781,7 @@ app.whenReady().then(async () => {
       let outcome: Settled
       try {
         try {
+          assertOpenForMethod(method)
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
             : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: backend.current?.generation } : named ? { generation: named.generation } : {} })
@@ -1889,11 +1911,13 @@ app.whenReady().then(async () => {
   // AutoRecover. Main adds the path from its own registration of the query's file; nothing is written while AutoRecover is
   // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.
   handle('varia:recovery-write', async value => {
-    const request = recoveryWriteSchema.parse(value), generation = pageGeneration
-    const file = request.fileId ? files.sessionFile(request.fileId) : undefined
-    const values = (await settings.load().catch(() => ({ values: settings.current() }))).values
-    if (!values['environment.autoRecover.enabled'] || closeApproved || generation !== pageGeneration) return
-    await recovery.write({ ...request, ...file }, generation)
+    const request = recoveryWriteSchema.parse(value)
+    await writePageRecovery(recovery, request, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.autoRecover.enabled'],
+      closeApproved: () => closeApproved
+    })
   })
   handle('varia:recovery-discard', value => recovery.discard(recoveryDiscardSchema.parse(value).ids, pageGeneration))
   handle('varia:recovery-list', () => recovery.list(pageGeneration))

@@ -243,9 +243,10 @@ public static partial class Program
     /// </summary>
     public static bool IsTargetProcess(string? imagePath, string? processName, string target)
     {
-        if (imagePath is not null)
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        if (!string.IsNullOrWhiteSpace(imagePath))
             return string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(target), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-        return processName is not null && string.Equals(processName, Path.GetFileNameWithoutExtension(target), StringComparison.OrdinalIgnoreCase);
+        return !string.IsNullOrWhiteSpace(processName) && string.Equals(processName, Path.GetFileNameWithoutExtension(target), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

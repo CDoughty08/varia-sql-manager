@@ -241,8 +241,8 @@ describe('BigQuery credential material (main)', () => {
     // BigQuery connects through ConnectionOpenService like SQL Server; main adds the material only as the owner sends it.
     expect(main).not.toContain('bigQueryHandles')
     expect(main).toContain('await connectionOpen.connect(validated as ProviderConnectionOptions, context)')
-    expect(main).toContain(`backend.request('connections.connect', await withBigQueryCredential(params) as ConnectionOptions`)
-    expect(main).toContain(`backend.request('connections.databases', await withBigQueryCredential(params) as ConnectionOptions`)
+    expect(main).toMatch(/const payload = await withBigQueryCredential\(params\) as ConnectionOptions\s+assertOpenForMethod\('connections\.connect'\)\s+return await validateOpenedConnection\(await backend\.request\('connections\.connect', payload/)
+    expect(main).toMatch(/const payload = await withBigQueryCredential\(params\) as ConnectionOptions\s+assertOpenForMethod\('connections\.databases'\)\s+return validateResult\('connections\.databases', await backend\.request\('connections\.databases', payload/)
     // A background reconnect never asks about an ADC token file (an unasked file fails closed); a request the user waits on may.
     expect(main).toContain('credential: await bigQueryCredentials.material(params as BigQueryConnectionOptions, { interactive: !(params as { nonInteractive?: boolean }).nonInteractive })')
     expect(main).toContain(`if (method === 'bigquery.account' || method === 'bigquery.projects') {`)
@@ -252,7 +252,12 @@ describe('BigQuery credential material (main)', () => {
     expect(main).toContain('await store.sourceConfirmed(keyPath, source) ? { response: 0, checkboxChecked: false } : dialog.showMessageBox(window, {')
     // Main's recorded-job cancels have no one waiting on a question: they never ask.
     expect(main).toContain('const credential = await bigQueryCredentials.material(params)\n')
+    expect(main).toContain('function assertOpenForMethod(method: string): void {')
     expect(main).toContain('if (closeApproved && closeBlockedMethods.has(method))')
+    // Re-checked across async awaits (proxy resolution, credential reads, preparation) right before dispatching to backend.
+    expect(main).toMatch(/await networkProxy\.ensure\(\)\s+assertOpenForMethod\(method\)/)
+    expect(main).toMatch(/const credential = await bigQueryCredentials\.material\(params, \{ interactive: method === 'bigquery\.projects' \}\)\s+assertOpenForMethod\(method\)/)
+    expect(main).toMatch(/assertOpenForMethod\(method\)\s+if \(method === 'actions\.execute'\) bindingMutation =/)
     for (const blocked of ['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects', 'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery']) {
       expect(main, blocked).toMatch(new RegExp(`closeBlockedMethods = new Set\\(\\[[\\s\\S]*?'${blocked.replace('.', '\\.')}'`))
     }

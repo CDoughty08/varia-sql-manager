@@ -131,6 +131,16 @@ describe('Chromium sandbox guard', () => {
       })
       expect(check(linkToDefault)).toBeNull()
       expect(check(join(linkToDefault, 'nested'))).toBeNull()
+      // Dangling symlink/junction to a not-yet-created default profile is refused both directly and as an ancestor.
+      const missingDefault = join(directory, 'Missing Default Profile')
+      const danglingLink = join(directory, 'dangling-to-default')
+      await symlink(missingDefault, danglingLink, process.platform === 'win32' ? 'junction' : 'dir')
+      const checkMissing = (userDataDir: string) => smokeDebuggingProfile({
+        packaged: true, env: { [packagedSmokeVariable]: '1' }, commandLine: commandLine(userDataDir),
+        defaultProfile: missingDefault, platform: process.platform
+      })
+      expect(checkMissing(danglingLink)).toBeNull()
+      expect(checkMissing(join(danglingLink, 'nested'))).toBeNull()
       expect(check(join(directory, 'separate-profile'))).toBeTruthy()
     } finally {
       expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)

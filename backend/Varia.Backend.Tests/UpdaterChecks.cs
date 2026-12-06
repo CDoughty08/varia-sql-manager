@@ -157,9 +157,14 @@ internal static class UpdaterChecks
             && !Varia.Updater.Program.IsTargetProcess(Path.Combine(temp, "Other", Exe), "Varia SQL Manager", targetExe)
             && !Varia.Updater.Program.IsTargetProcess(Path.Combine(temp, "svchost.exe"), "svchost", targetExe)
             && Varia.Updater.Program.IsTargetProcess(null, "Varia SQL Manager", targetExe)
+            && Varia.Updater.Program.IsTargetProcess("", "Varia SQL Manager", targetExe)
+            && Varia.Updater.Program.IsTargetProcess("   ", "Varia SQL Manager", targetExe)
+            && !Varia.Updater.Program.IsTargetProcess("", "svchost", targetExe)
             && !Varia.Updater.Program.IsTargetProcess(null, "svchost", targetExe)
-            && !Varia.Updater.Program.IsTargetProcess(null, null, targetExe),
-            "process identity matches the exact target image path, falling back to process name only when the path is unreadable");
+            && !Varia.Updater.Program.IsTargetProcess(null, null, targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(targetExe, "Varia SQL Manager", "")
+            && !Varia.Updater.Program.IsTargetProcess(targetExe, "Varia SQL Manager", "   "),
+            "process identity matches the exact target image path, falling back to process name when the path is unreadable or empty");
         var sw = Stopwatch.StartNew();
         var waitedOther = Varia.Updater.Program.WaitForTargetExit(Environment.ProcessId, Path.Combine(temp, "UnrelatedApp.exe"), TimeSpan.FromSeconds(30));
         sw.Stop();
