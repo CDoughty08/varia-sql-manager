@@ -63,35 +63,115 @@ internal readonly record struct FrameHeader(FrameKind Kind, uint Length, uint Id
 /// <see cref="Oversize"/> is set, so the caller can answer it and stay in sync.</summary>
 internal readonly record struct Frame(FrameHeader Header, byte[] Body, bool Oversize = false);
 
+internal sealed class PooledBufferWriter(int initialCapacity) : IBufferWriter<byte>, IDisposable
+{
+    private byte[]? buffer;
+    private int written;
+    private int minCapacity = Math.Max(64, initialCapacity);
+
+    public ReadOnlyMemory<byte> WrittenMemory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, written);
+    public ReadOnlySpan<byte> WrittenSpan => buffer is null ? ReadOnlySpan<byte>.Empty : buffer.AsSpan(0, written);
+    public Span<byte> WrittenMutableSpan => buffer is null ? Span<byte>.Empty : buffer.AsSpan(0, written);
+    public int WrittenCount => written;
+
+    public void Prepare(int capacity)
+    {
+        written = 0;
+        minCapacity = Math.Max(64, capacity);
+        if (buffer is not null && buffer.Length < minCapacity) Grow(minCapacity);
+    }
+
+    public void Advance(int count)
+    {
+        if (count < 0 || buffer is null || written + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+        written += count;
+    }
+
+    public Memory<byte> GetMemory(int sizeHint = 0)
+    {
+        Ensure(sizeHint);
+        return buffer.AsMemory(written);
+    }
+
+    public Span<byte> GetSpan(int sizeHint = 0)
+    {
+        Ensure(sizeHint);
+        return buffer.AsSpan(written);
+    }
+
+    private void Ensure(int sizeHint)
+    {
+        if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
+        var needed = Math.Max(sizeHint, 1);
+        if (buffer is null)
+        {
+            buffer = ArrayPool<byte>.Shared.Rent(Math.Max(minCapacity, needed));
+            return;
+        }
+        if (buffer.Length - written >= needed) return;
+        Grow(needed);
+    }
+
+    private void Grow(int needed)
+    {
+        var required = checked(written + needed);
+        var currentLength = buffer?.Length ?? 0;
+        var nextLength = currentLength == 0 ? Math.Max(minCapacity, required) : Math.Max(required, currentLength <= Array.MaxLength / 2 ? currentLength * 2 : Array.MaxLength);
+        var next = ArrayPool<byte>.Shared.Rent(nextLength);
+        if (buffer is not null)
+        {
+            if (written > 0) buffer.AsSpan(0, written).CopyTo(next);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        buffer = next;
+    }
+
+    public void Reset(int maxRetainedBytes)
+    {
+        written = 0;
+        if (buffer is not null && buffer.Length > maxRetainedBytes)
+        {
+            var old = buffer;
+            buffer = null;
+            ArrayPool<byte>.Shared.Return(old);
+        }
+    }
+
+    public void Dispose()
+    {
+        written = 0;
+        if (buffer is not null)
+        {
+            var old = buffer;
+            buffer = null;
+            ArrayPool<byte>.Shared.Return(old);
+        }
+    }
+}
+
 internal static class Frames
 {
     private const int DefaultScratchCapacity = 4096;
     internal const int MaxRetainedScratchBytes = 256 * 1024;
-    [ThreadStatic] private static ArrayBufferWriter<byte>? msgPackScratch;
+    [ThreadStatic] private static PooledBufferWriter? msgPackScratch;
 
-    internal static ArrayBufferWriter<byte> RentScratch(ref ArrayBufferWriter<byte>? slot, int minCapacity = DefaultScratchCapacity)
+    internal static PooledBufferWriter RentScratch(ref PooledBufferWriter? slot, int minCapacity = DefaultScratchCapacity)
     {
         var buffer = slot;
         if (buffer is not null)
         {
             slot = null;
-            buffer.ResetWrittenCount();
-            if (buffer.Capacity >= minCapacity) return buffer;
-            if (minCapacity <= MaxRetainedScratchBytes)
-            {
-                _ = buffer.GetSpan(minCapacity);
-                return buffer;
-            }
-            slot = buffer;
-            return new ArrayBufferWriter<byte>(minCapacity);
+            buffer.Prepare(Math.Max(DefaultScratchCapacity, minCapacity));
+            return buffer;
         }
-        return new ArrayBufferWriter<byte>(Math.Max(DefaultScratchCapacity, minCapacity));
+        return new PooledBufferWriter(Math.Max(DefaultScratchCapacity, minCapacity));
     }
 
-    internal static void ReturnScratch(ref ArrayBufferWriter<byte>? slot, ArrayBufferWriter<byte> buffer)
+    internal static void ReturnScratch(ref PooledBufferWriter? slot, PooledBufferWriter buffer)
     {
-        buffer.ResetWrittenCount();
-        if (buffer.Capacity <= MaxRetainedScratchBytes) slot = buffer;
+        buffer.Reset(MaxRetainedScratchBytes);
+        if (slot is null) slot = buffer;
+        else buffer.Dispose();
     }
 
     /// <summary>One array holding the header and body, for a single write.</summary>
@@ -104,14 +184,20 @@ internal static class Frames
         return frame;
     }
 
-    /// <summary>Writes a MessagePack body into a reusable scratch buffer and packs header and body into one final array.</summary>
+    /// <summary>Writes a MessagePack body into a reusable pooled scratch buffer directly after a reserved 16-byte header,
+    /// then packs the header and body into one final exact-sized array.</summary>
     public static byte[] Encode(FrameKind kind, uint id, uint arg, Action<MsgPackWriter> write, int estimatedBodyBytes = DefaultScratchCapacity)
     {
-        var buffer = RentScratch(ref msgPackScratch, estimatedBodyBytes);
+        var buffer = RentScratch(ref msgPackScratch, checked(FrameHeader.Size + estimatedBodyBytes));
         try
         {
+            _ = buffer.GetSpan(FrameHeader.Size);
+            buffer.Advance(FrameHeader.Size);
             write(new MsgPackWriter(buffer));
-            return Encode(kind, id, arg, buffer.WrittenSpan);
+            var bodyLength = buffer.WrittenCount - FrameHeader.Size;
+            if ((bodyLength == 0) != FrameHeader.HasEmptyBody(kind)) throw new ArgumentException("Invalid frame body length for its kind.", nameof(write));
+            new FrameHeader(kind, (uint)bodyLength, id, arg).Write(buffer.WrittenMutableSpan);
+            return buffer.WrittenSpan.ToArray();
         }
         finally { ReturnScratch(ref msgPackScratch, buffer); }
     }

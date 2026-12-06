@@ -142,10 +142,17 @@ internal static class TsqlScopeReader
             foreach (var work in queue.GetConsumingEnumerable()) work();
         }
 
-        public T Invoke<T>(Func<T> action, CancellationToken cancellationToken)
+        public T Invoke<T>(Func<T> action, CancellationToken cancellationToken) =>
+            InvokeAsync(action, cancellationToken).GetAwaiter().GetResult();
+
+        public Task<T> InvokeAsync<T>(Func<T> action, CancellationToken cancellationToken)
         {
-            if (Environment.CurrentManagedThreadId == threadId) return action();
-            cancellationToken.ThrowIfCancellationRequested();
+            if (Environment.CurrentManagedThreadId == threadId)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return Task.FromResult(action());
+            }
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<T>(cancellationToken);
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Add(() =>
             {
@@ -153,15 +160,21 @@ internal static class TsqlScopeReader
                 try { tcs.TrySetResult(action()); }
                 catch (Exception ex) { tcs.TrySetException(ex); }
             });
-            return tcs.Task.WaitAsync(cancellationToken).GetAwaiter().GetResult();
+            return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
         }
     }
 
     internal static T RunOnParseThread<T>(Func<T> action, CancellationToken cancellationToken) =>
         ForegroundParseWorker.Value.Invoke(action, cancellationToken);
 
+    internal static Task<T> RunOnParseThreadAsync<T>(Func<T> action, CancellationToken cancellationToken) =>
+        ForegroundParseWorker.Value.InvokeAsync(action, cancellationToken);
+
     internal static T RunOnBackgroundParseThread<T>(Func<T> action, CancellationToken cancellationToken) =>
         BackgroundParseWorker.Value.Invoke(action, cancellationToken);
+
+    internal static Task<T> RunOnBackgroundParseThreadAsync<T>(Func<T> action, CancellationToken cancellationToken) =>
+        BackgroundParseWorker.Value.InvokeAsync(action, cancellationToken);
 
     private static readonly HashSet<TSqlTokenType> StatementStarters =
     [
@@ -172,7 +185,10 @@ internal static class TsqlScopeReader
         TSqlTokenType.Truncate, TSqlTokenType.Use, TSqlTokenType.Print, TSqlTokenType.Return
     ];
 
-    internal static TsqlCompletionContext ReadCompletion(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default)
+    internal static TsqlCompletionContext ReadCompletion(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        ReadCompletionAsync(text, position, defaultDatabase, cancellationToken).GetAwaiter().GetResult();
+
+    internal static async Task<TsqlCompletionContext> ReadCompletionAsync(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var cursor = TsqlLanguageService.CompletionOffset(text, position);
@@ -191,12 +207,11 @@ internal static class TsqlScopeReader
 
         // 2. Locate batch bounds (GO) and extract script-wide USE / #temp and batch-local @table / @scalar.
         var (batchFrom, batchTo) = FindBatchBounds(tokens, text.Length, cursor);
-        var activeDatabase = defaultDatabase;
         var tempTables = new Dictionary<string, LocalTable>(StringComparer.OrdinalIgnoreCase);
         var tableVars = new Dictionary<string, LocalTable>(StringComparer.OrdinalIgnoreCase);
         var scalarVars = new Dictionary<string, LocalVariable>(StringComparer.OrdinalIgnoreCase);
 
-        CollectScriptAndBatchLocals(tokens, text, cursor, batchFrom, ref activeDatabase, tempTables, tableVars, scalarVars, cancellationToken);
+        var activeDatabase = await CollectScriptAndBatchLocalsAsync(tokens, text, cursor, batchFrom, defaultDatabase, tempTables, tableVars, scalarVars, cancellationToken);
 
         // 3. Determine replacement span, typed text, quoting, and token index immediately before the word.
         var (replaceStart, replaceEnd, typed, quoted, beforeWordIdx, parenAhead) = ReadWordAtCaret(text, tokens, cursor);
@@ -206,7 +221,7 @@ internal static class TsqlScopeReader
         var (stmtFrom, stmtTo) = FindStatementBounds(tokens, batchFrom, batchTo, cursor, cancellationToken);
 
         // 5. Parse statement scope (AST with smart cursor repair, falling back to token scan).
-        var stmtScope = ParseStatementScope(text, tokens, stmtFrom, stmtTo, replaceStart, replaceEnd, cursor, tempTables, tableVars, cancellationToken);
+        var stmtScope = await ParseStatementScopeAsync(text, tokens, stmtFrom, stmtTo, replaceStart, replaceEnd, cursor, tempTables, tableVars, cancellationToken);
 
         // 6. Classify the caret site from token context + statement scope.
         var (site, objHint, qualifierParts, memberIsObject, insertTarget, inOrderBy, inOutput) =
@@ -256,7 +271,10 @@ internal static class TsqlScopeReader
             inOrderBy);
     }
 
-    internal static TsqlHoverContext? ReadHover(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default)
+    internal static TsqlHoverContext? ReadHover(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default) =>
+        ReadHoverAsync(text, position, defaultDatabase, cancellationToken).GetAwaiter().GetResult();
+
+    internal static async Task<TsqlHoverContext?> ReadHoverAsync(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var cursor = TsqlLanguageService.CompletionOffset(text, position);
@@ -273,11 +291,10 @@ internal static class TsqlScopeReader
 
         var token = tokens[at];
         var (batchFrom, batchTo) = FindBatchBounds(tokens, text.Length, cursor);
-        var activeDatabase = defaultDatabase;
         var tempTables = new Dictionary<string, LocalTable>(StringComparer.OrdinalIgnoreCase);
         var tableVars = new Dictionary<string, LocalTable>(StringComparer.OrdinalIgnoreCase);
         var scalarVars = new Dictionary<string, LocalVariable>(StringComparer.OrdinalIgnoreCase);
-        CollectScriptAndBatchLocals(tokens, text, cursor, batchFrom, ref activeDatabase, tempTables, tableVars, scalarVars, cancellationToken);
+        var activeDatabase = await CollectScriptAndBatchLocalsAsync(tokens, text, cursor, batchFrom, defaultDatabase, tempTables, tableVars, scalarVars, cancellationToken);
 
         // Single-token hover for @var, @@global, or built-in type/function keywords (like CAST, CONVERT, LEFT, RIGHT, REPLACE, COALESCE, NULLIF, INT, etc.).
         if (token.TokenType == TSqlTokenType.Variable)
@@ -334,7 +351,7 @@ internal static class TsqlScopeReader
         var isObjectPos = isUseDb || IsObjectPositionBefore(tokens, prevNonTrivia, batchFrom);
 
         var (stmtFrom, stmtTo) = FindStatementBounds(tokens, batchFrom, batchTo, cursor, cancellationToken);
-        var stmtScope = ParseStatementScope(text, tokens, stmtFrom, stmtTo, token.Offset, token.Offset + token.Text.Length, cursor, tempTables, tableVars, cancellationToken);
+        var stmtScope = await ParseStatementScopeAsync(text, tokens, stmtFrom, stmtTo, token.Offset, token.Offset + token.Text.Length, cursor, tempTables, tableVars, cancellationToken);
 
         var sources = stmtScope.Sources;
         if (IsInOutputClause(tokens, prevNonTrivia, stmtFrom) && stmtScope.DmlTarget is { } dmlTarget)
@@ -751,12 +768,12 @@ internal static class TsqlScopeReader
 
     /// <summary>Scans the script before <paramref name="cursor"/> for mid-script USE, script-wide #temp / ##global_temp
     /// tables (persisting across GO), and current-batch @table / @scalar variables &amp; proc/func parameters.</summary>
-    private static void CollectScriptAndBatchLocals(
+    private static async Task<string?> CollectScriptAndBatchLocalsAsync(
         IList<TSqlParserToken> tokens,
         string text,
         int cursor,
         int batchFrom,
-        ref string? activeDatabase,
+        string? activeDatabase,
         Dictionary<string, LocalTable> tempTables,
         Dictionary<string, LocalTable> tableVars,
         Dictionary<string, LocalVariable> scalarVars,
@@ -866,7 +883,8 @@ internal static class TsqlScopeReader
                         var tableName = TsqlCatalog.Unquote(tokens[nameIdx].Text);
                         if (tableName.StartsWith('#'))
                         {
-                            var parsed = ParseSelectIntoTemp(text, tokens, i, cursor, tableName, activeDatabase, tempTables, inCurrentBatch ? tableVars : null, ref selectIntoParses);
+                            var (parsed, usedParse) = await ParseSelectIntoTempAsync(text, tokens, i, cursor, tableName, activeDatabase, tempTables, inCurrentBatch ? tableVars : null, selectIntoParses, cancellationToken);
+                            if (usedParse) selectIntoParses++;
                             if (parsed is not null) tempTables[tableName] = parsed;
                         }
                     }
@@ -880,9 +898,10 @@ internal static class TsqlScopeReader
                 i = ScanDeclareStatement(tokens, i, cursor, tableVars, scalarVars);
             }
         }
+        return activeDatabase;
     }
 
-    private static LocalTable? ParseSelectIntoTemp(
+    private static async Task<(LocalTable? Table, bool UsedParse)> ParseSelectIntoTempAsync(
         string text,
         IList<TSqlParserToken> tokens,
         int intoIdx,
@@ -891,8 +910,10 @@ internal static class TsqlScopeReader
         string? activeDatabase,
         IReadOnlyDictionary<string, LocalTable> tempTables,
         IReadOnlyDictionary<string, LocalTable>? tableVars,
-        ref int selectIntoParses)
+        int selectIntoParses,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Find enclosing SELECT (and optional leading WITH CTE) before intoIdx.
         var selectIdx = -1;
         var depth = 0;
@@ -905,10 +926,10 @@ internal static class TsqlScopeReader
             else if (depth == 0)
             {
                 if (t == TSqlTokenType.Select) { selectIdx = j; break; }
-                if (t is TSqlTokenType.Semicolon or TSqlTokenType.Go or TSqlTokenType.Insert || IsContextKeyword(tokens[j], "OUTPUT")) return null;
+                if (t is TSqlTokenType.Semicolon or TSqlTokenType.Go or TSqlTokenType.Insert || IsContextKeyword(tokens[j], "OUTPUT")) return (null, false);
             }
         }
-        if (selectIdx < 0) return null;
+        if (selectIdx < 0) return (null, false);
 
         // If preceded by a leading WITH CTE (`WITH c AS (...) SELECT ... INTO #t`), include the WITH header.
         var startIdx = selectIdx;
@@ -946,19 +967,22 @@ internal static class TsqlScopeReader
             }
         }
 
+        var usedParse = false;
         if (selectIntoParses < MaxSelectIntoParses)
         {
-            selectIntoParses++;
+            usedParse = true;
             var snippet = text[tokens[startIdx].Offset..endOffset];
             var parser = new TSql180Parser(initialQuotedIdentifiers: true);
             var stmtTokens = parser.GetTokenStream(new StringReader(snippet), out var errors);
             if (errors.Count == 0 && TsqlLanguageService.BoundedCompletionSyntax(stmtTokens))
             {
-                var parsedTable = RunOnParseThread(() =>
+                var (fragment, parseErrors) = await RunOnParseThreadAsync(() =>
                 {
-                    var fragment = parser.Parse(stmtTokens, out var parseErrors);
-                    if (parseErrors.Count != 0 || fragment is not TSqlScript { Batches: [{ Statements: [SelectStatement selectStmt, ..] }, ..] })
-                        return null;
+                    var parsed = parser.Parse(stmtTokens, out var pe);
+                    return (parsed, pe);
+                }, cancellationToken);
+                if (parseErrors.Count == 0 && fragment is TSqlScript { Batches: [{ Statements: [SelectStatement selectStmt, ..] }, ..] })
+                {
                     var localCtes = new Dictionary<string, TsqlCteInfo>(StringComparer.OrdinalIgnoreCase);
                     var tv = tableVars ?? new Dictionary<string, LocalTable>(StringComparer.OrdinalIgnoreCase);
                     if (selectStmt.WithCtesAndXmlNamespaces?.CommonTableExpressions is { Count: > 0 } cteNodes)
@@ -982,11 +1006,9 @@ internal static class TsqlScopeReader
                     if (selectStmt.QueryExpression is QuerySpecification spec)
                     {
                         var (cols, hasStar, starSources) = ExtractQueryProjection(spec, snippet, localCtes, tempTables, tv);
-                        return new LocalTable(tableName, false, cols, StampDatabase(starSources, activeDatabase), hasStar);
+                        return (new LocalTable(tableName, false, cols, StampDatabase(starSources, activeDatabase), hasStar), usedParse);
                     }
-                    return null;
-                }, CancellationToken.None);
-                if (parsedTable is not null) return parsedTable;
+                }
             }
         }
 
@@ -1012,7 +1034,7 @@ internal static class TsqlScopeReader
         var lastBeforeInto = PrevNonTrivia(tokens, intoIdx);
         if (lastBeforeInto > selectIdx && IsQuotedOrPlainIdent(tokens[lastBeforeInto]))
             fallbackCols.Add(new LocalColumn(TsqlCatalog.Unquote(tokens[lastBeforeInto].Text)));
-        return new LocalTable(tableName, false, fallbackCols, null, sawStar);
+        return (new LocalTable(tableName, false, fallbackCols, null, sawStar), usedParse);
     }
 
     private static IReadOnlyList<TsqlSourceRef> StampDatabase(IReadOnlyList<TsqlSourceRef> sources, string? activeDatabase)
@@ -1278,7 +1300,7 @@ internal static class TsqlScopeReader
         IReadOnlySet<string> OutputAliases,
         IReadOnlyList<TsqlCteInfo> Ctes);
 
-    private static StatementScopeResult ParseStatementScope(
+    private static async Task<StatementScopeResult> ParseStatementScopeAsync(
         string text,
         IList<TSqlParserToken> allTokens,
         int stmtFrom,
@@ -1303,12 +1325,13 @@ internal static class TsqlScopeReader
             cancellationToken.ThrowIfCancellationRequested();
             var tokens = parser.GetTokenStream(new StringReader(candidate.Text), out var errors);
             if (errors.Count != 0 || !TsqlLanguageService.BoundedCompletionSyntax(tokens)) continue;
-            var extracted = RunOnParseThread(() =>
+            var (fragment, parseErrors) = await RunOnParseThreadAsync(() =>
             {
-                var fragment = parser.Parse(tokens, out var parseErrors);
-                return parseErrors.Count != 0 ? null : ExtractFromAst(fragment, candidate.Text, candidate.CaretOffset, tempTables, tableVars);
+                var parsed = parser.Parse(tokens, out var pe);
+                return (parsed, pe);
             }, cancellationToken);
-            if (extracted is not null) return extracted;
+            if (parseErrors.Count == 0 && ExtractFromAst(fragment, candidate.Text, candidate.CaretOffset, tempTables, tableVars) is { } extracted)
+                return extracted;
         }
 
         // Fast bounded token-stream fallback for heavily broken / mid-edit SQL.
