@@ -16,7 +16,7 @@ namespace Varia.Updater;
 /// Exit codes: 0 done (check: staged), 1 failed, 2 not a request it serves, 3 the staging folder is not this user's
 /// alone (or, for check, nothing is staged), 4 another stage is still running.
 /// </summary>
-internal static partial class Program
+public static partial class Program
 {
     /// <summary>How long the swap waits for Varia to end, and then for the installation's files to be free.</summary>
     private static readonly TimeSpan ExitPatience = TimeSpan.FromSeconds(30), SwapPatience = TimeSpan.FromSeconds(20);
@@ -113,11 +113,7 @@ internal static partial class Program
         {
             // A process whose current folder is in the installation holds it, and it could not be renamed.
             Environment.CurrentDirectory = root;
-            if (pid > 0)
-            {
-                try { using var app = Process.GetProcessById(pid); app.WaitForExit(ExitPatience); }
-                catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { /* Already gone, or not ours to wait for. */ }
-            }
+            WaitForTargetExit(pid, target, ExitPatience);
             // Between the two renames there is no installation. Should this process end there (the power goes), the
             // journal and the sign-in entry have the next sign-in finish the swap before the shortcut is used.
             UpdateFiles.WriteJournal(root, new UpdateFiles.SwapJournal(installDir, exe, version, from));
@@ -232,6 +228,44 @@ internal static partial class Program
     {
         try { return process.MainModule?.FileName; }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return null; }
+    }
+
+    private static string? ProcessNameOf(Process process)
+    {
+        try { return process.ProcessName; }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    /// <summary>
+    /// Whether an open process belongs to <paramref name="target"/> (not an unrelated process that recycled the PID
+    /// after Varia already exited). When the image path cannot be read (e.g. an elevated process), only a matching
+    /// process name counts.
+    /// </summary>
+    public static bool IsTargetProcess(string? imagePath, string? processName, string target)
+    {
+        if (imagePath is not null)
+            return string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(target), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        return processName is not null && string.Equals(processName, Path.GetFileNameWithoutExtension(target), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="pid"/> to exit only if it still refers to <paramref name="target"/>; returns false
+    /// immediately when the PID is already gone or has been recycled by another process.
+    /// </summary>
+    public static bool WaitForTargetExit(int pid, string target, TimeSpan patience)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            using var app = Process.GetProcessById(pid);
+            if (!IsTargetProcess(ImagePath(app), ProcessNameOf(app), target)) return false;
+            return app.WaitForExit(patience);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Already gone, or not ours to wait for.
+            return false;
+        }
     }
 
     /// <summary>

@@ -87,6 +87,33 @@ describe('BigQuery credential material (main)', () => {
     expect(await refusal(readCredentialFile(fifo, { json: true, what: 'The key file' }))).toMatchObject({ code: 'AUTH_KEY_FILE', message: 'The key file is not a file.' })
   })
 
+  it('opens credential files non-blocking on POSIX to close the FIFO TOCTOU gap', () => {
+    const source = readFileSync(join('src', 'main', 'bigquery-credentials.ts'), 'utf8')
+    expect(source).toContain("const flags = constants.O_RDONLY | (process.platform !== 'win32' ? constants.O_NONBLOCK : 0)")
+    expect(source).toContain('handle = await open(resolved, flags)')
+  })
+
+  it('refuses profile-restored key files, federation sources and ADC files when pathsRefused is enabled', async () => {
+    const directory = await folder()
+    const key = join(directory, 'sa.json'), token = join(directory, 'token.txt'), adc = join(directory, 'application_default_credentials.json')
+    const federation = JSON.stringify({ type: 'external_account', audience: '//iam.googleapis.com/x', credential_source: { file: token } })
+    await writeFile(key, federation)
+    await writeFile(adc, userFile)
+    const files = new BigQueryKeyFiles()
+    const restore = vi.fn(async () => { files.remember('6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f', key) })
+    const credentials = new BigQueryCredentials(files, {
+      env: { GOOGLE_APPLICATION_CREDENTIALS: adc, CLOUDSDK_CONFIG: directory },
+      platform: process.platform, home: directory, emulator: false, pathsRefused: true,
+      sourceConfirmed: async () => true, restoreKeyFiles: restore
+    })
+    expect(await refusal(credentials.material({ authentication: 'serviceAccountKey', keyFile: '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f' }))).toMatchObject({ code: 'AUTH_KEY_FILE' })
+    expect(restore).not.toHaveBeenCalled()
+    // Even if a federation file was picked during the run, its token source stays refused under pathsRefused.
+    const picked = files.register(key)
+    expect(await refusal(credentials.material({ authentication: 'externalAccount', keyFile: picked }))).toMatchObject({ code: 'AUTH_KEY_FILE' })
+    expect(await refusal(credentials.material({ authentication: 'gcloud' }))).toMatchObject({ code: 'AUTH_KEY_FILE' })
+  })
+
   it('finds Application Default Credentials in ADC\'s order', () => {
     expect(adcFile({ env: { GOOGLE_APPLICATION_CREDENTIALS: '/keys/adc.json', CLOUDSDK_CONFIG: '/gc' }, platform: 'linux', home: '/home/ada' })).toEqual({ path: '/keys/adc.json', explicit: true })
     expect(adcFile({ env: { CLOUDSDK_CONFIG: '/gc' }, platform: 'linux', home: '/home/ada' })).toEqual({ path: join('/gc', 'application_default_credentials.json'), explicit: false })
@@ -167,6 +194,14 @@ describe('BigQuery credential material (main)', () => {
     expect(backendSpawnSpec({ ...base, packaged: false, env: { PATH: '/bin', VARIA_USER_DATA: '/elsewhere' } }).env?.VARIA_USER_DATA).toBeUndefined()
     // An address the backend would refuse to start with never reaches it.
     expect(backendSpawnSpec({ ...base, packaged: false, env: { PATH: '/bin', VARIA_TEST_BIGQUERY_ENDPOINT: 'http://emulator.example.com:9050' } }).env?.VARIA_TEST_BIGQUERY_ENDPOINT).toBeUndefined()
+    // Backend test-hook variables are stripped case-insensitively in packaged and non-smoke runs (Windows env keys ignore case).
+    const mixedHooks = { PATH: '/bin', varia_backend_test_hooks: '1', Varia_Result_Budget_Bytes: '1024', VARIA_test_fingerprint_fails: '1' }
+    for (const packaged of [true, false]) {
+      const names = Object.keys(backendSpawnSpec({ ...base, packaged, smokeTest: false, env: mixedHooks }).env ?? {}).map(name => name.toUpperCase())
+      expect(names).not.toContain('VARIA_BACKEND_TEST_HOOKS')
+      expect(names).not.toContain('VARIA_RESULT_BUDGET_BYTES')
+      expect(names).not.toContain('VARIA_TEST_FINGERPRINT_FAILS')
+    }
   })
 
   it("forwards the emulator's Storage Read port beside its endpoint, so the app reads emulator results through Storage Read", () => {
@@ -217,7 +252,10 @@ describe('BigQuery credential material (main)', () => {
     expect(main).toContain('await store.sourceConfirmed(keyPath, source) ? { response: 0, checkboxChecked: false } : dialog.showMessageBox(window, {')
     // Main's recorded-job cancels have no one waiting on a question: they never ask.
     expect(main).toContain('const credential = await bigQueryCredentials.material(params)\n')
-    expect(main).toContain(`['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method)`)
+    expect(main).toContain('if (closeApproved && closeBlockedMethods.has(method))')
+    for (const blocked of ['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects', 'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery']) {
+      expect(main, blocked).toMatch(new RegExp(`closeBlockedMethods = new Set\\(\\[[\\s\\S]*?'${blocked.replace('.', '\\.')}'`))
+    }
   })
 
   it('accepts a BigQuery connect answer with its dataset and pinned principal, and keeps SQL Server\'s bounds', () => {

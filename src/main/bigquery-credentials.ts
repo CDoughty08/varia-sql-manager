@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { extname, isAbsolute, join } from 'node:path'
 import type { BigQueryCredentialMaterial, BigQueryCredentialParams } from '../shared/contracts'
@@ -56,9 +57,11 @@ export async function readCredentialFile(path: string, options: { json: boolean;
   try {
     const resolved = await realpath(path)
     if (/^[\\/]{2}/.test(resolved)) throw new BackendError('AUTH_KEY_FILE', `${options.what} must be on a local disk.`)
-    // Check the type before opening: opening a FIFO waits for a writer.
+    // Check the type before opening (preserving non-file errors on Windows) and open non-blocking on POSIX so a FIFO
+    // swapped in after stat() can never hang main waiting for a writer.
     if (!(await stat(resolved)).isFile()) throw new BackendError('AUTH_KEY_FILE', `${options.what} is not a file.`)
-    handle = await open(resolved, 'r')
+    const flags = constants.O_RDONLY | (process.platform !== 'win32' ? constants.O_NONBLOCK : 0)
+    handle = await open(resolved, flags)
     const opened = await handle.stat()
     if (!opened.isFile()) throw new BackendError('AUTH_KEY_FILE', `${options.what} is not a file.`)
     if (opened.size > maxCredentialBytes) throw new BackendError('AUTH_KEY_FILE', `${options.what} is larger than 64 KiB, so it is not a Google credential file.`)
@@ -95,6 +98,8 @@ export interface BigQueryCredentialEnvironment {
   /** Reads the saved connections, which maps saved key file references back to their paths (a reconnect at startup
    *  may come before anything else has read them). */
   readonly restoreKeyFiles?: () => Promise<unknown>
+  /** Packaged smoke runs (sandbox-guard.ts's `profilePathsRefused`): refuse profile- and environment-sourced credential files. */
+  readonly pathsRefused?: boolean
 }
 
 /**
@@ -154,7 +159,7 @@ export class BigQueryCredentials {
     if (usesKeyFile(params.authentication)) {
       const what = params.authentication === 'serviceAccountKey' ? 'The key file' : 'The federation configuration file'
       let path = params.keyFile === undefined ? undefined : this.keyFiles.path(params.keyFile)
-      if (path === undefined && params.keyFile !== undefined && this.environment.restoreKeyFiles) {
+      if (path === undefined && params.keyFile !== undefined && !this.environment.pathsRefused && this.environment.restoreKeyFiles) {
         await this.environment.restoreKeyFiles()
         path = this.keyFiles.path(params.keyFile)
       }
@@ -162,10 +167,13 @@ export class BigQueryCredentials {
       const json = await readCredentialFile(path, { json: true, what })
       if (params.authentication === 'externalAccount') {
         const source = await federationSource(json)
-        if (source !== undefined && !await this.environment.sourceConfirmed?.(path, source))
+        if (source !== undefined && (this.environment.pathsRefused || !await this.environment.sourceConfirmed?.(path, source)))
           throw new BackendError('AUTH_KEY_FILE', 'This configuration reads a token file that has not been confirmed. Choose the configuration file again in Connect to review it.')
       }
       return { source: 'file', json }
+    }
+    if (this.environment.pathsRefused) {
+      throw new BackendError('AUTH_KEY_FILE', 'Application Default Credentials are disabled in a packaged smoke run.')
     }
     const adc = adcFile(this.environment)
     // No gcloud file: ADC's last step is the metadata server, which the backend asks. A file the variable names but

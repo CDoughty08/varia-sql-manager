@@ -160,7 +160,12 @@ export class BigQueryConnectionStore {
   private writes: Promise<unknown> = Promise.resolve()
   /** Retained when an internal startup read (e.g. starred projects) quarantines an invalid library so the Connect dialog still surfaces the recovery warning. */
   private pendingWarning: string | undefined
-  constructor(private readonly path: string, private readonly keyFiles: BigQueryKeyFiles, private readonly now: () => Date = () => new Date()) {}
+  constructor(
+    private readonly path: string,
+    private readonly keyFiles: BigQueryKeyFiles,
+    private readonly now: () => Date = () => new Date(),
+    private readonly options: { readonly pathsRefused?: boolean } = {}
+  ) {}
 
   private async read(): Promise<{ library: BigQueryLibraryFile; warning?: string; migrated?: boolean }> {
     const read = await readJsonFile(this.path, limit)
@@ -178,6 +183,12 @@ export class BigQueryConnectionStore {
       const warning = 'The saved BigQuery connections were invalid. Their original file was preserved.'
       this.pendingWarning = warning
       return { library: empty(), warning }
+    }
+    if (this.options.pathsRefused) {
+      // Packaged smoke runs never trust key file paths or confirmed federation token sources planted in their profile.
+      const profiles = library.profiles.map(({ keyPath: _keyPath, ...profile }) => profile)
+      const { keptKeyFiles: _kept, confirmedSources: _confirmed, ...rest } = library
+      return { library: { ...rest, profiles }, ...migrated ? { migrated: true } : {} }
     }
     // A path this platform cannot use (a Windows path read on Linux or macOS) makes the file invalid too, rather than
     // failing every later read.
@@ -441,6 +452,7 @@ export class BigQueryConnectionStore {
 
   /** Whether the user confirmed `source` for the configuration at `keyPath`, so its token file goes to Google's STS only after a yes. */
   async sourceConfirmed(keyPath: string, source: string): Promise<boolean> {
+    if (this.options.pathsRefused) return false
     const { library } = await this.readSerialized()
     return !!library.confirmedSources?.some(item => item.keyPath === keyPath && item.source === source)
   }

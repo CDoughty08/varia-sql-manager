@@ -47,7 +47,11 @@ export class ConnectionStore {
     this.quarantined = true
     return { library: { version: 1, profiles: [] }, warning: 'The saved connection library was invalid. Its original file was preserved.', trusted: false }
   }
-  async load() { await this.writes; return this.read() }
+  load(): Promise<{ library: ConnectionLibrary; warning?: string; trusted: boolean }> {
+    const next = this.writes.then(() => this.read())
+    this.writes = next.catch(() => {})
+    return next
+  }
   private change<T = undefined>(update: (value: ConnectionLibrary) => T): Promise<{ library: ConnectionLibrary; value: T }> {
     const next = this.writes.then(async () => {
       const { library } = await this.read()

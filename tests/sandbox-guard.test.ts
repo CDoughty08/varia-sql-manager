@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { join, resolve, sep } from 'node:path'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { RecentFilesStore } from '../src/main/recent-files-store'
 import { RecoveryStore } from '../src/main/recovery-store'
@@ -96,6 +96,58 @@ describe('Chromium sandbox guard', () => {
     expect([...present]).toEqual(['remote-debugging-port', 'user-data-dir'])
     expect(stripRemoteDebugging(line, true, null)).toBe(true)
     expect([...present]).toEqual(['user-data-dir'])
+    // Ancestors, descendants, UNC/device paths, 8.3 short aliases, and canonicalization errors are refused.
+    expect(allowed({ switches: { ...port, 'user-data-dir': home } })).toBeNull()
+    expect(allowed({ switches: { ...port, 'user-data-dir': join(defaultProfile, 'child') } })).toBeNull()
+    expect(allowed({ switches: { ...port, 'user-data-dir': '\\\\localhost\\c$\\smoke' } })).toBeNull()
+    const shortAlias = process.platform === 'win32' ? 'C:\\Users\\ME~1\\AppData\\Roaming\\VARIA~1' : '/home/me/.config/alias'
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine({ 'remote-debugging-port': '9222', 'user-data-dir': shortAlias }),
+      defaultProfile, platform: process.platform,
+      realpath: p => p === resolve(shortAlias) ? defaultProfile : p
+    })).toBeNull()
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine(port),
+      defaultProfile, platform: process.platform,
+      realpath: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
+    })).toBeNull()
+  })
+
+  it('refuses a symlink or junction pointing at the user\'s default profile (or an ancestor of it)', async () => {
+    await mkdir('artifacts', { recursive: true })
+    const directory = await mkdtemp(join(resolve('artifacts'), 'smoke-link-test-'))
+    try {
+      const realDefault = join(directory, 'Varia SQL Manager')
+      const linkToDefault = join(directory, 'link-to-default')
+      await mkdir(realDefault, { recursive: true })
+      await symlink(realDefault, linkToDefault, process.platform === 'win32' ? 'junction' : 'dir')
+      const commandLine = (userDataDir: string) => ({
+        hasSwitch: (name: string) => name === 'remote-debugging-port' || name === 'user-data-dir',
+        getSwitchValue: (name: string) => name === 'user-data-dir' ? userDataDir : '9222'
+      })
+      const check = (userDataDir: string) => smokeDebuggingProfile({
+        packaged: true, env: { [packagedSmokeVariable]: '1' }, commandLine: commandLine(userDataDir),
+        defaultProfile: realDefault, platform: process.platform
+      })
+      expect(check(linkToDefault)).toBeNull()
+      expect(check(join(linkToDefault, 'nested'))).toBeNull()
+      expect(check(join(directory, 'separate-profile'))).toBeTruthy()
+    } finally {
+      expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('honours VARIA_SMOKE_TEST only through unpackaged testSeams, and blocks main-window subframe and redirect navigation', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    expect(main.match(/VARIA_SMOKE_TEST/g)).toEqual(['VARIA_SMOKE_TEST'])
+    expect(main).toContain("const testSeams = process.env.VARIA_SMOKE_TEST === '1' && !app.isPackaged")
+    expect(main).toContain('const menuStyle = menuStyleFor(process.platform, testSeams ? process.env : {})')
+    expect(main).toContain("contents.on('will-navigate', event => event.preventDefault())")
+    expect(main).toContain("contents.on('will-frame-navigate', event => event.preventDefault())")
+    expect(main).toContain("contents.on('will-redirect', event => event.preventDefault())")
+    expect(main).toContain('new BigQueryConnectionStore(join(app.getPath(\'userData\'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })')
+    expect(main).toMatch(/const bigQueryCredentials = new BigQueryCredentials\(bigQueryKeyFiles, \{[\s\S]{0,400}pathsRefused,/)
   })
 
   it('runs a packaged smoke run on its own profile with saved passwords locked', async () => {

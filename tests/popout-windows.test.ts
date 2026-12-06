@@ -419,7 +419,7 @@ describe('dialog windows', () => {
     allowed(popouts.open(dialog({ frameName: dialogName('about'), features: 'left=0,top=0,width=520,height=460' }), base))
   })
   it('are wired in main: the page\'s window-open handler and the main window as parent', () => {
-    expect(source).toContain("contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: process.env.VARIA_SMOKE_TEST !== '1' }))")
+    expect(source).toContain("contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: !testSeams }))")
     expect(source).toContain('parent: () => mainWindow ?? undefined')
     expect(source).not.toContain('popouts.chrome(')
     expect(source).toContain('nativeTheme: settledNativeTheme(nativeTheme, popouts)')

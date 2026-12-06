@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 
 /** Chromium's switches that open the DevTools protocol to another program, which the fuses (RunAsNode, `--inspect`) do not cover. */
 export const remoteDebuggingSwitches = ['remote-debugging-port', 'remote-debugging-pipe'] as const
@@ -8,23 +9,79 @@ export const packagedSmokeVariable = 'VARIA_PACKAGED_SMOKE'
 
 interface SwitchReader { hasSwitch(name: string): boolean; getSwitchValue(name: string): string }
 
+/** Strips Windows' extended-length local drive prefix (`\\?\C:\`) so local paths compare identically to `resolve()`. */
+function stripExtendedDrivePrefix(path: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? path.replace(/^\\\\\?\\([A-Za-z]:[\\/])/, '$1') : path
+}
+
+/**
+ * Resolves `target` through symlinks, junctions and Windows 8.3 short names by canonicalizing its deepest existing
+ * ancestor and re-attaching any non-existent suffix. Returns null on unexpected filesystem errors (fail closed).
+ */
+function canonicalPath(target: string, realpath: (path: string) => string, platform: NodeJS.Platform): string | null {
+  const resolved = resolve(target)
+  const tail: string[] = []
+  let current = resolved
+  for (;;) {
+    try {
+      const real = stripExtendedDrivePrefix(realpath(current), platform)
+      return tail.length ? resolve(real, ...tail.reverse()) : real
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+      const parent = dirname(current)
+      if (parent === current) return resolved
+      tail.push(basename(current))
+      current = parent
+    }
+  }
+}
+
+function isLeafSymlink(path: string): boolean | null {
+  try { return lstatSync(path).isSymbolicLink() }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? false : null
+  }
+}
+
 /**
  * The profile a packaged smoke run may keep its debugging port on, or null. With --inspect fused off, Chromium's debugging
  * port is the only way the packaged and portable smoke tests reach the page, so a packaged build keeps
  * --remote-debugging-port only when all of these hold: the environment sets VARIA_PACKAGED_SMOKE=1, the command line gives
  * no --remote-debugging-pipe or --remote-debugging-address (Chromium then listens on loopback alone), and it names an
- * absolute --user-data-dir other than the user's own profile. Main then runs on that profile and never decrypts a saved
+ * absolute --user-data-dir that does not alias or overlap the user's own profile (even through symlinks, junctions or
+ * Windows 8.3 short names). Main then runs on that profile and never decrypts a saved
  * password (secret-cipher.ts's lockedCipher): the Keychain key on macOS belongs to the app, not the profile, so a
  * saved-passwords.json copied into a throwaway profile would otherwise be readable through the port.
  */
-export function smokeDebuggingProfile(options: { packaged: boolean, env: NodeJS.ProcessEnv, commandLine: SwitchReader, defaultProfile: string, platform: NodeJS.Platform }): string | null {
+export function smokeDebuggingProfile(options: {
+  packaged: boolean
+  env: NodeJS.ProcessEnv
+  commandLine: SwitchReader
+  defaultProfile: string
+  platform: NodeJS.Platform
+  realpath?: (path: string) => string
+}): string | null {
   const { commandLine } = options
   if (!options.packaged || options.env[packagedSmokeVariable] !== '1') return null
   if (!commandLine.hasSwitch('remote-debugging-port') || commandLine.hasSwitch('remote-debugging-pipe') || commandLine.hasSwitch('remote-debugging-address')) return null
   const profile = commandLine.hasSwitch('user-data-dir') ? commandLine.getSwitchValue('user-data-dir') : ''
-  if (!profile || !isAbsolute(profile)) return null
-  const fold = (path: string) => options.platform === 'linux' ? resolve(path) : resolve(path).toLowerCase()
-  return fold(profile) === fold(options.defaultProfile) ? null : resolve(profile)
+  if (!profile || !isAbsolute(profile) || /^[\\/]{2}/.test(profile)) return null
+  const resolvedProfile = resolve(profile)
+  if (!options.realpath) {
+    const leafLink = isLeafSymlink(resolvedProfile)
+    if (leafLink !== false) return null
+  }
+  const realpath = options.realpath ?? realpathSync.native
+  const canonicalProfile = canonicalPath(resolvedProfile, realpath, options.platform)
+  const canonicalDefault = canonicalPath(options.defaultProfile, realpath, options.platform)
+  if (!canonicalProfile || !canonicalDefault || /^[\\/]{2}/.test(canonicalProfile)) return null
+  const fold = (path: string) => options.platform === 'linux' ? path : path.toLowerCase()
+  const withSep = (path: string) => path.endsWith('/') || path.endsWith('\\') ? path : path + sep
+  const overlaps = (a: string, b: string) => a === b || a.startsWith(withSep(b)) || b.startsWith(withSep(a))
+  if (overlaps(fold(canonicalProfile), fold(canonicalDefault)) || overlaps(fold(resolvedProfile), fold(resolve(options.defaultProfile)))) return null
+  return canonicalProfile
 }
 
 /**

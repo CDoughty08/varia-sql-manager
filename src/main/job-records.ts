@@ -38,6 +38,10 @@ export class JobRecordStore {
   private held: ReadonlySet<string> = new Set()
   /** The file was read (or found missing): only then may a write replace it. */
   private readable = false
+  /** Drops requested before `load()` finishes reading `jobs.json`: applied to disk records so dropped jobs never resurrect. */
+  private preLoadDroppedKeys = new Set<string>()
+  private preLoadDroppedJobs = new Set<string>()
+  private preLoadPredicates: { readonly jobKey: string; readonly which: (record: JobRecord) => boolean }[] = []
   private deferred: (() => void)[] = []
   private readonly now: () => number
 
@@ -54,18 +58,45 @@ export class JobRecordStore {
   load(): Promise<void> {
     const loading = this.loaded ??= (async () => {
       const read = await readJsonFile(this.path, jobRecordsMaxBytes)
-      if (read.kind === 'missing') return
+      if (read.kind === 'missing') {
+        this.clearPreLoadDrops()
+        this.readable = true
+        return
+      }
       const parsed = read.kind === 'ok' ? jobRecordsFileSchema.safeParse(read.value) : undefined
-      if (!parsed?.success) { await quarantine(this.path); return }
-      // Records made before the read finished are newer than the file's copy of the same job.
+      if (!parsed?.success) {
+        await quarantine(this.path)
+        this.clearPreLoadDrops()
+        this.readable = true
+        return
+      }
+      // Records made before the read finished are newer than the file's copy of the same job;
+      // drops made before the read finished apply to the file's copy so dropped records never resurrect.
       const fresh = new Set(this.records.map(record => record.project + ':' + record.jobId))
-      const kept = this.expire(parsed.data.records).filter(record => !fresh.has(record.project + ':' + record.jobId))
+      const droppedKeys = new Set(this.preLoadDroppedKeys)
+      const droppedJobs = new Set(this.preLoadDroppedJobs)
+      const droppedPredicates = this.preLoadPredicates.splice(0)
+      this.preLoadDroppedKeys.clear()
+      this.preLoadDroppedJobs.clear()
+      const kept = this.expire(parsed.data.records).filter(record =>
+        !fresh.has(record.project + ':' + record.jobId)
+        && !droppedKeys.has(record.jobKey)
+        && !droppedJobs.has(record.jobId)
+        && !droppedPredicates.some(drop => drop.jobKey === record.jobKey && drop.which(record))
+      )
       this.records = [...kept, ...this.records]
       this.trim()
+      this.readable = true
       if (kept.length !== parsed.data.records.length || fresh.size) this.persist()
     })()
-    loading.then(() => { this.readable = true }, () => { if (this.loaded === loading) this.loaded = undefined })
+    loading.then(() => {}, () => { if (this.loaded === loading) this.loaded = undefined })
     return loading
+  }
+
+  private clearPreLoadDrops(): void {
+    this.preLoadDroppedKeys.clear()
+    this.preLoadDroppedJobs.clear()
+    this.preLoadPredicates.length = 0
   }
 
   /** Every record, oldest first (a copy). */
@@ -113,10 +144,18 @@ export class JobRecordStore {
    * Drops the key's records (all, or those `which` picks): Leave it running on a tab close or session end, a finished
    * job whose results reached the tab, a tab closed without leaving its detached job. Deferred while a quit holds the key.
    */
-  drop(jobKey: string, which: (record: JobRecord) => boolean = () => true): void {
+  drop(jobKey: string, which?: (record: JobRecord) => boolean): void {
     if (this.held.has(jobKey)) { this.deferred.push(() => this.drop(jobKey, which)); return }
+    const predicate = which ?? (() => true)
     const before = this.records.length
-    this.records = this.records.filter(record => record.jobKey !== jobKey || !which(record))
+    this.records = this.records.filter(record => record.jobKey !== jobKey || !predicate(record))
+    if (!this.readable) {
+      if (which) this.preLoadPredicates.push({ jobKey, which })
+      else this.preLoadDroppedKeys.add(jobKey)
+      if (this.records.length !== before) this.persist()
+      else void this.load().catch(() => {})
+      return
+    }
     if (this.records.length !== before) this.persist()
   }
 
@@ -124,6 +163,12 @@ export class JobRecordStore {
   dropJobs(jobIds: Iterable<string>): void {
     const ids = new Set(jobIds), before = this.records.length
     this.records = this.records.filter(record => !ids.has(record.jobId))
+    if (!this.readable && ids.size > 0) {
+      for (const id of ids) this.preLoadDroppedJobs.add(id)
+      if (this.records.length !== before) this.persist()
+      else void this.load().catch(() => {})
+      return
+    }
     if (this.records.length !== before) this.persist()
   }
 
@@ -137,8 +182,11 @@ export class JobRecordStore {
     if (apply) for (const drop of deferred) drop()
   }
 
-  /** Waits for the writes so far (quit, tests). */
-  flush(): Promise<void> { return this.queue }
+  /** Waits for any in-flight read and every write queued so far (quit, tests). */
+  async flush(): Promise<void> {
+    if (this.loaded) await this.loaded.catch(() => {})
+    await this.queue
+  }
 
   private expire(records: readonly JobRecord[]): JobRecord[] {
     const cutoff = this.now() - jobLimits.lifetimeMs

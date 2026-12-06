@@ -320,4 +320,33 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     expect(connections.get('job_4')).toBe('bq-b')
     expect(connections.size).toBeLessThanOrEqual(3)
   })
+
+  it('does not resurrect records dropped before load() finishes, while preserving records added after the drop', async () => {
+    const directory = await folder()
+    const seed = new JobRecordStore(directory)
+    await seed.load()
+    seed.record(keyA, job('varia_old_a1', 'running'))
+    seed.record(keyA, job('varia_old_a2', 'done'))
+    seed.record(keyB, job('varia_old_b1', 'running'))
+    seed.record(keyB, job('varia_old_b2', 'running'))
+    await seed.flush()
+
+    // Fresh store: drop(keyA), record a new job on keyA, predicate-drop on keyB, and dropJobs(['varia_old_b2']) all before load().
+    const reloaded = new JobRecordStore(directory)
+    reloaded.drop(keyA)
+    reloaded.record(keyA, job('varia_new_a', 'running'))
+    reloaded.drop(keyB, record => record.jobId === 'varia_old_b1')
+    reloaded.dropJobs(['varia_old_b2'])
+    await reloaded.load()
+    await reloaded.flush()
+    expect(reloaded.list().map(record => record.jobId)).toEqual(['varia_new_a'])
+    expect((await onDisk(directory)).records.map(record => record.jobId)).toEqual(['varia_new_a'])
+
+    // Dropping before load() on a store with no new records still removes the disk record after flush().
+    const dropOnly = new JobRecordStore(directory)
+    dropOnly.drop(keyA)
+    await dropOnly.flush()
+    expect(dropOnly.list()).toEqual([])
+    expect((await onDisk(directory)).records).toEqual([])
+  })
 })
