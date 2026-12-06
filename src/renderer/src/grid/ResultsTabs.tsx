@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import MultiRunSummary, { targetPhaseInfo } from '../results/MultiRunSummary'
 import { distinctName, entryName, entrySecondary, hasMultiSummary, isSummaryActive, pivotOutOfDate, setKey, spokenName, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultGroup, type ResultSetEntry, type TabResults } from '../results/ResultsService'
@@ -185,7 +185,6 @@ function spokenTopItem(item: TopItem): string {
  */
 export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const { results, resultsSearch, gestures } = useWorkbench()
-  const search = useServiceSnapshot(resultsSearch)[tabId]
   const rootRef = useRef<HTMLDivElement>(null)
   const id = useId()
   const sets = tab.sets, running = tab.status === 'running'
@@ -294,11 +293,13 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
     root.querySelector<HTMLElement>('.rt-panel [data-result-grid], .rt-panel [data-multi-summary]')?.focus({ preventScroll: true })
   }, [selected?.key, summaryActive])
 
-  const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
+  // Narrow to this tab's reveal counter and target entry so other tabs' searches and non-reveal updates skip re-rendering.
+  const revealSeq = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.reveal ?? 0)
+  const revealEntry = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.revealEntry)
   useLayoutEffect(() => {
     if (revealEntry === undefined || revealEntry === selected?.key || !sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
     select(revealEntry)
-  }, [revealSeq, revealEntry])
+  }, [tabId, revealSeq, revealEntry])
 
   const pivots = useRef<ReadonlyMap<number, string | undefined> | undefined>(undefined)
   useLayoutEffect(() => {
