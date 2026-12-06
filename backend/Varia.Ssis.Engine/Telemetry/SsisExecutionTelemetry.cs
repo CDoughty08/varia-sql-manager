@@ -113,15 +113,31 @@ public sealed record ExecutionNodeStateUpdate(
     long? StartedAtMs = null,
     long? EndedAtMs = null);
 
+public sealed record PathRowCountItem(
+    string? PathId,
+    string? PathName,
+    string? SourceName,
+    string? DestName,
+    long Rows,
+    bool Active);
+
+public sealed record DataViewerEventEnvelope(
+    IReadOnlyDictionary<string, object?> Payload,
+    bool Droppable,
+    bool Sensitive,
+    int SerializedByteSize);
+
 /// <summary>
 /// Structured callback interface matching <c>Varia.SsisHost</c> execution telemetry for Grouped Output,
-/// Live Heat Map, and Parallel Container Gantt consumers.
+/// Live Heat Map, Parallel Container Gantt, Live Path Row Counts, and Native Data Viewers.
 /// </summary>
 public interface ISsisExecutionTelemetrySink
 {
     void OnEvent(ExecutionEventEntry entry);
     void OnNodeState(ExecutionNodeStateUpdate update);
     void OnPerfSpan(ExecutionPerfSpan span);
+    void OnPathRowCount(PathRowCountItem item) { }
+    void OnDataViewerEvent(DataViewerEventEnvelope envelope) { }
 }
 
 /// <summary>
@@ -141,6 +157,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     private readonly Dictionary<string, ExecutionNodeStateUpdate> _latestNodeStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ExecutionPerfSpan> _spans = [];
     private readonly Dictionary<string, MutableNodeStat> _nodeStats = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PathRowCountItem> _pathRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _iterationCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _secretsToScrub = [];
     private readonly ISsisExecutionTelemetrySink? _downstream;
@@ -357,6 +374,56 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     public IReadOnlyDictionary<string, ExecutionNodeStateUpdate> GetCoalescedNodeStatesSnapshot()
     {
         lock (_gate) return new Dictionary<string, ExecutionNodeStateUpdate>(_latestNodeStates, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public PathRowCountItem RecordPathRowCount(
+        string? pathId,
+        string? pathName,
+        string? sourceName,
+        string? destName,
+        long rows,
+        bool active)
+    {
+        var key = !string.IsNullOrWhiteSpace(pathId)
+            ? pathId!.Trim()
+            : (!string.IsNullOrWhiteSpace(sourceName) || !string.IsNullOrWhiteSpace(destName))
+                ? $"{sourceName?.Trim()}->{destName?.Trim()}"
+                : (pathName ?? string.Empty).Trim();
+
+        PathRowCountItem item;
+        lock (_gate)
+        {
+            var effectiveRows = rows < 0 ? 0L : rows;
+            if (key.Length > 0 && _pathRowCounts.TryGetValue(key, out var existing) && existing.Rows > effectiveRows)
+            {
+                effectiveRows = existing.Rows;
+            }
+            item = new PathRowCountItem(
+                PathId: string.IsNullOrWhiteSpace(pathId) ? null : Clip(pathId!, MaxSourceChars),
+                PathName: string.IsNullOrWhiteSpace(pathName) ? null : Clip(pathName!, MaxSourceChars),
+                SourceName: string.IsNullOrWhiteSpace(sourceName) ? null : Clip(sourceName!, MaxSourceChars),
+                DestName: string.IsNullOrWhiteSpace(destName) ? null : Clip(destName!, MaxSourceChars),
+                Rows: effectiveRows,
+                Active: active);
+            if (key.Length > 0)
+            {
+                _pathRowCounts[key] = item;
+            }
+        }
+
+        _downstream?.OnPathRowCount(item);
+        return item;
+    }
+
+    public IReadOnlyDictionary<string, PathRowCountItem> GetPathRowCountsSnapshot()
+    {
+        lock (_gate) return new Dictionary<string, PathRowCountItem>(_pathRowCounts, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public void EmitDataViewerEvent(DataViewerEventEnvelope envelope)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        _downstream?.OnDataViewerEvent(envelope);
     }
 
     public ExecutionPerfOutcome BuildPerfOutcome()

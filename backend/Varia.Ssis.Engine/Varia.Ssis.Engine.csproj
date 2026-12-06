@@ -15,4 +15,7 @@
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
     <PackageReference Include="System.Data.Odbc" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Varia.Backend.Tests" />
+  </ItemGroup>
 </Project>

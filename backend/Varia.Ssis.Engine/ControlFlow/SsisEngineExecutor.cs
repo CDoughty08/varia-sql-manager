@@ -7,6 +7,7 @@ using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Engine.Connections;
+using Varia.Ssis.Engine.DataFlow;
 using Varia.Ssis.Engine.Tasks;
 using Varia.Ssis.Engine.Telemetry;
 
@@ -92,6 +93,7 @@ public sealed class SsisEngineExecutor
             RunId = effectiveOptions.RunId,
             PackagePassword = effectiveOptions.PackagePassword,
             BaseDirectory = effectiveOptions.BaseDirectory,
+            AllowedFileRoots = effectiveOptions.AllowedFileRoots,
             ProjectParameters = projectParams,
             ProjectConnections = projectConns,
             ProjectPackages = projectPackages,
@@ -103,10 +105,17 @@ public sealed class SsisEngineExecutor
             MaxRecursionDepth = effectiveOptions.MaxRecursionDepth,
             ScriptStopGracePeriod = effectiveOptions.ScriptStopGracePeriod,
             TierBScriptAssemblyResolver = effectiveOptions.TierBScriptAssemblyResolver,
+            TierBScriptComponentAssemblyResolver = effectiveOptions.TierBScriptComponentAssemblyResolver,
             DbConnectionFactoryOverride = effectiveOptions.DbConnectionFactoryOverride,
+            SqlBulkCopyOverride = effectiveOptions.SqlBulkCopyOverride,
             SendMailTransportOverride = effectiveOptions.SendMailTransportOverride,
             FtpTransportOverride = effectiveOptions.FtpTransportOverride,
             CustomTaskRunners = effectiveOptions.CustomTaskRunners,
+            DataViewerSpecs = effectiveOptions.DataViewerSpecs,
+            DataViewerController = effectiveOptions.DataViewerController,
+            DataViewerSensitiveBufferZeroHook = effectiveOptions.DataViewerSensitiveBufferZeroHook,
+            SpillDiskQuotaBytes = effectiveOptions.SpillDiskQuotaBytes,
+            SpillMemoryBudgetBytes = effectiveOptions.SpillMemoryBudgetBytes,
         };
 
         return await ExecutePackageAsync(entryPackage, mergedOptions, cancellationToken).ConfigureAwait(false);
@@ -250,7 +259,8 @@ public sealed class SsisEngineExecutor
             Perf: telemetry.BuildPerfOutcome(),
             Events: telemetry.GetEventsSnapshot(),
             NodeStates: telemetry.GetCoalescedNodeStatesSnapshot(),
-            FinalVariables: state.SnapshotNonSensitiveUserVariables());
+            FinalVariables: state.SnapshotNonSensitiveUserVariables(),
+            PathRowCounts: telemetry.GetPathRowCountsSnapshot());
     }
 
     internal async Task<ContainerOutcome> ExecuteDagAsync(
@@ -1403,6 +1413,7 @@ public sealed class SsisEngineExecutor
         {
             list.AddRange(options.CustomTaskRunners);
         }
+        list.Add(new DataFlowTaskRunner());
         list.Add(new ExecuteSqlTaskRunner());
         list.Add(new ExpressionTaskRunner());
         list.Add(new FileSystemTaskRunner());

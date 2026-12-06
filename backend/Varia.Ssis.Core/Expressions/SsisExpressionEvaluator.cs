@@ -10,6 +10,7 @@ public sealed class SsisExpressionEvaluationContext
     private readonly Dictionary<string, SsisExpressionVariableBinding> byQualified = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SsisExpressionVariableBinding> byUnqualified = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SsisExpressionVariableBinding> byColumn = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SsisExpressionVariableBinding> byLineageId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SsisValue> assignedValues = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -27,6 +28,16 @@ public sealed class SsisExpressionEvaluationContext
     /// </summary>
     public Func<string, string, SsisExpressionVariableBinding?>? LazyVariableResolver { get; set; }
 
+    /// <summary>
+    /// Optional lazy column resolver invoked on demand for <c>[ColumnName]</c> references during Data Flow evaluation.
+    /// </summary>
+    public Func<string, SsisExpressionVariableBinding?>? LazyColumnResolver { get; set; }
+
+    /// <summary>
+    /// Optional lazy lineage resolver invoked on demand for <c>#{LineageId}</c> / <c>#123</c> references during Data Flow evaluation.
+    /// </summary>
+    public Func<string, SsisExpressionVariableBinding?>? LazyLineageResolver { get; set; }
+
     public Func<DateTime>? UtcNowProvider { get; set; }
 
     public DateTime GetUtcNow() => UtcNowProvider?.Invoke() ?? DateTime.UtcNow;
@@ -35,7 +46,14 @@ public sealed class SsisExpressionEvaluationContext
     {
         if (binding.IsColumn)
         {
-            byColumn[binding.Name] = binding;
+            if (!string.IsNullOrEmpty(binding.Name))
+            {
+                byColumn[binding.Name] = binding;
+            }
+            if (!string.IsNullOrWhiteSpace(binding.LineageId))
+            {
+                byLineageId[binding.LineageId.Trim()] = binding;
+            }
             return;
         }
 
@@ -52,11 +70,60 @@ public sealed class SsisExpressionEvaluationContext
         }
     }
 
+    public void AddLineageBinding(string lineageId, SsisExpressionVariableBinding binding)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lineageId);
+        byLineageId[lineageId.Trim()] = binding;
+        if (binding.IsColumn && !string.IsNullOrEmpty(binding.Name))
+        {
+            byColumn[binding.Name] = binding;
+        }
+    }
+
+    public bool TryResolveLineage(string lineageId, out SsisExpressionVariableBinding? binding)
+    {
+        var key = lineageId.Trim();
+        if (byLineageId.TryGetValue(key, out binding))
+        {
+            return true;
+        }
+        if (LazyLineageResolver is not null)
+        {
+            var lazy = LazyLineageResolver(key);
+            if (lazy is not null)
+            {
+                binding = lazy;
+                return true;
+            }
+        }
+        if (byColumn.TryGetValue(key, out binding))
+        {
+            return true;
+        }
+        binding = null;
+        return false;
+    }
+
     public bool TryResolve(string ns, string name, bool isColumn, out SsisExpressionVariableBinding? binding)
     {
         if (isColumn)
         {
-            return byColumn.TryGetValue(name, out binding);
+            if (ns.Equals("Lineage", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryResolveLineage(name, out binding);
+            }
+            if (byColumn.TryGetValue(name, out binding)) return true;
+            if (LazyColumnResolver is not null)
+            {
+                var lazy = LazyColumnResolver(name);
+                if (lazy is not null)
+                {
+                    binding = lazy;
+                    return true;
+                }
+            }
+            binding = null;
+            return false;
         }
 
         if (!string.IsNullOrEmpty(ns))
@@ -122,6 +189,20 @@ public static class SsisExpressionEngine
     {
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
         var parse = SsisExpressionParser.Parse(expression, effectiveLimits, allowAssignment);
+        return EvaluateParsed(parse, context, effectiveLimits);
+    }
+
+    /// <summary>
+    /// Evaluates a pre-parsed <see cref="SsisExpressionParseResult"/> AST against <paramref name="context"/>
+    /// without re-lexing or re-parsing (used by Data Flow transforms to evaluate compiled expressions per row).
+    /// </summary>
+    public static SsisExpressionEvaluationResult EvaluateParsed(
+        SsisExpressionParseResult parse,
+        SsisExpressionEvaluationContext? context = null,
+        SsisExpressionLimits? limits = null)
+    {
+        ArgumentNullException.ThrowIfNull(parse);
+        var effectiveLimits = limits ?? SsisExpressionLimits.Default;
         var diagnostics = new List<SsisExpressionDiagnostic>(parse.Diagnostics);
 
         if (parse.Root is null || parse.HasErrors)
@@ -194,6 +275,7 @@ public static class SsisExpressionEngine
             {
                 SsisLiteralNode lit => lit.Value,
                 SsisVariableRefNode varRef => EvaluateVariableRef(varRef),
+                SsisLineageRefNode linRef => EvaluateLineageRef(linRef),
                 SsisUnaryNode unary => EvaluateUnary(unary),
                 SsisCastNode cast => EvaluateCast(cast),
                 SsisBinaryNode bin => EvaluateBinary(bin),
@@ -203,6 +285,40 @@ public static class SsisExpressionEngine
                 SsisErrorNode => null,
                 _ => null
             };
+        }
+
+        private SsisValue? EvaluateLineageRef(SsisLineageRefNode node)
+        {
+            if (!context.TryResolveLineage(node.LineageId, out var binding) || binding is null)
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.UnresolvedReference,
+                    $"Lineage column '{node.RawToken}' was not found in the current Data Flow scope.",
+                    node);
+                return null;
+            }
+
+            if (binding.Sensitive && !binding.IsOverride && !context.AllowSensitiveValues)
+            {
+                AddWarning(
+                    SsisExpressionDiagnosticCodes.SensitiveReferenceMasked,
+                    $"Sensitive item '{node.RawToken}' is masked during design-time preview. Supply a temporary test override to evaluate with a sample value.",
+                    node);
+                return binding.Value.DataType.IsString
+                    ? SsisValue.FromString("[SENSITIVE]")
+                    : SsisValue.Null(binding.Value.DataType);
+            }
+
+            if (!binding.IsOverride && !string.IsNullOrEmpty(binding.InvalidDesignValueError))
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.InvalidDesignValue,
+                    $"Column '{node.RawToken}' has an invalid design value: {binding.InvalidDesignValueError}",
+                    node);
+                return null;
+            }
+
+            return binding.Value;
         }
 
         private SsisValue? EvaluateVariableRef(SsisVariableRefNode node)
