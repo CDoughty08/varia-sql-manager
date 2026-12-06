@@ -33,6 +33,14 @@ export class DisconnectPromptService extends SnapshotStore<DisconnectPrompt | un
     return true
   }
 
+  /** Resolves every queued prompt as Cancel without disposing the service (e.g. after a shell render fault). */
+  cancelAll(): void {
+    const pending = this.queue.splice(0)
+    if (!pending.length) return
+    this.publish(undefined)
+    for (const item of pending) item.resolve('cancel')
+  }
+
   dispose(): void {
     this.disposed = true
     const pending = this.queue.splice(0)

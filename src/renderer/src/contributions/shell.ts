@@ -1,3 +1,5 @@
+import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
+import type { VariaApi } from '../../../shared/contracts'
 import { canPopOut, outputPaneIds, type PaneId } from '../../../shared/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -7,6 +9,14 @@ import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
 import type { PaneLocation } from '../services/panes'
 import { serverItems } from './query'
+
+/** Dock-workspace layout close hooks that App attaches while mounted and detaches on unmount. */
+export interface LayoutCloseHost {
+  /** The window's last layout write before it closes: popout windows the close takes leave the saved layout as it is. */
+  flushLayout(): Promise<void>
+  /** The close `flushLayout` prepared for did not happen. */
+  layoutCloseCancelled(): void
+}
 
 /** What the shell commands need from the React app: the dock workspace, the Connect dialog, and Object Explorer. */
 export interface ShellHost {
@@ -26,10 +36,6 @@ export interface ShellHost {
   toggleOutput(): 'hidden' | 'shown'
   manageLayouts(mode: 'save' | 'load'): void
   resetLayout(): void
-  /** The window's last layout write before it closes: popout windows the close takes leave the saved layout as it is. */
-  flushLayout(): Promise<void>
-  /** The close `flushLayout` prepared for did not happen. */
-  layoutCloseCancelled(): void
   showConnect(): void
   /** Reconnects an offline target, prompting when the connection needs attention. */
   reconnect(connectionId: string): Promise<void> | void
@@ -82,12 +88,75 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
 const paneOf = (args?: CommandArgs): PaneId | undefined => args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
 const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { const pane = paneOf(args); if (pane) action(pane) }
 
+/** Commands still permitted from main after a shell render fault unmounts the React UI. */
+export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
+  'window.close',
+  'file.autoRecoverNow',
+  'developer.reloadWindow',
+  'developer.toggleDevTools',
+  'edit.copy',
+  'edit.selectAll'
+])
+
 /**
- * Commands the React shell carries out. App registers them in the same effect that subscribes to main's commands, so
- * main's exit flow (which waits for that subscription) always finds a `window.close` handler. The panel commands act on
- * the panel whose tab menu runs them.
+ * Subscribes to main's file-open and command channels for the workbench's full lifetime (outside React) so a render
+ * fault never drops `rendererReady` or `window.close`. Once `isFaulted()` is true, only recovery/exit commands run
+ * and incoming dropped/CLI files are released rather than mutating the hidden workbench.
  */
-export function shellContribution({ commands, documents, files, quickInput, connections, shellOptions, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'files' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>, host: ShellHost): Disposable {
+export function bindMainChannel(
+  api: Pick<VariaApi, 'onFilesOpened' | 'onCommand'>,
+  { commands, files }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'> },
+  isFaulted: () => boolean
+): Disposable {
+  // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes first.
+  const stopFilesOpened = api.onFilesOpened(opened => {
+    if (isFaulted()) { void files.release(opened.files).catch(() => {}); return }
+    void files.adopt(opened)
+  })
+  const stopCommands = api.onCommand(id => {
+    if (!isCommandId(id)) return
+    if (isFaulted() && !shellFaultAllowedCommands.has(id)) return
+    void commands.execute(id, undefined, 'menu')
+  })
+  return { dispose: () => { stopCommands(); stopFilesOpened() } }
+}
+
+/**
+ * Handles `window.close` for the workbench's full lifetime (outside React), so a render fault that unmounts App never
+ * tears down main's close, hot-exit or AutoRecover flow. While App is mounted it attaches a `LayoutCloseHost` for the
+ * dock workspace; when unmounted, editorGroups' hooks still run and dock flush no-ops cleanly.
+ */
+export function windowCloseContribution(
+  { commands, files, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>,
+  layoutHost: () => LayoutCloseHost | null | undefined
+): Disposable {
+  // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
+  // A long run (Create Catalog, a restore) would be stopped part way by the close (its request is cancelled as the page unloads), so the close is refused.
+  return commands.register('window.close', { run: async () => {
+    const paused = startupReconnect.beginManual(true)
+    try {
+      // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
+      await startupReconnect.whenActiveSettled()
+      await files.closeWindow(async () => {
+        editorGroups?.prepareClose()
+        await layoutHost()?.flushLayout().catch(() => {})
+      }, () => longRuns.closeRefusal())
+    } finally {
+      // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
+      if (!files.exiting) {
+        paused.dispose()
+        layoutHost()?.layoutCloseCancelled()
+        editorGroups?.closeCancelled()
+      }
+    }
+  } })
+}
+
+/**
+ * Commands the React shell carries out while App is mounted (`window.close` lives in `windowCloseContribution` for the
+ * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
+ */
+export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -130,19 +199,6 @@ export function shellContribution({ commands, documents, files, quickInput, conn
     }
   }
   const registrations = [
-    // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
-    // A long run (Create Catalog, a restore) would be stopped part way by the close (its request is cancelled as the page unloads), so the close is refused.
-    commands.register('window.close', { run: async () => {
-      const paused = startupReconnect.beginManual(true)
-      try {
-        // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
-        await startupReconnect.whenActiveSettled()
-        await files.closeWindow(async () => { await host.flushLayout().catch(() => {}) }, () => longRuns.closeRefusal())
-      } finally {
-        // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
-        if (!files.exiting) { paused.dispose(); host.layoutCloseCancelled() }
-      }
-    } }),
     // Focus moves there too, so the F5 that follows refreshes Object Explorer rather than executing the query. Search Objects'
     // Reveal keeps it in its hits, and brings a popout window that holds Object Explorer to the top without activating it.
     commands.register('window.explorer', { run: args => host.reveal('explorer', args?.keepFocus ? { raiseInactive: true } : { focus: true }) }),
