@@ -385,9 +385,10 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                     {
                         continue;
                     }
-                    File.WriteAllBytes(Path.Combine(tempDir, safeName), item.Bytes);
+                    var stagedPath = ResolveContainedStageFile(tempDir, safeName);
+                    File.WriteAllBytes(stagedPath, item.Bytes);
                 }
-                return (Path.Combine(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars);
+                return (ResolveContainedStageFile(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars);
             }
         }
 
@@ -396,11 +397,28 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             $"Script Task '{context.Executable.ObjectName}' has no compiled Tier B .NET assembly configured.");
     }
 
+    private static string ResolveContainedStageFile(string tempDir, string safeFileName)
+    {
+        try
+        {
+            return SsisPathGuard.ResolveContainedPath(tempDir, safeFileName);
+        }
+        catch (SsisCoreException ex)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"Embedded script BinaryItem '{safeFileName}' violates staging directory containment: {ex.Message}",
+                ex);
+        }
+    }
+
     public static string SanitizeBinaryItemFileName(string rawName)
     {
-        if (string.IsNullOrWhiteSpace(rawName) || rawName.Contains('\0'))
+        if (string.IsNullOrWhiteSpace(rawName) || rawName.Contains('\0') || rawName.Contains(':'))
         {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, "Embedded script BinaryItem name is empty or contains NUL.");
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                "Embedded script BinaryItem name is empty or contains invalid characters (NUL or ':').");
         }
 
         var normalized = rawName.Replace('\\', '/');
@@ -414,7 +432,14 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         }
 
         var fileName = segments.Length > 0 ? segments[^1] : string.Empty;
-        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+        if (string.IsNullOrWhiteSpace(fileName)
+            || fileName is "." or ".."
+            || fileName.Contains(':')
+            || Path.IsPathRooted(fileName)
+            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || fileName.EndsWith('.')
+            || char.IsWhiteSpace(fileName[0])
+            || char.IsWhiteSpace(fileName[^1]))
         {
             throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"Embedded script BinaryItem name '{rawName}' is invalid.");
         }

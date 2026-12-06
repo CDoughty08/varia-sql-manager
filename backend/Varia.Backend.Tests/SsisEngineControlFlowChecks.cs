@@ -1327,11 +1327,13 @@ internal static class SsisEngineControlFlowChecks
         var sdFloatCmp = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"100000000000000000000000000000\" > (DT_R8)1.5");
         var sdModZero = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"99999999999999999999999999999999999990\" % 3");
         var sdModTwo = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"99999999999999999999999999999999999992\" % 3");
+        var sdModScale38Zero = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 38) \"0.1\" % (DT_NUMERIC, 38, 38) \"0.1\"");
         check(sdFloatAdd.Valid && sdFloatCmp.Valid && sdFloatCmp.Value?.RawValue is true,
             "H1: SqlDecimal + DT_R8 and comparison with DT_R8 succeed without InvalidCastException");
         check(sdModZero.Valid && sdModZero.Value?.FormatDisplay() == "0"
-            && sdModTwo.Valid && sdModTwo.Value?.FormatDisplay() == "2",
-            "H1: 38-digit SqlDecimal remainder (%) via BigInteger.DivRem succeeds without scale overflow");
+            && sdModTwo.Valid && sdModTwo.Value?.FormatDisplay() == "2"
+            && sdModScale38Zero.Valid && sdModScale38Zero.Value?.RawValue is SqlDecimal sdZero38 && sdZero38.CompareTo(new SqlDecimal(0)) == 0,
+            "H1/M1: 38-digit SqlDecimal remainder (%) via BigInteger.DivRem succeeds at scale 0 and scale 38 without precision overflow");
 
         var nsOverflow = SsisExpressionEngine.Evaluate("DATEDIFF(\"ns\", (DT_DBTIMESTAMP)\"2000-01-01\", (DT_DBTIMESTAMP)\"2700-01-01\")");
         check(!nsOverflow.Valid && nsOverflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
@@ -1510,12 +1512,18 @@ internal static class SsisEngineControlFlowChecks
             check(!escapeRes.Succeeded && escapeRes.Events.Any(e => e.Message.Contains("containment", StringComparison.OrdinalIgnoreCase)),
                 "H2: ExecutePackageTaskRunner blocks ../ traversal outside BaseDirectory");
 
-            // H2: TierBScriptTaskRunner BinaryItem sanitization & BaseDirectory traversal blocked
-            var badBinThrown = false;
-            try { TierBScriptTaskRunner.SanitizeBinaryItemFileName("..\\evil.dll"); }
-            catch (SsisEngineException ex) { badBinThrown = ex.Code == SsisEngineErrorCodes.PathSecurityError; }
-            check(badBinThrown && TierBScriptTaskRunner.SanitizeBinaryItemFileName("bin\\Varia.Ssis.ScriptSdk.dll") == "Varia.Ssis.ScriptSdk.dll",
-                "H2: TierBScriptTaskRunner sanitizes embedded BinaryItem names across Windows/POSIX separators and blocks traversal");
+            // H2: TierBScriptTaskRunner BinaryItem sanitization blocks traversal, drive-relative escape, ADS, and trailing dot
+            static bool RejectsBinaryName(string candidate)
+            {
+                try { TierBScriptTaskRunner.SanitizeBinaryItemFileName(candidate); return false; }
+                catch (SsisEngineException ex) { return ex.Code == SsisEngineErrorCodes.PathSecurityError; }
+            }
+            check(RejectsBinaryName("..\\evil.dll")
+                && RejectsBinaryName("D:evil.dll")
+                && RejectsBinaryName("foo.dll:stream")
+                && RejectsBinaryName("trail.")
+                && TierBScriptTaskRunner.SanitizeBinaryItemFileName("bin\\Varia.Ssis.ScriptSdk.dll") == "Varia.Ssis.ScriptSdk.dll",
+                "H2: TierBScriptTaskRunner sanitizes BinaryItem names blocking traversal, drive-relative escape (D:evil.dll), NTFS ADS (:stream), and trailing dots");
 
             // M5: EncryptedData child package without password fails closed
             var encChildPath = Path.Combine(tempDir, "enc.dtsx");

@@ -1209,7 +1209,7 @@ public static class SsisExpressionEngine
         {
             if (value.IsZero)
             {
-                return SqlDecimal.ConvertToPrecScale(new SqlDecimal(0), (byte)Math.Max(1, scale + 1), (byte)scale);
+                return SqlDecimal.ConvertToPrecScale(new SqlDecimal(0), (byte)Math.Clamp(scale + 1, 1, 38), (byte)scale);
             }
             var negative = value.Sign < 0;
             var digits = BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture);
