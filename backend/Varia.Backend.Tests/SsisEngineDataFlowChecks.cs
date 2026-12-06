@@ -2632,15 +2632,16 @@ internal static class SsisEngineDataFlowChecks
                 && Equals(wrDict["rowIndex"], 1L),
                 "H-4a & H-4c: Oversize single cell clamps strictly <= 4 KiB and preserves exact wideRow.rowIndex (1)");
 
-            // H-5: Path containment (AllowedFileRoots, UNC, forward-slash UNC, NTFS ADS)
+            // H-5 & R2-M1: Path containment (AllowedFileRoots, UNC, mixed-slash UNC, NT namespace, drive-relative, NTFS ADS)
             var allowedDir = Path.Combine(tempDir, "allowed");
             Directory.CreateDirectory(allowedDir);
             var insideFile = Path.Combine(allowedDir, "ok.csv");
             var outsideFile = Path.Combine(tempDir, "outside.csv");
             var resolvedInside = PipelineOperatorContext.ValidateAndResolveEnginePath(insideFile, null, [allowedDir], "Test");
-            var rejectedPaths = new[] { outsideFile, @"\\server\share\file.csv", "//server/share/file.csv", @"C:\temp\a.csv:ads" };
+            var rejectedWithRoot = new[] { outsideFile, @"\\server\share\file.csv", "//server/share/file.csv", @"\/server\share\a.csv", @"/\server\share\a.csv", @"\??\C:\a.csv", "/??/C:/a.csv", "C:relative.csv", @"C:\temp\a.csv:ads" };
+            var rejectedWithoutRoot = new[] { @"\\server\share\file.csv", "//server/share/file.csv", @"\/server\share\a.csv", @"/\server\share\a.csv", @"\??\C:\a.csv", "/??/C:/a.csv", "C:relative.csv", @"C:\temp\a.csv:ads" };
             var allPathBlocked = true;
-            foreach (var bp in rejectedPaths)
+            foreach (var bp in rejectedWithRoot)
             {
                 try
                 {
@@ -2651,8 +2652,19 @@ internal static class SsisEngineDataFlowChecks
                 {
                 }
             }
+            foreach (var bp in rejectedWithoutRoot)
+            {
+                try
+                {
+                    _ = PipelineOperatorContext.ValidateAndResolveEnginePath(bp, null, null, "Test");
+                    allPathBlocked = false;
+                }
+                catch (SsisEngineException ex) when (ex.Code == SsisEngineErrorCodes.PathSecurityError)
+                {
+                }
+            }
             check(resolvedInside.EndsWith("ok.csv", StringComparison.OrdinalIgnoreCase) && allPathBlocked,
-                "H-5: ValidateAndResolveEnginePath enforces AllowedFileRoots containment and blocks UNC, //UNC, and NTFS ADS");
+                "H-5 & R2-M1: ValidateAndResolveEnginePath enforces AllowedFileRoots and blocks UNC, mixed-slash UNC, NT namespace, drive-relative, and NTFS ADS with or without roots");
 
             // H-6: ScriptTransformOperator multi-output DirectRow(id) routing & missing error output fail-closed
             var multiOutDll = Path.Combine(tempDir, "MultiOutScript.dll");

@@ -254,14 +254,28 @@ public sealed class PipelineOperatorContext
             }
         }
 
-        // Reject UNC paths (\\server\share or //server/share), Windows device paths (\\?\, \\.\), and NTFS ADS (: after drive).
+        // Reject UNC paths (\\, //, \/, /\), NT namespace (\??\, /??/), Windows device paths (\\?\, \\.\),
+        // drive-relative paths (C:foo), and NTFS ADS (: after drive root).
         if (trimmed.StartsWith("\\\\", StringComparison.Ordinal)
-            || trimmed.StartsWith("//", StringComparison.Ordinal))
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\/", StringComparison.Ordinal)
+            || trimmed.StartsWith("/\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\??\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("/??/", StringComparison.Ordinal))
         {
             throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} UNC or device path '{trimmed}' is not permitted.");
         }
 
-        var colonScanStart = trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':' ? 2 : 0;
+        var colonScanStart = 0;
+        if (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            if (trimmed.Length < 3 || (trimmed[2] != '\\' && trimmed[2] != '/'))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} drive-relative path '{trimmed}' is not permitted.");
+            }
+            colonScanStart = 3;
+        }
+
         if (trimmed.IndexOf(':', colonScanStart) >= 0)
         {
             throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path '{trimmed}' contains an illegal ':' (NTFS alternate data stream).");
@@ -298,7 +312,12 @@ public sealed class PipelineOperatorContext
                 lastEx);
         }
 
-        return Path.GetFullPath(trimmed);
+        var full = Path.GetFullPath(trimmed);
+        if (full.StartsWith("\\\\", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} resolved UNC path is not permitted.");
+        }
+        return full;
     }
 
     public static string ResolveOutputKey(DtsxComponentOutput output) =>
