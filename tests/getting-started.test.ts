@@ -51,6 +51,9 @@ describe('Getting Started registration and dependencies', () => {
     expect(matchingGuides('gcloud key file')).toEqual(['bigquery'])
     expect(matchingGuides('cross-engine')).toEqual(['multi-server-query'])
     expect(matchingGuides('ispac column lineage')).toEqual(['ssis-studio'])
+    expect(matchingGuides('blueprint data viewer')).toEqual(['ssis-studio'])
+    expect(matchingGuides('environment matrix semantic diff')).toEqual(['ssis-studio'])
+    expect(matchingGuides('gantt linter')).toEqual(['ssis-studio'])
     expect(matchingGuides('not-a-feature')).toEqual([])
     expect(matchingGuides('')).toEqual(guideIds)
     for (const value of ['constructor', '__proto__', '../connect', 'connect'.repeat(1000), null]) expect(isGuideId(value)).toBe(false)
@@ -150,6 +153,14 @@ describe('contextual references', () => {
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules.filter(rule => rule.command !== 'query.execute'))).toBeUndefined()
     const remapped = [...rules.filter(rule => rule.command !== 'query.execute'), resolveKeybinding('query.execute', { key: 'mod+shift+enter', when: 'editorFocus || queryBarFocus' }, platform)!]
     expect(lessonShortcut('query.execute', 'queryEditor', platform, remapped)).toBe(platform === 'darwin' ? '⇧⌘↩' : 'Ctrl+Shift+Enter')
+    // SSIS Studio lesson contexts isolate SSIS-only shortcuts from SQL Workbench counterparts (Ctrl+Shift+F / Ctrl+F).
+    expect(lessonShortcut('workspace.toggle', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘W' : 'Ctrl+Shift+W')
+    expect(lessonShortcut('ssis.findInSolution', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')
+    expect(lessonShortcut('ssis.findAllReferences', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧F12' : 'Shift+F12')
+    expect(lessonShortcut('ssis.findInSolution', 'workbench', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('ssisDataViewer.find', 'ssisDataViewer', platform, rules)).toBe(platform === 'darwin' ? '⌘F' : 'Ctrl+F')
+    expect(lessonShortcut('ssisDataViewer.find', 'resultsGrid', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('workbench.search', 'ssisStudio', platform, rules)).toBe(platform === 'win32' ? 'Ctrl+Q' : undefined)
   })
   it('suppresses global shortcuts shadowed by a narrower scope and respects native editor prefixes', () => {
     const queryRule = resolveKeybinding('query.execute', { key: 'f9', when: 'hasActiveDocument && activeDocumentIsText && activeDocumentIsQuery && hasConnection && backendReady' }, 'win32')!
@@ -171,6 +182,8 @@ describe('contextual references', () => {
     expect(lessonCommand('query.execute', 'win32', defaultSettings)).toEqual({ title: 'Execute', path: 'Query › Execute' })
     expect(lessonCommand('output.copy', 'win32', defaultSettings).path).toBe('Results context menu › Copy')
     expect(lessonCommand('explorer.newMultiServerQuery', 'win32', defaultSettings).path).toBe('Object Explorer context menu › New Multi-Server Query')
+    expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR…')
+    expect(lessonCommand('ssisCanvas.attachDataViewer', 'win32', defaultSettings).path).toBe('SSIS Canvas context menu › Attach Data Viewer')
     expect(settingValueLabel('queryResults.grid.copyColumnHeaders', { ...defaultSettings, 'queryResults.grid.copyColumnHeaders': true })).toBe('On')
   })
 })

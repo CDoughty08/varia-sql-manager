@@ -2,8 +2,8 @@
 
 SSIS Studio is a dedicated workspace inside Varia SQL Manager for authoring, scripting, packaging, deploying, and locally running SQL Server Integration Services (SSIS) solutions without Visual Studio or VSTA.
 
-- **Cross-platform authoring and packaging (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files, design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
-- **Windows native execution and COM tooling:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), dynamic **Installed Extensions** Toolbox discovery for 3rd-party Control Flow tasks and Data Flow components, classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, DPAPI protection, and local package execution with Pause-at-Start debugging.
+- **Cross-platform authoring and packaging (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files, design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage and propagate downstream schema changes in one click, reuse Linked Shared Scripts and Cross-Project Blueprints from the Solution Library Toolbox, search across entire solutions, run offline Best-Practices Linting (`SSIS001`–`SSIS012`), compare packages with Semantic SSIS Git & Pull Request Diff, compare live `SSISDB` Environment Matrices across servers, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
+- **Windows native execution and COM tooling:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), on-demand COM **Validate Package**, dynamic **Installed Extensions** Toolbox discovery with runtime-extracted component icons, classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, DPAPI protection, local package execution with Pause-at-Start debugging, Interactive Live Data Viewers on Varia's `GridView`, and sub-50 ms Execution Performance Heat Maps & Parallel Container Gantt Timelines.
 
 Enable or hide the workspace switcher in **Tools › Options › Integration Services › Enable SSIS Studio workspace** (`ssisStudio.enabled`, on by default).
 
@@ -48,12 +48,15 @@ Every newly opened solution, project, or standalone package starts in **Restrict
 | Open `.sln` / `.dtproj` / `.dtsx`, browse Solution Explorer | Allowed | Allowed |
 | View Control Flow, Data Flow, Column Lineage & Event Handlers | Allowed | Allowed |
 | View & edit XML properties, `Project.params`, variables & expressions | Allowed | Allowed |
+| Solution-Wide Search, Find All References & Offline Linter (`SSIS001`–`SSIS012`) | Allowed | Allowed |
+| Semantic SSIS Diff (Offline Local File mode) | Allowed | Allowed |
+| Semantic SSIS Git Diff (Working Tree, Branch vs. Branch, GitHub/GHE PR Link) | Blocked | Allowed |
 | C# IntelliSense & compiler diagnostics (`AdhocWorkspace`, allowlisted refs) | Allowed | Allowed |
 | Build C# scripts (`dotnet restore` / `dotnet build`) | Blocked | Allowed |
 | Test Connection (prevents outbound NTLM/SSRF/COM probes) | Blocked | Allowed |
 | Metadata Refresh (`ReinitializeMetaData` / `sp_describe_first_result_set`) | Blocked | Allowed |
-| Build `.ispac`, Package Deployment export & `SSISDB` Deploy | Blocked | Allowed |
-| Local Execution & Windows WinForms `IDtsTaskUI` editors | Blocked | Allowed |
+| Build `.ispac`, Package Deployment export, `SSISDB` Deploy & Direct Env Matrix Sync | Blocked | Allowed |
+| Local Execution, Live Data Viewers, COM Validate Package & WinForms `IDtsTaskUI` | Blocked | Allowed |
 
 Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. Click **Trust Folder** on the workspace banner (or **Revoke Folder Trust** from Solution Explorer's context menu) to change trust at any time.
 
@@ -76,7 +79,9 @@ Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with t
 
 - **Control Flow:** Collapsible Sequence, For Loop, and Foreach Loop containers, precedence constraints (`Success`, `Failure`, `Completion`, `fx` expression badges, `AND` / `OR` evaluation), categorized SSIS Toolbox (drag-and-drop or double-click insertion), `<canvas>` minimap, `Ctrl+Click` multi-select, Undo/Redo, Auto-Layout, and an inline Selection Bar.
 - **Data Flow & Interactive Column Lineage:** Renders Sources, Transforms, Destinations, and Data vs. Error Output paths. Click any column in the **Column Lineage Inspector** to highlight its full upstream origin and downstream hops across the canvas — tracking renames, Derived Column expressions, Data Conversion type casts, error branches, and diagnostics (`CYCLE_DETECTED`, `BROKEN_LINEAGE_ID`, `DANGLING_PROPERTY_LINEAGE_ID`, `MISSING_EXTERNAL_COLUMN`).
-- **Explicit Metadata Refresh:** Never runs automatically on open. In Trusted Mode, click **Refresh Metadata** on a Data Flow task to invoke `Varia.SsisHost` `ReinitializeMetaData` on Windows, or cross-platform constant parameterized `sp_describe_first_result_set` / Flat File column inference.
+- **Explicit Metadata Refresh & One-Click Downstream Schema Propagation:** Never runs automatically on open. In Trusted Mode, click **Refresh Metadata** on a Data Flow task to invoke `Varia.SsisHost` `ReinitializeMetaData` on Windows, or cross-platform constant parameterized `sp_describe_first_result_set` / Flat File column inference. Whenever refreshed source or transform output columns change, the **Column Lineage Inspector** surfaces a *"N downstream schema changes detected — Review & Propagate"* banner that opens the **Schema Propagation** drawer:
+  - Computes a pure in-memory topological propagation plan across `lineageId` hops (cycle-safe, with specialized rules for Pass-Through transforms, `Union All`, `Merge Join`, `Aggregate` / `Pivot` / `Unpivot`, `Data Conversion`, `Lookup`, `Script Component` rebuild warnings, Destination `ExternalMetadataColumn` drift, type-narrowing warnings, and breaking column removals that are flagged rather than silently deleted).
+  - Applies selected hops as a **single undoable `DataFlowHistory` transaction** (`Ctrl+Z` / `Ctrl+Y`) without prematurely writing to disk.
 - **Event Handlers:** Author and manage package-level and executable-level event handlers (`OnError`, `OnPreExecute`, `OnPostExecute`, `OnWarning`, etc.) on the same Control Flow canvas.
 - **Installed Extensions Toolbox Discovery & Component-Registered Icons (Windows):** In Trusted Mode on Windows with a local SSIS runtime, both the Control Flow and Data Flow Toolboxes include a collapsible **Installed Extensions** section populated dynamically from `Varia.SsisHost` via `ManagedDTS` (verified live against the SQL Server 2025 Feature Pack for Azure). Component-registered icons are read strictly at runtime in memory from already-installed assemblies and native DLL icon resources (never bundled into Varia), normalized to bounded PNG data URIs, and rendered across the Toolboxes, PixiJS Control Flow & Data Flow canvases, and Connection Managers—with instant fallback to Varia's generic Calm Pro icons whenever an icon is unavailable, fails to decode, or on non-Windows platforms. Discovered 3rd-party Control Flow tasks and Data Flow Sources, Transforms, and Destinations support drag-and-drop or click insertion, are session-cached per target SQL Server version band without breaking zero-MB standby idle behavior, and stay gated in Restricted Mode.
 
@@ -136,6 +141,75 @@ All script builds execute in Electron Main's Trust-gated `ScriptBuildRunner` ins
 
 On Windows, SSIS reference assemblies (`15.0` / `16.0` / `17.0`) are resolved from the local SQL Server / GAC installation; on Linux and macOS (or Windows without SSIS installed), configure a reference assembly directory to compile Tier A scripts. Offline Tier B SDK assets (`Varia.Ssis.ScriptSdk.nupkg` and `Varia.Ssis.ScriptProxyShim.dll`) ship bundled with Varia under `resources/ssis-sdk/`.
 
+### Linked Shared Scripts, Declared Binding Contracts & Solution Library
+
+Author a Script Task or Data Flow Script Component once under `shared-scripts/<Name>/` (or `scripts/_shared/<Name>/`) and reuse it across packages and across `.dtproj` projects without GAC installs or schema migrations:
+
+- **Clean shared layout:** Shared folders contain only portable `.cs` files and `varia.script.json` (`isShared: true`, omitting package-specific `vstaProjectName` and `targetServerVersion`). Generated wrappers (`DtsVariables.g.cs`, `BufferWrapper.g.cs`, `ContractAdapter.g.cs`) are never written into `shared-scripts/`; they are synthesized ephemerally per package during staging.
+- **Declared Binding Contracts:** Declare logical contract slots via lightweight C# attributes (`[SsisInput]`, `[SsisOutput]`, `[InputColumn]`, `[OutputColumn]`) or in `varia.script.json`, bind them per package in the **Script Binding Inspector** (persisted in `.varia/<Package>.dtsx.varia.json`), and let Varia generate package-specific glue (`ContractRow` marshaling for Tier A Data Flow Script Components and `[VariaGeneratedEntryPoint]` precedence for Tier B).
+- **Live reference tracking & Detach:** `ScriptEditorTab` and the Solution Library display *"Used by N packages across M projects"* with jump links. All referencing packages compile deterministically with memoized staging during `.ispac` builds. Choose **Detach to Local Copy** at any time to fork a standalone `scripts/<Package>/<Task>/` copy without affecting other packages.
+- **Solution Library Toolbox (Link vs. Copy) & Cross-Project Blueprints:** Both the Control Flow and Data Flow Toolboxes include a collapsible **Solution Library** listing shared scripts and solution blueprints (`blueprints/<Name>/`):
+  - Drag or double-click a shared script to **Insert Linked** (default), or **Shift-drag** (or use its inline mode menu) to **Insert as Copy (Template)**.
+  - Select tasks, containers, or Data Flow transforms and choose **Save as Blueprint…** to export a secret-stripped reusable template (`blueprint.json`, `fragment.dtsx.xml`, `layout.json`) with typed Connection, Parameter, Variable, and Data Flow Input Column slots.
+  - Drag or double-click a blueprint to bind slots and expand it into pure SSDT/DTExec-compatible `.dtsx` XML as a single undoable canvas operation — automatically allocating fresh RFC-4122 `{GUID}` `DTSID`s, rewritten `RefId`s (including nested Event Handlers), dual `ConnectionManagerID`/`ConnectionManagerRefId` bindings, integer and SQL Server 2019–2025 Format-8 `lineageId`s, and fresh unique `VSTAProjectName`s for script-bearing blueprints.
+- **Automated live script reuse matrix harness:** Set `VARIA_TEST_SSIS_MATRIX=1` on Windows to run the opt-in end-to-end live SQL Server (`Varia.SsisHost` / `DTExec` / `SSISDB`) cross-project verification matrix across Tier A (`net472`), Tier B (`net11.0` framework-dependent), and Tier B (`net11.0` self-contained `win-x64`) ([testing.md](testing.md)).
+
+---
+
+## Solution-Wide Impact Analysis & Find All References
+
+Search across every loaded, unlocked project in the solution without re-parsing `.dtsx` files on every keystroke:
+
+- **Shortcuts & Quick Search integration:** Press **Ctrl+Shift+F** (**⌘⇧F** on macOS; `ssis.findInSolution`) to open the **SSIS Solution Search** dock, or **Shift+F12** (`ssis.findAllReferences`, also available in the canvas context menu) to trace declarations and usages of a variable, parameter, connection manager, SQL table, or task. On Windows, **Ctrl+Q** (**Quick Search**, `workbench.search`) includes live SSIS solution hits alongside commands while preserving **Ctrl+Q** quit on Linux.
+- **Categories & safety:** Filter by **All**, **SQL**, **Expressions**, **Variables & Params**, **Connections**, **Scripts**, or **Components**, with case-sensitive, whole-word, and `NonBacktracking` regex search (bounded to a 250 ms timeout, 2,000 files, and 500 matches). Sensitive parameter/variable values, `<property state="encrypted">`, `<EncryptedData>`, and secret connection-string keys (`Password`, `AccountKey`, `AccessToken`, `ClientSecret`, etc.) are never indexed or returned; locked encrypted projects are skipped gracefully and listed in a status banner.
+
+---
+
+## Live `SSISDB` Environment Matrix
+
+Open **Env Matrix** from a project card on the Start Page or from `Project.params` to compare local `Project.params` and package parameters side by side against live `SSISDB` Environments across one or multiple servers (`SQL-DEV | SQL-QA | SQL-PROD`):
+
+- **Accurate comparison & status pills:** Keys columns by `(server, folderName, environmentName)` (supporting both Relative `'R'` and Absolute `'A'` environment references) and rows by `(objectType, objectName, parameterName)` across all 13 legal `SSISDB` data types, classifying every cell as **Matched**, **Override Active**, **Missing Required**, **Type Mismatch**, **Sensitivity Mismatch**, **Unreferenced Local**, or **Orphan Variable**.
+- **Zero secret leakage:** Read queries always mask sensitive catalog values in SQL (`CASE WHEN sensitive = 1 THEN NULL`), and generated T-SQL scripts emit `-- TODO: supply sensitive value for <Name>` placeholders instead of plaintext secrets.
+- **Typed T-SQL sync & optional direct apply:** Queue missing variables, value updates, or parameter bindings and generate a real-`SSISDB`-compatible T-SQL script (`DECLARE @v_N sql_variant = CAST(...); EXEC [catalog].[create_environment_variable] ...`, rejecting unsupported types or `> 4,000`-character `sql_variant` strings) opened directly in SQL Workbench, or apply directly in Trusted Mode with Error `27123` Windows Auth preflight and server-scoped `LongRun` tracking.
+
+---
+
+## Semantic SSIS Git & Pull Request Diff
+
+Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise:
+
+- **Four comparison modes:**
+  - **Working Tree:** Compare local workspace files against `HEAD` or any local/remote branch, tag, or commit (requires Trusted Workspace).
+  - **Branch vs. Branch:** Compare any two Git refs symmetrically without touching your working tree, with a **Merge-base (`...`)** toggle.
+  - **PR Link:** Paste a GitHub or GitHub Enterprise Pull Request URL (`https://<host>/<owner>/<repo>/pull/<N>`) or `#<N>` and click **Load PR Diff** (never auto-fetched on paste). The host and repository are strictly verified against the workspace's configured `git remote -v` remotes before fetching PR commits into `FETCH_HEAD`.
+  - **Local File (Offline):** Pick any local baseline and target file (or open workspace package) with zero Git or network access — available even in **Restricted Mode** and non-Git folders.
+- **4-Layer progressive engine & visual overlays:**
+  - **Layer 1 & 2:** Semantic Control Flow, Data Flow, variable, parameter, connection, and `<DTS:PropertyExpression>` diff plus structural `<DTS:ObjectData>` tree diff for arbitrary 3rd-party components. Encrypted and secret properties are unconditionally redacted as `[Encrypted value changed]` / `[Encrypted value unchanged]`. `EncryptAllWithPassword` packages decrypt in memory when unlocked (or show an inline **Unlock to Diff** prompt when locked).
+  - **Layer 3:** Visual PixiJS Control Flow and Data Flow diff overlays (**Added**, **Modified**, and **Removed (Ghost)** nodes) paired with an embedded **Monaco Diff Editor** featuring smart language detection (`sql`, `googlesql`, `csharp`, `powershell`, `json`, `xml`, `plaintext`) and a **1-click language override pill**.
+  - **Layer 4 (Optional `.varia/component-hints.json`):** Declarative per-solution rules (`<= 64 KiB`, exact/prefix matching only, additive-only `extraSensitiveProperties`) to map custom 3rd-party vendor property names to Monaco languages or extra redactions.
+
+---
+
+## Offline Best-Practices Linter & On-Demand Validate Package
+
+The package designer's **Problems** tab combines instant cross-platform static analysis with explicit Windows COM validation:
+
+- **Offline Best-Practices Linter (`SSIS001`–`SSIS012`):** Runs 100% offline with zero COM and stays available in **Restricted Mode**, with optional per-solution severity overrides (`error`, `warning`, `info`, `off`) in `.varia/linter.json` (`<= 32 KiB`):
+  - `SSIS001`: `SELECT *` in OLE DB / ADO.NET Source SQL
+  - `SSIS002`: Missing `DelayValidation = True` on expression-driven Connection Managers or referencing tasks
+  - `SSIS003`: `RetainSameConnection = True` shared across concurrent/parallel tasks
+  - `SSIS004`: Unused Package Variables or Connection Managers
+  - `SSIS005`: Hardcoded server or database literals in connection strings
+  - `SSIS006`: Missing `OnError` event handler on multi-task packages (Info)
+  - `SSIS007`: Protection-level drift between `.dtproj` and member `.dtsx` packages
+  - `SSIS008`: Broken `lineageId`, unconnected error outputs, or type-narrowing truncation
+  - `SSIS009`: `OLE DB Destination` not using Fast Load access mode
+  - `SSIS010`: Tier A script declaring native/mixed-mode NuGet packages or local native `.dll` assets
+  - `SSIS011`: `Lookup` with `FullCache` + `SELECT *` or unhandled `NoMatch` output
+  - `SSIS012`: Disabled task or container remaining in package (Info)
+- **Explicit On-Demand Validate Package (Windows):** Click **Validate Package** in the Run Bar (never auto-run on open) to invoke `Executable.Validate(...)` inside `Varia.SsisHost` without executing any task. Project-deployment packages build a pure in-memory `.ispac` stream so `$Project::*` parameters and project `.conmgr` connections resolve cleanly without false positives. Click any linter or COM diagnostic row to jump straight to the offending node.
+
 ---
 
 ## Build `.ispac`, Pre-Deploy Diff, `SSISDB` Deploy & Import
@@ -152,7 +226,7 @@ Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, m
 
 ---
 
-## Local Execution & Pause-at-Start Debugging (Windows)
+## Local Execution, Live Data Viewers, Heat Map & Gantt Timeline
 
 In Trusted Mode on Windows with a local SSIS runtime installed, the package designer's **Run Bar** drives isolated execution through `Varia.SsisHost`:
 
@@ -160,6 +234,8 @@ In Trusted Mode on Windows with a local SSIS runtime installed, the package desi
 - **Zero plaintext temp files:** Packages and unlocked credentials transfer in memory (`LoadFromXml` / `OpenProject(MemoryStream)`, using bounded zeroed chunked staging above 2 MiB).
 - **Live progress & row counts:** Streams `IDTSEvents` messages, task status badges, and batched Data Flow row counts onto the Control Flow and Data Flow canvases and the **Build & Execution Output** dock.
 - **Pause at Start:** Toggle **Pause at Start** before running to halt right before execution begins. Varia displays a banner with both the **`Varia.SsisHost` PID** and (when applicable) the **`.NET` Script Proxy PID**, along with **Copy PID**, **Resume**, and **Stop** so you can attach JetBrains Rider, VS Code, or Visual Studio cleanly.
+- **Interactive Live Data Viewers (Windows):** Right-click any Data Flow path and choose **Attach Data Viewer** (or use the path Selection Bar). During Local Run, `Varia.SsisHost` splices a zero-GAC in-memory XML tap into the package (or in-memory `.ispac` zip) before `LoadFromXml`/`OpenProject` — preserving `IsSorted` and all downstream mappings without mutating source `.dtsx` files. Live buffered rows stream over wire-zeroed `sensitive: true` frames (bounded to 512 columns, 50,000 rows, 32 MiB) into Varia's virtualized `GridView` with **Pause**, **Resume**, **Next Buffer (Step)**, and **Detach** backpressure controls (never deadlocking Stop or close), sorting, filtering, in-grid **Find** (**Ctrl+F** / **⌘F**), **Transpose**, and Main-process **CSV / TSV / JSON Export** with an explicit sensitive-data notice. Buffered rows are scrubbed automatically on panel close, new run start, or solution close.
+- **Execution Performance Heat Map & Parallel Container Gantt Timeline:** Local runs capture coalesce-safe sub-50 ms start/end spans and loop-iteration aggregates; on all platforms, click **Import SSISDB** in the Run Bar or **Timeline** dock to import historical `SSISDB` execution statistics and 30-run baseline medians onto the open package. Toggle **Heat Map** to color Control Flow and Data Flow nodes by execution intensity, and inspect nested container concurrency, **Critical Path**, **Peak Parallelism**, throughput (`rows/s`), and baseline regression deltas (`+42% vs avg`) in the **Timeline** dock — clicking any bar pans directly to that node on the canvas.
 
 ---
 
@@ -171,6 +247,13 @@ In Trusted Mode on Windows with a local SSIS runtime installed, the package desi
 | Non-blocking `safeStorage` Password Vault & Workspace Trust | Full | Full (keyring required for vault) | Full |
 | Clean Git `.dtsx` + `.varia.json` layout sidecars | Full | Full | Full |
 | PixiJS Control Flow, Data Flow, Interactive Column Lineage & Event Handlers | Full | Full | Full |
+| Downstream Schema Propagation (In-Memory Plan + Single-Step Undo) | Full | Full | Full |
+| Linked Shared Scripts, Binding Contracts, Solution Library & Blueprints | Full | Full | Full |
+| Solution-Wide Search (`Ctrl+Shift+F`), Find All References (`Shift+F12`) & Quick Search | Full (`Ctrl+Q` included) | Full (`Ctrl+Shift+F`/`Shift+F12`) | Full (`⌘⇧F`/`⇧F12`) |
+| Offline Best-Practices Linter (`SSIS001`–`SSIS012`, `.varia/linter.json`) | Full | Full | Full |
+| Semantic SSIS Diff (Working Tree, Branch vs. Branch, GitHub/GHE PR Link, Offline Local File) | Full | Full | Full |
+| Multi-Server Live `SSISDB` Environment Matrix & Typed T-SQL Sync | Full | Full (Kerberos for direct sync) | Full (Kerberos for direct sync) |
+| Historical `SSISDB` Performance Heat Map & Gantt Timeline Import | Full | Full | Full |
 | Native Calm Pro Editors (OS `DialogWindow`s, Monaco T-SQL & SQL IntelliSense) | Full | Full | Full |
 | `Project.params`, Scoped Variables & Live SSIS Expression Editor | Full | Full | Full |
 | Connection Managers Studio & SQL Workbench Bridges | Full | Full | Full |
@@ -182,6 +265,7 @@ In Trusted Mode on Windows with a local SSIS runtime installed, the package desi
 | Tier A (`net472`) & Tier B (`.NET 11`) Script Build (`ScriptBuildRunner`) | Full | Full (SSIS refs folder for Tier A) | Full (SSIS refs folder for Tier A) |
 | Pure-.NET `.ispac` Build & Package Deployment Export | Full | Full | Full |
 | Pre-Deploy Diff, `SSISDB` Deploy & `SSISDB` Import | Full (Windows Auth / Kerberos) | Full (Kerberos for box SQL Server) | Full (Kerberos for box SQL Server) |
-| Local Execution, Partial Subset Run & Pause at Start | Full (`Varia.SsisHost`) | — | — |
+| On-Demand COM Validate Package (`Executable.Validate`) | Full (`Varia.SsisHost`) | — | — |
+| Local Execution, Partial Subset Run, Pause at Start, Live Data Viewers & Local Gantt | Full (`Varia.SsisHost`) | — | — |
 | Classic WinForms `IDtsTaskUI` / `IDtsComponentUI` Hosting | Full (`Varia.SsisHost`) | — | — |
-| Dynamic 3rd-Party Installed Extensions Toolbox Discovery | Full (`Varia.SsisHost`) | — | — |
+| Dynamic 3rd-Party Installed Extensions Discovery & Runtime Component Icons | Full (`Varia.SsisHost`) | — | — |

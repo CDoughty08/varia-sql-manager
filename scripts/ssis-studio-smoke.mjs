@@ -20,10 +20,13 @@ import {
 //    Load/Unload, safeStorage Unlock & Vault (zero plaintext password on disk), and Workspace Trust toggle.
 // 3. Project.params (masked sensitive parameter), Scoped Package Variables, and live SSIS Expression Editor eval.
 // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
-// 5. PixiJS Control Flow canvas, Data Flow canvas, and interactive Column Lineage highlight.
-// 6. Native Execute SQL Editor inside its resizable/maximizable OS DialogWindow (Monaco T-SQL & aligned controls).
+// 5. PixiJS Control Flow canvas, Data Flow canvas, Column Lineage highlight & Schema Propagation / Refresh Metadata surface.
+// 6. Solution Library (Linked Shared Scripts & Blueprints instantiation), Native Execute SQL Editor OS DialogWindow,
+//    Offline Linter Problems tab, and Execution Timeline (Gantt) / Heat Map controls.
 // 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
-// 8. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+// 8. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
+// 9. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
+// 10. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'ssis-studio-profile-'))
@@ -34,7 +37,11 @@ async function scaffoldMultiProjectSolution(rootDir) {
   const salesDir = join(rootDir, 'SalesEtl')
   const encryptedDir = join(rootDir, 'EncryptedVault')
   const scriptDir = join(salesDir, 'scripts', 'LoadSales', 'EnrichRates')
+  const sharedScriptDir = join(rootDir, 'shared-scripts', 'SharedAuditHelper')
+  const blueprintDir = join(rootDir, 'blueprints', 'AuditStage')
   await mkdir(scriptDir, { recursive: true })
+  await mkdir(sharedScriptDir, { recursive: true })
+  await mkdir(blueprintDir, { recursive: true })
   await mkdir(encryptedDir, { recursive: true })
 
   // Copy real SSDT-verified AES-256 encrypted project fixture as Project 2 in the solution.
@@ -267,9 +274,77 @@ namespace ST_0123456789abcdef0123456789abcdef
 `
   await writeFile(join(scriptDir, 'ScriptMain.cs'), scriptCs, 'utf8')
 
+  // Solution-level Linked Shared Script (Phase 6A) for Solution Library Toolbox discovery.
+  const sharedScriptManifest = JSON.stringify({
+    version: 1,
+    kind: 'scriptTask',
+    isShared: true,
+    tier: 'tierA',
+    targetFramework: 'net472',
+    proxyDeliveryMode: 'proxyPath'
+  }, null, 2) + '\n'
+  await writeFile(join(sharedScriptDir, 'varia.script.json'), sharedScriptManifest, 'utf8')
+
+  const sharedScriptCs = `using System;
+
+namespace Varia.SharedScripts.SharedAuditHelper
+{
+    public sealed class SharedAuditTask
+    {
+        public string FormatAuditTag(string batchName) => string.IsNullOrWhiteSpace(batchName) ? "DEFAULT" : batchName.Trim();
+    }
+}
+`
+  await writeFile(join(sharedScriptDir, 'ScriptMain.cs'), sharedScriptCs, 'utf8')
+
+  // Solution-level Control Flow Blueprint (Phase 6B) for Solution Library Toolbox discovery & instantiation.
+  const blueprintManifest = JSON.stringify({
+    schemaVersion: 1,
+    name: 'AuditStage',
+    description: 'Reusable audit SQL checkpoint stage',
+    kind: 'controlFlow',
+    version: '1.0.0',
+    slots: { connections: [], parameters: [], variables: [], inputColumns: [] },
+    graphFile: 'fragment.dtsx.xml',
+    layoutFile: 'layout.json',
+    nodeCount: 1,
+    edgeCount: 0
+  }, null, 2) + '\n'
+  await writeFile(join(blueprintDir, 'blueprint.json'), blueprintManifest, 'utf8')
+
+  const blueprintFragment = `<?xml version="1.0" encoding="utf-8"?>
+<BlueprintFragment xmlns:DTS="www.microsoft.com/SqlServer/Dts">
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\\Audit Checkpoint"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:DTSID="{99999999-1111-4111-8111-111111111111}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:ObjectName="Audit Checkpoint">
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask"
+          SQLTask:SqlStatementSource="SELECT 1 AS AuditOk;"
+          SQLTask:TimeOut="15" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</BlueprintFragment>
+`
+  await writeFile(join(blueprintDir, 'fragment.dtsx.xml'), blueprintFragment, 'utf8')
+  await writeFile(join(blueprintDir, 'layout.json'), JSON.stringify({ nodes: {}, annotations: [] }, null, 2) + '\n', 'utf8')
+
+  // Offline baseline snapshot for Semantic SSIS Diff (Local File mode — zero Git, zero network).
+  const beforeDtsxPath = join(rootDir, 'LoadSales.before.dtsx')
+  const beforeDtsx = dtsx.replace(
+    'TRUNCATE TABLE staging.Sales;&#xA;SELECT COUNT(*) AS ReadyRows FROM staging.Sales;',
+    'SELECT COUNT(*) AS LegacyRows FROM staging.Sales;'
+  )
+  await writeFile(beforeDtsxPath, beforeDtsx, 'utf8')
+
   return {
     slnPath: join(rootDir, 'ContosoEtl.sln'),
     dtsxPath: join(salesDir, 'LoadSales.dtsx'),
+    beforeDtsxPath,
     ispacPath: join(salesDir, 'bin', 'Development', 'SalesEtl.ispac')
   }
 }
@@ -336,7 +411,7 @@ try {
   await expect.poll(() => editorText(page)).not.toContain('SsisSwitchCheck')
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await expect(startPage).toBeVisible()
-  console.log('SSIS Studio smoke [1/8]: Empty Start Surface & lossless workspace switching verified.')
+  console.log('SSIS Studio smoke [1/10]: Empty Start Surface & lossless workspace switching verified.')
 
   // 2. Open Multi-Project .sln, Load/Unload, safeStorage Unlock & Vault, and Workspace Trust toggle.
   await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
@@ -381,7 +456,7 @@ try {
   // Workspace Trust toggle: Restricted Mode -> Trusted Workspace.
   await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
   await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
-  console.log('SSIS Studio smoke [2/8]: Multi-project .sln, Load/Unload, safeStorage Unlock/Vault & Workspace Trust verified.')
+  console.log('SSIS Studio smoke [2/10]: Multi-project .sln, Load/Unload, safeStorage Unlock/Vault & Workspace Trust verified.')
 
   // 3. Project.params (masked sensitive param), Scoped Package Variables, and live SSIS Expression Editor eval.
   await salesCard.getByRole('button', { name: 'Project.params', exact: true }).click()
@@ -412,7 +487,7 @@ try {
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
   await clickToClose(exprDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
-  console.log('SSIS Studio smoke [3/8]: Project.params masking, Scoped Variables & live Expression Editor verified.')
+  console.log('SSIS Studio smoke [3/10]: Project.params masking, Scoped Variables & live Expression Editor verified.')
 
   // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
   const connTray = page.getByRole('region', { name: 'Connection Managers Tray' })
@@ -426,7 +501,7 @@ try {
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
   await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(cmWin, /Edit Connection Manager/)
-  console.log('SSIS Studio smoke [4/8]: Connection Managers Studio & OS DialogWindow verified.')
+  console.log('SSIS Studio smoke [4/10]: Connection Managers Studio & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
   await startPageDockTab.click()
@@ -450,12 +525,31 @@ try {
   await expect(activeTrace).toContainText('Src Sales')
   await expect(activeTrace).toContainText('Calc NetAmount')
   await expect(activeTrace).toContainText('Dst FactSales')
-  console.log('SSIS Studio smoke [5/8]: PixiJS Control Flow, Data Flow & Column Lineage highlight verified.')
+  // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
+  const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
+  await expect(dfToolbar.getByRole('button', { name: 'Refresh Metadata', exact: true })).toBeVisible()
+  await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
+  await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
+  await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
+  console.log('SSIS Studio smoke [5/10]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
 
-  // 6. Native Execute SQL Editor inside its OS DialogWindow (Monaco T-SQL & aligned form controls).
+  // 6. Solution Library (Linked Shared Scripts & Blueprints), Native Execute SQL Editor, Offline Linter Problems & Timeline/Heat Map controls.
   await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
   await expect(cfCanvasHost).toBeVisible()
   const toolbox = page.getByRole('complementary', { name: 'SSIS Toolbox' })
+  const solutionLibrary = toolbox.getByRole('region', { name: 'Solution Library' })
+  await expect(solutionLibrary).toBeVisible()
+  await expect(solutionLibrary.locator('[data-ssis-toolbox-shared-script="shared-scripts/SharedAuditHelper"]')).toBeVisible()
+  const bpItem = solutionLibrary.locator('[data-ssis-toolbox-blueprint="AuditStage"]')
+  await expect(bpItem).toBeVisible()
+  await bpItem.dblclick()
+  const bpDialog = page.getByRole('dialog', { name: 'Insert Blueprint' })
+  await expect(bpDialog).toBeVisible()
+  await bpDialog.getByRole('button', { name: 'Insert Blueprint', exact: true }).click()
+  await expect(bpDialog).toBeHidden()
+  const cfToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
+  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+
   await toolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
   const selectionBar = page.getByRole('region', { name: 'Selected item properties' })
   await expect(selectionBar).toBeVisible()
@@ -476,8 +570,21 @@ try {
   await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
   // Undo the temporary inserted task so LoadSales.dtsx stays logically clean.
-  await page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ }).getByRole('button', { name: 'Undo', exact: true }).click()
-  console.log('SSIS Studio smoke [6/8]: Native Execute SQL Editor OS DialogWindow & Monaco T-SQL verified.')
+  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+
+  // Verify Offline Linter Problems tab & Execution Timeline (Gantt) / Heat Map controls in RunBar.
+  const runBar = page.getByRole('toolbar', { name: 'Local SSIS execution controls' })
+  await expect(runBar.getByRole('button', { name: /Heat Map/ })).toBeVisible()
+  await expect(runBar.getByRole('button', { name: 'Import SSISDB Run', exact: true })).toBeVisible()
+  await runBar.getByRole('button', { name: 'Problems', exact: true }).click()
+  const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
+  await expect(problemsPanel).toBeVisible()
+  await expect(problemsPanel.getByRole('list', { name: 'Package diagnostics' })).toContainText(/SSIS00[1-9]|SSIS01[0-2]/, { timeout: 15_000 })
+  await runBar.getByRole('button', { name: 'Timeline', exact: true }).click()
+  const timelineDock = page.getByRole('region', { name: 'Execution Timeline' }).first()
+  await expect(timelineDock).toBeVisible()
+  await expect(timelineDock.getByRole('button', { name: 'Import SSISDB Run', exact: true })).toBeVisible()
+  console.log('SSIS Studio smoke [6/10]: Solution Library, Execute SQL OS DialogWindow, Linter Problems & Timeline/Heat Map verified.')
 
   // 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
@@ -497,9 +604,45 @@ try {
   await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
-  console.log(`SSIS Studio smoke [7/8]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
+  console.log(`SSIS Studio smoke [7/10]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
 
-  // 8. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
+  // 8. Solution-Wide Search (Ctrl+Shift+F) & Find All References (zero sensitive value leakage).
+  await page.keyboard.press('ControlOrMeta+Shift+f')
+  const searchDock = page.getByRole('region', { name: 'SSIS Solution Search' })
+  await expect(searchDock).toBeVisible()
+  await searchDock.getByLabel('Search SSIS solution', { exact: true }).fill('staging.Sales')
+  await searchDock.getByRole('button', { name: 'Search', exact: true }).click()
+  const searchResults = searchDock.getByRole('region', { name: 'Search results' })
+  await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
+  expect(await searchResults.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
+  await searchDock.getByRole('tab', { name: 'Find All References', exact: true }).click()
+  await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
+  await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
+  await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
+  console.log('SSIS Studio smoke [8/10]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
+
+  // 9. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
+  await startPageDockTab.click()
+  await expect(overview).toBeVisible()
+  await overview.getByRole('button', { name: /Git Diff/ }).click()
+  const diffView = page.getByLabel('Semantic SSIS Git Diff')
+  await expect(diffView).toBeVisible()
+  await diffView.getByRole('tablist', { name: 'Diff comparison mode' }).getByRole('tab', { name: 'Local File', exact: true }).click()
+  await application.evaluate((_e, beforePath) => {
+    globalThis.__ssisOpenQueue = [beforePath]
+  }, fixture.beforeDtsxPath)
+  await diffView.getByRole('button', { name: /Pick Baseline File/ }).click()
+  await expect(diffView.getByRole('button', { name: /Baseline: LoadSales\.before\.dtsx/ })).toBeVisible({ timeout: 15_000 })
+  const targetSelect = diffView.getByLabel('Comparison target package', { exact: true })
+  const targetOptionValue = await targetSelect.locator('option', { hasText: /LoadSales\.dtsx/ }).first().getAttribute('value')
+  expect(targetOptionValue).toBeTruthy()
+  await targetSelect.selectOption(targetOptionValue)
+  await diffView.getByRole('button', { name: 'Compare Offline', exact: true }).click()
+  await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
+  await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
+  console.log('SSIS Studio smoke [9/10]: Semantic SSIS Diff (offline Local File mode, canvas overlay & inspector) verified.')
+
+  // 10. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()
@@ -536,7 +679,7 @@ try {
   await expect(importWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
   await clickToClose(importDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(importWin, /Import SSIS Project/)
-  console.log('SSIS Studio smoke [8/8]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+  console.log('SSIS Studio smoke [10/10]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
 
   expect(failures).toEqual([])
 } finally {
