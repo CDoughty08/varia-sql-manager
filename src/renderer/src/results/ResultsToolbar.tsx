@@ -144,11 +144,11 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
  * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
  * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads.
  */
-function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
+export function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
   let avail = element.clientWidth
   if (headDisplay === 'grid' || headDisplay === 'inline-grid') return avail
   for (const child of head.children) {
-    if (child === element || !(child instanceof HTMLElement)) continue
+    if (child === element) continue
     const style = view?.getComputedStyle(child)
     if (!style || style.display === 'none') continue
     if ((parseFloat(style.flexGrow) || 0) <= 0) continue

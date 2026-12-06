@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
 import ResultsTabs from '../src/renderer/src/grid/ResultsTabs'
-import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
+import ResultsToolbar, { availableWidth } from '../src/renderer/src/results/ResultsToolbar'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
 import * as profileMotionModule from '../src/renderer/src/results/profile-motion'
@@ -154,6 +154,21 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     roCallback?.()
     expect(scrollReads).toBe(0)
     expect(toolbar.dataset.fold).toBe('')
+
+    // Cross-realm (popout window) siblings whose prototype differs from main-window HTMLElement still contribute flex slack.
+    const foreignDoc = document.implementation.createHTMLDocument('popout')
+    const foreignHead = foreignDoc.createElement('div')
+    const foreignToolbar = foreignDoc.createElement('div')
+    const foreignStatus = foreignDoc.createElement('div')
+    Object.setPrototypeOf(foreignStatus, Object.create(Object.prototype))
+    expect(foreignStatus instanceof HTMLElement).toBe(false)
+    Object.defineProperty(foreignToolbar, 'clientWidth', { configurable: true, get: () => 220 })
+    Object.defineProperty(foreignStatus, 'clientWidth', { configurable: true, get: () => 500 })
+    ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 500 } as DOMRect)
+    Object.defineProperty(foreignHead, 'children', { configurable: true, get: () => [foreignToolbar, foreignStatus] })
+    const fakePopoutView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '96px' }) } as unknown as Window
+    expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'flex')).toBe(220 + (500 - 96))
+    expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'grid')).toBe(220)
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves
