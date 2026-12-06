@@ -45,6 +45,7 @@ export interface SsisExecutionSpan {
   readonly iterationIndex: number
   readonly rowsProcessed?: number
   readonly rowsPerSec?: number
+  readonly hostOrigin?: string
 }
 
 export interface SsisNodePerfStat {
@@ -61,6 +62,7 @@ export interface SsisNodePerfStat {
   readonly executionCount: number
   readonly rowsProcessed?: number
   readonly rowsPerSec?: number
+  readonly hostOrigin?: string
 }
 
 export const ssisDataViewerActions = ['pause', 'resume', 'stepBuffer', 'detach'] as const
@@ -198,6 +200,7 @@ export interface SsisExecutionLogEntry {
   readonly message: string
   readonly code?: number
   readonly rows?: number
+  readonly hostOrigin?: string
 }
 
 export interface SsisNodeExecutionUpdate {
@@ -208,6 +211,7 @@ export interface SsisNodeExecutionUpdate {
   readonly durationMs?: number
   readonly startedAtMs?: number
   readonly endedAtMs?: number
+  readonly hostOrigin?: string
 }
 
 export interface SsisPathRowCountUpdate {
@@ -434,7 +438,8 @@ export const ssisExecutionSpanSchema = z.object({
   durationMs: z.number().int().min(0),
   iterationIndex: z.number().int().min(1),
   rowsProcessed: z.number().int().min(0).optional(),
-  rowsPerSec: z.number().finite().min(0).optional()
+  rowsPerSec: z.number().finite().min(0).optional(),
+  hostOrigin: z.string().min(1).max(160).optional()
 }).strict()
 
 export const ssisNodePerfStatSchema = z.object({
@@ -450,7 +455,8 @@ export const ssisNodePerfStatSchema = z.object({
   totalDurationMs: z.number().int().min(0),
   executionCount: z.number().int().min(1),
   rowsProcessed: z.number().int().min(0).optional(),
-  rowsPerSec: z.number().finite().min(0).optional()
+  rowsPerSec: z.number().finite().min(0).optional(),
+  hostOrigin: z.string().min(1).max(160).optional()
 }).strict()
 
 export const ssisDataViewerExportSchema = z.object({

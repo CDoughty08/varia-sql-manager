@@ -21,7 +21,8 @@ export const ssisPortabilityTiers = [
 export const ssisExecutionTargetKinds = [
   'localCrossPlatform',
   'localWindows',
-  'remoteWindows'
+  'remoteWindows',
+  'hybridSplit'
 ] as const
 export type SsisExecutionTargetKind = typeof ssisExecutionTargetKinds[number]
 
@@ -34,6 +35,15 @@ export type SsisRemoteWinFormsMode = typeof ssisRemoteWinFormsModes[number]
 export const SSIS_TARGET_AUTO_ID = 'auto' as const
 export const SSIS_TARGET_LOCAL_WINDOWS_ID = 'local-windows' as const
 export const SSIS_TARGET_LOCAL_CP_ID = 'local-dotnet' as const
+export const SSIS_TARGET_HYBRID_PREFIX = 'hybrid:' as const
+
+export function hybridTargetIdForRemote(remoteTargetId: string): string {
+  return `${SSIS_TARGET_HYBRID_PREFIX}${remoteTargetId}`
+}
+
+export function isHybridTargetId(targetId: string | null | undefined): boolean {
+  return typeof targetId === 'string' && targetId.startsWith(SSIS_TARGET_HYBRID_PREFIX)
+}
 
 export const ssisPortabilityLimits = {
   maxTargetIdChars: 128,
@@ -95,6 +105,7 @@ export interface SsisPortabilitySummary {
   readonly missingDependencyCount: number
   readonly hybridEligible: boolean
   readonly hybridBlockedReasons: readonly string[]
+  readonly hybridLeafNodeIds?: readonly string[]
 }
 
 export interface SsisTargetPortabilityVerdict {

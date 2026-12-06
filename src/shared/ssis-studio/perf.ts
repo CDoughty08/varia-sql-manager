@@ -104,6 +104,7 @@ export interface SsisPerfSpanView {
   readonly regressionSeverity: SsisPerfRegressionSeverity
   readonly rowsProcessed?: number | null
   readonly rowsPerSec?: number | null
+  readonly hostOrigin?: string | null
 }
 
 export interface SsisPerfNodeMetricView {
@@ -130,6 +131,7 @@ export interface SsisPerfNodeMetricView {
   readonly regressionSeverity: SsisPerfRegressionSeverity
   readonly rowsProcessed?: number | null
   readonly rowsPerSec?: number | null
+  readonly hostOrigin?: string | null
 }
 
 export interface SsisPerfDataFlowPathView {
@@ -582,7 +584,8 @@ export function buildLocalPerfSnapshot(input: {
     deltaPercent: null,
     regressionSeverity: 'none',
     rowsProcessed: s.rowsProcessed ?? null,
-    rowsPerSec: s.rowsPerSec ?? null
+    rowsPerSec: s.rowsPerSec ?? null,
+    ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
   }))
 
   let totalRowsProcessed = 0
@@ -618,7 +621,8 @@ export function buildLocalPerfSnapshot(input: {
       deltaPercent: null,
       regressionSeverity: 'none',
       rowsProcessed: n.rowsProcessed ?? null,
-      rowsPerSec: n.rowsPerSec ?? null
+      rowsPerSec: n.rowsPerSec ?? null,
+      ...(n.hostOrigin ? { hostOrigin: n.hostOrigin } : {})
     }
   })
 
@@ -751,6 +755,7 @@ export interface SsisLivePerfSpanInput {
   readonly durationMs?: number | null
   readonly iterationIndex: number
   readonly rowsProcessed?: number | null
+  readonly hostOrigin?: string | null
 }
 
 export interface SsisLiveNodeStatusInput {
@@ -765,6 +770,7 @@ export interface SsisLiveNodeStatusInput {
   readonly endedAtMs?: number
   readonly durationMs?: number
   readonly rowsProcessed?: number
+  readonly hostOrigin?: string | null
 }
 
 export interface BuildLiveLocalPerfSnapshotInput {
@@ -831,7 +837,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
         endedAtMs: end,
         durationMs: ns.durationMs ?? null,
         iterationIndex: 1,
-        rowsProcessed: ns.rowsProcessed ?? null
+        rowsProcessed: ns.rowsProcessed ?? null,
+        ...(ns.hostOrigin ? { hostOrigin: ns.hostOrigin } : {})
       })
     }
   }
@@ -915,6 +922,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     readonly endedAtMs: number
     readonly durationMs: number
     readonly rowsProcessed: number | null
+    readonly hostOrigin: string | null
   }
 
   const normalizedSpans: NormalizedLiveSpan[] = boundedSpans.map(s => {
@@ -948,7 +956,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
       startedAtMs: start,
       endedAtMs: end,
       durationMs: dur,
-      rowsProcessed: s.rowsProcessed !== undefined && s.rowsProcessed !== null && s.rowsProcessed > 0 ? s.rowsProcessed : null
+      rowsProcessed: s.rowsProcessed !== undefined && s.rowsProcessed !== null && s.rowsProcessed > 0 ? s.rowsProcessed : null,
+      hostOrigin: s.hostOrigin ?? null
     }
   })
 
@@ -992,6 +1001,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     rowsProcessed: number
     hasRunningSpan: boolean
     hasFailedSpan: boolean
+    hostOrigin: string | null
   }
 
   const nodeAggMap = new Map<string, LiveNodeAgg>()
@@ -1013,7 +1023,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
         executionCount: 1,
         rowsProcessed: s.rowsProcessed ?? 0,
         hasRunningSpan: s.status === 'running',
-        hasFailedSpan: s.status === 'failed'
+        hasFailedSpan: s.status === 'failed',
+        hostOrigin: s.hostOrigin
       })
     } else {
       if (s.startedAtMs < existing.minStartMs) existing.minStartMs = s.startedAtMs
@@ -1023,6 +1034,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
       if (s.rowsProcessed) existing.rowsProcessed += s.rowsProcessed
       if (s.status === 'running') existing.hasRunningSpan = true
       if (s.status === 'failed') existing.hasFailedSpan = true
+      if (s.hostOrigin && (!existing.hostOrigin || s.hostOrigin.startsWith('Remote:'))) existing.hostOrigin = s.hostOrigin
       if (!existing.parentNodeId && s.parentNodeId) existing.parentNodeId = s.parentNodeId
       if (existing.kind === 'Task' && s.kind !== 'Task') existing.kind = s.kind
       existing.status = existing.hasRunningSpan
@@ -1168,7 +1180,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
       deltaPercent: null,
       regressionSeverity: 'none',
       rowsProcessed: spanRows,
-      rowsPerSec: computePerfRowsPerSec(spanRows, s.durationMs)
+      rowsPerSec: computePerfRowsPerSec(spanRows, s.durationMs),
+      ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
     }
   })
 
@@ -1204,7 +1217,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
       deltaPercent: null,
       regressionSeverity: 'none',
       rowsProcessed: rows,
-      rowsPerSec: computePerfRowsPerSec(rows, n.totalDurationMs)
+      rowsPerSec: computePerfRowsPerSec(rows, n.totalDurationMs),
+      ...(n.hostOrigin ? { hostOrigin: n.hostOrigin } : {})
     }
   })
 

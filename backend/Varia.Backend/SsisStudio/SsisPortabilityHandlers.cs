@@ -39,6 +39,7 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
         var validatedTargetCaps = args.TargetCapabilities is not null
             ? ValidateAndMapCapabilities(args.TargetCapabilities)
             : null;
+        var validatedSharedRoots = ValidateSharedFileRoots(args.SharedFileRoots);
 
         string? cachedPassword = null;
         if (!string.IsNullOrWhiteSpace(args.SolutionSessionId) && !string.IsNullOrWhiteSpace(args.ProjectKey))
@@ -168,7 +169,8 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
             ProjectDirectory: projectDir,
             ProjectProtectionLevel: projectProtectionLevel,
             ProjectConnectionManagers: projectConnections,
-            InstalledPlugins: installedPlugins);
+            InstalledPlugins: installedPlugins,
+            SharedFileRoots: validatedSharedRoots);
 
         var report = SsisPortabilityAnalyzer.Analyze(package, ctx);
         SsisTargetPortabilityVerdict? verdict = validatedTargetCaps is not null
@@ -181,13 +183,29 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
     private const int MaxCapabilityListItems = 256;
     private const int MaxCapabilityItemChars = 512;
 
+    private static List<string>? ValidateSharedFileRoots(List<string>? roots)
+    {
+        if (roots is null || roots.Count == 0) return null;
+        if (roots.Count > MaxCapabilityListItems)
+            throw new RequestException("INVALID_PARAMS", $"sharedFileRoots exceeds maximum of {MaxCapabilityListItems} items.");
+        var result = new List<string>(roots.Count);
+        foreach (var item in roots)
+        {
+            if (string.IsNullOrWhiteSpace(item) || item.Length > MaxCapabilityItemChars)
+                throw new RequestException("INVALID_PARAMS", "sharedFileRoots contains empty or oversized item.");
+            result.Add(item.Trim());
+        }
+        return result;
+    }
+
     private static SsisExecutionTargetCapabilities ValidateAndMapCapabilities(SsisStudioTargetCapabilitiesDto dto)
     {
         SsisStudioLimits.RequireBounded(dto.TargetId, "targetCapabilities.targetId", SsisStudioLimits.MaxNameChars);
         SsisStudioLimits.RequireBounded(dto.Kind, "targetCapabilities.kind", 64);
         if (!dto.Kind.Equals("localCrossPlatform", StringComparison.OrdinalIgnoreCase)
             && !dto.Kind.Equals("localWindows", StringComparison.OrdinalIgnoreCase)
-            && !dto.Kind.Equals("remoteWindows", StringComparison.OrdinalIgnoreCase))
+            && !dto.Kind.Equals("remoteWindows", StringComparison.OrdinalIgnoreCase)
+            && !dto.Kind.Equals("hybridSplit", StringComparison.OrdinalIgnoreCase))
         {
             throw new RequestException("INVALID_PARAMS", $"Unsupported targetCapabilities.kind '{dto.Kind}'.");
         }
@@ -275,7 +293,8 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
             WindowsRequiredCount: report.Summary.WindowsRequiredCount,
             MissingDependencyCount: report.Summary.MissingDependencyCount,
             HybridEligible: report.Summary.HybridEligible,
-            HybridBlockedReasons: [.. report.Summary.HybridBlockedReasons]),
+            HybridBlockedReasons: [.. report.Summary.HybridBlockedReasons],
+            HybridLeafNodeIds: report.Summary.HybridLeafNodeIds is not null ? [.. report.Summary.HybridLeafNodeIds] : null),
         Findings: report.Findings.Select(ToFindingDto).ToList(),
         NodeTiers: report.NodeTiers.ToDictionary(kv => kv.Key, kv => kv.Value.ToToken(), StringComparer.OrdinalIgnoreCase),
         Truncated: report.Truncated,

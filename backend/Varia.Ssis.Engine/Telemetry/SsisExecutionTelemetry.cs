@@ -21,7 +21,8 @@ public sealed record ExecutionPerfSpan(
     long DurationMs,
     int IterationIndex,
     long? RowsProcessed = null,
-    double? RowsPerSec = null)
+    double? RowsPerSec = null,
+    string? HostOrigin = null)
 {
     public Dictionary<string, object?> ToWire()
     {
@@ -42,6 +43,7 @@ public sealed record ExecutionPerfSpan(
         if (!string.IsNullOrEmpty(ExecutablePath)) map["executablePath"] = ExecutablePath;
         if (RowsProcessed.HasValue) map["rowsProcessed"] = RowsProcessed.Value;
         if (RowsPerSec.HasValue) map["rowsPerSec"] = RowsPerSec.Value;
+        if (!string.IsNullOrEmpty(HostOrigin)) map["hostOrigin"] = HostOrigin;
         return map;
     }
 }
@@ -62,7 +64,8 @@ public sealed record NodeStats(
     long TotalDurationMs,
     int ExecutionCount,
     long? RowsProcessed = null,
-    double? RowsPerSec = null)
+    double? RowsPerSec = null,
+    string? HostOrigin = null)
 {
     public Dictionary<string, object?> ToWire()
     {
@@ -82,6 +85,7 @@ public sealed record NodeStats(
         if (!string.IsNullOrEmpty(ExecutablePath)) map["executablePath"] = ExecutablePath;
         if (RowsProcessed.HasValue) map["rowsProcessed"] = RowsProcessed.Value;
         if (RowsPerSec.HasValue) map["rowsPerSec"] = RowsPerSec.Value;
+        if (!string.IsNullOrEmpty(HostOrigin)) map["hostOrigin"] = HostOrigin;
         return map;
     }
 }
@@ -102,7 +106,8 @@ public sealed record ExecutionEventEntry(
     string Source,
     string Message,
     long? Code = null,
-    long? Rows = null);
+    long? Rows = null,
+    string? HostOrigin = null);
 
 public sealed record ExecutionNodeStateUpdate(
     string? ExecutableId,
@@ -111,7 +116,8 @@ public sealed record ExecutionNodeStateUpdate(
     string Status,
     long? DurationMs = null,
     long? StartedAtMs = null,
-    long? EndedAtMs = null);
+    long? EndedAtMs = null,
+    string? HostOrigin = null);
 
 public sealed record PathRowCountItem(
     string? PathId,
@@ -201,7 +207,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         }
     }
 
-    public ExecutionEventEntry EmitLog(string level, string source, string message, long? code = null, long? rows = null)
+    public ExecutionEventEntry EmitLog(string level, string source, string message, long? code = null, long? rows = null, string? hostOrigin = null)
     {
         ExecutionEventEntry entry;
         lock (_gate)
@@ -216,7 +222,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 Source: Clip(ScrubLocked(source), MaxSourceChars),
                 Message: Clip(ScrubLocked(message), MaxMessageChars),
                 Code: code,
-                Rows: rows);
+                Rows: rows,
+                HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160));
             _events.Add(entry);
         }
 
@@ -231,7 +238,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         string status,
         long? durationMs = null,
         long? startedAtMs = null,
-        long? endedAtMs = null)
+        long? endedAtMs = null,
+        string? hostOrigin = null)
     {
         var key = !string.IsNullOrWhiteSpace(executableId)
             ? executableId!.Trim()
@@ -260,7 +268,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 Status: status,
                 DurationMs: durationMs,
                 StartedAtMs: effectiveStart,
-                EndedAtMs: effectiveEnd);
+                EndedAtMs: effectiveEnd,
+                HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160));
 
             _nodeStates.Add(update);
             if (key.Length > 0)
@@ -283,13 +292,15 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         string status,
         long startedAtMs,
         long endedAtMs,
-        long? rowsProcessed = null)
+        long? rowsProcessed = null,
+        string? hostOrigin = null)
     {
         var safeEnd = Math.Max(startedAtMs, endedAtMs);
         var durationMs = safeEnd - startedAtMs;
         double? rowsPerSec = rowsProcessed.HasValue && durationMs > 0
             ? Math.Round(rowsProcessed.Value * 1000.0 / durationMs, 2)
             : null;
+        var clippedOrigin = string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160);
 
         ExecutionPerfSpan span;
         lock (_gate)
@@ -314,7 +325,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 DurationMs: durationMs,
                 IterationIndex: iter,
                 RowsProcessed: rowsProcessed,
-                RowsPerSec: rowsPerSec);
+                RowsPerSec: rowsPerSec,
+                HostOrigin: clippedOrigin);
 
             if (_spans.Count < MaxSpans)
             {
@@ -332,6 +344,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 stat.TotalDurationMs += durationMs;
                 stat.ExecutionCount++;
                 stat.Status = CombineStatus(stat.Status, status);
+                if (!string.IsNullOrEmpty(clippedOrigin)) stat.HostOrigin = clippedOrigin;
                 if (rowsProcessed.HasValue)
                 {
                     stat.RowsProcessed += rowsProcessed.Value;
@@ -355,6 +368,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                     ExecutionCount = 1,
                     RowsProcessed = rowsProcessed ?? 0,
                     HasRows = rowsProcessed.HasValue,
+                    HostOrigin = clippedOrigin,
                 };
             }
         }
@@ -451,7 +465,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                     s.TotalDurationMs,
                     s.ExecutionCount,
                     s.HasRows ? s.RowsProcessed : null,
-                    rps));
+                    rps,
+                    s.HostOrigin));
             }
             return new ExecutionPerfOutcome([.. _spans], stats, _spansTruncated, _totalSpanCount);
         }
@@ -510,6 +525,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 stat.TotalDurationMs += span.DurationMs;
                 stat.ExecutionCount++;
                 stat.Status = CombineStatus(stat.Status, span.Status);
+                if (!string.IsNullOrEmpty(span.HostOrigin)) stat.HostOrigin = span.HostOrigin;
                 if (span.RowsProcessed.HasValue)
                 {
                     stat.RowsProcessed += span.RowsProcessed.Value;
@@ -533,6 +549,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                     ExecutionCount = 1,
                     RowsProcessed = span.RowsProcessed ?? 0,
                     HasRows = span.RowsProcessed.HasValue,
+                    HostOrigin = span.HostOrigin,
                 };
             }
         }
@@ -580,5 +597,6 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         public int ExecutionCount;
         public long RowsProcessed;
         public bool HasRows;
+        public string? HostOrigin;
     }
 }

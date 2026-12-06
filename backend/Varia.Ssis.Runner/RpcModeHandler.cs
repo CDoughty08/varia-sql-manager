@@ -20,11 +20,11 @@ namespace Varia.Ssis.Runner;
 /// </summary>
 public sealed class RpcRequestContext(
     CancellationToken token,
-    Action<object, bool, bool> sendEvent)
+    Func<object, bool, bool, bool> sendEvent)
 {
     public CancellationToken Token { get; } = token;
 
-    public void SendEvent(object payload, bool droppable = false, bool sensitive = false) =>
+    public bool SendEvent(object payload, bool droppable = false, bool sensitive = false) =>
         sendEvent(payload, droppable, sensitive);
 }
 
@@ -55,6 +55,7 @@ public sealed class RpcModeHandler : IDisposable
         "ssisHost.exec.resume",
         "ssisHost.exec.stop",
         "ssisHost.exec.viewerControl",
+        "ssisHost.exec.hybridLeafComplete",
         "ssisHost.exec.validate",
         "ssisHost.connection.test",
     ];
@@ -63,6 +64,7 @@ public sealed class RpcModeHandler : IDisposable
     {
         "ssisHost.stage.chunk",
         "ssisHost.exec.run",
+        "ssisHost.exec.hybridLeafComplete",
         "ssisHost.exec.validate",
         "ssisHost.connection.test",
     };
@@ -119,6 +121,7 @@ public sealed class RpcModeHandler : IDisposable
             "ssisHost.exec.resume" => HandleExecResumeAsync(parameters, context),
             "ssisHost.exec.stop" => HandleExecStopAsync(parameters, context),
             "ssisHost.exec.viewerControl" => HandleExecViewerControlAsync(parameters, context),
+            "ssisHost.exec.hybridLeafComplete" => HandleExecHybridLeafCompleteAsync(parameters, context),
             "ssisHost.exec.validate" => HandleExecValidateAsync(parameters, context),
             "ssisHost.connection.test" => HandleConnectionTestAsync(parameters, context),
             _ => throw new RunnerRequestException(RunnerErrorCodes.MethodNotFound, $"Method '{method}' is not supported by Varia.Ssis.Runner."),
@@ -253,6 +256,9 @@ public sealed class RpcModeHandler : IDisposable
         bool trusted;
         string? workspaceRoot;
         bool requireWorkspacePluginPin;
+        Dictionary<string, object?>? variableOverrides;
+        Dictionary<string, object?>? parameterOverrides;
+        (string RemoteHostLabel, HashSet<string> RemoteTargetNodeIds)? hybridMode;
         RunnerExecutionSession session;
 
         try
@@ -273,7 +279,10 @@ public sealed class RpcModeHandler : IDisposable
                 "pauseAtStart",
                 "dataViewers",
                 "workspaceRoot",
-                "requireWorkspacePluginPin");
+                "requireWorkspacePluginPin",
+                "variableOverrides",
+                "parameterOverrides",
+                "hybridMode");
             context.Token.ThrowIfCancellationRequested();
 
             // Defense-in-depth Workspace Trust gate (fail closed).
@@ -307,6 +316,9 @@ public sealed class RpcModeHandler : IDisposable
             pauseAtStart = OptionalBool(parameters, "pauseAtStart", defaultValue: false);
             workspaceRoot = OptionalString(parameters, "workspaceRoot", 1, 2048)?.Trim();
             requireWorkspacePluginPin = OptionalBool(parameters, "requireWorkspacePluginPin", defaultValue: true);
+            variableOverrides = ParseRunnerOverrides(parameters, "variableOverrides", allowParameterPrefixes: false);
+            parameterOverrides = ParseRunnerOverrides(parameters, "parameterOverrides", allowParameterPrefixes: true);
+            hybridMode = ParseHybridMode(parameters);
 
             if (scope == "container" && string.IsNullOrEmpty(targetExecutableId))
                 throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Single-container execution requires 'targetExecutableId'.");
@@ -332,11 +344,15 @@ public sealed class RpcModeHandler : IDisposable
         var hostPid = Environment.ProcessId;
         byte[]? ownedBytes = null;
         IReadOnlyList<string> skippedIds = [];
-        var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : [packagePassword!];
+        var secretsList = new List<string>();
+        if (!string.IsNullOrEmpty(packagePassword)) secretsList.Add(packagePassword!);
+        CollectSensitiveRunnerOverrideSecrets(variableOverrides, secretsList);
+        CollectSensitiveRunnerOverrideSecrets(parameterOverrides, secretsList);
+        var secrets = secretsList.Count == 0 ? Array.Empty<string>() : secretsList.ToArray();
 
         using var batcher = new RunnerEventBatcher(
             runId,
-            (payload, droppable, sensitive) => context.SendEvent(payload, droppable, sensitive),
+            (payload, droppable, sensitive) => { _ = context.SendEvent(payload, droppable, sensitive); },
             secretsToScrub: secrets);
 
         try
@@ -475,6 +491,10 @@ public sealed class RpcModeHandler : IDisposable
                 }, droppable: false);
             }
 
+            IHybridRemoteTaskProxy? hybridProxy = hybridMode is { } hm
+                ? new RunnerHybridTaskProxy(hm.RemoteHostLabel, hm.RemoteTargetNodeIds, runId, session, context)
+                : null;
+
             var execOptions = new SsisExecutionOptions
             {
                 RunId = runId,
@@ -482,6 +502,8 @@ public sealed class RpcModeHandler : IDisposable
                 ProjectParameters = projectParams,
                 ProjectConnections = projectConns,
                 ProjectPackages = projectPackages,
+                VariableOverrides = variableOverrides,
+                ParameterOverrides = parameterOverrides,
                 TelemetrySink = batcher,
                 DataViewerSpecs = dataViewers.Count > 0 ? dataViewers : null,
                 DataViewerController = dataViewers.Count > 0 ? session.DataViewerController : null,
@@ -489,6 +511,7 @@ public sealed class RpcModeHandler : IDisposable
                 WorkspaceRoot = workspaceRoot,
                 PluginStore = new PluginBundleStore(),
                 RequireWorkspacePluginPin = requireWorkspacePluginPin,
+                HybridRemoteProxy = hybridProxy,
             };
 
             var outcome = await _executor.ExecutePackageAsync(packageToRun, execOptions, session.Token).ConfigureAwait(false);
@@ -607,6 +630,273 @@ public sealed class RpcModeHandler : IDisposable
             ["found"] = found,
             ["state"] = state,
         });
+    }
+
+    private Task<object> HandleExecHybridLeafCompleteAsync(JsonElement parameters, RpcRequestContext context)
+    {
+        EnsureOnlyKeys(
+            parameters,
+            "runId",
+            "proxyCallId",
+            "ok",
+            "cancelled",
+            "hostOrigin",
+            "durationMs",
+            "errorMessage",
+            "errorCode",
+            "rowsProcessed",
+            "variableMutations");
+        context.Token.ThrowIfCancellationRequested();
+
+        var runId = RequireString(parameters, "runId", 1, 64).Trim();
+        var proxyCallId = RequireString(parameters, "proxyCallId", 1, 64).Trim();
+        if (!TryGetBool(parameters, "ok", out var ok))
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'ok' must be a boolean.");
+        var cancelled = OptionalBool(parameters, "cancelled", defaultValue: false);
+        var hostOrigin = OptionalString(parameters, "hostOrigin", 1, 160)?.Trim() ?? "Remote: Windows Host";
+        var durationMs = OptionalInt64(parameters, "durationMs", 0, long.MaxValue) ?? 0;
+        var errorMessage = OptionalString(parameters, "errorMessage", 0, 4096);
+        var errorCode = (int?)OptionalInt64(parameters, "errorCode", int.MinValue, int.MaxValue);
+        var rowsProcessed = OptionalInt64(parameters, "rowsProcessed", 0, long.MaxValue);
+        var mutations = ParseHybridVariableMutations(parameters);
+
+        var result = new HybridRemoteTaskResult(
+            Succeeded: ok && !cancelled,
+            Cancelled: cancelled,
+            HostOrigin: hostOrigin,
+            DurationMs: durationMs,
+            ErrorMessage: errorMessage,
+            ErrorCode: errorCode,
+            RowsProcessed: rowsProcessed,
+            VariableMutations: mutations);
+
+        var (completed, found) = _executions.CompleteHybridLeaf(runId, proxyCallId, result);
+        return Task.FromResult<object>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["runId"] = runId,
+            ["proxyCallId"] = proxyCallId,
+            ["completed"] = completed,
+            ["found"] = found,
+        });
+    }
+
+    private static void CollectSensitiveRunnerOverrideSecrets(
+        IReadOnlyDictionary<string, object?>? overrides,
+        List<string> secrets)
+    {
+        if (overrides is null) return;
+        foreach (var (key, val) in overrides)
+        {
+            if (val is string s && s.Length >= 3
+                && (HybridTaskProxyExecutor.IsSensitiveVariableName(key) || HybridTaskProxyExecutor.HasSensitiveInlineValue(s)))
+            {
+                secrets.Add(s);
+            }
+        }
+    }
+
+    private static Dictionary<string, object?>? ParseRunnerOverrides(JsonElement parameters, string key, bool allowParameterPrefixes)
+    {
+        if (!parameters.TryGetProperty(key, out var raw) || raw.ValueKind == JsonValueKind.Null) return null;
+        if (raw.ValueKind != JsonValueKind.Object)
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Parameter '{key}' must be an object.");
+
+        var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in raw.EnumerateObject())
+        {
+            if (dict.Count >= HybridTaskProxyExecutor.MaxSnapshotVariables)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Parameter '{key}' exceeds maximum entry count.");
+            var rawName = prop.Name.Trim();
+            if (rawName.Length == 0 || rawName.Length > HybridTaskProxyExecutor.MaxOverrideNameChars)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Invalid override name in '{key}'.");
+
+            // C2: Parse with SsisVariableScope.ParseVariableName BEFORE checking namespace so @[System::...] cannot bypass!
+            var (ns, localName) = SsisVariableScope.ParseVariableName(rawName);
+            if (string.IsNullOrWhiteSpace(localName))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Invalid override name '{rawName}' in '{key}'.");
+            if (string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Overriding System:: variable '{rawName}' is not permitted.");
+            if (!allowParameterPrefixes
+                && (string.Equals(ns, "$Project", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ns, "$Package", StringComparison.OrdinalIgnoreCase)))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Parameter '{rawName}' must be supplied in 'parameterOverrides'.");
+
+            if (prop.Value.ValueKind != JsonValueKind.Object)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Override '{rawName}' must be an object.");
+            EnsureOnlyKeys(prop.Value, "dataType", "value");
+            _ = RequireString(prop.Value, "dataType", 1, 64);
+            object? val = null;
+            if (prop.Value.TryGetProperty("value", out var vEl) && vEl.ValueKind != JsonValueKind.Null)
+            {
+                val = ExtractScalarJsonValue(vEl, rawName);
+            }
+            var normalizedKey = string.IsNullOrEmpty(ns) ? localName : $"{ns}::{localName}";
+            dict[normalizedKey] = val;
+        }
+        return dict.Count > 0 ? dict : null;
+    }
+
+    private static Dictionary<string, HybridVariableValue>? ParseHybridVariableMutations(JsonElement parameters)
+    {
+        if (!parameters.TryGetProperty("variableMutations", out var raw) || raw.ValueKind == JsonValueKind.Null) return null;
+        if (raw.ValueKind != JsonValueKind.Object)
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'variableMutations' must be an object.");
+        var dict = new Dictionary<string, HybridVariableValue>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in raw.EnumerateObject())
+        {
+            if (dict.Count >= HybridTaskProxyExecutor.MaxSnapshotVariables)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Parameter 'variableMutations' exceeds maximum of {HybridTaskProxyExecutor.MaxSnapshotVariables} entries.");
+            var rawName = prop.Name.Trim();
+            if (rawName.Length == 0 || rawName.Length > HybridTaskProxyExecutor.MaxOverrideNameChars)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Invalid variable name in 'variableMutations'.");
+            if (prop.Value.ValueKind != JsonValueKind.Object)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Variable mutation '{rawName}' must be an object.");
+            EnsureOnlyKeys(prop.Value, "dataType", "value");
+            var dt = RequireString(prop.Value, "dataType", 1, 64);
+            object? val = null;
+            if (prop.Value.TryGetProperty("value", out var vEl) && vEl.ValueKind != JsonValueKind.Null)
+            {
+                val = ExtractScalarJsonValue(vEl, rawName);
+            }
+            dict[rawName] = new HybridVariableValue(dt, val);
+        }
+        return dict.Count > 0 ? dict : null;
+    }
+
+    private static object? ExtractScalarJsonValue(JsonElement vEl, string name) => vEl.ValueKind switch
+    {
+        JsonValueKind.String => vEl.GetString() is { Length: <= HybridTaskProxyExecutor.MaxOverrideValueChars } s
+            ? s
+            : throw new RunnerRequestException(RunnerErrorCodes.TooLarge, $"Value for '{name}' exceeds maximum string length."),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number => vEl.TryGetInt64(out var i64) ? i64 : vEl.GetDouble(),
+        JsonValueKind.Null => null,
+        _ => throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Value for '{name}' must be a scalar."),
+    };
+
+    private static (string RemoteHostLabel, HashSet<string> RemoteTargetNodeIds)? ParseHybridMode(JsonElement parameters)
+    {
+        if (!parameters.TryGetProperty("hybridMode", out var raw) || raw.ValueKind == JsonValueKind.Null) return null;
+        if (raw.ValueKind != JsonValueKind.Object)
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'hybridMode' must be an object.");
+        EnsureOnlyKeys(raw, "remoteHostLabel", "remoteTargetNodeIds");
+        var label = RequireString(raw, "remoteHostLabel", 1, 128).Trim();
+        var ids = ParseStringList(raw, "remoteTargetNodeIds", MaxSelectedExecutables, MaxIdChars);
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in ids)
+        {
+            var trimmed = id.Trim();
+            if (trimmed.Length == 0) continue;
+            set.Add(trimmed);
+            set.Add(trimmed.Trim('{', '}'));
+        }
+        return (label, set);
+    }
+
+    private sealed class RunnerHybridTaskProxy(
+        string remoteHostLabel,
+        HashSet<string> remoteTargetNodeIds,
+        string runId,
+        RunnerExecutionSession session,
+        RpcRequestContext context) : IHybridRemoteTaskProxy
+    {
+        public string RemoteHostLabel => remoteHostLabel;
+
+        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state)
+        {
+            if (HybridTaskProxyExecutor.IsContainerExecutable(executable)) return false;
+            return MatchesTarget(executable.DtsId)
+                || MatchesTarget(executable.RefId)
+                || MatchesTarget(executable.ObjectName);
+        }
+
+        private bool MatchesTarget(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return false;
+            var trimmed = candidate.Trim();
+            return remoteTargetNodeIds.Contains(trimmed) || remoteTargetNodeIds.Contains(trimmed.Trim('{', '}'));
+        }
+
+        public const int MaxHybridLeafRequestPayloadBytes = 2 * 1024 * 1024;
+
+        public async Task<HybridRemoteTaskResult> ExecuteLeafAsync(
+            HybridRemoteTaskRequest request,
+            CancellationToken cancellationToken)
+        {
+            // C1: Enforce strict total serialized byte ceiling (<= 2 MiB) before emitting so EssentialEventBody (4 MiB)
+            // can never silently drop execution.hybridLeafRequest and deadlock the runner.
+            var totalBytes = 512
+                + Encoding.UTF8.GetByteCount(request.ExecutableId)
+                + Encoding.UTF8.GetByteCount(request.ExecutableRefId)
+                + Encoding.UTF8.GetByteCount(request.ExecutableName)
+                + Encoding.UTF8.GetByteCount(request.CreationName);
+
+            var varMap = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var (k, v) in request.VariableOverrides)
+            {
+                totalBytes += EstimateOverrideWireBytes(k, v);
+                if (totalBytes > MaxHybridLeafRequestPayloadBytes)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.InvalidPackage,
+                        $"Hybrid leaf variable/parameter snapshot for '{request.ExecutableName}' exceeded the {MaxHybridLeafRequestPayloadBytes / (1024 * 1024)} MiB wire ceiling; run the full package on the remote Windows host instead.");
+                }
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = v.DataType };
+                if (v.Value is not null) entry["value"] = v.Value;
+                varMap[k] = entry;
+            }
+            var paramMap = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var (k, v) in request.ParameterOverrides)
+            {
+                totalBytes += EstimateOverrideWireBytes(k, v);
+                if (totalBytes > MaxHybridLeafRequestPayloadBytes)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.InvalidPackage,
+                        $"Hybrid leaf variable/parameter snapshot for '{request.ExecutableName}' exceeded the {MaxHybridLeafRequestPayloadBytes / (1024 * 1024)} MiB wire ceiling; run the full package on the remote Windows host instead.");
+                }
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = v.DataType };
+                if (v.Value is not null) entry["value"] = v.Value;
+                paramMap[k] = entry;
+            }
+
+            var proxyCallId = Guid.NewGuid().ToString("N");
+            var waitTask = session.AwaitHybridLeafAsync(proxyCallId, cancellationToken);
+
+            var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "execution.hybridLeafRequest",
+                ["runId"] = runId,
+                ["proxyCallId"] = proxyCallId,
+                ["executableId"] = request.ExecutableId,
+                ["executableRefId"] = request.ExecutableRefId,
+                ["executableName"] = request.ExecutableName,
+                ["creationName"] = request.CreationName,
+                ["iterationIndex"] = (long)request.IterationIndex,
+                ["variableOverrides"] = varMap,
+                ["parameterOverrides"] = paramMap,
+            };
+            if (!string.IsNullOrEmpty(request.ParentNodeId)) payload["parentNodeId"] = request.ParentNodeId;
+
+            // Emit as non-droppable, wire-zeroed sensitive EVENT frame to Electron Main's HybridExecutionCoordinator.
+            if (!context.SendEvent(payload, droppable: false, sensitive: true))
+            {
+                session.CancelHybridLeaf(proxyCallId);
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.InvalidPackage,
+                    $"Failed to emit hybrid leaf dispatch event for '{request.ExecutableName}' (frame exceeded transport ceiling or host closed).");
+            }
+            return await waitTask.ConfigureAwait(false);
+        }
+
+        private static int EstimateOverrideWireBytes(string key, HybridVariableValue val)
+        {
+            var bytes = 48 + Encoding.UTF8.GetByteCount(key) + Encoding.UTF8.GetByteCount(val.DataType);
+            if (val.Value is string s) bytes += Encoding.UTF8.GetByteCount(s);
+            else if (val.Value is not null) bytes += 16;
+            return bytes;
+        }
     }
 
     private Task<object> HandleExecValidateAsync(JsonElement parameters, RpcRequestContext context)

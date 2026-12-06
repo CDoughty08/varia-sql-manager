@@ -69,6 +69,7 @@ internal static class ExecutionHandlerChecks
         CheckEventsBridgeOnErrorCumulativeRowsAndRunningScriptProxyPid(check);
         CheckRuntimeSubsetReenablesDisabledAncestorsAndUsesReferenceEquality(check);
         CheckProjectOpenUsesReadAccessMode(check);
+        CheckVariableAndParameterOverridesAndSensitiveExclusion(check, checkThrows);
         CheckOptionalLiveWindowsSsisExecution(check);
     }
 
@@ -635,6 +636,233 @@ internal static class ExecutionHandlerChecks
             $"ExecutionRunHandler opens staged project MemoryStream with AccessMode.Read (0) (status={res["status"]}, msg={res["message"]})");
     }
 
+    private static void CheckVariableAndParameterOverridesAndSensitiveExclusion(
+        Action<bool, string> check,
+        Action<Action, string> checkThrows)
+    {
+        var syntheticDts = SyntheticManagedDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockExecDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.VarSyncAdapters");
+        using var store = new StageStore();
+        using var registry = new ExecutionRegistry();
+        var runHandler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        check(!runHandler.IsSensitiveResponse, "ExecutionRunHandler keeps IsSensitiveResponse => false");
+
+        // 1. Disallow overriding System::* variables and disallow $Project::/$Package:: inside variableOverrides.
+        using (var ctx = new RequestContext(80, ExecutionRunHandler.MethodName, 5000))
+        {
+            try
+            {
+                runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["runId"] = "run-sys-override",
+                    ["scope"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                    ["variableOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["System::PackageName"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["dataType"] = "String",
+                            ["value"] = "Spoofed"
+                        }
+                    }
+                }, ctx).GetAwaiter().GetResult();
+                check(false, "System:: override must be rejected");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "INVALID_PARAMS", $"System:: variable override rejected with {ex.Code}");
+            }
+
+            try
+            {
+                runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["runId"] = "run-oversize-override",
+                    ["scope"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                    ["variableOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["User::BatchDate"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["dataType"] = "String",
+                            ["value"] = new string('X', ExecutionRunHandler.MaxOverrideValueChars + 1)
+                        }
+                    }
+                }, ctx).GetAwaiter().GetResult();
+                check(false, "Oversized variable override value must be rejected");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "TOO_LARGE", $"Oversized variable override rejected with {ex.Code}");
+            }
+
+            var tooMany = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var i = 0; i <= ExecutionRunHandler.MaxVariableOverrides; i++)
+            {
+                tooMany[$"User::V{i}"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["dataType"] = "Int32",
+                    ["value"] = (long)i
+                };
+            }
+            try
+            {
+                runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["runId"] = "run-toomany-overrides",
+                    ["scope"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(SamplePackageXml)),
+                    ["variableOverrides"] = tooMany
+                }, ctx).GetAwaiter().GetResult();
+                check(false, "Excessive variable override count must be rejected");
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "INVALID_PARAMS", $"Excessive variableOverrides count rejected with {ex.Code}");
+            }
+        }
+
+        // 2. Round-trip variableOverrides + parameterOverrides + post-run ReadWrite variableMutations
+        //    with UNCONDITIONAL exclusion of Sensitive=true, sensitive names, System::*, ReadOnly, Expression, and Object variables.
+        var hybridXml = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts""
+  DTS:ExecutableType=""Microsoft.Package""
+  DTS:ObjectName=""HybridVarSyncPackage""
+  DTS:DTSID=""{77770001-0000-0000-0000-000000000001}""
+  DTS:refId=""Package""
+  DTS:ProtectionLevel=""0"">
+  <DTS:Variables>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""BatchDate"" DTS:DTSID=""{77771001-0000-0000-0000-000000000001}"">
+      <DTS:VariableValue DTS:DataType=""8"">2026-01-01</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""StagingRowCount"" DTS:DTSID=""{77771002-0000-0000-0000-000000000002}"">
+      <DTS:VariableValue DTS:DataType=""3"">0</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""SecretFlagged"" DTS:Sensitive=""True"" DTS:DTSID=""{77771003-0000-0000-0000-000000000003}"">
+      <DTS:VariableValue DTS:DataType=""8"">FlaggedSecretVal!</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""DbPassword"" DTS:DTSID=""{77771004-0000-0000-0000-000000000004}"">
+      <DTS:VariableValue DTS:DataType=""8"">NamedPasswordVal!</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ApiToken"" DTS:DTSID=""{77771005-0000-0000-0000-000000000005}"">
+      <DTS:VariableValue DTS:DataType=""8"">BearerTok123!</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""MasterKey"" DTS:DTSID=""{77771006-0000-0000-0000-000000000006}"">
+      <DTS:VariableValue DTS:DataType=""8"">KeyVal999!</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""TargetConnectionString"" DTS:DTSID=""{77771007-0000-0000-0000-000000000007}"">
+      <DTS:VariableValue DTS:DataType=""8"">Server=sql;Password=InlineSecret!;</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ReadOnlyNote"" DTS:ReadOnly=""True"" DTS:DTSID=""{77771008-0000-0000-0000-000000000008}"">
+      <DTS:VariableValue DTS:DataType=""8"">Immutable</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ComputedExpr"" DTS:EvaluateAsExpression=""True"" DTS:DTSID=""{77771009-0000-0000-0000-000000000009}"">
+      <DTS:VariableValue DTS:DataType=""8"">Computed</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""RowsetObj"" DTS:DTSID=""{77771010-0000-0000-0000-000000000010}"">
+      <DTS:VariableValue DTS:DataType=""13"" />
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""UnchangedParallelVar"" DTS:DTSID=""{77771011-0000-0000-0000-000000000011}"">
+      <DTS:VariableValue DTS:DataType=""3"">77</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""PrimaryKey"" DTS:DTSID=""{77771012-0000-0000-0000-000000000012}"">
+      <DTS:VariableValue DTS:DataType=""3"">10</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""InlineBearerNote"" DTS:DTSID=""{77771013-0000-0000-0000-000000000013}"">
+      <DTS:VariableValue DTS:DataType=""8"">clean</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""InlineUrlCredNote"" DTS:DTSID=""{77771014-0000-0000-0000-000000000014}"">
+      <DTS:VariableValue DTS:DataType=""8"">clean</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""NullIntGuard"" DTS:DTSID=""{77771015-0000-0000-0000-000000000015}"">
+      <DTS:VariableValue DTS:DataType=""3"">5</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:PackageParameters>
+    <DTS:PackageParameter DTS:ObjectName=""TargetEnv"" DTS:DataType=""8"">
+      <DTS:Property DTS:Name=""ParameterValue"">Dev</DTS:Property>
+    </DTS:PackageParameter>
+  </DTS:PackageParameters>
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""STOCK:SEQUENCE"" DTS:ObjectName=""OuterSeq"" DTS:DTSID=""{77772000-0000-0000-0000-000000000000}"" DTS:refId=""Package\OuterSeq"">
+      <DTS:Variables>
+        <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ContainerScopedItem"" DTS:DTSID=""{77771099-0000-0000-0000-000000000099}"">
+          <DTS:VariableValue DTS:DataType=""8"">init</DTS:VariableValue>
+        </DTS:Variable>
+      </DTS:Variables>
+      <DTS:Executables>
+        <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""MutateHybridVars"" DTS:DTSID=""{77772001-0000-0000-0000-000000000001}"" DTS:refId=""Package\OuterSeq\MutateHybridVars"" />
+      </DTS:Executables>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>";
+
+        using (var ctx = new RequestContext(81, ExecutionRunHandler.MethodName, 10_000))
+        {
+            var res = (Dictionary<string, object?>)runHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["runId"] = "run-var-sync-1",
+                ["scope"] = "container",
+                ["targetExecutableId"] = "{77772001-0000-0000-0000-000000000001}",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(hybridXml)),
+                ["targetBand"] = "16.0",
+                ["variableOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["@[User::BatchDate]"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "2026-12-06" },
+                    ["User::StagingRowCount"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "Int32", ["value"] = 100L },
+                    ["@[User::ContainerScopedItem]"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "EMEA" },
+                    ["User::NullIntGuard"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "Int32", ["value"] = null }
+                },
+                ["parameterOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["$Package::TargetEnv"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "Production" }
+                }
+            }, ctx).GetAwaiter().GetResult();
+
+            check((bool?)res["ok"] == true, "Hybrid leaf run with normalized/container-scoped variableOverrides, null Int32 guard & parameterOverrides succeeded");
+            var mutations = res.TryGetValue("variableMutations", out var mutObj) ? mutObj as Dictionary<string, object?> : null;
+            check(mutations is not null, "variableMutations map returned on exec.run outcome");
+
+            var batchEntry = mutations!.TryGetValue("User::BatchDate", out var be) ? be as Dictionary<string, object?> : null;
+            var countEntry = mutations.TryGetValue("User::StagingRowCount", out var ce) ? ce as Dictionary<string, object?> : null;
+            var scopedEntry = mutations.TryGetValue("User::ContainerScopedItem", out var se) ? se as Dictionary<string, object?> : null;
+            var pkEntry = mutations.TryGetValue("User::PrimaryKey", out var pke) ? pke as Dictionary<string, object?> : null;
+            check((string?)batchEntry?["value"] == "2026-12-06@Production",
+                $"MutateHybridVars saw normalized @[User::BatchDate] + TargetEnv parameter (got '{batchEntry?["value"]}')");
+            check(countEntry?["value"] is long cnt && cnt == 142L,
+                $"MutateHybridVars incremented overridden StagingRowCount 100 -> 142 (got '{countEntry?["value"]}')");
+            check((string?)scopedEntry?["value"] == "EMEA:done",
+                $"H2: Container-scoped User::ContainerScopedItem overridden & returned (got '{scopedEntry?["value"]}')");
+            check(pkEntry?["value"] is long pk && pk == 11L,
+                $"M2: Non-secret ETL warehouse variable User::PrimaryKey allowed through mutation return (got '{pkEntry?["value"]}')");
+            check(!mutations.ContainsKey("User::UnchangedParallelVar"),
+                "H1: Unchanged User::UnchangedParallelVar excluded from variableMutations (pre/post diff prevents parallel clobber)");
+            check(!mutations.ContainsKey("User::NullIntGuard"),
+                "M3: Null override on Int32 value-type variable preserved default without throwing or falsely mutating");
+
+            // Unconditional exclusion checks:
+            check(!mutations.ContainsKey("User::SecretFlagged"), "Sensitive=true variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::DbPassword"), "Password-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::ApiToken"), "Token-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::MasterKey"), "MasterKey-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::TargetConnectionString"), "ConnectionString-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::InlineBearerNote"), "M2: Inline Bearer token value unconditionally excluded");
+            check(!mutations.ContainsKey("User::InlineUrlCredNote"), "M2: Inline URL credential value unconditionally excluded");
+            check(!mutations.ContainsKey("User::ReadOnlyNote"), "ReadOnly variable excluded");
+            check(!mutations.ContainsKey("User::ComputedExpr"), "EvaluateAsExpression variable excluded");
+            check(!mutations.ContainsKey("User::RowsetObj"), "Non-scalar Object variable excluded");
+            check(!mutations.Keys.Any(k => k.StartsWith("System::", StringComparison.OrdinalIgnoreCase)), "System:: variables excluded");
+        }
+
+        _ = checkThrows;
+    }
+
     private static void CheckOptionalLiveWindowsSsisExecution(Action<bool, string> check)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_SSIS_LIVE"), "1", StringComparison.Ordinal))
@@ -742,11 +970,13 @@ internal static class SyntheticManagedDtsBuilder
             var disabledField = execBuilder.DefineField("_disabled", typeof(bool), FieldAttributes.Private);
             var childrenField = execBuilder.DefineField("_children", typeof(List<object>), FieldAttributes.Private);
             var slowField = execBuilder.DefineField("_slow", typeof(bool), FieldAttributes.Private);
+            var varsField = execBuilder.DefineField("_variables", typeof(List<SyntheticVariable>), FieldAttributes.Private);
+            var paramsField = execBuilder.DefineField("_parameters", typeof(List<SyntheticParameter>), FieldAttributes.Private);
 
             var execCtor = execBuilder.DefineConstructor(
                 MethodAttributes.Public,
                 CallingConventions.Standard,
-                new[] { typeof(string), typeof(string), typeof(string), typeof(bool), typeof(List<object>), typeof(bool) });
+                new[] { typeof(string), typeof(string), typeof(string), typeof(bool), typeof(List<object>), typeof(bool), typeof(List<SyntheticVariable>), typeof(List<SyntheticParameter>) });
             var cIl = execCtor.GetILGenerator();
             cIl.Emit(OpCodes.Ldarg_0);
             cIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
@@ -756,6 +986,8 @@ internal static class SyntheticManagedDtsBuilder
             cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)4); cIl.Emit(OpCodes.Stfld, disabledField);
             cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)5); cIl.Emit(OpCodes.Stfld, childrenField);
             cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)6); cIl.Emit(OpCodes.Stfld, slowField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)7); cIl.Emit(OpCodes.Stfld, varsField);
+            cIl.Emit(OpCodes.Ldarg_0); cIl.Emit(OpCodes.Ldarg_S, (byte)8); cIl.Emit(OpCodes.Stfld, paramsField);
             cIl.Emit(OpCodes.Ret);
 
             EmitGetter(execBuilder, "ID", typeof(string), idField);
@@ -764,6 +996,8 @@ internal static class SyntheticManagedDtsBuilder
             EmitGetter(execBuilder, "Disable", typeof(bool), disabledField);
             EmitGetter(execBuilder, "Executables", typeof(List<object>), childrenField);
             EmitGetter(execBuilder, "Slow", typeof(bool), slowField);
+            EmitGetter(execBuilder, "Variables", typeof(List<SyntheticVariable>), varsField);
+            EmitGetter(execBuilder, "Parameters", typeof(List<SyntheticParameter>), paramsField);
 
             // public string Execute(object connections, object variables, IDTSEvents events, object logging, object tx)
             var execMethod = execBuilder.DefineMethod(
@@ -773,6 +1007,7 @@ internal static class SyntheticManagedDtsBuilder
                 new[] { typeof(object), typeof(object), eventsType, typeof(object), typeof(object) });
             var eIl = execMethod.GetILGenerator();
             eIl.Emit(OpCodes.Ldarg_0);
+            eIl.Emit(OpCodes.Ldarg_2);
             eIl.Emit(OpCodes.Ldarg_3);
             eIl.Emit(OpCodes.Call, runtimeHelper.GetMethod(nameof(SyntheticDtsRuntimeCore.ExecuteNode))!);
             eIl.Emit(OpCodes.Ret);
@@ -876,6 +1111,26 @@ internal static class SyntheticManagedDtsBuilder
     }
 }
 
+public sealed class SyntheticVariable
+{
+    public string Namespace { get; set; } = "User";
+    public string Name { get; set; } = string.Empty;
+    public TypeCode DataType { get; set; } = TypeCode.String;
+    public object? Value { get; set; }
+    public bool Sensitive { get; set; }
+    public bool ReadOnly { get; set; }
+    public bool EvaluateAsExpression { get; set; }
+    public bool SystemVariable => string.Equals(Namespace, "System", StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed class SyntheticParameter
+{
+    public string Name { get; set; } = string.Empty;
+    public TypeCode DataType { get; set; } = TypeCode.String;
+    public object? Value { get; set; }
+    public bool Sensitive { get; set; }
+}
+
 public sealed class SyntheticPackageItem
 {
     public SyntheticPackageItem(string streamName, object package)
@@ -920,29 +1175,97 @@ public static class SyntheticDtsRuntimeCore
         return BuildNode(packageType, root, isSlow);
     }
 
-    private static object BuildNode(Type packageType, XmlElement elem, bool isSlow)
+    private static object BuildNode(Type packageType, XmlElement elem, bool isSlow, List<SyntheticParameter>? rootParameters = null)
     {
         var id = GetAttr(elem, "DTSID") ?? Guid.NewGuid().ToString("B");
         var refId = GetAttr(elem, "refId") ?? string.Empty;
         var name = GetAttr(elem, "ObjectName") ?? "Executable";
         var disabled = string.Equals(GetAttr(elem, "Disabled"), "True", StringComparison.OrdinalIgnoreCase);
         var children = new List<object>();
+        var variables = new List<SyntheticVariable>();
+        var parameters = rootParameters ?? new List<SyntheticParameter>();
+
+        if (rootParameters is null)
+        {
+            variables.Add(new SyntheticVariable { Namespace = "System", Name = "PackageName", DataType = TypeCode.String, Value = name, ReadOnly = true });
+        }
 
         foreach (XmlNode child in elem.ChildNodes)
         {
-            if (child is XmlElement ce && ce.LocalName == "Executables")
+            if (child is not XmlElement ce) continue;
+            if (ce.LocalName == "Variables")
+            {
+                foreach (XmlNode vNode in ce.ChildNodes)
+                {
+                    if (vNode is not XmlElement ve || ve.LocalName != "Variable") continue;
+                    var ns = GetAttr(ve, "Namespace") ?? "User";
+                    var vName = GetAttr(ve, "ObjectName") ?? string.Empty;
+                    var sensitive = string.Equals(GetAttr(ve, "Sensitive"), "True", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(GetAttr(ve, "Sensitive"), "1", StringComparison.Ordinal);
+                    var readOnly = string.Equals(GetAttr(ve, "ReadOnly"), "True", StringComparison.OrdinalIgnoreCase);
+                    var evalExpr = string.Equals(GetAttr(ve, "EvaluateAsExpression"), "True", StringComparison.OrdinalIgnoreCase);
+                    TypeCode tc = TypeCode.String;
+                    object? val = string.Empty;
+                    foreach (XmlNode vvNode in ve.ChildNodes)
+                    {
+                        if (vvNode is XmlElement vve && vve.LocalName == "VariableValue")
+                        {
+                            var dtCode = GetAttr(vve, "DataType") ?? "8";
+                            (tc, val) = dtCode switch
+                            {
+                                "3" => (TypeCode.Int32, int.TryParse(vve.InnerText, out var i32) ? (object)i32 : 0),
+                                "20" => (TypeCode.Int64, long.TryParse(vve.InnerText, out var i64) ? (object)i64 : 0L),
+                                "11" => (TypeCode.Boolean, string.Equals(vve.InnerText, "True", StringComparison.OrdinalIgnoreCase) || vve.InnerText == "-1"),
+                                "13" => (TypeCode.Object, new object()),
+                                _ => (TypeCode.String, vve.InnerText ?? string.Empty)
+                            };
+                        }
+                    }
+                    variables.Add(new SyntheticVariable
+                    {
+                        Namespace = ns,
+                        Name = vName,
+                        DataType = tc,
+                        Value = val,
+                        Sensitive = sensitive,
+                        ReadOnly = readOnly,
+                        EvaluateAsExpression = evalExpr
+                    });
+                }
+            }
+            else if (ce.LocalName == "PackageParameters")
+            {
+                foreach (XmlNode pNode in ce.ChildNodes)
+                {
+                    if (pNode is not XmlElement pe || pe.LocalName != "PackageParameter") continue;
+                    var pName = GetAttr(pe, "ObjectName") ?? string.Empty;
+                    string pVal = string.Empty;
+                    foreach (XmlNode propNode in pe.ChildNodes)
+                    {
+                        if (propNode is XmlElement pr && pr.LocalName == "Property" && GetAttr(pr, "Name") == "ParameterValue")
+                            pVal = pr.InnerText ?? string.Empty;
+                    }
+                    parameters.Add(new SyntheticParameter { Name = pName, DataType = TypeCode.String, Value = pVal });
+                }
+            }
+            else if (ce.LocalName == "Executables")
             {
                 foreach (XmlNode grand in ce.ChildNodes)
                 {
                     if (grand is XmlElement ge && ge.LocalName == "Executable")
-                        children.Add(BuildNode(packageType, ge, isSlow));
+                        children.Add(BuildNode(packageType, ge, isSlow, parameters));
                 }
             }
         }
-        return Activator.CreateInstance(packageType, id, refId, name, disabled, children, isSlow)!;
+        if (rootParameters is not null && variables.Count > 0)
+            LastLoadedContainerVariables = variables;
+
+        return Activator.CreateInstance(packageType, id, refId, name, disabled, children, isSlow, variables, parameters)!;
     }
 
-    public static string ExecuteNode(object node, object? events)
+    private static List<SyntheticVariable>? LastLoadedContainerVariables;
+
+    public static string ExecuteNode(object node, object? variables, object? events)
     {
         var t = node.GetType();
         var disabled = (bool)(t.GetProperty("Disable")?.GetValue(node) ?? false);
@@ -950,6 +1273,30 @@ public static class SyntheticDtsRuntimeCore
 
         var name = t.GetProperty("Name")?.GetValue(node)?.ToString() ?? "Node";
         var isSlow = (bool)(t.GetProperty("Slow")?.GetValue(node) ?? false);
+
+        if (name == "MutateHybridVars" && variables is List<SyntheticVariable> varList)
+        {
+            var envVal = (t.GetProperty("Parameters")?.GetValue(node) as List<SyntheticParameter>)
+                ?.FirstOrDefault(p => string.Equals(p.Name, "TargetEnv", StringComparison.OrdinalIgnoreCase))?.Value?.ToString() ?? "";
+            var batchVar = varList.FirstOrDefault(v => string.Equals(v.Name, "BatchDate", StringComparison.OrdinalIgnoreCase));
+            if (batchVar is not null)
+                batchVar.Value = $"{batchVar.Value}@{envVal}";
+            var countVar = varList.FirstOrDefault(v => string.Equals(v.Name, "StagingRowCount", StringComparison.OrdinalIgnoreCase));
+            if (countVar is not null)
+                countVar.Value = Convert.ToInt32(countVar.Value ?? 0) + 42;
+            var pkVar = varList.FirstOrDefault(v => string.Equals(v.Name, "PrimaryKey", StringComparison.OrdinalIgnoreCase));
+            if (pkVar is not null)
+                pkVar.Value = Convert.ToInt32(pkVar.Value ?? 0) + 1;
+            var bearerVar = varList.FirstOrDefault(v => string.Equals(v.Name, "InlineBearerNote", StringComparison.OrdinalIgnoreCase));
+            if (bearerVar is not null)
+                bearerVar.Value = "Authorization: Bearer supersecret_jwt_token_12345";
+            var urlVar = varList.FirstOrDefault(v => string.Equals(v.Name, "InlineUrlCredNote", StringComparison.OrdinalIgnoreCase));
+            if (urlVar is not null)
+                urlVar.Value = "https://etl_user:SuperSecretPass!@api.internal/v1";
+            var scopedVar = LastLoadedContainerVariables?.FirstOrDefault(v => string.Equals(v.Name, "ContainerScopedItem", StringComparison.OrdinalIgnoreCase));
+            if (scopedVar is not null)
+                scopedVar.Value = $"{scopedVar.Value}:done";
+        }
 
         if (events is not null)
         {
@@ -989,7 +1336,7 @@ public static class SyntheticDtsRuntimeCore
         {
             foreach (var child in children)
             {
-                var childOutcome = ExecuteNode(child, events);
+                var childOutcome = ExecuteNode(child, variables, events);
                 if (childOutcome == "Canceled") return "Canceled";
             }
         }

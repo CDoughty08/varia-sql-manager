@@ -43,6 +43,7 @@ export interface ExecutionOutputGroup {
   readonly label: string
   readonly nodeId?: string
   readonly status: OutputGroupStatus
+  readonly hostOrigin?: string
   readonly durationMs?: number
   readonly rowsProcessed?: number
   readonly executionCount?: number
@@ -79,9 +80,20 @@ export function formatLogTime(iso: string): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
 }
 
+export function isRemoteHostOrigin(origin: string | null | undefined): boolean {
+  return typeof origin === 'string' && origin.trim().toLowerCase().startsWith('remote:')
+}
+
+export function formatHostOriginBadge(origin: string): string {
+  const trimmed = origin.trim()
+  if (isRemoteHostOrigin(trimmed)) return `[${trimmed}]`
+  return trimmed
+}
+
 export function formatLogEntryForCopy(entry: SsisExecutionLogEntry): string {
   const rowsSuffix = entry.rows !== undefined ? ` (${entry.rows.toLocaleString()} rows)` : ''
-  return `${formatLogTime(entry.timestamp)}\t${entry.level.toUpperCase()}\t${entry.source}\t${entry.message}${rowsSuffix}`
+  const originPrefix = entry.hostOrigin ? `${formatHostOriginBadge(entry.hostOrigin)} ` : ''
+  return `${formatLogTime(entry.timestamp)}\t${entry.level.toUpperCase()}\t${entry.source}\t${originPrefix}${entry.message}${rowsSuffix}`
 }
 
 export function formatVisibleOutputForCopy(entries: readonly SsisExecutionLogEntry[]): string {
@@ -110,6 +122,7 @@ function matchesSearch(entry: ExecutionOutputLogEntry, queryLower: string, group
   if (!queryLower) return true
   if (entry.source.toLowerCase().includes(queryLower)) return true
   if (entry.message.toLowerCase().includes(queryLower)) return true
+  if (entry.hostOrigin && entry.hostOrigin.toLowerCase().includes(queryLower)) return true
   if (groupLabel && groupLabel.toLowerCase().includes(queryLower)) return true
   return false
 }
@@ -356,6 +369,7 @@ export function buildExecutionOutputGroups(input: {
     visibleWarningCount: number
     maxRows: number
     hasRows: boolean
+    hostOrigin?: string
     readonly entries: ExecutionOutputLogEntry[]
   }
 
@@ -383,11 +397,18 @@ export function buildExecutionOutputGroups(input: {
         visibleWarningCount: 0,
         maxRows: 0,
         hasRows: false,
+        ...(corr.metric?.hostOrigin ? { hostOrigin: corr.metric.hostOrigin } : {}),
         entries: []
       }
       buckets.set(corr.key, bucket)
     } else if (!bucket.jumpTarget && corr.jumpTarget) {
       bucket.jumpTarget = corr.jumpTarget
+    }
+
+    if (entry.hostOrigin) {
+      if (!bucket.hostOrigin || isRemoteHostOrigin(entry.hostOrigin)) {
+        bucket.hostOrigin = entry.hostOrigin
+      }
     }
 
     if (entry.source.trim()) bucket.rawSources.add(entry.source.trim())
@@ -448,6 +469,7 @@ export function buildExecutionOutputGroups(input: {
       label: b.label,
       ...(b.nodeId ? { nodeId: b.nodeId } : {}),
       status: groupStatus,
+      ...(b.hostOrigin ? { hostOrigin: b.hostOrigin } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(resolvedRows >= 0 ? { rowsProcessed: resolvedRows } : {}),
       ...(executionCount !== undefined ? { executionCount } : {}),
@@ -583,6 +605,11 @@ export default function ExecutionOutputLog({
       knownNodes
     }),
     [entries, filter, search, status, packageName, nodeStatuses, perfSnapshot, knownNodes]
+  )
+
+  const hasHybridOrigins = useMemo(
+    () => entries.some(e => Boolean(e.hostOrigin)) || Boolean(perfSnapshot?.spans.some(s => Boolean(s.hostOrigin))),
+    [entries, perfSnapshot]
   )
 
   const searchActive = search.trim().length > 0
@@ -909,6 +936,15 @@ export default function ExecutionOutputLog({
                 </span>
                 <span className="ssis-exec-group-name" title={group.label}>{group.label}</span>
                 <span className="ssis-exec-group-badges">
+                  {group.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(group.hostOrigin)) && <span
+                    className={`ssis-exec-group-pill ${isRemoteHostOrigin(group.hostOrigin) ? 'is-host-remote' : 'is-host-local'}`}
+                    data-testid="ssis-exec-host-origin-badge"
+                    title={isRemoteHostOrigin(group.hostOrigin)
+                      ? `Executed on remote Windows host (${group.hostOrigin})`
+                      : 'Executed locally on cross-platform .NET engine'}
+                  >
+                    {formatHostOriginBadge(group.hostOrigin)}
+                  </span>}
                   {group.durationMs !== undefined && <span className="ssis-exec-group-pill is-duration" title="Task duration">
                     {formatPerfDuration(group.durationMs)}
                   </span>}
@@ -950,6 +986,12 @@ export default function ExecutionOutputLog({
                   <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
                   <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
                   <span className="ssis-exec-log-msg">
+                    {entry.hostOrigin && isRemoteHostOrigin(entry.hostOrigin) && <span
+                      className="ssis-exec-log-origin is-remote"
+                      data-testid="ssis-exec-entry-host-origin"
+                    >
+                      {formatHostOriginBadge(entry.hostOrigin)}
+                    </span>}
                     {entry.message}
                     {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
                   </span>
@@ -987,6 +1029,12 @@ export default function ExecutionOutputLog({
               {entry.source}
             </button> : <span className="ssis-exec-log-src" title={entry.source}>{entry.source}</span>}
             <span className="ssis-exec-log-msg">
+              {entry.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(entry.hostOrigin)) && <span
+                className={`ssis-exec-log-origin ${isRemoteHostOrigin(entry.hostOrigin) ? 'is-remote' : 'is-local'}`}
+                data-testid="ssis-exec-entry-host-origin"
+              >
+                {formatHostOriginBadge(entry.hostOrigin)}
+              </span>}
               {entry.message}
               {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
             </span>

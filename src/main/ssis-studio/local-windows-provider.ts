@@ -194,7 +194,7 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.exec.run']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.run']['result']> {
-    const { workspaceRoot: _workspaceRoot, requireWorkspacePluginPin: _requirePin, ...hostParams } = params
+    const { workspaceRoot: _workspaceRoot, requireWorkspacePluginPin: _requirePin, hybridMode: _hybridMode, ...hostParams } = params
     return this.host.runExecution(hostParams, options)
   }
 

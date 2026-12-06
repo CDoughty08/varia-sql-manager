@@ -124,6 +124,7 @@ public sealed class SsisEngineExecutor
             TrustedPluginPublisherKeys = effectiveOptions.TrustedPluginPublisherKeys,
             DtsFacadeShimDirectory = effectiveOptions.DtsFacadeShimDirectory,
             TierAScriptAssemblyResolver = effectiveOptions.TierAScriptAssemblyResolver,
+            HybridRemoteProxy = effectiveOptions.HybridRemoteProxy,
         };
 
         return await ExecutePackageAsync(entryPackage, mergedOptions, cancellationToken).ConfigureAwait(false);
@@ -159,9 +160,17 @@ public sealed class SsisEngineExecutor
         await using var state = new SsisExecutionRuntimeState(package, effectiveOptions, telemetry, connections, instanceGuid);
 
         var pkgNodeId = ResolveNodeId(package.DtsId, package.RefId, package.ObjectName);
+        var hybridActive = effectiveOptions.HybridRemoteProxy is not null;
+        var localOrigin = hybridActive ? HybridTaskProxyExecutor.LocalHostOrigin : null;
         var startedAtMs = telemetry.ElapsedMs;
-        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs);
-        telemetry.EmitLog("information", package.ObjectName, $"Starting package '{package.ObjectName}' on Varia.Ssis.Engine.");
+        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: localOrigin);
+        telemetry.EmitLog(
+            "information",
+            package.ObjectName,
+            hybridActive
+                ? $"Starting package '{package.ObjectName}' in Hybrid Split mode (Local .NET + {HybridTaskProxyExecutor.FormatRemoteHostOrigin(effectiveOptions.HybridRemoteProxy!.RemoteHostLabel)})."
+                : $"Starting package '{package.ObjectName}' on Varia.Ssis.Engine.",
+            hostOrigin: localOrigin);
 
         var rootFrame = new AncestorFrame(
             NodeId: pkgNodeId,
@@ -241,7 +250,8 @@ public sealed class SsisEngineExecutor
             statusWire,
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
-            endedAtMs: endedAtMs);
+            endedAtMs: endedAtMs,
+            hostOrigin: localOrigin);
         telemetry.RecordSpan(
             nodeId: pkgNodeId,
             parentNodeId: null,
@@ -251,11 +261,13 @@ public sealed class SsisEngineExecutor
             kind: "Package",
             status: statusWire,
             startedAtMs: startedAtMs,
-            endedAtMs: endedAtMs);
+            endedAtMs: endedAtMs,
+            hostOrigin: localOrigin);
         telemetry.EmitLog(
             status == SsisExecutionStatus.Failed ? "error" : status == SsisExecutionStatus.Cancelled ? "warning" : "information",
             package.ObjectName,
-            finalMessage);
+            finalMessage,
+            hostOrigin: localOrigin);
 
         return new SsisExecutionResult(
             Succeeded: status == SsisExecutionStatus.Succeeded,
@@ -506,7 +518,15 @@ public sealed class SsisEngineExecutor
         }
 
         var startedAtMs = state.Telemetry.ElapsedMs;
-        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs);
+        var isContainer = IsSequenceContainer(exec) || IsForLoopContainer(exec) || IsForEachLoopContainer(exec);
+        var hybridProxy = state.Options.HybridRemoteProxy;
+        var willProxyRemotely = !isContainer && hybridProxy is not null && hybridProxy.ShouldProxyLeaf(exec, state);
+        string? nodeHostOrigin = willProxyRemotely
+            ? HybridTaskProxyExecutor.FormatRemoteHostOrigin(hybridProxy!.RemoteHostLabel)
+            : hybridProxy is not null
+                ? HybridTaskProxyExecutor.LocalHostOrigin
+                : null;
+        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin);
 
         var childAncestors = new List<AncestorFrame>(parentAncestors.Count + 1);
         childAncestors.AddRange(parentAncestors);
@@ -594,6 +614,38 @@ public sealed class SsisEngineExecutor
                 status = outcome.Status;
                 errorMessage = outcome.ErrorMessage;
             }
+            else if (willProxyRemotely && hybridProxy is not null)
+            {
+                var iterIndex = state.NextHybridLeafIteration(nodeId);
+                var hybridOutcome = await HybridTaskProxyExecutor.ExecuteLeafAsync(
+                    exec,
+                    nodeId,
+                    parentNodeId,
+                    iterIndex,
+                    nodeScope,
+                    state,
+                    hybridProxy,
+                    cancellationToken).ConfigureAwait(false);
+                nodeHostOrigin = hybridOutcome.HostOrigin;
+                if (hybridOutcome.Cancelled)
+                {
+                    status = SsisExecutionStatus.Cancelled;
+                    errorMessage = hybridOutcome.Outcome.ErrorMessage;
+                }
+                else
+                {
+                    status = hybridOutcome.Outcome.Succeeded ? SsisExecutionStatus.Succeeded : SsisExecutionStatus.Failed;
+                    errorMessage = hybridOutcome.Outcome.ErrorMessage;
+                    rowsProcessed = hybridOutcome.Outcome.RowsProcessed;
+                    if (!hybridOutcome.Outcome.Succeeded)
+                    {
+                        state.IncrementPackageErrors();
+                        var errText = errorMessage ?? $"Remote leaf task '{exec.ObjectName}' failed.";
+                        state.Telemetry.EmitLog("error", exec.ObjectName, errText, hybridOutcome.Outcome.ErrorCode, hostOrigin: nodeHostOrigin);
+                        await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, hybridOutcome.Outcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
             else
             {
                 var runner = runners.FirstOrDefault(r => r.CanHandle(exec));
@@ -623,7 +675,7 @@ public sealed class SsisEngineExecutor
                 {
                     state.IncrementPackageErrors();
                     var errText = errorMessage ?? $"Task '{exec.ObjectName}' failed.";
-                    state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode);
+                    state.Telemetry.EmitLog("error", exec.ObjectName, errText, taskOutcome.ErrorCode, hostOrigin: nodeHostOrigin);
                     await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, taskOutcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -643,7 +695,7 @@ public sealed class SsisEngineExecutor
             status = SsisExecutionStatus.Failed;
             errorMessage = ex.Message;
             state.IncrementPackageErrors();
-            state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
+            state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message, hostOrigin: nodeHostOrigin);
             await TryFireErrorHandlersSafeAsync(exec.ObjectName, exec.DtsId, -1, ex.Message, childAncestors, state, runners).ConfigureAwait(false);
         }
         finally
@@ -670,7 +722,8 @@ public sealed class SsisEngineExecutor
             statusWire,
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
-            endedAtMs: endedAtMs);
+            endedAtMs: endedAtMs,
+            hostOrigin: nodeHostOrigin);
         state.Telemetry.RecordSpan(
             nodeId: nodeId,
             parentNodeId: parentNodeId,
@@ -681,7 +734,8 @@ public sealed class SsisEngineExecutor
             status: statusWire,
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
-            rowsProcessed: rowsProcessed);
+            rowsProcessed: rowsProcessed,
+            hostOrigin: nodeHostOrigin);
 
         return new ExecutableOutcome(status, Skipped: false, Disabled: false, FailParentOnFailure: failParentOnFailure, FailPackageOnFailure: failPackageOnFailure, ErrorMessage: errorMessage);
     }

@@ -78,7 +78,9 @@ public sealed record SsisPortabilitySummary(
     int WindowsRequiredCount,
     int MissingDependencyCount,
     bool HybridEligible,
-    IReadOnlyList<string> HybridBlockedReasons);
+    IReadOnlyList<string> HybridBlockedReasons,
+    IReadOnlyList<string>? HybridLeafNodeIds = null,
+    IReadOnlyList<string>? HybridRemoteOnlyConnectionIds = null);
 
 public sealed record SsisPortabilityReport(
     string PackageName,
@@ -117,6 +119,12 @@ public sealed record SsisTargetPortabilityVerdict(
     IReadOnlyList<SsisPortabilityFinding> InfoNotes,
     IReadOnlyList<SsisPortabilityRemediation> RecommendedActions);
 
+public sealed record SsisHybridEligibilityResult(
+    bool Eligible,
+    IReadOnlyList<string> WindowsRequiredLeafNodeIds,
+    IReadOnlyList<string> BlockedReasons,
+    IReadOnlyList<SsisPortabilityFinding> GuardrailFindings);
+
 public sealed record SsisPortabilityContext(
     string? SolutionRoot = null,
     string? PackagePath = null,
@@ -126,4 +134,5 @@ public sealed record SsisPortabilityContext(
     IReadOnlyDictionary<string, byte[]>? CustomAssemblyBytes = null,
     IReadOnlyList<string>? RequiredExternalTools = null,
     IReadOnlyList<InstalledPluginInfo>? InstalledPlugins = null,
-    IReadOnlyDictionary<string, ExternalToolProbeResult>? ProbedExternalTools = null);
+    IReadOnlyDictionary<string, ExternalToolProbeResult>? ProbedExternalTools = null,
+    IReadOnlyList<string>? SharedFileRoots = null);

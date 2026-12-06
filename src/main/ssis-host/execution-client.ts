@@ -75,6 +75,10 @@ export interface HostExecutionStartParams {
   readonly selectedExecutableIds?: readonly string[]
   readonly pauseAtStart?: boolean
   readonly workspaceRoot?: string
+  readonly hybridMode?: {
+    readonly remoteHostLabel: string
+    readonly remoteTargetNodeIds: readonly string[]
+  }
   readonly dataViewers?: readonly SsisDataViewerAttachSpec[]
 }
 
@@ -150,7 +154,8 @@ const hostNodeStatusEventSchema = z.object({
     status: z.enum(ssisNodeExecutionStatuses),
     durationMs: z.number().int().min(0).optional(),
     startedAtMs: z.number().int().min(0).optional(),
-    endedAtMs: z.number().int().min(0).optional()
+    endedAtMs: z.number().int().min(0).optional(),
+    hostOrigin: z.string().min(1).max(160).optional()
   }).strict()).max(512)
 }).strict()
 
@@ -184,7 +189,8 @@ const hostLogEventSchema = z.object({
     source: z.string().max(ssisExecutionLimits.maxSourceChars),
     message: z.string().max(ssisExecutionLimits.maxMessageChars),
     code: z.number().int().optional(),
-    rows: z.number().int().min(0).optional()
+    rows: z.number().int().min(0).optional(),
+    hostOrigin: z.string().min(1).max(160).optional()
   }).strict()).max(256),
   droppedCount: z.number().int().min(0).optional()
 }).strict()
@@ -514,6 +520,7 @@ export class SsisHostExecutionClient {
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
           pauseAtStart,
           ...(params.workspaceRoot ? { workspaceRoot: params.workspaceRoot, requireWorkspacePluginPin: true } : {}),
+          ...(params.hybridMode ? { hybridMode: params.hybridMode } : {}),
           ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       } else {
@@ -543,6 +550,7 @@ export class SsisHostExecutionClient {
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
           pauseAtStart,
           ...(params.workspaceRoot ? { workspaceRoot: params.workspaceRoot, requireWorkspacePluginPin: true } : {}),
+          ...(params.hybridMode ? { hybridMode: params.hybridMode } : {}),
           ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       }

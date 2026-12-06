@@ -179,6 +179,15 @@ public static partial class SsisPortabilityAnalyzer
     [GeneratedRegex(@"^[A-Za-z]:\\|^\\\\[^\\]+\\[^\\]+", RegexOptions.CultureInvariant)]
     private static partial Regex WindowsPathRegex();
 
+    [GeneratedRegex(@"^[A-Za-z]:[\\/]", RegexOptions.CultureInvariant)]
+    private static partial Regex LocalWindowsDrivePathRegex();
+
+    [GeneratedRegex(@"^/(?:tmp|var|home|Users|opt|etc|mnt|srv|data|app)(?:/|$)", RegexOptions.CultureInvariant)]
+    private static partial Regex LocalPosixPathRegex();
+
+    [GeneratedRegex(@"(?:^|;)\s*Data\s+Source\s*=\s*(?:""([^""]+)""|'([^']+)'|([^;]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DataSourceRegex();
+
     [GeneratedRegex(@"\b(?:DllImport|LibraryImport|ComImport|SafeRegistryHandle|System\.Windows\.Forms|System\.Windows(?:\.[A-Za-z_]|;|\b)|PresentationFramework|PresentationCore|WindowsBase|System\.Drawing|Microsoft\.Win32(?!\.SafeHandles\b)|System\.EnterpriseServices|System\.Management|System\.Data\.OleDb|System\.Runtime\.InteropServices\.ComTypes|System\.DirectoryServices|System\.ServiceProcess|System\.Messaging|Microsoft\.SqlServer\.Management\.Smo|Marshal\.GetActiveObject|Type\.GetTypeFromProgID|Type\.GetTypeFromCLSID)\b", RegexOptions.CultureInvariant)]
     private static partial Regex TierAWindowsSourcePattern();
 
@@ -220,7 +229,17 @@ public static partial class SsisPortabilityAnalyzer
         var findings = new List<SsisPortabilityFinding>();
         var nodeTiers = new Dictionary<string, SsisPortabilityTier>(StringComparer.OrdinalIgnoreCase);
         var executableNodeTiers = new Dictionary<string, SsisPortabilityTier>(StringComparer.OrdinalIgnoreCase);
+        var walkedExecutables = new List<(DtsxExecutable Exe, string NodeId, bool IsContainer, string? TransactionalParentName, string? TransactionalParentOption)>();
+        var execConnRefs = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var hybridBlockedReasons = new List<string>();
+        var hybridBlockedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddHybridBlockedReason(string reason)
+        {
+            if (hybridBlockedSet.Add(reason))
+            {
+                hybridBlockedReasons.Add(reason);
+            }
+        }
         var truncated = false;
         var seq = 0;
         var overall = SsisPortabilityTier.NativeCrossPlatform;
@@ -343,7 +362,7 @@ public static partial class SsisPortabilityAnalyzer
                 nodeId: package.RefId,
                 providerOrComponent: "MSDTC",
                 remediation: new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: package.RefId));
-            hybridBlockedReasons.Add("Package-level TransactionOption=Required cannot span local .NET and remote Windows hosts.");
+            AddHybridBlockedReason("Package-level TransactionOption=Required cannot span local .NET and remote Windows hosts.");
         }
 
         // 3. Index and classify all Connection Managers (package + project scope).
@@ -388,7 +407,11 @@ public static partial class SsisPortabilityAnalyzer
 
         // 5. Walk Control Flow executables & Event Handlers recursively.
         var depthLimitReported = false;
-        void WalkExecutables(IReadOnlyList<DtsxExecutable> executables, int depth)
+        void WalkExecutables(
+            IReadOnlyList<DtsxExecutable> executables,
+            int depth,
+            string? transactionalParentName,
+            string? transactionalParentOption)
         {
             if (depth > MaxWalkDepth)
             {
@@ -421,7 +444,15 @@ public static partial class SsisPortabilityAnalyzer
                 nodeTiers.TryAdd(nodeId, SsisPortabilityTier.NativeCrossPlatform);
                 executableNodeTiers.TryAdd(nodeId, SsisPortabilityTier.NativeCrossPlatform);
 
-                if (HasRequiredTransaction(exe.UnknownAttributes))
+                var txOption = ReadTransactionOption(exe.UnknownAttributes);
+                var isNotSupported = string.Equals(txOption, "NotSupported", StringComparison.OrdinalIgnoreCase);
+                var effectiveTxParent = isNotSupported ? null : transactionalParentName;
+                var effectiveTxOption = isNotSupported ? null : transactionalParentOption;
+
+                var isContainer = IsContainerExecutable(exe);
+                walkedExecutables.Add((exe, nodeId, isContainer, effectiveTxParent, effectiveTxOption));
+
+                if (string.Equals(txOption, "Required", StringComparison.OrdinalIgnoreCase))
                 {
                     AddFinding(
                         "PORT002",
@@ -434,40 +465,63 @@ public static partial class SsisPortabilityAnalyzer
                         nodeId: nodeId,
                         providerOrComponent: "MSDTC",
                         remediation: new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
-                    hybridBlockedReasons.Add($"Executable '{exe.ObjectName}' sets TransactionOption=Required (MSDTC), which cannot span hybrid split execution.");
+                    AddHybridBlockedReason($"Executable '{exe.ObjectName}' sets TransactionOption=Required (MSDTC), which cannot span hybrid split execution.");
                 }
 
-                ClassifyExecutable(exe, nodeId, connTiers, retainSameConnRefs, scriptByTargetId, ctx, AddFinding);
+                ClassifyExecutable(exe, nodeId, connTiers, retainSameConnRefs, execConnRefs, scriptByTargetId, ctx, AddFinding);
+
+                // M1: Start transactional propagation ONLY on Required; propagate through Supported/omitted; clear on NotSupported.
+                var childTxParent = effectiveTxParent;
+                var childTxOption = effectiveTxOption;
+                if (isContainer)
+                {
+                    if (string.Equals(txOption, "Required", StringComparison.OrdinalIgnoreCase))
+                    {
+                        childTxParent = exe.ObjectName;
+                        childTxOption = "Required";
+                    }
+                    else if (isNotSupported)
+                    {
+                        childTxParent = null;
+                        childTxOption = null;
+                    }
+                }
 
                 if (exe.Executables.Count > 0)
                 {
-                    WalkExecutables(exe.Executables, depth + 1);
+                    WalkExecutables(exe.Executables, depth + 1, childTxParent, childTxOption);
                 }
 
                 foreach (var eh in exe.EventHandlers)
                 {
                     if (!eh.Disabled && eh.Executables.Count > 0)
                     {
-                        WalkExecutables(eh.Executables, depth + 1);
+                        WalkExecutables(eh.Executables, depth + 1, childTxParent, childTxOption);
                     }
                 }
             }
         }
 
-        WalkExecutables(package.Executables, 0);
+        var pkgTxOption = ReadTransactionOption(package.UnknownAttributes);
+        var pkgTxParent = string.Equals(pkgTxOption, "Required", StringComparison.OrdinalIgnoreCase) ? package.ObjectName : null;
+        var pkgTxOptValue = pkgTxParent is not null ? "Required" : null;
+        WalkExecutables(package.Executables, 0, pkgTxParent, pkgTxOptValue);
         foreach (var eh in package.EventHandlers)
         {
             if (!eh.Disabled && eh.Executables.Count > 0)
             {
-                WalkExecutables(eh.Executables, 1);
+                WalkExecutables(eh.Executables, 1, pkgTxParent, pkgTxOptValue);
             }
         }
 
-        // 6. Check RetainSameConnection shared across cross-platform & Windows-only executables (hybrid guardrail).
+        // 6. Evaluate Hybrid Split Guardrails (RetainSameConnection, Transactions, Object/DataTable vars,
+        //    Unmapped local file paths, and Windows-only parent containers).
+        // 6a. Shared RetainSameConnection=True involving any Windows-only executable (blocks hybrid split).
         foreach (var (connName, refNodeIds) in retainSameConnRefs)
         {
             var hasCrossPlatform = false;
             var hasWindowsOnly = false;
+            var windowsRefCount = 0;
             foreach (var refId in refNodeIds)
             {
                 var execTier = executableNodeTiers.TryGetValue(refId, out var t)
@@ -480,23 +534,167 @@ public static partial class SsisPortabilityAnalyzer
                 else if (execTier == SsisPortabilityTier.WindowsRequired)
                 {
                     hasWindowsOnly = true;
+                    windowsRefCount++;
                 }
             }
 
-            if (hasCrossPlatform && hasWindowsOnly)
+            if (hasWindowsOnly && (hasCrossPlatform || windowsRefCount > 1))
             {
-                var reason = $"Connection '{connName}' has RetainSameConnection=True shared between cross-platform and Windows-only tasks.";
-                hybridBlockedReasons.Add(reason);
+                var reason = $"Connection '{connName}' has RetainSameConnection=True shared across tasks including Windows-only execution.";
+                AddHybridBlockedReason(reason);
                 AddFinding(
                     "PORT012",
                     SsisPortabilityTier.WindowsRequired,
-                    "connection",
+                    "hybridGuardrail",
                     "connection",
                     connName,
                     "Shared RetainSameConnection blocks Hybrid Split",
                     reason + " Run the full package on a Windows host instead of hybrid split.",
                     providerOrComponent: connName,
                     remediation: new SsisPortabilityRemediation("switchTarget", "Run full package on Windows Host"));
+            }
+        }
+
+        // 6a-2. Explicit parent container transaction (TransactionOption=Required/Supported) wrapping a Windows-only leaf.
+        foreach (var (exe, nodeId, isContainer, txParentName, txParentOpt) in walkedExecutables)
+        {
+            var execTier = executableNodeTiers.TryGetValue(nodeId, out var t)
+                ? t
+                : SsisPortabilityTier.NativeCrossPlatform;
+            if (execTier != SsisPortabilityTier.WindowsRequired) continue;
+
+            if (isContainer)
+            {
+                var reason = $"Container '{exe.ObjectName}' itself requires Windows execution; hybrid split only proxies Windows-only leaf tasks and never re-runs parent containers remotely.";
+                AddHybridBlockedReason(reason);
+                AddFinding(
+                    "PORT017",
+                    SsisPortabilityTier.WindowsRequired,
+                    "hybridGuardrail",
+                    "controlFlow",
+                    exe.ObjectName,
+                    "Parent container cannot be proxied in Hybrid Split",
+                    reason + " Run the full package on a Windows host instead.",
+                    nodeId: nodeId,
+                    providerOrComponent: NormalizeShortType(exe.CreationName),
+                    remediation: new SsisPortabilityRemediation("switchTarget", "Run full package on Windows Host", NodeId: nodeId));
+            }
+            else if (!string.IsNullOrEmpty(txParentName) && !string.IsNullOrEmpty(txParentOpt))
+            {
+                var reason = $"Windows-only leaf task '{exe.ObjectName}' runs inside parent container '{txParentName}' with TransactionOption={txParentOpt}, which cannot span local .NET and remote Windows hosts.";
+                AddHybridBlockedReason(reason);
+                AddFinding(
+                    "PORT002",
+                    SsisPortabilityTier.WindowsRequired,
+                    "hybridGuardrail",
+                    "controlFlow",
+                    exe.ObjectName,
+                    "Parent container transaction blocks Hybrid Split",
+                    reason + " Run the full package on a Windows host instead.",
+                    nodeId: nodeId,
+                    providerOrComponent: $"TransactionOption={txParentOpt}",
+                    remediation: new SsisPortabilityRemediation("switchTarget", "Run full package on Windows Host", NodeId: nodeId));
+            }
+        }
+
+        // 6a-3. Non-serializable Object / DataTable / DataSet variables shared with or mutated by a Windows-only leaf.
+        var objectVarNames = CollectObjectVariableNames(package, walkedExecutables);
+        if (objectVarNames.Count > 0)
+        {
+            var objVarRefs = new Dictionary<string, List<(string NodeId, string ObjectName, bool IsWindowsOnly)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (exe, nodeId, _, _, _) in walkedExecutables)
+            {
+                var execTier = executableNodeTiers.TryGetValue(nodeId, out var t)
+                    ? t
+                    : SsisPortabilityTier.NativeCrossPlatform;
+                var isWin = execTier == SsisPortabilityTier.WindowsRequired;
+                foreach (var varName in FindReferencedObjectVariables(exe, objectVarNames))
+                {
+                    if (!objVarRefs.TryGetValue(varName, out var list))
+                    {
+                        list = [];
+                        objVarRefs[varName] = list;
+                    }
+                    list.Add((nodeId, exe.ObjectName, isWin));
+                }
+            }
+
+            foreach (var (varName, refs) in objVarRefs)
+            {
+                var winRef = refs.FirstOrDefault(r => r.IsWindowsOnly);
+                if (string.IsNullOrEmpty(winRef.NodeId)) continue;
+                var otherRef = refs.FirstOrDefault(r => !string.Equals(r.NodeId, winRef.NodeId, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(otherRef.NodeId))
+                {
+                    var reason = $"Windows-only task '{winRef.ObjectName}' shares non-serializable Object/DataTable variable 'User::{varName}' with '{otherRef.ObjectName}'.";
+                    AddHybridBlockedReason(reason);
+                    AddFinding(
+                        "PORT015",
+                        SsisPortabilityTier.WindowsRequired,
+                        "hybridGuardrail",
+                        "controlFlow",
+                        winRef.ObjectName,
+                        $"Non-serializable Object variable (User::{varName}) blocks Hybrid Split",
+                        reason + " Object/DataTable/DataSet variables cannot cross the local/remote boundary; run the full package on a Windows host.",
+                        nodeId: winRef.NodeId,
+                        providerOrComponent: $"User::{varName}",
+                        remediation: new SsisPortabilityRemediation("switchTarget", "Run full package on Windows Host", NodeId: winRef.NodeId));
+                }
+            }
+        }
+
+        // 6a-4. Unmapped local file paths outside shared/staged bounds on Windows-only leaf tasks.
+        var localPathsByNode = new Dictionary<string, List<(string Path, string ConnKind, string ConnName)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (exe, nodeId, _, _, _) in walkedExecutables)
+        {
+            var paths = CollectUnmappedLocalPathsForExecutable(exe, nodeId, execConnRefs, connTiers, ctx.SharedFileRoots);
+            if (paths.Count > 0)
+            {
+                localPathsByNode[nodeId] = paths;
+            }
+        }
+
+        foreach (var (exe, nodeId, isContainer, _, _) in walkedExecutables)
+        {
+            if (isContainer) continue;
+            var execTier = executableNodeTiers.TryGetValue(nodeId, out var t)
+                ? t
+                : SsisPortabilityTier.NativeCrossPlatform;
+            if (execTier != SsisPortabilityTier.WindowsRequired) continue;
+            if (!localPathsByNode.TryGetValue(nodeId, out var winPaths)) continue;
+
+            foreach (var (localPath, connKind, connName) in winPaths)
+            {
+                var isDirectFileConn = connKind.Equals("FILE", StringComparison.OrdinalIgnoreCase)
+                    || connKind.Equals("FLATFILE", StringComparison.OrdinalIgnoreCase)
+                    || connKind.Equals("MULTIFILE", StringComparison.OrdinalIgnoreCase)
+                    || connKind.Equals("MULTIFLATFILE", StringComparison.OrdinalIgnoreCase)
+                    || connKind.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)
+                    || connKind.Equals("FileSystemTask", StringComparison.OrdinalIgnoreCase);
+                var hasSharedRootConstraint = ctx.SharedFileRoots is { Count: > 0 };
+                var sharedWithCrossPlatform = walkedExecutables.Any(other =>
+                    !string.Equals(other.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)
+                    && executableNodeTiers.GetValueOrDefault(other.NodeId, SsisPortabilityTier.NativeCrossPlatform) != SsisPortabilityTier.WindowsRequired
+                    && localPathsByNode.TryGetValue(other.NodeId, out var otherPaths)
+                    && otherPaths.Any(op => string.Equals(op.Path, localPath, StringComparison.OrdinalIgnoreCase)));
+
+                if (isDirectFileConn || hasSharedRootConstraint || sharedWithCrossPlatform)
+                {
+                    var reason = $"Windows-only leaf task '{exe.ObjectName}' reads/writes unmapped local file path '{localPath}' ({connName}) outside shared/staged bounds.";
+                    AddHybridBlockedReason(reason);
+                    AddFinding(
+                        "PORT016",
+                        SsisPortabilityTier.WindowsRequired,
+                        "hybridGuardrail",
+                        "controlFlow",
+                        exe.ObjectName,
+                        "Unmapped local file path blocks Hybrid Split",
+                        reason + " Use a shared UNC/staged path or run the full package on a Windows host.",
+                        nodeId: nodeId,
+                        providerOrComponent: connName,
+                        remediation: new SsisPortabilityRemediation("switchTarget", "Run full package on Windows Host", NodeId: nodeId));
+                    break;
+                }
             }
         }
 
@@ -545,10 +743,42 @@ public static partial class SsisPortabilityAnalyzer
             overall = SsisPortabilityTierTokens.Combine(overall, finding.Tier);
         }
 
+        var hybridLeafNodeIds = walkedExecutables
+            .Where(w => !w.IsContainer
+                && executableNodeTiers.TryGetValue(w.NodeId, out var t)
+                && t == SsisPortabilityTier.WindowsRequired)
+            .Select(w => w.NodeId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // H5: Identify connections referenced EXCLUSIVELY by Windows-only leaf tasks (so POSIX PORT010 on local tasks stays blocked).
+        var connRefByLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var connRefByWindows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (exe, nodeId, isContainer, _, _) in walkedExecutables)
+        {
+            if (!execConnRefs.TryGetValue(nodeId, out var refs)) continue;
+            var isWinLeaf = !isContainer
+                && executableNodeTiers.TryGetValue(nodeId, out var t)
+                && t == SsisPortabilityTier.WindowsRequired;
+            foreach (var cid in refs)
+            {
+                if (isWinLeaf) connRefByWindows.Add(cid);
+                else connRefByLocal.Add(cid);
+            }
+        }
+        var hybridRemoteOnlyConnectionIds = connRefByWindows
+            .Where(cid => !connRefByLocal.Contains(cid))
+            .ToList();
+
+        var hasNonPathMissingFinding = findings.Any(f =>
+            f.Tier == SsisPortabilityTier.MissingDependency && f.RuleCode != "PORT010");
+        var hasWindowsLeaf = hybridLeafNodeIds.Count > 0;
         var hybridEligible = (nativeCount + translatedCount) > 0
             && windowsCount > 0
+            && hasWindowsLeaf
             && missingCount == 0
-            && overall != SsisPortabilityTier.MissingDependency
+            && !hasNonPathMissingFinding
+            && !truncated
             && hybridBlockedReasons.Count == 0;
 
         sw.Stop();
@@ -559,7 +789,9 @@ public static partial class SsisPortabilityAnalyzer
             WindowsRequiredCount: windowsCount,
             MissingDependencyCount: missingCount,
             HybridEligible: hybridEligible,
-            HybridBlockedReasons: hybridBlockedReasons);
+            HybridBlockedReasons: hybridBlockedReasons,
+            HybridLeafNodeIds: hybridLeafNodeIds,
+            HybridRemoteOnlyConnectionIds: hybridRemoteOnlyConnectionIds);
 
         return new SsisPortabilityReport(
             PackageName: package.ObjectName,
@@ -570,6 +802,74 @@ public static partial class SsisPortabilityAnalyzer
             NodeTiers: nodeTiers,
             Truncated: truncated,
             ElapsedMs: sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>
+    /// Explicitly evaluates whether a package is eligible for Task-Level Hybrid Split Execution,
+    /// returning the list of Windows-only leaf executable IDs eligible for remote proxying along with
+    /// structured guardrail refusal reasons and diagnostics.
+    /// </summary>
+    public static SsisHybridEligibilityResult EvaluateHybridEligibility(
+        DtsxPackage package,
+        SsisPortabilityContext? context = null)
+    {
+        var report = Analyze(package, context);
+        var leafIds = new List<string>();
+        var containerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectContainers(IReadOnlyList<DtsxExecutable> list, int depth)
+        {
+            if (depth > MaxWalkDepth) return;
+            foreach (var exe in list)
+            {
+                if (exe.Disabled) continue;
+                var nid = !string.IsNullOrWhiteSpace(exe.DtsId)
+                    ? exe.DtsId
+                    : !string.IsNullOrWhiteSpace(exe.RefId) ? exe.RefId : exe.ObjectName;
+                if (IsContainerExecutable(exe))
+                {
+                    if (!string.IsNullOrWhiteSpace(nid)) containerIds.Add(nid);
+                }
+                else if (!string.IsNullOrWhiteSpace(nid)
+                    && report.NodeTiers.TryGetValue(nid, out var tier)
+                    && tier == SsisPortabilityTier.WindowsRequired)
+                {
+                    leafIds.Add(nid);
+                }
+
+                if (exe.Executables.Count > 0) CollectContainers(exe.Executables, depth + 1);
+                foreach (var eh in exe.EventHandlers)
+                {
+                    if (!eh.Disabled && eh.Executables.Count > 0) CollectContainers(eh.Executables, depth + 1);
+                }
+            }
+        }
+
+        CollectContainers(package.Executables, 0);
+        foreach (var eh in package.EventHandlers)
+        {
+            if (!eh.Disabled && eh.Executables.Count > 0) CollectContainers(eh.Executables, 1);
+        }
+
+        var guardrailFindings = report.Findings
+            .Where(f => string.Equals(f.Category, "hybridGuardrail", StringComparison.OrdinalIgnoreCase)
+                || f.RuleCode is "PORT002" or "PORT012" or "PORT015" or "PORT016" or "PORT017")
+            .ToList();
+
+        return new SsisHybridEligibilityResult(
+            Eligible: report.Summary.HybridEligible && leafIds.Count > 0,
+            WindowsRequiredLeafNodeIds: leafIds,
+            BlockedReasons: report.Summary.HybridBlockedReasons,
+            GuardrailFindings: guardrailFindings);
+    }
+
+    public static bool IsContainerExecutable(DtsxExecutable exe)
+    {
+        if (exe.Executables.Count > 0) return true;
+        var kind = NormalizeShortType(exe.CreationName);
+        return kind.Equals("STOCK:SEQUENCE", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("STOCK:FORLOOP", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("STOCK:FOREACHLOOP", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -601,6 +901,7 @@ public static partial class SsisPortabilityAnalyzer
 
         var isWindowsNativeTarget = string.Equals(target.Kind, "localWindows", StringComparison.OrdinalIgnoreCase)
             || string.Equals(target.Kind, "remoteWindows", StringComparison.OrdinalIgnoreCase);
+        var isHybridSplitTarget = string.Equals(target.Kind, "hybridSplit", StringComparison.OrdinalIgnoreCase);
         var isPosix = !string.Equals(target.Os, "win32", StringComparison.OrdinalIgnoreCase);
 
         var installedProviders = target.InstalledProviders is not null
@@ -661,6 +962,81 @@ public static partial class SsisPortabilityAnalyzer
                 else
                 {
                     infoNotes.Add(finding);
+                }
+                continue;
+            }
+
+            if (isHybridSplitTarget)
+            {
+                if (finding.Category == "hybridGuardrail"
+                    || finding.RuleCode is "PORT002" or "PORT012" or "PORT015" or "PORT016" or "PORT017")
+                {
+                    blockers.Add(finding);
+                    AddAction(finding.Remediation);
+                    continue;
+                }
+
+                if (finding.RuleCode == "PORT010")
+                {
+                    // H5: On POSIX, only downgrade PORT010 when the connection is exclusively referenced by Windows-only leaves;
+                    // a literal Windows path used by a local cross-platform task remains a POSIX blocker.
+                    var remoteOnlyConns = report.Summary.HybridRemoteOnlyConnectionIds;
+                    var isRemoteOnlyConn = !string.IsNullOrWhiteSpace(finding.NodeId)
+                        && remoteOnlyConns is not null
+                        && remoteOnlyConns.Contains(finding.NodeId, StringComparer.OrdinalIgnoreCase);
+                    if (isPosix && !isRemoteOnlyConn)
+                    {
+                        blockers.Add(finding);
+                        AddAction(finding.Remediation);
+                    }
+                    else
+                    {
+                        infoNotes.Add(finding with { Tier = SsisPortabilityTier.NativeCrossPlatform });
+                    }
+                    continue;
+                }
+
+                if (finding.RuleCode == "PORT013")
+                {
+                    // H5: Preserve POSIX ODBC blocker when unixODBC is unavailable on the local cross-platform host.
+                    if (isPosix && !target.SupportsUnixOdbc)
+                    {
+                        blockers.Add(finding with
+                        {
+                            Tier = SsisPortabilityTier.MissingDependency,
+                            Title = "unixODBC driver manager required",
+                            Message = $"ODBC connection '{finding.NodeName}' requires unixODBC on {target.Os} ({target.TargetId}).",
+                        });
+                        AddAction(finding.Remediation);
+                    }
+                    else
+                    {
+                        infoNotes.Add(finding);
+                    }
+                    continue;
+                }
+
+                if (finding.Tier == SsisPortabilityTier.MissingDependency)
+                {
+                    blockers.Add(finding);
+                    AddAction(finding.Remediation);
+                    continue;
+                }
+
+                if (finding.Tier == SsisPortabilityTier.WindowsRequired)
+                {
+                    infoNotes.Add(finding with
+                    {
+                        Tier = SsisPortabilityTier.TranslatedCrossPlatform,
+                        Title = $"{finding.Title} (Proxied Remotely)",
+                    });
+                    continue;
+                }
+
+                if (finding.Tier == SsisPortabilityTier.TranslatedCrossPlatform)
+                {
+                    infoNotes.Add(finding);
+                    continue;
                 }
                 continue;
             }
@@ -835,7 +1211,25 @@ public static partial class SsisPortabilityAnalyzer
             }
         }
 
-        var canExecute = blockers.Count == 0;
+        // H5: Require report.Summary.HybridEligible on hybridSplit targets (reject 100%-local, 100%-Windows, or truncated packages).
+        if (isHybridSplitTarget && !report.Summary.HybridEligible && blockers.Count == 0)
+        {
+            var reason = report.Summary.HybridBlockedReasons.Count > 0
+                ? string.Join(" ", report.Summary.HybridBlockedReasons)
+                : "Package must contain both cross-platform tasks and at least one Windows-only leaf task without blocking guardrails for Task-Level Hybrid Split Execution.";
+            blockers.Add(new SsisPortabilityFinding(
+                Id: "port-hybrid-ineligible",
+                RuleCode: "PORT000",
+                Tier: SsisPortabilityTier.WindowsRequired,
+                Category: "hybridGuardrail",
+                Surface: "package",
+                NodeName: report.PackageName,
+                Title: "Package not eligible for Hybrid Split Execution",
+                Message: reason,
+                Remediation: new SsisPortabilityRemediation("switchTarget", "Run on Local .NET or Remote Windows Host")));
+        }
+
+        var canExecute = blockers.Count == 0 && (!isHybridSplitTarget || report.Summary.HybridEligible);
         var effectiveTier = blockers.Any(b => b.Tier == SsisPortabilityTier.MissingDependency)
             ? SsisPortabilityTier.MissingDependency
             : blockers.Count > 0
@@ -845,9 +1239,11 @@ public static partial class SsisPortabilityAnalyzer
                     : SsisPortabilityTier.NativeCrossPlatform;
 
         var summaryText = canExecute
-            ? effectiveTier == SsisPortabilityTier.TranslatedCrossPlatform
-                ? $"Ready on {target.TargetId} ({infoNotes.Count} managed translation/facade note{(infoNotes.Count == 1 ? "" : "s")})."
-                : $"Ready on {target.TargetId} (100% native)."
+            ? isHybridSplitTarget
+                ? $"Ready for Hybrid Split on {target.TargetId} (cross-platform tasks local, Windows-only leaves proxied remotely)."
+                : effectiveTier == SsisPortabilityTier.TranslatedCrossPlatform
+                    ? $"Ready on {target.TargetId} ({infoNotes.Count} managed translation/facade note{(infoNotes.Count == 1 ? "" : "s")})."
+                    : $"Ready on {target.TargetId} (100% native)."
             : $"{blockers.Count} blocker{(blockers.Count == 1 ? "" : "s")} on {target.TargetId}.";
 
         return new SsisTargetPortabilityVerdict(
@@ -1010,11 +1406,38 @@ public static partial class SsisPortabilityAnalyzer
         string nodeId,
         Dictionary<string, (SsisPortabilityTier Tier, string Provider, bool IsOleDb, ConnectionManagerDocument Doc)> connTiers,
         Dictionary<string, HashSet<string>> retainSameConnRefs,
+        Dictionary<string, HashSet<string>> execConnRefs,
         Dictionary<string, SsisPackageScriptEntry> scriptByTargetId,
         SsisPortabilityContext ctx,
         Action<string, SsisPortabilityTier, string, string, string, string, string, string?, string?, string?, SsisPortabilityRemediation?> addFinding)
     {
         var shortKind = NormalizeShortType(exe.CreationName);
+
+        // Check ForEachLoop enumerator portability (Windows-only SMO/WMI/custom enumerators mark the container WindowsRequired).
+        if (shortKind.Equals("STOCK:FOREACHLOOP", StringComparison.OrdinalIgnoreCase))
+        {
+            var enumeratorEl = exe.UnknownElements.FirstOrDefault(e =>
+                e.Name.LocalName.Equals("ForEachEnumerator", StringComparison.OrdinalIgnoreCase));
+            var enumCreation = enumeratorEl?.Attribute(SsisNamespaces.Dts + "CreationName")?.Value
+                ?? enumeratorEl?.Attribute("CreationName")?.Value
+                ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(enumCreation) && !IsSupportedCrossPlatformForEachEnumerator(enumCreation))
+            {
+                addFinding(
+                    "PORT006",
+                    SsisPortabilityTier.WindowsRequired,
+                    "controlFlow",
+                    "controlFlow",
+                    exe.ObjectName,
+                    $"Windows-only ForEach enumerator ({NormalizeShortType(enumCreation)})",
+                    $"ForEach Loop container '{exe.ObjectName}' uses Windows-only enumerator '{NormalizeShortType(enumCreation)}'.",
+                    nodeId,
+                    null,
+                    NormalizeShortType(enumCreation),
+                    new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
+            }
+            return;
+        }
 
         // Script Task
         if (IsScriptTask(shortKind))
@@ -1038,7 +1461,7 @@ public static partial class SsisPortabilityAnalyzer
         {
             if (exe.DataFlow is not null)
             {
-                ClassifyDataFlow(exe, nodeId, connTiers, retainSameConnRefs, scriptByTargetId, ctx, addFinding);
+                ClassifyDataFlow(exe, nodeId, connTiers, retainSameConnRefs, execConnRefs, scriptByTargetId, ctx, addFinding);
             }
             return;
         }
@@ -1046,39 +1469,44 @@ public static partial class SsisPortabilityAnalyzer
         // Known built-in managed Control Flow tasks
         if (NativeControlFlowKinds.Contains(shortKind))
         {
-            var connRef = ExtractExecuteSqlConnectionRef(exe.RawObjectData);
-            if (!string.IsNullOrEmpty(connRef) && connTiers.TryGetValue(connRef, out var cInfo))
+            var connRefs = ExtractTaskConnectionRefs(exe.RawObjectData);
+            foreach (var connRef in connRefs)
             {
-                RecordRetainSameConnection(cInfo.Doc, nodeId, retainSameConnRefs);
-                if (cInfo.Tier == SsisPortabilityTier.WindowsRequired)
+                var lookupKey = ExtractConnectionRefKey(connRef);
+                if (connTiers.TryGetValue(connRef, out var cInfo) || connTiers.TryGetValue(lookupKey, out cInfo))
                 {
-                    addFinding(
-                        cInfo.IsOleDb ? "PORT004" : "PORT005",
-                        SsisPortabilityTier.WindowsRequired,
-                        "controlFlow",
-                        "controlFlow",
-                        exe.ObjectName,
-                        $"Uses Windows-only connection ({cInfo.Provider})",
-                        $"Task '{exe.ObjectName}' references Windows-only connection '{cInfo.Doc.ObjectName}' ({cInfo.Provider}).",
-                        nodeId,
-                        null,
-                        cInfo.Provider,
-                        new SsisPortabilityRemediation("switchTarget", "Switch to Windows Host", NodeId: nodeId));
-                }
-                else if (cInfo.Tier == SsisPortabilityTier.TranslatedCrossPlatform)
-                {
-                    addFinding(
-                        "PORT003",
-                        SsisPortabilityTier.TranslatedCrossPlatform,
-                        "controlFlow",
-                        "controlFlow",
-                        exe.ObjectName,
-                        $"{cInfo.Provider} → Microsoft.Data.SqlClient",
-                        $"Execute SQL Task '{exe.ObjectName}' runs via Microsoft.Data.SqlClient on Local .NET.",
-                        nodeId,
-                        null,
-                        cInfo.Provider,
-                        null);
+                    RecordExecutableConnectionRef(nodeId, cInfo.Doc, execConnRefs);
+                    RecordRetainSameConnection(cInfo.Doc, nodeId, retainSameConnRefs);
+                    if (cInfo.Tier == SsisPortabilityTier.WindowsRequired)
+                    {
+                        addFinding(
+                            cInfo.IsOleDb ? "PORT004" : "PORT005",
+                            SsisPortabilityTier.WindowsRequired,
+                            "controlFlow",
+                            "controlFlow",
+                            exe.ObjectName,
+                            $"Uses Windows-only connection ({cInfo.Provider})",
+                            $"Task '{exe.ObjectName}' references Windows-only connection '{cInfo.Doc.ObjectName}' ({cInfo.Provider}).",
+                            nodeId,
+                            null,
+                            cInfo.Provider,
+                            new SsisPortabilityRemediation("switchTarget", "Switch to Windows Host", NodeId: nodeId));
+                    }
+                    else if (cInfo.Tier == SsisPortabilityTier.TranslatedCrossPlatform)
+                    {
+                        addFinding(
+                            "PORT003",
+                            SsisPortabilityTier.TranslatedCrossPlatform,
+                            "controlFlow",
+                            "controlFlow",
+                            exe.ObjectName,
+                            $"{cInfo.Provider} → Microsoft.Data.SqlClient",
+                            $"Execute SQL Task '{exe.ObjectName}' runs via Microsoft.Data.SqlClient on Local .NET.",
+                            nodeId,
+                            null,
+                            cInfo.Provider,
+                            null);
+                    }
                 }
             }
             return;
@@ -1370,6 +1798,7 @@ public static partial class SsisPortabilityAnalyzer
         string taskNodeId,
         Dictionary<string, (SsisPortabilityTier Tier, string Provider, bool IsOleDb, ConnectionManagerDocument Doc)> connTiers,
         Dictionary<string, HashSet<string>> retainSameConnRefs,
+        Dictionary<string, HashSet<string>> execConnRefs,
         Dictionary<string, SsisPackageScriptEntry> scriptByTargetId,
         SsisPortabilityContext ctx,
         Action<string, SsisPortabilityTier, string, string, string, string, string, string?, string?, string?, SsisPortabilityRemediation?> addFinding)
@@ -1470,6 +1899,7 @@ public static partial class SsisPortabilityAnalyzer
                 var lookupKey = ExtractConnectionRefKey(key);
                 if (connTiers.TryGetValue(key, out var cInfo) || connTiers.TryGetValue(lookupKey, out cInfo))
                 {
+                    RecordExecutableConnectionRef(taskNodeId, cInfo.Doc, execConnRefs);
                     RecordRetainSameConnection(cInfo.Doc, taskNodeId, retainSameConnRefs);
                     if (cInfo.Tier == SsisPortabilityTier.WindowsRequired)
                     {
@@ -1708,17 +2138,289 @@ public static partial class SsisPortabilityAnalyzer
                 : new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
     }
 
-    private static bool HasRequiredTransaction(Dictionary<XName, string> attrs)
+    private static bool HasRequiredTransaction(Dictionary<XName, string> attrs) =>
+        string.Equals(ReadTransactionOption(attrs), "Required", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ReadTransactionOption(Dictionary<XName, string> attrs)
     {
         foreach (var (k, v) in attrs)
         {
-            if (k.LocalName.Equals("TransactionOption", StringComparison.OrdinalIgnoreCase)
-                && (v.Equals("Required", StringComparison.OrdinalIgnoreCase) || v == "2"))
+            if (!k.LocalName.Equals("TransactionOption", StringComparison.OrdinalIgnoreCase)) continue;
+            var trimmed = v?.Trim() ?? string.Empty;
+            if (trimmed.Equals("Required", StringComparison.OrdinalIgnoreCase) || trimmed == "2") return "Required";
+            if (trimmed.Equals("Supported", StringComparison.OrdinalIgnoreCase) || trimmed == "1") return "Supported";
+            if (trimmed.Equals("NotSupported", StringComparison.OrdinalIgnoreCase) || trimmed == "0") return "NotSupported";
+        }
+        return null;
+    }
+
+    private static bool IsSupportedCrossPlatformForEachEnumerator(string creationName) =>
+        creationName.Contains("ForEachFileEnumerator", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("Foreach File", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("ForEachItemEnumerator", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("Foreach Item", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("ForEachFromVarEnumerator", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("From Variable", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("ForEachADOEnumerator", StringComparison.OrdinalIgnoreCase)
+        || creationName.Contains("ADO", StringComparison.OrdinalIgnoreCase);
+
+    private static HashSet<string> CollectObjectVariableNames(
+        DtsxPackage package,
+        List<(DtsxExecutable Exe, string NodeId, bool IsContainer, string? TransactionalParentName, string? TransactionalParentOption)> walked)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Scan(IEnumerable<DtsxVariable> vars)
+        {
+            foreach (var v in vars)
+            {
+                if (v.DataType == 13 && !string.IsNullOrWhiteSpace(v.ObjectName))
+                {
+                    names.Add(v.ObjectName.Trim());
+                }
+            }
+        }
+        Scan(package.Variables);
+        foreach (var (exe, _, _, _, _) in walked)
+        {
+            Scan(exe.Variables);
+        }
+        return names;
+    }
+
+    private static IReadOnlyList<string> FindReferencedObjectVariables(DtsxExecutable exe, HashSet<string> objectVarNames)
+    {
+        var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void ScanText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            foreach (var name in objectVarNames)
+            {
+                if (text.Contains($"User::{name}", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains($"@{name}", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched.Add(name);
+                }
+            }
+        }
+
+        if (exe.RawObjectData is not null)
+        {
+            ScanText(exe.RawObjectData.ToString(SaveOptions.DisableFormatting));
+            foreach (var attr in exe.RawObjectData.DescendantsAndSelf().SelectMany(e => e.Attributes()))
+            {
+                if (attr.Name.LocalName.Contains("Variable", StringComparison.OrdinalIgnoreCase)
+                    || attr.Name.LocalName.Equals("DtsVariableName", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var part in attr.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var bare = part.StartsWith("User::", StringComparison.OrdinalIgnoreCase) ? part[6..] : part;
+                        if (objectVarNames.Contains(bare)) matched.Add(bare);
+                    }
+                }
+            }
+        }
+
+        foreach (var el in exe.UnknownElements)
+        {
+            ScanText(el.ToString(SaveOptions.DisableFormatting));
+            foreach (var attr in el.DescendantsAndSelf().SelectMany(e => e.Attributes()))
+            {
+                if (attr.Name.LocalName.Equals("VarName", StringComparison.OrdinalIgnoreCase)
+                    || attr.Name.LocalName.Contains("Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    var bare = attr.Value.Trim();
+                    if (bare.StartsWith("User::", StringComparison.OrdinalIgnoreCase)) bare = bare[6..];
+                    if (objectVarNames.Contains(bare)) matched.Add(bare);
+                }
+            }
+        }
+
+        foreach (var pe in exe.PropertyExpressions)
+        {
+            ScanText(pe.Expression);
+        }
+
+        if (exe.DataFlow is not null)
+        {
+            foreach (var comp in exe.DataFlow.Components)
+            {
+                foreach (var prop in comp.Properties)
+                {
+                    if (prop.Name.Contains("Variable", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (var part in (prop.Value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var bare = part.StartsWith("User::", StringComparison.OrdinalIgnoreCase) ? part[6..] : part;
+                            if (objectVarNames.Contains(bare)) matched.Add(bare);
+                        }
+                    }
+                    else
+                    {
+                        ScanText(prop.Value);
+                    }
+                }
+            }
+        }
+
+        return [.. matched];
+    }
+
+    private static List<(string Path, string ConnKind, string ConnName)> CollectUnmappedLocalPathsForExecutable(
+        DtsxExecutable exe,
+        string nodeId,
+        Dictionary<string, HashSet<string>> execConnRefs,
+        Dictionary<string, (SsisPortabilityTier Tier, string Provider, bool IsOleDb, ConnectionManagerDocument Doc)> connTiers,
+        IReadOnlyList<string>? sharedFileRoots)
+    {
+        var results = new List<(string Path, string ConnKind, string ConnName)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAddPath(string? rawPath, string connKind, string connName)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+            var trimmed = rawPath.Trim().Trim('"', '\'');
+            if (trimmed.Length == 0) return;
+            // UNC shares (\\server\share) are considered shared network paths, not unmapped local disk paths.
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal)) return;
+            if (!LocalWindowsDrivePathRegex().IsMatch(trimmed) && !LocalPosixPathRegex().IsMatch(trimmed)) return;
+            if (IsPathWithinSharedRoots(trimmed, sharedFileRoots)) return;
+            if (seen.Add(trimmed))
+            {
+                results.Add((trimmed, connKind, connName));
+            }
+        }
+
+        if (execConnRefs.TryGetValue(nodeId, out var connIds))
+        {
+            foreach (var cid in connIds)
+            {
+                if (!connTiers.TryGetValue(cid, out var cInfo)) continue;
+                var doc = cInfo.Doc;
+                if (doc.PropertyExpressions.Any(pe => pe.Name.Equals("ConnectionString", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                var creation = NormalizeShortType(doc.CreationName);
+                var cs = doc.ConnectionString ?? string.Empty;
+                if (creation.Equals("FILE", StringComparison.OrdinalIgnoreCase)
+                    || creation.Equals("FLATFILE", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryAddPath(cs, creation, doc.ObjectName);
+                }
+                else if (creation.Equals("MULTIFILE", StringComparison.OrdinalIgnoreCase)
+                    || creation.Equals("MULTIFLATFILE", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var seg in cs.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                        TryAddPath(seg, creation, doc.ObjectName);
+                }
+                else
+                {
+                    var dsMatch = DataSourceRegex().Match(cs);
+                    if (dsMatch.Success)
+                    {
+                        var ds = dsMatch.Groups[1].Success ? dsMatch.Groups[1].Value
+                            : dsMatch.Groups[2].Success ? dsMatch.Groups[2].Value
+                            : dsMatch.Groups[3].Value;
+                        TryAddPath(ds, creation, doc.ObjectName);
+                    }
+                }
+            }
+        }
+
+        // Also scan FileSystemTask source/destination literal path attributes when not parameterized.
+        if (exe.RawObjectData is not null)
+        {
+            foreach (var el in exe.RawObjectData.Descendants())
+            {
+                if (el.Name.LocalName.Equals("FileSystemData", StringComparison.OrdinalIgnoreCase))
+                {
+                    var src = el.Attribute("TaskSourcePath")?.Value;
+                    var dst = el.Attribute("TaskDestinationPath")?.Value;
+                    var isSrcVar = string.Equals(el.Attribute("TaskIsSourceVariable")?.Value, "True", StringComparison.OrdinalIgnoreCase);
+                    var isDstVar = string.Equals(el.Attribute("TaskIsDestinationVariable")?.Value, "True", StringComparison.OrdinalIgnoreCase);
+                    if (!isSrcVar) TryAddPath(src, "FileSystemTask", exe.ObjectName);
+                    if (!isDstVar) TryAddPath(dst, "FileSystemTask", exe.ObjectName);
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private static bool IsPathWithinSharedRoots(string path, IReadOnlyList<string>? sharedFileRoots)
+    {
+        if (sharedFileRoots is null || sharedFileRoots.Count == 0) return false;
+        if (!TryNormalizeSafePath(path, out var normPath)) return false;
+        foreach (var root in sharedFileRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            if (!TryNormalizeSafePath(root, out var normRoot)) continue;
+            if (normPath.Equals(normRoot, StringComparison.OrdinalIgnoreCase)
+                || normPath.StartsWith(normRoot + "/", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
         return false;
+    }
+
+    private static bool TryNormalizeSafePath(string raw, out string normalized)
+    {
+        normalized = string.Empty;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0) return false;
+        var unified = trimmed.Replace('\\', '/');
+        var segments = unified.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return false;
+        foreach (var seg in segments)
+        {
+            // H5: Fail closed on any relative traversal segment ('.' or '..') so C:\Shared\..\Windows\System32 cannot bypass SharedFileRoots.
+            if (seg == "." || seg == "..") return false;
+        }
+        var leadingSlash = unified.StartsWith("/", StringComparison.Ordinal);
+        normalized = (leadingSlash ? "/" : string.Empty) + string.Join("/", segments);
+        return true;
+    }
+
+    private static void RecordExecutableConnectionRef(
+        string nodeId,
+        ConnectionManagerDocument doc,
+        Dictionary<string, HashSet<string>> execConnRefs)
+    {
+        var key = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : doc.ObjectName;
+        if (string.IsNullOrWhiteSpace(key)) return;
+        if (!execConnRefs.TryGetValue(nodeId, out var set))
+        {
+            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            execConnRefs[nodeId] = set;
+        }
+        set.Add(key);
+    }
+
+    private static IReadOnlyList<string> ExtractTaskConnectionRefs(XElement? rawObjectData)
+    {
+        if (rawObjectData is null) return [];
+        var refs = new List<string>();
+        foreach (var el in rawObjectData.Descendants())
+        {
+            if (el.Name.LocalName.Equals("SqlTaskData", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var attr in el.Attributes())
+                {
+                    if (attr.Name.LocalName.Equals("Connection", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(attr.Value))
+                    {
+                        refs.Add(attr.Value);
+                    }
+                }
+            }
+            else if (el.Name.LocalName.Equals("FileSystemData", StringComparison.OrdinalIgnoreCase))
+            {
+                var src = el.Attribute("TaskSourcePath")?.Value;
+                var dst = el.Attribute("TaskDestinationPath")?.Value;
+                if (!string.IsNullOrWhiteSpace(src)) refs.Add(src);
+                if (!string.IsNullOrWhiteSpace(dst)) refs.Add(dst);
+            }
+        }
+        return refs;
     }
 
     private static string ExtractProvider(string connectionString)
@@ -1781,25 +2483,6 @@ public static partial class SsisPortabilityAnalyzer
     private static bool IsScriptTask(string shortKind) =>
         shortKind.Equals("Microsoft.ScriptTask", StringComparison.OrdinalIgnoreCase)
         || shortKind.Equals("Microsoft.SqlServer.Dts.Tasks.ScriptTask.ScriptTask", StringComparison.OrdinalIgnoreCase);
-
-    private static string? ExtractExecuteSqlConnectionRef(XElement? rawObjectData)
-    {
-        if (rawObjectData is null) return null;
-        foreach (var el in rawObjectData.Descendants())
-        {
-            if (el.Name.LocalName.Equals("SqlTaskData", StringComparison.OrdinalIgnoreCase))
-            {
-                foreach (var attr in el.Attributes())
-                {
-                    if (attr.Name.LocalName.Equals("Connection", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return attr.Value;
-                    }
-                }
-            }
-        }
-        return null;
-    }
 
     private static string ExtractConnectionRefKey(string refValue)
     {

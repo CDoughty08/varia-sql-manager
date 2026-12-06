@@ -122,7 +122,8 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                 Status: update.Status,
                 DurationMs: update.DurationMs,
                 StartedAtMs: effectiveStart,
-                EndedAtMs: effectiveEnd);
+                EndedAtMs: effectiveEnd,
+                HostOrigin: string.IsNullOrWhiteSpace(update.HostOrigin) ? null : Clip(update.HostOrigin!, 160));
         }
     }
 
@@ -230,6 +231,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                     if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
                     if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
                     if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
+                    if (!string.IsNullOrEmpty(st.HostOrigin)) entry["hostOrigin"] = st.HostOrigin;
                     list.Add(entry);
                 }
                 _emit(new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -285,6 +287,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                 };
                 if (log.Code.HasValue) entry["code"] = log.Code.Value;
                 if (log.Rows.HasValue) entry["rows"] = log.Rows.Value;
+                if (!string.IsNullOrEmpty(log.HostOrigin)) entry["hostOrigin"] = log.HostOrigin;
                 list.Add(entry);
             }
             var payload = new Dictionary<string, object?>(StringComparer.Ordinal)

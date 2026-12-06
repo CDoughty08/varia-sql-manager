@@ -163,6 +163,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     private const int MaxExpressionEvalDepth = 8;
 
     private readonly Func<DateTime> _utcNow;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _hybridLeafIterations = new(StringComparer.OrdinalIgnoreCase);
     private int _packageErrorCount;
     private int _packageFailed;
 
@@ -202,6 +203,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
 
     public int IncrementPackageErrors() => Interlocked.Increment(ref _packageErrorCount);
     public void MarkPackageFailed() => Interlocked.Exchange(ref _packageFailed, 1);
+    public int NextHybridLeafIteration(string nodeId) => _hybridLeafIterations.AddOrUpdate(nodeId, 1, (_, prev) => prev + 1);
 
     public SsisVariableScope CreateChildScope(string name, SsisVariableScope parent, IEnumerable<DtsxVariable>? localVariables)
     {
@@ -647,14 +649,25 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         foreach (var (rawKey, overrideVal) in Options.VariableOverrides)
         {
             var (ns, name) = SsisVariableScope.ParseVariableName(rawKey);
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            // C2: Never allow overriding System::* variables (even via @[System::...] or bare names matching System::*).
+            if (string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase)) continue;
+
             if (RootScope.TryResolve(ns, name, out var existing) && existing is not null)
             {
+                if (string.Equals(existing.Namespace, "System", StringComparison.OrdinalIgnoreCase)
+                    || existing.ReadOnly
+                    || existing.EvaluateAsExpression)
+                {
+                    continue;
+                }
                 existing.Value = CoerceForVariable(overrideVal, existing.DataType);
                 if (existing.Sensitive && existing.Value is string s) Telemetry.RegisterSecret(s);
             }
             else
             {
                 var targetNs = string.IsNullOrEmpty(ns) ? "User" : ns;
+                if (string.Equals(targetNs, "System", StringComparison.OrdinalIgnoreCase)) continue;
                 RootScope.Define(new SsisRuntimeVariable
                 {
                     Namespace = targetNs,

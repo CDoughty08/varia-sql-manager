@@ -278,6 +278,30 @@ function handleRequest(id, envelope) {
         return respondErr(id, 'INVALID_PARAMS', 'stageId or packageXmlBase64 required.')
       }
 
+      if (params.variableOverrides && typeof params.variableOverrides === 'object') {
+        for (const k of Object.keys(params.variableOverrides)) {
+          if (k.toLowerCase().startsWith('system::')) {
+            return respondErr(id, 'INVALID_PARAMS', `Overriding System:: variable '${k}' is not permitted.`)
+          }
+        }
+      }
+
+      const sensitiveVarPattern = /(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|key|connection\s*string|connstr|credential|bearer)/i
+      const computeMockVariableMutations = () => {
+        if (!params.variableOverrides || typeof params.variableOverrides !== 'object') return undefined
+        const out = {}
+        for (const [k, spec] of Object.entries(params.variableOverrides)) {
+          if (!k.toLowerCase().startsWith('user::')) continue
+          if (sensitiveVarPattern.test(k)) continue
+          if (!spec || typeof spec !== 'object') continue
+          out[k] = {
+            dataType: typeof spec.dataType === 'string' ? spec.dataType : 'String',
+            ...(spec.value !== undefined ? { value: spec.value } : {})
+          }
+        }
+        return Object.keys(out).length > 0 ? out : undefined
+      }
+
       const runId = params.runId ?? randomUUID()
       const scope = params.scope ?? 'package'
       const targetBand = params.targetBand ?? '16.0'
@@ -363,6 +387,7 @@ function handleRequest(id, envelope) {
             ]
           })
           activeExecutions.delete(runId)
+          const mockMutations = computeMockVariableMutations()
           respondOk(id, {
             ok: true,
             status: 'succeeded',
@@ -373,6 +398,7 @@ function handleRequest(id, envelope) {
             droppedEvents: 0,
             skippedExecutableIds: skipped,
             message: 'Local SSIS execution succeeded.',
+            ...(mockMutations ? { variableMutations: mockMutations } : {}),
             ...(mode === 'exec-with-perf' ? {
               spans: [
                 {

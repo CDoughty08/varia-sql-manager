@@ -184,6 +184,16 @@ export {
   type SsisRemoteExtensionEditorServiceDeps
 } from './remote-extension-editor'
 export {
+  HYBRID_LOCAL_ORIGIN,
+  HybridExecutionCoordinator,
+  filterNonSensitiveHybridMutations,
+  formatRemoteHostOrigin,
+  type HybridEligibilityPlan,
+  type HybridExecutionCoordinatorOptions,
+  type HybridLeafCompleteParams,
+  type HybridLocalProviderLike
+} from './hybrid-coordinator'
+export {
   registerSsisStudioRemoteHostsIpc,
   syncRemoteHostsToRouter,
   type SsisStudioRemoteHostsIpcDeps
