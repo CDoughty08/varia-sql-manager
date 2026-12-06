@@ -82,9 +82,14 @@ internal sealed class RequestContext : IDisposable
     public Action? Unsent { get; set; }
 
     /// <summary>Called when the handler's result is dropped because a CANCEL or the deadline answered the request first, for
-    /// a handler whose result main never learns of otherwise (results.diff), so what it stored is released. A query's
-    /// results reached main in its events, so query.execute does not set it.</summary>
+    /// a handler whose result main never learns of otherwise (results.diff, results.view, results.distinct, results.identify),
+    /// so what it stored is released. A query's results reached main in its events, so query.execute does not set it.</summary>
     public Action? Dropped { get; set; }
+
+    /// <summary>Called once the handler's answer has won <see cref="TrySettle"/> and is about to be written to main, for
+    /// mutations (such as replacing an active view or row identity) that must not take effect if a cancel or encoding failure
+    /// discards the response.</summary>
+    public Action? Committed { get; set; }
 
     /// <summary>Tells the host the request was cancelled, once, whichever of a CANCEL or the deadline comes first.</summary>
     private void Announce()

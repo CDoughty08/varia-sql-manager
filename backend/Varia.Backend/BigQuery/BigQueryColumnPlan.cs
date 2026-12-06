@@ -694,11 +694,14 @@ internal sealed class BigQueryColumnPlan
 
     internal static bool IsJson(string text)
     {
+        if (string.IsNullOrWhiteSpace(text)) return false;
         try
         {
             var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = 64 });
-            while (reader.Read()) { }
-            return reader.BytesConsumed > 0;
+            if (!reader.Read()) return false;
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && !reader.TrySkip()) return false;
+            // Reject concatenated trailing JSON values (e.g. "1 2"): WriteRawValue must embed exactly one value.
+            return !reader.Read();
         }
         catch (JsonException) { return false; }
     }

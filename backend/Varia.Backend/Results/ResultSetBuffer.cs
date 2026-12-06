@@ -775,32 +775,44 @@ internal sealed class ResultSetBuffer
     internal SearchMemo? SearchMemo => Volatile.Read(ref searchMemo);
 
     /// <summary>Keeps a search's memo in place of the last, taking over the spare room its search reserved for it
-    /// (<see cref="TryReserveSpare"/>) and returning the last one's; a freed set keeps none and returns the room.</summary>
+    /// (<see cref="TryReserveSpare"/>) and returning the last one's; a released or windowed set keeps none and returns the room.</summary>
     internal void KeepSearchMemo(SearchMemo memo)
     {
+        bool refused;
         lock (gate)
         {
-            if (gone) { store.Return(Budget, memo.Bytes); return; }
-            if (searchMemo is { } last) ReturnLocked(last.Bytes);
-            charged += memo.Bytes;
-            Volatile.Write(ref searchMemo, memo);
+            if (gone || state == 2 || remote is not null) refused = true;
+            else
+            {
+                refused = false;
+                if (searchMemo is { } last) ReturnLocked(last.Bytes);
+                charged += memo.Bytes;
+                Volatile.Write(ref searchMemo, memo);
+            }
         }
+        if (refused) store.Return(Budget, memo.Bytes);
     }
 
     /// <summary>A diff's change index, kept from when results.diff wrote it until the set is freed; null for other sets.</summary>
     internal DiffIndex? DiffIndex => Volatile.Read(ref diffIndex);
 
     /// <summary>Keeps a diff's change index, taking over the bytes its writer reserved for it (<see cref="DiffIndex.Bytes"/>);
-    /// a freed set keeps none and returns them.</summary>
+    /// a released or windowed set keeps none and returns them.</summary>
     internal void KeepDiffIndex(DiffIndex index)
     {
+        bool refused;
         lock (gate)
         {
-            if (gone) { store.Return(Budget, index.Bytes); return; }
-            if (diffIndex is { } last) ReturnLocked(last.Bytes);
-            charged += index.Bytes;
-            Volatile.Write(ref diffIndex, index);
+            if (gone || state == 2 || remote is not null) refused = true;
+            else
+            {
+                refused = false;
+                if (diffIndex is { } last) ReturnLocked(last.Bytes);
+                charged += index.Bytes;
+                Volatile.Write(ref diffIndex, index);
+            }
         }
+        if (refused) store.Return(Budget, index.Bytes);
     }
 
     /// <summary>What the set holds of its query's budget now: its rows, metadata, change index and search memo.</summary>

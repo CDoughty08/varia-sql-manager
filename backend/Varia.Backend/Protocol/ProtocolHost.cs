@@ -70,6 +70,9 @@ internal sealed class ProtocolHost
     private IRequestDispatcher? dispatcher;
     private int responseLimit = ProtocolLimits.ResponseBody;
     private int exitCode = -1;
+    private int shuttingDown;
+    private int fatal;
+    private readonly ManualResetEventSlim shutdownDone = new();
     private int helloState;
     private bool helloSent;
 
@@ -77,7 +80,7 @@ internal sealed class ProtocolHost
     {
         this.options = options ?? new HostOptions();
         reader = new FrameReader(input, FrameDirection.ToBackend, ProtocolLimits.RequestBody);
-        outbound = new Outbound(output, () => Terminate(0));
+        outbound = new Outbound(output, () => _ = Shutdown());
         this.createDispatcher = createDispatcher;
         this.json = json;
         metadataSlots = new SemaphoreSlim(this.options.MetadataSlots);
@@ -103,7 +106,7 @@ internal sealed class ProtocolHost
             if (Hello(first.Value.Body) is { } refused) return refused;
             while (reader.Read() is { } frame)
             {
-                if (Volatile.Read(ref exitCode) >= 0) break;
+                if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) break;
                 if (Handle(frame) is { } fatal) return fatal;
             }
         }
@@ -134,14 +137,15 @@ internal sealed class ProtocolHost
         if (hello.TryGetProperty("maxFrameBytes", out var maxFrame) && maxFrame.TryGetInt32(out var mainLimit) && mainLimit > 0)
             responseLimit = Math.Min(ProtocolLimits.ResponseBody, mainLimit);
         // SqlService (and the SQL client stack) starts only once main has proven it speaks this protocol.
-        dispatcher = createDispatcher();
-        var budget = dispatcher.ResultBudget;
+        var created = createDispatcher();
+        Volatile.Write(ref dispatcher, created);
+        var budget = created.ResultBudget;
         var reply = new
         {
             Version = ProtocolLimits.Version, Generation = generation, Pid = Environment.ProcessId,
             Runtime = RuntimeInformation.FrameworkDescription, Platform = RuntimeInformation.OSDescription,
             SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString() ?? "",
-            MaxFrameBytes = ProtocolLimits.RequestBody, ResultBudget = new { budget.GlobalBytes, budget.QueryBytes }, Methods = dispatcher.Methods
+            MaxFrameBytes = ProtocolLimits.RequestBody, ResultBudget = new { budget.GlobalBytes, budget.QueryBytes }, Methods = created.Methods
         };
         outbound.Control(JsonBridge.EncodeFrame(FrameKind.Hello, 0, 0, reply, json, ProtocolLimits.ResponseBody, out _)!);
         Volatile.Write(ref helloSent, true);
@@ -279,7 +283,11 @@ internal sealed class ProtocolHost
                 throw;
             }
             // A CANCEL or the deadline answered first: the result is dropped, so what it stored for main goes too.
-            if (context.TrySettle()) Respond(answer, context.IsStream, sensitiveResponse);
+            if (context.TrySettle())
+            {
+                context.Committed?.Invoke();
+                Respond(answer, context.IsStream, sensitiveResponse);
+            }
             else
             {
                 if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
@@ -428,18 +436,24 @@ internal sealed class ProtocolHost
 
     private bool Event(uint id, object value, bool droppable)
     {
-        if (Volatile.Read(ref exitCode) >= 0) return false;
+        if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) return false;
         var limit = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         byte[]? frame;
         try { frame = JsonBridge.EncodeFrame(FrameKind.Event, id, 0, value, json, limit, out _); }
         catch (InvalidOperationException) { return false; }
         // Events are best effort and bounded at the source; the summary carries everything that matters.
-        if (frame is null || Volatile.Read(ref exitCode) >= 0) return false;
+        if (frame is null || Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) return false;
         return outbound.Control(frame, droppable);
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
     {
+        if (Volatile.Read(ref shuttingDown) != 0)
+        {
+            shutdownDone.Wait();
+            return Volatile.Read(ref exitCode);
+        }
+        Interlocked.Exchange(ref fatal, 1);
         if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
         outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
         {
@@ -459,21 +473,33 @@ internal sealed class ProtocolHost
         return Terminate(exit);
     }
 
-    /// <summary>stdin ended: main closed the pipe or exited. Cancel everything, give work a moment to stop, wait (bounded) for work
-    /// that must not end half done, and end every session (open transactions roll back when their connections close).</summary>
+    /// <summary>stdin ended or stdout broke: main closed the pipe or exited. Cancel everything, give work a moment to stop,
+    /// wait (bounded) for work that must not end half done, and end every session (open transactions roll back when their
+    /// connections close).</summary>
     private int Shutdown()
     {
         if (Volatile.Read(ref exitCode) >= 0) return exitCode;
-        try { dispatcher?.BeginShutdown(); } catch (Exception) { /* Best effort while exiting. */ }
-        foreach (var context in contexts.Values) context.Cancel(CancelReason.Shutdown, offThread: true);
-        try { dispatcher?.CancelAll(); } catch (Exception) { /* Best effort while exiting. */ }
-        try { Task.WaitAll([.. work.Keys], options.DrainTimeout); } catch (AggregateException) { }
-        // Main gives a generation with such work a longer grace (methodPolicies' drainMs) before it kills the process.
-        try { dispatcher?.DrainCommitted(); } catch (Exception) { /* Best effort while exiting. */ }
-        // Closing a session can wait on the network; main may already be gone, so never let that keep the process alive.
-        var disposed = Task.Run(() => dispatcher?.Dispose());
-        try { disposed.Wait(options.DrainTimeout); } catch (AggregateException) { /* Best effort while exiting. */ }
-        return Terminate(0);
+        if (Volatile.Read(ref fatal) != 0) return Volatile.Read(ref exitCode);
+        if (Interlocked.CompareExchange(ref shuttingDown, 1, 0) != 0)
+        {
+            shutdownDone.Wait();
+            return Volatile.Read(ref exitCode);
+        }
+        try
+        {
+            var active = Volatile.Read(ref dispatcher);
+            try { active?.BeginShutdown(); } catch (Exception) { /* Best effort while exiting. */ }
+            foreach (var context in contexts.Values) context.Cancel(CancelReason.Shutdown, offThread: true);
+            try { active?.CancelAll(); } catch (Exception) { /* Best effort while exiting. */ }
+            try { Task.WaitAll([.. work.Keys], options.DrainTimeout); } catch (AggregateException) { }
+            // Main gives a generation with such work a longer grace (methodPolicies' drainMs) before it kills the process.
+            try { active?.DrainCommitted(); } catch (Exception) { /* Best effort while exiting. */ }
+            // Closing a session can wait on the network; main may already be gone, so never let that keep the process alive.
+            var disposed = Task.Run(() => active?.Dispose());
+            try { disposed.Wait(options.DrainTimeout); } catch (AggregateException) { /* Best effort while exiting. */ }
+            return Terminate(0);
+        }
+        finally { shutdownDone.Set(); }
     }
 
     private int Terminate(int code)

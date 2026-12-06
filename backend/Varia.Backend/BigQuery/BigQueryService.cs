@@ -235,6 +235,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     public static readonly IReadOnlyDictionary<string, string> Labels = new Dictionary<string, string> { ["varia_client"] = "varia" };
 
     private readonly ConcurrentDictionary<string, BigQueryConnection> connections = new();
+    private readonly Common.RequestRegistry propertiesRunning = new(1024, "BigQuery properties");
+    internal int RunningProperties => propertiesRunning.Count;
 
     public BigQueryEnvironment Environment => environment;
     /// <summary>Connect's budget inside main's 45 s deadline (12 s inside its 15 s for a background reconnect); the checks shorten it.</summary>
@@ -288,6 +290,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     /// Results stay readable after a disconnect, as SQL Server's do.</summary>
     public bool Disconnect(string connectionId)
     {
+        propertiesRunning.Forget(connectionId);
         if (!connections.TryRemove(connectionId, out var connection)) return false;
         ForgetSessions(connection);
         connection.Dispose();
@@ -299,6 +302,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     /// job. FailedAborts counts the ends that failed, each kept for one retry.</summary>
     public async Task<DisconnectResult> DisconnectAsync(string connectionId, CancellationToken token)
     {
+        propertiesRunning.Forget(connectionId);
         if (!connections.TryRemove(connectionId, out var connection)) return new(false);
         var lease = connection.Lease();
         var idle = ForgetSessions(connection);
@@ -429,9 +433,9 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         try
         {
             if (impersonate is not null) loaded = loaded.Impersonate(impersonate, environment.Http);
-            var principal = await BigQueryIdentity.ResolveAsync(loaded, environment.Http, token);
+            var (principal, accessToken) = await BigQueryIdentity.ResolveWithTokenAsync(loaded, environment.Http, token);
             var pinned = new PinnedCredential(loaded, principal, environment.Http);
-            pinned.Verified(await BigQueryIdentity.TokenAsync(loaded.Credential, token));
+            pinned.Verified(accessToken);
             return (pinned, principal);
         }
         catch (Exception error) when (error is not RequestException && BigQueryErrors.Map(error, kind: kind, token: token) is RequestException mapped) { throw mapped; }
@@ -611,6 +615,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     {
         // A pending abort ends with the backend: its session is left to expire (docs/bigquery.md, Sessions).
         stopping.Cancel();
+        propertiesRunning.ForgetAll();
         foreach (var id in connections.Keys) Disconnect(id);
     }
 }

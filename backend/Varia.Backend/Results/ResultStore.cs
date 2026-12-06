@@ -773,9 +773,11 @@ internal sealed partial class ResultStore
 
     /// <summary>Keeps a view built for <paramref name="set"/>, whose order and overhead (<paramref name="charged"/> bytes) the
     /// caller has reserved from the set's budget: they are returned when the view goes. <paramref name="replaces"/> names a
-    /// view of the same set this one supersedes; past <see cref="MaxViewsPerResult"/> the set's oldest view goes. Throws
-    /// RESULT_RELEASED, returning the charge, when the set was released while the view was built.</summary>
-    public ResultView AddView(ResultSetBuffer set, int[] order, IReadOnlyList<ViewKey> keys, bool approximate, bool complete, long charged, uint? replaces, long baseRows = long.MaxValue, long[]? unitBlocks = null)
+    /// view of the same set this one supersedes immediately; <paramref name="deferReplaces"/> names a view the caller will
+    /// close once its response commits (excluded from <see cref="MaxViewsPerResult"/> eviction meanwhile so a late cancel
+    /// leaves it intact). Past <see cref="MaxViewsPerResult"/> the set's oldest view goes. Throws RESULT_RELEASED, returning
+    /// the charge, when the set was released while the view was built.</summary>
+    public ResultView AddView(ResultSetBuffer set, int[] order, IReadOnlyList<ViewKey> keys, bool approximate, bool complete, long charged, uint? replaces, long baseRows = long.MaxValue, long[]? unitBlocks = null, uint? deferReplaces = null)
     {
         List<ResultView> dropped = [];
         ResultView view;
@@ -794,7 +796,7 @@ internal sealed partial class ResultStore
                 throw SqlService.RemoteRefused();
             }
             if (replaces is { } old && views.TryGetValue(old, out var replaced) && replaced.Set == set && views.Remove(old)) dropped.Add(replaced);
-            var own = views.Values.Where(item => item.Set == set).OrderBy(item => item.ViewId).ToList();
+            var own = views.Values.Where(item => item.Set == set && item.ViewId != deferReplaces).OrderBy(item => item.ViewId).ToList();
             for (var i = 0; i <= own.Count - MaxViewsPerResult; i++)
             {
                 views.Remove(own[i].ViewId);
@@ -886,7 +888,8 @@ internal sealed partial class ResultStore
     }
 
     /// <summary>Keeps <paramref name="identity"/> as its result's row identities, replacing any it had; the caller reserved its
-    /// charge, which is returned when it goes. Throws RESULT_RELEASED, returning the charge, when the result went meanwhile.</summary>
+    /// charge, which is returned when it goes. Throws RESULT_RELEASED or REMOTE_RESULT, returning the charge, when the result
+    /// went or switched to windowed meanwhile.</summary>
     public void SetIdentity(ResultIdentity identity)
     {
         var set = identity.Set;
@@ -898,10 +901,40 @@ internal sealed partial class ResultStore
                 Return(set.Budget, identity.Charged);
                 throw new RequestException("RESULT_RELEASED", "These results were closed. Execute the query again to see them.");
             }
+            if (set.IsRemote)
+            {
+                Return(set.Budget, identity.Charged);
+                throw SqlService.RemoteRefused();
+            }
             identities.Remove(set.ResultId, out replaced);
             identities[set.ResultId] = identity;
         }
         if (replaced is not null) Return(set.Budget, replaced.Charged);
+    }
+
+    /// <summary>Installs <paramref name="identity"/> when its result is still stored in memory; otherwise returns its charge
+    /// without throwing (used on deferred response commit after <c>TrySettle</c>).</summary>
+    public bool TrySetIdentity(ResultIdentity identity)
+    {
+        var set = identity.Set;
+        ResultIdentity? replaced = null;
+        bool installed;
+        lock (gate)
+        {
+            if (!sets.ContainsKey(set.ResultId) || set.IsReleased || set.IsRemote)
+            {
+                installed = false;
+            }
+            else
+            {
+                identities.Remove(set.ResultId, out replaced);
+                identities[set.ResultId] = identity;
+                installed = true;
+            }
+        }
+        if (!installed) Return(set.Budget, identity.Charged);
+        else if (replaced is not null) Return(set.Budget, replaced.Charged);
+        return installed;
     }
 
     public ResultIdentity? FindIdentity(uint resultId)

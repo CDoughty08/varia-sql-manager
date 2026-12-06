@@ -39,9 +39,13 @@ internal sealed partial class BigQueryService
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var watch = Stopwatch.StartNew();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var entry = propertiesRunning.Register(args.RequestId, args.ConnectionId, budget);
         budget.CancelAfter(PreConnectLimit);
         try
         {
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(Find(args.ConnectionId), connection))
+                throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
             if (dataset)
             {
                 var found = await MetadataAsync(connection, BqMethod.DatasetsGet, t => connection.Client.Service.Datasets.Get(args.Project, args.Dataset).ExecuteAsync(t), budget.Token);
@@ -61,10 +65,18 @@ internal sealed partial class BigQueryService
             if (!args.Dataset.StartsWith('_')) ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table, tableFetch);
             return MapTable(table, args.Name, fullName, watch.ElapsedMilliseconds);
         }
-        catch (Exception error) when (error is not RequestException { Code: "INVALID_PARAMS" })
+        catch (Exception) when (entry.Forgotten && !token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "The operation was cancelled.");
+        }
+        catch (Exception error) when (error is not RequestException { Code: "INVALID_PARAMS" or "NOT_CONNECTED" })
         {
             var permission = dataset ? "bigquery.datasets.get" : routine ? "bigquery.routines.get" : "bigquery.tables.get";
             throw BigQueryErrors.Map(error, args.Project, permission, token: token);
+        }
+        finally
+        {
+            propertiesRunning.Unregister(args.RequestId, entry);
         }
     }
 
