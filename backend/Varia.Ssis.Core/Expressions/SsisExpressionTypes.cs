@@ -1,3 +1,4 @@
+using System.Data.SqlTypes;
 using System.Globalization;
 
 namespace Varia.Ssis.Core.Expressions;
@@ -349,6 +350,8 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
     public static SsisValue FromR8(double v) => new(SsisDataType.R8, v);
     public static SsisValue FromDecimal(decimal v, int scale = 4) => new(SsisDataType.Decimal(scale), v);
     public static SsisValue FromNumeric(decimal v, int precision = 18, int scale = 2) => new(SsisDataType.Numeric(precision, scale), v);
+    public static SsisValue FromSqlDecimal(SqlDecimal v, int? precision = null, int? scale = null) =>
+        new(SsisDataType.Numeric(precision ?? v.Precision, scale ?? v.Scale), v);
     public static SsisValue FromString(string v, int? length = null) =>
         new(SsisDataType.Wstr(length ?? Math.Max(1, Math.Min(4000, v.Length))), v);
     public static SsisValue FromDateTime(DateTime v, SsisDataType? type = null) =>
@@ -372,6 +375,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
             decimal d => DataType.Scale is int scale && scale >= 0 && scale <= 28
                 ? d.ToString("F" + scale, CultureInfo.InvariantCulture)
                 : d.ToString(CultureInfo.InvariantCulture),
+            SqlDecimal sd => FormatSqlDecimal(sd, DataType.Scale),
             IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture),
             _ => RawValue.ToString() ?? string.Empty
         };
@@ -441,6 +445,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
             case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
                 if (trimmed.Length == 0) { result = new SsisValue(dataType, 0m); return true; }
                 if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec)) { result = new SsisValue(dataType, dec); return true; }
+                if (TryParseSqlDecimal(trimmed, out var sd)) { result = new SsisValue(dataType, sd); return true; }
                 result = Null(dataType); return false;
             case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
                 or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
@@ -475,5 +480,43 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
                 result = new SsisValue(dataType, raw);
                 return true;
         }
+    }
+
+    internal static bool TryParseSqlDecimal(string text, out SqlDecimal value)
+    {
+        value = default;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            var trimmed = text.Trim();
+            // Reject thousands separators / scientific notation not valid for SqlDecimal.Parse
+            var parsed = SqlDecimal.Parse(trimmed);
+            if (parsed.IsNull) return false;
+            value = parsed;
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or SqlTypeException)
+        {
+            return false;
+        }
+    }
+
+    private static string FormatSqlDecimal(SqlDecimal sd, int? targetScale)
+    {
+        if (sd.IsNull) return "NULL";
+        if (targetScale is int scale && scale >= 0 && scale <= 38 && sd.Scale != scale)
+        {
+            try
+            {
+                var intDigits = sd.Precision - sd.Scale;
+                var targetPrec = (byte)Math.Clamp(intDigits + scale, Math.Max(1, scale), 38);
+                sd = SqlDecimal.ConvertToPrecScale(sd, targetPrec, (byte)scale);
+            }
+            catch (SqlTruncateException)
+            {
+                // Keep original representation if rescaling would overflow precision 38.
+            }
+        }
+        return sd.ToString();
     }
 }

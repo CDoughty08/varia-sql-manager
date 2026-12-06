@@ -38,6 +38,12 @@ public sealed record SsisConditionalNode(
     int Start,
     int Length) : SsisExprNode(Start, Length);
 
+public sealed record SsisAssignmentNode(
+    SsisVariableRefNode Target,
+    SsisExprNode Value,
+    int Start,
+    int Length) : SsisExprNode(Start, Length);
+
 public sealed record SsisFunctionCallNode(
     string FunctionName,
     IReadOnlyList<SsisExprNode> Arguments,

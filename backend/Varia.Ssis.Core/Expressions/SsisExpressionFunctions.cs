@@ -1,3 +1,4 @@
+using System.Data.SqlTypes;
 using System.Globalization;
 
 namespace Varia.Ssis.Core.Expressions;
@@ -309,7 +310,15 @@ internal static class SsisExpressionFunctions
             state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue, "TOKEN occurrence must be >= 1.", call.Arguments[2]);
             return null;
         }
-        var parts = s!.Split(delims!.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
+        if (s!.Length == 0)
+        {
+            return SsisValue.FromString(string.Empty);
+        }
+        if (delims!.Length == 0)
+        {
+            return SsisValue.FromString(occ.Value == 1 ? s : string.Empty);
+        }
+        var parts = s.Split(delims.ToCharArray(), StringSplitOptions.None);
         return SsisValue.FromString(occ.Value <= parts.Length ? parts[occ.Value - 1] : string.Empty);
     }
 
@@ -320,7 +329,15 @@ internal static class SsisExpressionFunctions
         var delims = RequireString(args[1], call.Arguments[1], state);
         if ((!args[0].IsNull && s is null) || (!args[1].IsNull && delims is null)) return null;
         if (args[0].IsNull || args[1].IsNull) return SsisValue.Null(SsisDataType.I4);
-        var parts = s!.Split(delims!.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
+        if (s!.Length == 0)
+        {
+            return SsisValue.FromI4(0);
+        }
+        if (delims!.Length == 0)
+        {
+            return SsisValue.FromI4(1);
+        }
+        var parts = s.Split(delims.ToCharArray(), StringSplitOptions.None);
         return SsisValue.FromI4(parts.Length);
     }
 
@@ -357,6 +374,8 @@ internal static class SsisExpressionFunctions
             "mi" or "n" or "minute" => d.Minute,
             "ss" or "s" or "second" => d.Second,
             "ms" or "millisecond" => d.Millisecond,
+            "mcs" or "microsecond" => (int)((d.Ticks % TimeSpan.TicksPerSecond) / 10L),
+            "ns" or "nanosecond" => (int)((d.Ticks % TimeSpan.TicksPerSecond) * 100L),
             _ => null
         };
         if (val is null)
@@ -391,6 +410,8 @@ internal static class SsisExpressionFunctions
                 "mi" or "n" or "minute" => d.AddMinutes(n),
                 "ss" or "s" or "second" => d.AddSeconds(n),
                 "ms" or "millisecond" => d.AddMilliseconds(n),
+                "mcs" or "microsecond" => d.AddTicks(n * 10L),
+                "ns" or "nanosecond" => d.AddTicks(n / 100L),
                 _ => null
             };
             if (next is null)
@@ -429,6 +450,8 @@ internal static class SsisExpressionFunctions
             "mi" or "n" or "minute" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, 0)).TotalMinutes,
             "ss" or "s" or "second" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, e.Second) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, s.Second)).TotalSeconds,
             "ms" or "millisecond" => (long)(e - s).TotalMilliseconds,
+            "mcs" or "microsecond" => (e.Ticks - s.Ticks) / 10L,
+            "ns" or "nanosecond" => (e.Ticks - s.Ticks) * 100L,
             _ => null
         };
         if (diff is null)
@@ -463,6 +486,7 @@ internal static class SsisExpressionFunctions
                 float v => new SsisValue(SsisDataType.R4, MathF.Abs(v)),
                 double v => SsisValue.FromR8(Math.Abs(v)),
                 decimal v => new SsisValue(args[0].DataType, Math.Abs(v)),
+                SqlDecimal v => new SsisValue(args[0].DataType, SqlDecimal.Abs(v)),
                 _ => args[0] // Unsigned types are already non-negative
             };
         }
@@ -481,11 +505,15 @@ internal static class SsisExpressionFunctions
 
         if (args[0].DataType.IsDecimalLike)
         {
-            var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
             var intType = args[0].DataType with { Scale = 0 };
+            if (args[0].RawValue is SqlDecimal sd)
+            {
+                return new SsisValue(intType, ceiling ? SqlDecimal.Ceiling(sd) : SqlDecimal.Floor(sd));
+            }
+            var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
             return new SsisValue(intType, ceiling ? Math.Ceiling(m) : Math.Floor(m));
         }
-        var d = Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture);
+        var d = ToDouble(args[0]);
         return SsisValue.FromR8(ceiling ? Math.Ceiling(d) : Math.Floor(d));
     }
 
@@ -494,7 +522,7 @@ internal static class SsisExpressionFunctions
         if (!RequireArgCount(call, 1, state)) return null;
         if (!RequireNumeric(args[0], call.Arguments[0], state)) return null;
         if (args[0].IsNull) return SsisValue.Null(SsisDataType.R8);
-        var res = fn(Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture));
+        var res = fn(ToDouble(args[0]));
         if (!double.IsFinite(res))
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"{call.FunctionName} result overflowed DT_R8.", call);
@@ -508,7 +536,7 @@ internal static class SsisExpressionFunctions
         if (!RequireArgCount(call, 1, state)) return null;
         if (!RequireNumeric(args[0], call.Arguments[0], state)) return null;
         if (args[0].IsNull) return SsisValue.Null(SsisDataType.R8);
-        var d = Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture);
+        var d = ToDouble(args[0]);
         if (d <= 0d)
         {
             state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue, $"{call.FunctionName} requires a positive argument.", call.Arguments[0]);
@@ -522,7 +550,7 @@ internal static class SsisExpressionFunctions
         if (!RequireArgCount(call, 1, state)) return null;
         if (!RequireNumeric(args[0], call.Arguments[0], state)) return null;
         if (args[0].IsNull) return SsisValue.Null(SsisDataType.R8);
-        var d = Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture);
+        var d = ToDouble(args[0]);
         if (d < 0d)
         {
             state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue, "SQRT requires a non-negative argument.", call.Arguments[0]);
@@ -536,9 +564,7 @@ internal static class SsisExpressionFunctions
         if (!RequireArgCount(call, 2, state)) return null;
         if (!RequireNumeric(args[0], call.Arguments[0], state) || !RequireNumeric(args[1], call.Arguments[1], state)) return null;
         if (args[0].IsNull || args[1].IsNull) return SsisValue.Null(SsisDataType.R8);
-        var res = Math.Pow(
-            Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture),
-            Convert.ToDouble(args[1].RawValue, CultureInfo.InvariantCulture));
+        var res = Math.Pow(ToDouble(args[0]), ToDouble(args[1]));
         if (!double.IsFinite(res))
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "POWER result overflowed or is undefined.", call);
@@ -558,6 +584,13 @@ internal static class SsisExpressionFunctions
         var digits = length!.Value;
         if (args[0].DataType.IsDecimalLike)
         {
+            if (args[0].RawValue is SqlDecimal sd)
+            {
+                var rounded = SqlDecimal.Round(sd, digits);
+                var nextScale = digits >= 0 ? Math.Min(digits, 38) : 0;
+                var nextType = args[0].DataType with { Scale = nextScale };
+                return new SsisValue(nextType, rounded);
+            }
             var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
             if (digits >= 0)
             {
@@ -570,7 +603,7 @@ internal static class SsisExpressionFunctions
             return new SsisValue(zeroScaleType, Math.Round(m / factor, 0, MidpointRounding.AwayFromZero) * factor);
         }
 
-        var d = Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture);
+        var d = ToDouble(args[0]);
         if (digits >= 0)
         {
             return SsisValue.FromR8(Math.Round(d, Math.Min(digits, 15), MidpointRounding.AwayFromZero));
@@ -584,9 +617,14 @@ internal static class SsisExpressionFunctions
         if (!RequireArgCount(call, 1, state)) return null;
         if (!RequireNumeric(args[0], call.Arguments[0], state)) return null;
         if (args[0].IsNull) return SsisValue.Null(SsisDataType.I4);
-        var d = Convert.ToDouble(args[0].RawValue, CultureInfo.InvariantCulture);
+        if (args[0].RawValue is SqlDecimal sd) return SsisValue.FromI4((int)SqlDecimal.Sign(sd).Value);
+        var d = ToDouble(args[0]);
         return SsisValue.FromI4(Math.Sign(d));
     }
+
+    private static double ToDouble(SsisValue value) => value.RawValue is SqlDecimal sd
+        ? sd.ToDouble()
+        : Convert.ToDouble(value.RawValue, CultureInfo.InvariantCulture);
 
     // ---- Argument helpers ----
 
