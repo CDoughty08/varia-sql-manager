@@ -119,4 +119,39 @@ describe('QuickInput across popout and main windows (H55)', () => {
     expect(quickInput.visible).toBe(false)
     expect(document.body.querySelector('.quick-input')).toBeNull()
   })
+
+  it('falls back from a closed popout or disconnected anchor to the active workbench document', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const popout = makeFakePopout(() => false)
+    ;(popout.win as { closed: boolean }).closed = true
+    const closedAnchor = popout.doc.createElement('button')
+    closedAnchor.getBoundingClientRect = () => ({ left: 10, right: 110, bottom: 30, top: 6, width: 100, height: 24, x: 10, y: 6, toJSON: () => ({}) })
+    popout.doc.body.append(closedAnchor)
+
+    const focus = fakeFocus('editor')
+    const clock = manualTimers()
+    const quickInput = new QuickInputService(focus.adapter, clock.timers)
+    cleanups.push(() => quickInput.dispose())
+    const workbench = { quickInput, platform: 'win32' } as unknown as Workbench
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(QuickInput) }))
+    })
+
+    // Closed popout anchor must NOT portal into the closed popout document; falls back to main document.
+    await act(async () => {
+      quickInput.show({ ariaLabel: 'Search', placeholder: 'Search', noun: 'items', items: [{ id: 'a', label: 'Alpha' }], anchor: closedAnchor, onDidAccept: () => {} })
+    })
+    expect(popout.doc.body.querySelector('.quick-input')).toBeNull()
+    expect(document.body.querySelector('.quick-input')).not.toBeNull()
+
+    // Disconnected anchor in an open popout must also fall back to the active document.
+    ;(popout.win as { closed: boolean }).closed = false
+    closedAnchor.remove()
+    await act(async () => { quickInput.hide('cancel') })
+    await act(async () => {
+      quickInput.show({ ariaLabel: 'Search', placeholder: 'Search', noun: 'items', items: [{ id: 'b', label: 'Beta' }], anchor: closedAnchor, onDidAccept: () => {} })
+    })
+    expect(popout.doc.body.querySelector('.quick-input')).toBeNull()
+    expect(document.body.querySelector('.quick-input')).not.toBeNull()
+  })
 })

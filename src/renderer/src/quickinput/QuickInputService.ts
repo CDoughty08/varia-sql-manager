@@ -48,6 +48,7 @@ export interface QuickInputMessage {
 /** What the widget opens below, centred on it, instead of the top of the window: the element the user opened it from. */
 export interface QuickInputAnchor {
   readonly ownerDocument?: Document | null
+  readonly isConnected?: boolean
   getBoundingClientRect(): { readonly left: number; readonly right: number; readonly bottom: number }
 }
 export interface QuickPickOptions<T extends QuickPickItem> {

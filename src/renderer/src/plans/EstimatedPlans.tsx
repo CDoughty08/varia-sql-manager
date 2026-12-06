@@ -1,20 +1,26 @@
 import { useMemo } from 'react'
 import type { EstimatedPlanState } from '../services/queries'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { documentProvider } from '../documents'
 import EmptyState from '../kit/EmptyState'
 import PlanViewer from './PlanViewer'
 
 export default function EstimatedPlans({ state, tabId, visible }: { state: EstimatedPlanState; tabId: string; visible: boolean }) {
   const { documents, queries, connections, planPreparation } = useWorkbench()
   useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
-  const connectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(item => item.id === tabId)?.connectionId ?? '')
-  const multiMode = useServiceSelector(documents, snapshot => !!snapshot.documents.find(item => item.id === tabId)?.multiMode)
-  useServiceSelector(documents, snapshot => snapshot.busy)
-  useServiceSelector(connections, list => {
-    const conn = connectionId ? list.find(item => item.id === connectionId) : undefined
-    return conn ? `${conn.id}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}` : ''
+  const docState = useServiceSelector(documents, snapshot => {
+    const tab = snapshot.documents.find(item => item.id === tabId)
+    return tab ? `${tab.connectionId ?? ''}:${tab.multiMode ? 1 : 0}:${documentProvider(tab)}` : ''
   })
-  const canEstimate = !multiMode && queries.canExecute(tabId)
+  const connectionId = docState.split(':')[0]
+  const tab = documents.get(tabId)
+  useServiceSelector(documents, snapshot => snapshot.busy)
+  const connState = useServiceSelector(connections, list => {
+    const conn = connectionId ? list.find(item => item.id === connectionId) : undefined
+    return conn ? `${conn.id}:${conn.providerId}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}` : ''
+  })
+  const isBigQuery = documentProvider(tab) === 'bigquery' || connState.includes(':bigquery:')
+  const canEstimate = !!tab && !tab.multiMode && !isBigQuery && queries.canExecute(tabId)
   const sources = useMemo(() => state.result?.plans.map((plan, index) => ({
     key: `${state.requestId}:${index}`, label: `Estimated plan ${index + 1} · Batch ${plan.batchNumber}, repetition ${plan.iteration}`,
     batchLabel: `Estimated · Batch ${plan.batchNumber}${plan.iteration > 1 ? `, repetition ${plan.iteration}` : ''}`,

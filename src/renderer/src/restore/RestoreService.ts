@@ -239,10 +239,10 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (wanted.length === 0) {
       const pending = this.reads.get(id)?.get('files')
       if (pending) { this.reads.get(id)!.delete('files'); this.cancel([pending]) }
-      if (state.files !== 'ready') this.patch(id, { files: 'ready' })
+      if (state.files !== 'ready') this.patch(id, { files: 'ready', ...state.files === 'failed' ? { error: undefined } : {} })
       return
     }
-    this.patch(id, { files: 'loading' })
+    this.patch(id, { files: 'loading', error: undefined })
     for (const set of wanted) {
       const source: RestoreSource = uuid.test(set.id) && restoreSetIdPattern.test(set.id) ? { kind: 'historyFiles', setId: set.id } : { kind: 'mediaFiles', devices: set.devices, file: set.position }
       const model = await this.read(id, 'files', source)

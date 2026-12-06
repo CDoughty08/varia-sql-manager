@@ -34,7 +34,7 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
       documentBusy: busy
     }
   } : { tabId }
-  const canReset = !!tab && isQueryDocument(tab) && !tab.multiMode && !running && !busy && runs.length > 0
+  const canReset = !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !running && !busy && runs.length > 0
   return <div className="client-statistics">
     <div className="client-statistics-tools">
       <label>Execution <select aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => choose(event.target.value)}>

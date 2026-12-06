@@ -81,6 +81,13 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(btn().disabled).toBe(true)
     await act(async () => { pendingQuery.resolve({ ok: true, value: { status: 'completed', elapsedMs: 1, messages: [], resultSets: [] } as unknown as QueryResult }); await execPromise })
     expect(btn().disabled).toBe(false)
+
+    // Switching Tab A to BigQuery disables Tab A's estimate button reactively (SQL Server only).
+    fixture.connect({ ...connectionInfo('bq1'), providerId: 'bigquery' })
+    await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'bq1' }) })
+    expect(btn().disabled).toBe(true)
+    await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
+    expect(btn().disabled).toBe(false)
   })
 
   it('ClientStatisticsPane resets only its own tabId even when another tab is active and running or multi-server', async () => {
@@ -117,6 +124,15 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await act(async () => { execPromise = fixture.queries.execute(tabA.id) })
     expect(resetBtn().disabled).toBe(true)
     await act(async () => { pendingQuery.resolve({ ok: true, value: { status: 'completed', elapsedMs: 1, messages: [], resultSets: [] } as unknown as QueryResult }); await execPromise })
+    expect(resetBtn().disabled).toBe(false)
+
+    // Switching Tab A to BigQuery disables Reset Statistics reactively and refuses command execution.
+    fixture.connect({ ...connectionInfo('bq1'), providerId: 'bigquery' })
+    await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'bq1' }) })
+    expect(resetBtn().disabled).toBe(true)
+    await act(async () => { await fixture.commands.execute('query.resetClientStatistics', { tabId: tabA.id, state: { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentIsMultiServer: false, queryRunning: false, documentBusy: false } }, 'toolbar') })
+    expect(fixture.queries.statistics.getSnapshot()[tabA.id]).toHaveLength(1)
+    await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
     expect(resetBtn().disabled).toBe(false)
 
     // Clicking Reset Statistics in Tab A resets ONLY Tab A and preserves Tab B's statistics.

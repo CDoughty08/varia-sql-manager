@@ -96,9 +96,11 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const searched = activeRecording ? '' : query
   const parsed = useMemo(() => parseShortcutQuery(searched), [searched])
   const groups = useMemo(() => filterShortcutRows(rows, searched, activeRecording && record.length ? record : undefined), [rows, searched, activeRecording, record])
+  const multiCursorModifier = linked?.multiCursorModifier
   const gestures = useMemo(
-    () => view === 'all' && showsKind(parsed, 'mouse') && !(activeRecording && record.length) && !parsed.tokens.some(token => token.name !== 'kind') ? gestureRows(draft, platform, searched, linked) : [],
-    [view, parsed, activeRecording, record.length, draft, platform, searched, linked]
+    () => view === 'all' && showsKind(parsed, 'mouse') && !(activeRecording && record.length) && !parsed.tokens.some(token => token.name !== 'kind')
+      ? gestureRows(draft, platform, searched, multiCursorModifier ? { multiCursorModifier } : undefined) : [],
+    [view, parsed, activeRecording, record.length, draft, platform, searched, multiCursorModifier]
   )
   const platformRows = useMemo(() => byPlatform ? Object.fromEntries(allPlatforms.map(item => [item, new Map(commandRows(draft, item).map(row => [row.id, row]))])) as unknown as Record<Platform, ReadonlyMap<CommandId, CommandRow>> : undefined, [byPlatform, draft])
   const counts = useMemo(() => chipCounts(rows), [rows])

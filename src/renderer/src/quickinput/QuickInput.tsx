@@ -37,10 +37,17 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly MatchRan
 const accessibleName = ({ item, group }: QuickInputRow): string => item.ariaLabel ?? [item.label, item.description, item.keybinding?.aria, group].filter(Boolean).join(', ')
 
 /** The quick input widget, rendered once at the root of the app; it shows whatever picker `QuickInputService` holds. */
+const liveAnchorDocument = (anchor: QuickInputView['anchor']): Document | undefined => {
+  if (!anchor || anchor.isConnected === false) return undefined
+  const doc = anchor.ownerDocument
+  if (!doc || !doc.defaultView || doc.defaultView.closed) return undefined
+  return doc
+}
+
 export default function QuickInput() {
   const { quickInput } = useWorkbench()
   const view = useServiceSnapshot(quickInput)
-  const anchorDoc = view.anchor?.ownerDocument ?? undefined
+  const anchorDoc = liveAnchorDocument(view.anchor)
   // Opens in the anchor's window (or the currently active window) and follows re-invocations across windows.
   const surface = useMemo(
     () => view.visible ? anchorDoc ?? windows.activeDocument() ?? document : undefined,

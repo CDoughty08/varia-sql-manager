@@ -102,12 +102,12 @@ export function queryContribution(
       run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.parse(args?.tabId) }
     }),
     commands.register('query.estimatePlan', {
-      when: args => executesAttached(args?.tabId),
-      run: args => { if (executesAttached(args?.tabId)) return queries.estimate(args?.tabId) }
+      when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },
+      run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.estimate(args?.tabId) }
     }),
     commands.register('query.estimateSessionPlan', {
-      when: args => executesAttached(args?.tabId),
-      run: args => { if (executesAttached(args?.tabId)) return queries.estimate(args?.tabId, 'session') }
+      when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },
+      run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.estimate(args?.tabId, 'session') }
     }),
     // Don't ask again in this tab, or ask again: only while the prompt is on in Options and for one of the tab's connections.
     commands.register('query.askBeforeCostlyQueries', {
@@ -159,8 +159,8 @@ export function queryContribution(
       }
     }),
     commands.register('query.resetClientStatistics', {
-      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && !queries.isRunning(tab.id) && !documents.getSnapshot().busy },
-      run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy },
+      run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
     }),
     commands.register('query.changeConnection', { run: () => {
       const tab = documents.active

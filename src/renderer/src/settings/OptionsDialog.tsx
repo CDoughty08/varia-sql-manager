@@ -297,7 +297,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   useEffect(() => { void shortcuts.reload() }, [shortcuts])
   useEffect(() => { setShortcutEdit(edit => followStored(edit, shortcutsState)) }, [shortcutsState])
   const stagedShortcuts = stagedChanges(shortcutDraft, shortcutEdit.base.file)
-  const linked = { multiCursorModifier: draft['textEditor.multiCursorModifier'] === 'ctrlCmd' ? 'ctrlCmd' as const : 'alt' as const }
+  const multiCursorModifier = draft['textEditor.multiCursorModifier'] === 'ctrlCmd' ? 'ctrlCmd' as const : 'alt' as const
+  const linked = useMemo(() => ({ multiCursorModifier }), [multiCursorModifier])
   const capture = useMemo<CaptureSource>(() => (onChord, options) => keybindings.capture(onChord, options), [keybindings])
 
   const [page, setPage] = useState(() => firstPage(requested && pageById(requested) ? requested : 'environment.general'))
