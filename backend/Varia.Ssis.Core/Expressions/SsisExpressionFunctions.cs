@@ -310,15 +310,13 @@ internal static class SsisExpressionFunctions
             state.AddError(SsisExpressionDiagnosticCodes.InvalidArgumentValue, "TOKEN occurrence must be >= 1.", call.Arguments[2]);
             return null;
         }
-        if (s!.Length == 0)
+        if (s!.Length == 0 || delims!.Length == 0)
         {
             return SsisValue.FromString(string.Empty);
         }
-        if (delims!.Length == 0)
-        {
-            return SsisValue.FromString(occ.Value == 1 ? s : string.Empty);
-        }
-        var parts = s.Split(delims.ToCharArray(), StringSplitOptions.None);
+        // Verified empirically against live Microsoft SSIS 17.0 (DTExec / ManagedDTS):
+        // TOKEN skips consecutive, leading, and trailing delimiters (wcstok / RemoveEmptyEntries semantics).
+        var parts = s.Split(delims.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
         return SsisValue.FromString(occ.Value <= parts.Length ? parts[occ.Value - 1] : string.Empty);
     }
 
@@ -329,16 +327,14 @@ internal static class SsisExpressionFunctions
         var delims = RequireString(args[1], call.Arguments[1], state);
         if ((!args[0].IsNull && s is null) || (!args[1].IsNull && delims is null)) return null;
         if (args[0].IsNull || args[1].IsNull) return SsisValue.Null(SsisDataType.I4);
-        if (s!.Length == 0)
+        if (delims!.Length == 0)
         {
             return SsisValue.FromI4(0);
         }
-        if (delims!.Length == 0)
-        {
-            return SsisValue.FromI4(1);
-        }
-        var parts = s.Split(delims.ToCharArray(), StringSplitOptions.None);
-        return SsisValue.FromI4(parts.Length);
+        // Verified empirically against live Microsoft SSIS 17.0 (DTExec / ManagedDTS):
+        // TOKENCOUNT skips consecutive/leading/trailing delimiters and returns 1 when zero non-empty tokens remain.
+        var parts = s!.Split(delims.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
+        return SsisValue.FromI4(parts.Length == 0 ? 1 : parts.Length);
     }
 
     // ---- Date/Time functions ----

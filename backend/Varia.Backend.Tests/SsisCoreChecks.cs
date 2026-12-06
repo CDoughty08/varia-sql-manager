@@ -922,6 +922,15 @@ internal static class SsisCoreChecks
                     <DTS:Password DTS:Sensitive="1">var-unknown-secret</DTS:Password>
                   </UnknownVarBlock>
                 </DTS:Variable>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="SafeObjectVar">
+                  <DTS:VariableValue DTS:DataType="13" DTS:DataSubType="ManagedSerializable"><SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema"><SOAP-ENV:Body><xsd:anyType id="ref-1" /></SOAP-ENV:Body></SOAP-ENV:Envelope></DTS:VariableValue>
+                </DTS:Variable>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="UnmarkedEncryptedObjVar">
+                  <DTS:VariableValue DTS:DataType="13"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">unmarked-var-encrypted-secret</EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="UnmarkedNestedSecretObjVar">
+                  <DTS:VariableValue DTS:DataType="13"><ObjectPayload><SafeTag>keep-me-payload</SafeTag><DTS:Password DTS:Sensitive="1">nested-obj-secret</DTS:Password><Inner DTS:ConnectionString="Data Source=db02;Password=nested-conn-secret;" /></ObjectPayload></DTS:VariableValue>
+                </DTS:Variable>
               </DTS:Variables>
               <DTS:Executables>
                 <DTS:Executable DTS:refId="Package\DFT" DTS:CreationName="Microsoft.Pipeline" DTS:ObjectName="DFT">
@@ -969,12 +978,19 @@ internal static class SsisCoreChecks
         var strippedDtsx = DtsxSerializer.Write(secPkg, DtsxSaveMode.CleanGit);
         check(strippedDtsx.Contains("Data Source=db01", StringComparison.Ordinal)
             && strippedDtsx.Contains("https://safe.example.invalid", StringComparison.Ordinal)
+            && strippedDtsx.Contains("DTS:DataSubType=\"ManagedSerializable\"", StringComparison.Ordinal)
+            && strippedDtsx.Contains("SOAP-ENV:Envelope", StringComparison.Ordinal)
+            && strippedDtsx.Contains("keep-me-payload", StringComparison.Ordinal)
+            && strippedDtsx.Contains("Data Source=db02", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dtsx-secret-pw", StringComparison.Ordinal)
             && !strippedDtsx.Contains("blob-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("case-insensitive-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("param-secret-value", StringComparison.Ordinal)
             && !strippedDtsx.Contains("pkg-param-unknown-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("var-unknown-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("unmarked-var-encrypted-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("nested-obj-secret", StringComparison.Ordinal)
+            && !strippedDtsx.Contains("nested-conn-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("c2FsdA==", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dmFyU2FsdA==", StringComparison.Ordinal)
             && !strippedDtsx.Contains("dmFyQ2lwaGVy", StringComparison.Ordinal)
@@ -983,7 +999,7 @@ internal static class SsisCoreChecks
             && !strippedDtsx.Contains("extra-objdata-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("exec-unknown-secret", StringComparison.Ordinal)
             && !strippedDtsx.Contains("handler-unknown-secret", StringComparison.Ordinal),
-            ".dtsx DontSaveSensitive strips sensitive parameters, variables, DataFlow properties, ExtraObjectData, UnknownElements, and case-insensitive sensitive elements");
+            ".dtsx DontSaveSensitive strips sensitive parameters, variables (including unmarked nested object secrets), DataFlow properties, ExtraObjectData, UnknownElements, and case-insensitive sensitive elements while preserving safe ManagedSerializable object payloads");
 
         // Verify in-place StripSensitive() matches write-time stripping.
         secPkg.StripSensitive();

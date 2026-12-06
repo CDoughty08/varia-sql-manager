@@ -172,7 +172,7 @@ public sealed class SsisEngineExecutor
 
             // Evaluate package-level property expressions dynamically before execution.
             var pkgPropOverrides = state.EvaluatePropertyExpressions(package.PropertyExpressions, state.RootScope);
-            var pkgMaxErrors = ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaximumErrorCount", defaultValue: 1);
+            var pkgMaxErrors = ReadMaxErrorCount(pkgPropOverrides, package.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = effectiveOptions.MaxConcurrentExecutablesOverride
                 ?? ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaxConcurrentExecutables", package.MaxConcurrentExecutables ?? -1);
 
@@ -534,7 +534,7 @@ public sealed class SsisEngineExecutor
             await FireEventHandlersAsync("OnPreExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
             preExecuteFired = true;
 
-            var maxErrors = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaximumErrorCount", defaultValue: 1);
+            var maxErrors = ReadMaxErrorCount(propOverrides, exec.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaxConcurrentExecutables", defaultValue: -1);
 
             if (IsSequenceContainer(exec))
@@ -1499,6 +1499,56 @@ public sealed class SsisEngineExecutor
         SsisExecutionStatus.Cancelled => "cancelled",
         _ => "failed",
     };
+
+    private static int ReadMaxErrorCount(
+        IReadOnlyDictionary<string, SsisValue>? overrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs,
+        int defaultValue)
+    {
+        if (overrides is not null)
+        {
+            if (overrides.TryGetValue("MaximumErrorCount", out var ov) && !ov.IsNull
+                && TryConvertNonNegativeInt(ov.RawValue, out var parsedOv))
+            {
+                return parsedOv;
+            }
+            if (overrides.TryGetValue("MaxErrorCount", out var ovAlias) && !ovAlias.IsNull
+                && TryConvertNonNegativeInt(ovAlias.RawValue, out var parsedAlias))
+            {
+                return parsedAlias;
+            }
+        }
+        if (TryGetUnknownAttribute(unknownAttrs, "MaxErrorCount", out var rawMax)
+            && int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMax)
+            && parsedMax >= 0)
+        {
+            return parsedMax;
+        }
+        if (TryGetUnknownAttribute(unknownAttrs, "MaximumErrorCount", out var rawMaximum)
+            && int.TryParse(rawMaximum, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMaximum)
+            && parsedMaximum >= 0)
+        {
+            return parsedMaximum;
+        }
+        return defaultValue;
+    }
+
+    private static bool TryConvertNonNegativeInt(object? rawValue, out int value)
+    {
+        value = 0;
+        if (rawValue is null) return false;
+        try
+        {
+            var converted = Convert.ToInt32(rawValue, CultureInfo.InvariantCulture);
+            if (converted < 0) return false;
+            value = converted;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static int ReadIntProperty(
         IReadOnlyDictionary<string, SsisValue>? propOverrides,

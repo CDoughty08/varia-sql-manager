@@ -136,17 +136,20 @@ internal static class SsisEngineControlFlowChecks
         check(mcs.Valid && mcs.Value?.RawValue is 123456, "DATEPART(\"mcs\", ...) returns microseconds within second (123456)");
         check(ns.Valid && ns.Value?.RawValue is 123456700, "DATEPART(\"ns\", ...) returns nanoseconds within second (123456700)");
 
-        // 6. TOKEN / TOKENCOUNT empty-token fidelity
+        // 6. TOKEN / TOKENCOUNT fidelity (empirically verified against live Windows DTExec 17.0 / ManagedDTS)
         check(SsisExpressionEngine.Evaluate("TOKEN(\"a,,b\", \",\", 1)").Value?.FormatDisplay() == "a", "TOKEN(\"a,,b\", \",\", 1) == \"a\"");
-        check(SsisExpressionEngine.Evaluate("TOKEN(\"a,,b\", \",\", 2)").Value?.FormatDisplay() == "", "TOKEN(\"a,,b\", \",\", 2) preserves empty token");
-        check(SsisExpressionEngine.Evaluate("TOKEN(\"a,,b\", \",\", 3)").Value?.FormatDisplay() == "b", "TOKEN(\"a,,b\", \",\", 3) == \"b\"");
-        check(SsisExpressionEngine.Evaluate("TOKENCOUNT(\"a,,b\", \",\")").Value?.RawValue is 3, "TOKENCOUNT(\"a,,b\", \",\") == 3");
-        check(SsisExpressionEngine.Evaluate("TOKEN(\",a,\", \",\", 1)").Value?.FormatDisplay() == ""
-            && SsisExpressionEngine.Evaluate("TOKEN(\",a,\", \",\", 2)").Value?.FormatDisplay() == "a"
-            && SsisExpressionEngine.Evaluate("TOKEN(\",a,\", \",\", 3)").Value?.FormatDisplay() == ""
-            && SsisExpressionEngine.Evaluate("TOKENCOUNT(\",a,\", \",\")").Value?.RawValue is 3,
-            "TOKEN and TOKENCOUNT preserve leading and trailing empty tokens");
-        check(SsisExpressionEngine.Evaluate("TOKENCOUNT(\"\", \",\")").Value?.RawValue is 0, "TOKENCOUNT(\"\", \",\") == 0");
+        check(SsisExpressionEngine.Evaluate("TOKEN(\"a,,b\", \",\", 2)").Value?.FormatDisplay() == "b", "TOKEN(\"a,,b\", \",\", 2) skips consecutive delimiters matching DTExec");
+        check(SsisExpressionEngine.Evaluate("TOKEN(\"a,,b\", \",\", 3)").Value?.FormatDisplay() == "", "TOKEN(\"a,,b\", \",\", 3) returns empty string past last token");
+        check(SsisExpressionEngine.Evaluate("TOKENCOUNT(\"a,,b\", \",\")").Value?.RawValue is 2, "TOKENCOUNT(\"a,,b\", \",\") == 2 matching DTExec");
+        check(SsisExpressionEngine.Evaluate("TOKEN(\",a,\", \",\", 1)").Value?.FormatDisplay() == "a"
+            && SsisExpressionEngine.Evaluate("TOKEN(\",a,\", \",\", 2)").Value?.FormatDisplay() == ""
+            && SsisExpressionEngine.Evaluate("TOKENCOUNT(\",a,\", \",\")").Value?.RawValue is 1,
+            "TOKEN and TOKENCOUNT skip leading and trailing delimiters matching DTExec");
+        check(SsisExpressionEngine.Evaluate("TOKENCOUNT(\"\", \",\")").Value?.RawValue is 1
+            && SsisExpressionEngine.Evaluate("TOKENCOUNT(\",,,\", \",\")").Value?.RawValue is 1
+            && SsisExpressionEngine.Evaluate("TOKENCOUNT(\"a,b\", \"\")").Value?.RawValue is 0
+            && SsisExpressionEngine.Evaluate("TOKEN(\"a,b\", \"\", 1)").Value?.FormatDisplay() == "",
+            "TOKENCOUNT returns 1 for empty/delimiter-only strings and 0 for empty delimiter string matching DTExec");
     }
 
     private static void CheckTsqlParameterRewriter(Action<bool, string> check)

@@ -339,6 +339,12 @@ if (args is [SsisEngineDataFlowChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS engine Data Flow checks.");
     return;
 }
+if (args is [SsisEngineParityLiveChecks.Argument])
+{
+    await SsisEngineParityLiveChecks.RunStandaloneAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS engine parity checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -951,6 +957,7 @@ if (liveGroup is null)
         ("SsisPortability", () => SsisPortabilityChecks.RunAsync(Check, json)),
         ("SsisEngineControlFlow", () => SsisEngineControlFlowChecks.RunAsync(Check)),
         ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
+        ("SsisEngineParity", () => SsisEngineParityLiveChecks.RunOfflineAsync(Check)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
@@ -1139,10 +1146,12 @@ if (liveGroup is null)
         && ((Func<bool>)(() => { try { LiveGroups.Parse(["--live-suite", "Agent,NoSuchSuite"]); return false; } catch (ArgumentException) { return true; } }))()
         && LiveGroups.Parse(["--live-suite", "Agent,AgentService"]) is { } pair && LiveGroups.Runs(pair, "Agent") && LiveGroups.Runs(pair, "AgentService") && !LiveGroups.Runs(pair, "Query")
         && LiveGroups.Parse(["--live-suite", "SsisScriptMatrix"]) is { Suite: "SsisScriptMatrix" } matrixOnly && LiveGroups.Runs(matrixOnly, "SsisScriptMatrix") && !LiveGroups.Runs(matrixOnly, "Query")
+        && LiveGroups.Parse(["--live-suite", "SsisEngineParity"]) is { Suite: "SsisEngineParity" } parityOnly && LiveGroups.Runs(parityOnly, "SsisEngineParity") && !LiveGroups.Runs(parityOnly, "Query")
         && !LiveGroups.Runs(null, "AgentService") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "AgentService")
         && !LiveGroups.Runs(null, "SsisScriptMatrix") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "SsisScriptMatrix")
-        && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService", "SsisScriptMatrix"]),
-        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService, SsisScriptMatrix), which only --live-suite runs");
+        && !LiveGroups.Runs(null, "SsisEngineParity") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "SsisEngineParity")
+        && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService", "SsisScriptMatrix", "SsisEngineParity"]),
+        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService, SsisScriptMatrix, SsisEngineParity), which only --live-suite runs");
     Console.WriteLine("Passed " + passed + " offline .NET checks.");
 }
 
@@ -1529,6 +1538,7 @@ try
     await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
     await Suite("SsisScriptMatrix", () => SsisScriptMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("SsisEngineParity", () => SsisEngineParityLiveChecks.RunAsync(Check, service, info, Live, json));
     Check(LiveGroups.Covers(reached), "the live suites are LiveGroups.Suites, in order: " + string.Join(", ", reached));
     Console.WriteLine(liveGroup is null
         ? "Passed " + passed + " total .NET checks including live SQL batches, statistics variants, isolation, failure, cancellation, timeout, and cleanup."
