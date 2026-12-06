@@ -9,6 +9,10 @@
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
 
+#### Connections
+
+- **Change expired SQL Server passwords in Connect:** When SQL Server requires a password change at login (errors 18487 and 18488), Connect now opens an inline Change Password panel to enter and confirm a new password, updates any remembered password automatically, and signs in right away.
+
 #### Integration Services
 
 - **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
@@ -48,6 +52,7 @@
 
 #### Connections
 
+- **Rejected saved SQL passwords stay suppressed across restarts:** When a saved SQL Server password is rejected on sign-in, Varia now persists a nonsecret rejected flag on that revision (keeping its encrypted ciphertext intact) so startup auto-reconnect does not replay it after a restart and Connect shows a clear notice until fresh sign-in proof or a password update clears it.
 - **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
 - **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.

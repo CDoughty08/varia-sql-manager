@@ -22,7 +22,7 @@ const profile = (name: string, value: number, autoReconnect?: ConnectionProfile[
 
 async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
   initial?: ConnectionOptions; initialTargetId?: string; holdLibrary?: boolean
-  profiles?: ConnectionProfile[]; savedPasswords?: string[]
+  profiles?: ConnectionProfile[]; savedPasswords?: string[]; rejectedPasswords?: string[]
   beforeRender?: (workbench: ReturnType<typeof workbenchFixture>) => Promise<void> | void
 } = {}) {
   const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -32,7 +32,7 @@ async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
   const held = deferred<void>()
   const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(async () => {
     if (setup.holdLibrary) await held.promise
-    return { ok: true, value: { library, savedPasswords: setup.savedPasswords ?? [], windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } } }
+    return { ok: true, value: { library, savedPasswords: setup.savedPasswords ?? [], ...(setup.rejectedPasswords?.length ? { rejectedPasswords: setup.rejectedPasswords } : {}), windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } } }
   })
   const saveConnectionProfile = vi.fn<VariaApi['saveConnectionProfile']>(async value => {
     const input = value as ConnectionProfileInput
@@ -762,7 +762,7 @@ describe('Save and Test Connection', () => {
     expect(text(view)).toContain('Password saved (leave empty to keep using)')
     discover({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true })
     await act(async () => view.button('Test Connection').click())
-    const expectedNotice = 'The saved password was rejected for this session. Enter the password to try again.'
+    const expectedNotice = 'The saved password was rejected. Enter the password to try again.'
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
     expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
     expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain(expectedNotice)
@@ -774,6 +774,86 @@ describe('Save and Test Connection', () => {
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
     expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
     expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain(expectedNotice)
+  })
+
+  it('shows the rejected-credential notice immediately when opening a profile with a persisted rejected saved password', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], rejectedPasswords: [saved.id] })
+    await view.choose('Sql profile')
+    expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
+    expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.placeholder).not.toBe('••••••••')
+    expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain('The saved password was rejected. Enter the password to try again.')
+  })
+
+  it.each([18487, 18488] as const)('presents inline Change Password on SQL error %s, validates mismatch/empty, supports Escape, and auto-connects on success', async errorNumber => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    const setValue = async (selector: string, value: string) => {
+      const input = view.host.querySelector<HTMLInputElement>(selector)!
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    }
+    await view.choose('Sql profile')
+    view.api.connect.mockResolvedValueOnce({
+      ok: false,
+      error: errorNumber === 18487 ? "Login failed for user 'reader'. Reason: The password of the account has expired." : "Login failed for user 'reader'. Reason: The password of the account must be changed.",
+      code: 'SQL_ERROR',
+      details: { number: errorNumber, state: 1, class: 14, server: saved.options.server }
+    })
+    await act(async () => view.button('Connect').click())
+    const panel = view.host.querySelector<HTMLElement>('.connect-change-password')!
+    expect(panel).toBeTruthy()
+    expect(panel.textContent).toContain(errorNumber === 18487 ? 'Password expired' : 'Password must be changed')
+    expect(panel.textContent).toContain(`reader on ${saved.options.server}`)
+    expect(panel.textContent).toContain('Using the saved password as the current password.')
+    // Mismatch shows inline alert and keeps submit disabled.
+    await setValue('#connect-new-password', 'New#Strong1')
+    await setValue('#connect-confirm-password', 'Different#2')
+    expect(view.host.querySelector('#connect-confirm-password-error')?.textContent).toContain('do not match')
+    expect(view.button('Change Password & Connect').disabled).toBe(true)
+    // Escape dismisses only the inline Change Password panel without closing ConnectDialog.
+    await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(view.host.querySelector('.connect-change-password')).toBeNull()
+    expect(view.closed).not.toHaveBeenCalled()
+    // Trigger again, fill matching new password, and verify changePassword -> automatic connect.
+    view.api.connect.mockResolvedValueOnce({
+      ok: false,
+      error: 'Password must be changed.',
+      code: 'SQL_ERROR',
+      details: { number: errorNumber, state: 1, class: 14, server: saved.options.server }
+    })
+    await act(async () => view.button('Connect').click())
+    await setValue('#connect-new-password', 'New#Strong1')
+    await setValue('#connect-confirm-password', 'New#Strong1')
+    expect(view.button('Change Password & Connect').disabled).toBe(false)
+    view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true } })
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(view.api.changePassword).toHaveBeenCalledWith(
+      { options: expect.objectContaining({ server: saved.options.server, username: 'reader', authentication: 'sql' }), newPassword: 'New#Strong1' },
+      expect.objectContaining({ profileId: saved.id, remember: true })
+    )
+    expect(view.api.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ server: saved.options.server, username: 'reader', password: 'New#Strong1' }),
+      expect.objectContaining({ remember: true })
+    )
+    expect(view.onConnected).toHaveBeenCalledOnce()
+  })
+
+  it('clearly informs the user when Change Password succeeds but the follow-up connect still fails', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    const setValue = async (selector: string, value: string) => {
+      const input = view.host.querySelector<HTMLInputElement>(selector)!
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    }
+    await view.choose('Sql profile')
+    view.api.connect
+      .mockResolvedValueOnce({ ok: false, error: 'Password must be changed.', code: 'SQL_ERROR', details: { number: 18488, state: 1, class: 14, server: saved.options.server } })
+      .mockResolvedValueOnce({ ok: false, error: 'Cannot open database requested by the login.', code: 'SQL_ERROR', details: { number: 4060, state: 1, class: 11, server: saved.options.server } })
+    view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true } })
+    await act(async () => view.button('Connect').click())
+    await setValue('#connect-new-password', 'New#Strong1')
+    await setValue('#connect-confirm-password', 'New#Strong1')
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(view.host.querySelector('.connect-change-password')).toBeNull()
+    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('Your password was changed, but connecting failed.')
+    expect(text(view)).toContain('Cannot open database requested by the login.')
   })
 })
 

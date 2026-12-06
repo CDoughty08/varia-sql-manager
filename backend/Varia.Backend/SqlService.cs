@@ -33,7 +33,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     [
         "plans.parse", "plans.estimate",
         "language.status", "language.complete", "language.hover", "language.diagnostics", "language.refresh", "language.close", "language.definition",
-        "system.health", "connections.connect", "connections.databases", "connections.discover", "connections.preview", "connections.disconnect",
+        "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.cancel", "query.session.close", "query.session.state",
         "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
@@ -576,7 +576,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The result memory budget: global, and the most one query may use.</summary>
@@ -640,6 +640,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "connections.databases" => Providers.OfOptions(parameters) == Providers.BigQuery
             ? await bigQuery.DiscoverDatasetsAsync(Read<BigQueryConnectOptions>(parameters, json), Token(context))
             : await DiscoverDatabasesAsync(ReadConnect(parameters, json), Token(context)),
+        "connections.changePassword" => await ChangePasswordAsync(Read<ChangePasswordArgs>(parameters, json), Token(context)),
         "connections.discover" => await discovery.DiscoverAsync(Read<DiscoveryArgs>(parameters, json)),
         "connections.preview" => ConnectionSettings.Preview(ReadConnect(parameters, json)),
         "connections.disconnect" => await DisconnectAsync(Read<ConnectionArgs>(parameters, json)),
@@ -917,6 +918,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// an unapproved synchronous open still has a physical session; cleanup exceptions are always observed.</summary>
     internal Func<SqlConnection, Task> CloseRejectedConnection { get; set; } = static connection => Task.Run(connection.Dispose);
     internal Task RejectedOpenCleanupAsync(SqlConnection connection) => owners.TryGetValue(connection, out var owner) ? owner.RejectedCleanup ?? Task.CompletedTask : Task.CompletedTask;
+
+    /// <summary>Replaces SqlConnection.ChangePassword for offline checks.</summary>
+    internal Action<string, string>? RunChangePassword { get; set; }
+
+    /// <summary>connections.changePassword: changes an expired (18487) or MUST_CHANGE (18488) SQL Server Authentication
+    /// login password off the thread pool under bounded, abandonable concurrency without logging secrets.</summary>
+    internal async Task<ChangePasswordResult> ChangePasswordAsync(ChangePasswordArgs args, CancellationToken token)
+    {
+        if (args.Options is null)
+            throw new RequestException("INVALID_PARAMS", "Connection options are required.");
+        if (args.Options.Provider is not null and not Providers.SqlServer)
+            throw new RequestException("UNSUPPORTED_PROVIDER", "This method is not available for this kind of connection.");
+        if (args.Options.Authentication != "sql")
+            throw new RequestException("INVALID_PARAMS", "Password changes apply only to SQL Server authentication.");
+        if (string.IsNullOrEmpty(args.NewPassword) || args.NewPassword.Length > 128)
+            throw new RequestException("INVALID_PARAMS", "New password must be between 1 and 128 characters.");
+        if (string.IsNullOrEmpty(args.Options.Password))
+            throw new RequestException("INVALID_PARAMS", "Current password is required.");
+        var options = args.Options with { Provider = null };
+        var builder = ConnectionSettings.Build(options);
+        builder.Pooling = false;
+        // Keep abandoned ChangePassword calls bounded even when the profile disables ConnectTimeout.
+        if (builder.ConnectTimeout == 0) builder.ConnectTimeout = 15;
+        try
+        {
+            await ConnectionFailures.ChangePasswordAsync(builder.ConnectionString, args.NewPassword, token, RunChangePassword);
+            return new ChangePasswordResult(true);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && error is not (RequestException or OperationCanceledException))
+        {
+            if (ConnectionFailures.Describe(error, options.Server, kerberos: false, static () => KerberosState.Unknown) is { } failure)
+                throw failure;
+            if (error is ArgumentException)
+                throw new RequestException("INVALID_PARAMS", "Invalid password or connection properties.");
+            throw;
+        }
+    }
 
     internal async Task<List<DatabaseInfo>> DiscoverDatabasesAsync(ConnectOptions options, CancellationToken token)
     {

@@ -1465,7 +1465,7 @@ app.whenReady().then(async () => {
     }
     try {
       const validated = validateRequest(method, params)
-      if (closeApproved && (['connections.connect', 'connections.databases', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      if (closeApproved && (['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
       if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
       if (method === 'connections.connect') {
@@ -1488,6 +1488,19 @@ app.whenReady().then(async () => {
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Backend request failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
+        return { ok: true, value: outcome.value }
+      }
+      if (method === 'connections.changePassword') {
+        if (!connectionOpen) throw new Error('The connection owner is unavailable.')
+        const outcome = await connectionOpen.changePassword(validated as RpcMethods['connections.changePassword']['params'], context, async (params, signal) => {
+          const requestId = randomUUID(), load = connectionRequests.begin(requestId)
+          const cancel = () => { connectionRequests.cancel([requestId]) }
+          signal.addEventListener('abort', cancel, { once: true })
+          if (signal.aborted) cancel()
+          try { return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result'] }
+          finally { signal.removeEventListener('abort', cancel); load.end() }
+        })
+        if (!outcome.ok) return { ...failure(outcome.error, 'Password change failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
         return { ok: true, value: outcome.value }
       }
       // BigQuery before connecting: main adds the credential material the renderer never holds.

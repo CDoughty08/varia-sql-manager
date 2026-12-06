@@ -215,17 +215,34 @@ describe('remembered password requests', () => {
     expect(await settle(first, { ok: true, value: { ...info(), login: 'reader' } }, deps)).toMatchObject({ ok: true })
     await expect(next).rejects.toThrow('identity changed')
   })
-  it('keeps an ambiguous SQL login failure ciphertext and stops another background replay', async () => {
+  it('keeps an ambiguous SQL login failure ciphertext, persists rejected across restarts, and stops another background replay', async () => {
     const { remembered, deps, savedPasswords, directory } = await setup()
     const id = await remembered(), credential = (await savedPasswords.reference(id, empty))!
     const context = backgroundTarget(deps, credential)
-    const before = await readFile(join(directory, 'saved-passwords.json'), 'utf8')
+    const before = JSON.parse(await readFile(join(directory, 'saved-passwords.json'), 'utf8'))
     const prepared = await prepare('connections.connect', empty, context, deps)
     const outcome = await settle(prepared, { ok: false, error: new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state: 1 }) }, deps)
     expect(outcome).toMatchObject({ ok: false, credentialRejected: true })
     expect(outcome.ok || outcome.passwordForgotten).toBeFalsy()
-    expect(await readFile(join(directory, 'saved-passwords.json'), 'utf8')).toBe(before)
-    await expect(prepare('connections.connect', empty, context, deps)).rejects.toThrow('was rejected')
+    const after = JSON.parse(await readFile(join(directory, 'saved-passwords.json'), 'utf8'))
+    expect(after.entries[0]).toEqual({ ...before.entries[0], rejected: true })
+    await expect(prepare('connections.connect', empty, context, deps)).rejects.toMatchObject({ reason: 'credentials-required', credentialRejected: true })
+    // Simulate an app restart with a fresh SavedPasswordStore and ConnectionAuthenticationGuard: background auto-reconnect still does not replay.
+    const restartedPasswords = new SavedPasswordStore(join(directory, 'saved-passwords.json'), testCipher())
+    const restartedDeps = { ...deps, savedPasswords: restartedPasswords, authentication: new ConnectionAuthenticationGuard() }
+    const restartedContext = backgroundTarget(restartedDeps, credential)
+    const decryptSpy = vi.spyOn(restartedPasswords, 'getReferenced')
+    await expect(prepare('connections.connect', empty, restartedContext, restartedDeps)).rejects.toMatchObject({ reason: 'credentials-required', credentialRejected: true })
+    expect(decryptSpy).not.toHaveBeenCalled()
+    expect((await restartedPasswords.load()).rejectedIds).toEqual([id])
+    // Fresh typed sign-in proof clears the persisted rejection on the restarted store.
+    const typed = await prepare('connections.connect', options, { ...restartedContext, mode: 'interactive', credentialIntent: 'update-credentials', credentialPolicy: 'remember' }, restartedDeps)
+    expect(typed.requireFreshAuthentication).toBe(true)
+    expect(await settle(typed, { ok: true, value: info() }, restartedDeps)).toMatchObject({ ok: true })
+    expect((await restartedPasswords.load()).rejectedIds).toBeUndefined()
+    const resumed = await prepare('connections.connect', empty, restartedContext, restartedDeps)
+    expect((resumed.params as ConnectionOptions).password).toBe(marker)
+    resumed.release?.()
   })
   it('does not quarantine a valid remembered password when passive connections.databases fails with redacted 18456 state 1', async () => {
     const { request, remembered, savedPasswords } = await setup()
@@ -413,7 +430,7 @@ describe('remembered password requests', () => {
     expect(lost.ok && (lost.value as ConnectionInfo).historyWarning).toBe('Connected successfully, but recent connections could not be saved.')
     expect((await savedPasswords.load()).ids).toEqual([])
   })
-  it('forgets a remembered password SQL Server rejected, and keeps it after any other failure or a typed password', async () => {
+  it('marks a remembered SQL password rejected without erasing ciphertext, and keeps it unrejected after other failures or a typed password', async () => {
     const { request, remembered, savedPasswords } = await setup()
     const id = await remembered()
     const salesId = await remembered({ ...options, database: 'Sales' })
@@ -424,20 +441,23 @@ describe('remembered password requests', () => {
       new Error('The SQL backend stopped before answering. The request was not retried.')
     ]) {
       const { settled } = await request('connections.connect', empty, { profileId: id, remember: true }, () => ({ ok: false, error }))
-      expect(settled.ok || settled.passwordForgotten).toBeFalsy()
+      expect(settled.ok || settled.passwordForgotten || settled.credentialRejected).toBeFalsy()
     }
     const typed = await request('connections.connect', { ...options, password: 'wrong' }, { profileId: id, remember: true }, () => ({ ok: false, error: loginFailed() }))
-    expect(typed.settled.ok || typed.settled.passwordForgotten).toBeFalsy()
+    expect(typed.settled.ok || typed.settled.passwordForgotten || typed.settled.credentialRejected).toBeFalsy()
     expect((await savedPasswords.load()).ids.sort()).toEqual([id, salesId].sort())
-    const { settled } = await request('connections.databases', empty, { profileId: id }, () => ({ ok: false, error: loginFailed() }))
-    expect(settled).toMatchObject({ ok: false, passwordForgotten: true })
+    expect((await savedPasswords.load()).rejectedIds).toBeUndefined()
+    // SQL 18456 on Connect marks every entry sharing the revision rejected while keeping ciphertext intact.
+    const { settled } = await request('connections.connect', empty, { profileId: id, remember: true }, () => ({ ok: false, error: loginFailed() }))
+    expect(settled).toMatchObject({ ok: false, credentialRejected: true })
+    expect(!settled.ok && settled.passwordForgotten).toBeUndefined()
     expect(!settled.ok && settled.error).toBeInstanceOf(BackendError)
-    // Every entry with those credentials goes, so the next attempt cannot repeat the rejected password.
-    expect((await savedPasswords.load()).ids).toEqual([])
+    const loaded = await savedPasswords.load()
+    expect(loaded.ids.sort()).toEqual([id, salesId].sort())
+    expect(loaded.rejectedIds?.sort()).toEqual([id, salesId].sort())
   })
-  it('limits the rejection rule to a refused password: 18456 for SQL Server Authentication, AADSTS50126 and 7000215 for Entra', () => {
-    expect(secretRejected(options, loginFailed())).toBe(true)
-    for (const state of [undefined, 1, 11, 12, 38]) expect(secretRejected(options, new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state }))).toBe(false)
+  it('limits erasure to explicit Microsoft Entra secret rejections (AADSTS50126 and 7000215); SQL 18456 never erases ciphertext', () => {
+    for (const state of [undefined, 1, 2, 5, 8, 11, 12, 38]) expect(secretRejected(options, new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state }))).toBe(false)
     // Under other authentication 18456 means a missing grant or a stale token, not a wrong password.
     expect(secretRejected({ ...options, authentication: 'windows' }, loginFailed())).toBe(false)
     for (const authentication of ['entraPassword', 'entraServicePrincipal', 'entraMfa'] as const) expect(secretRejected({ ...options, authentication }, loginFailed()), authentication).toBe(false)
@@ -450,6 +470,36 @@ describe('remembered password requests', () => {
     expect(secretRejected({ ...options, authentication: 'entraPassword' }, new BackendError('SQL_ERROR', 'x', { number: 50126 }))).toBe(false)
     expect(secretRejected(options, new BackendError('AUTH_KERBEROS', 'Login failed.', { number: 18456 }))).toBe(false)
     expect(secretRejected(options, Object.assign(new Error('Login failed.'), { code: 'SQL_ERROR', details: { number: 18456 } }))).toBe(false)
+  })
+  it('prepares and settles connections.changePassword, injecting remembered passwords and rotating saved credentials cleanly', async () => {
+    const { remembered, deps, savedPasswords } = await setup()
+    const id = await remembered()
+    const salesId = await remembered({ ...options, database: 'Sales' })
+    const beforeRef = (await savedPasswords.reference(id, empty))!
+    // Injects the saved current password when Password is empty, keeping validated free of the saved secret.
+    const prepared = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'Rotated#Password1' }), { profileId: id, remember: true }, deps)
+    expect(prepared.injected).toBe(true)
+    expect((prepared.validated as { options: ConnectionOptions }).options.password).toBe('')
+    expect((prepared.params as { options: ConnectionOptions; newPassword: string })).toMatchObject({ options: { password: marker }, newPassword: 'Rotated#Password1' })
+    const settled = await settle(prepared, { ok: true, value: { changed: true } }, deps)
+    expect(settled).toEqual({ ok: true, value: { changed: true } })
+    expect(await savedPasswords.get(id, empty)).toBe('Rotated#Password1')
+    expect(await savedPasswords.get(salesId, { ...empty, database: 'Sales' })).toBe('Rotated#Password1')
+    const afterRef = (await savedPasswords.reference(id, empty))!
+    expect(afterRef.revision).not.toBe(beforeRef.revision)
+    // Unchecking Remember forgets the now-stale saved password after a successful password change.
+    const forgetPrepared = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'Unremembered#2' }), { profileId: id, remember: false }, deps)
+    expect(await settle(forgetPrepared, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true } })
+    expect((await savedPasswords.load()).ids).toEqual([])
+    // Missing both typed and remembered current password fails closed.
+    await expect(prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'Another#3' }), {}, deps)).rejects.toThrow('current password')
+    // Background mode is refused for password changes.
+    await expect(prepare('connections.changePassword', validateRequest('connections.changePassword', { options, newPassword: 'Another#3' }), { mode: 'background' }, deps)).rejects.toThrow('interactive')
+    // Storage failure after SQL Server changed the password warns without failing the password change.
+    const savedAgain = await remembered({ ...options, password: 'BeforeWarn#1' })
+    vi.spyOn(savedPasswords, 'set').mockRejectedValueOnce(new Error('keyring locked'))
+    const warnPrepared = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'AfterWarn#2' }), { profileId: savedAgain, remember: true }, deps)
+    expect(await settle(warnPrepared, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true, historyWarning: 'Password changed, but the saved password could not be updated.' } })
   })
   it('forgets a remembered Entra client secret that Microsoft Entra ID rejected', async () => {
     const { request, remembered, savedPasswords } = await setup()

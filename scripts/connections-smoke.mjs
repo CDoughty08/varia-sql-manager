@@ -1176,24 +1176,22 @@ async function rememberPassword() {
   await expect(keepTrust).toBeVisible()
   await clickToClose(keepTrust.getByRole('button', { name: "Don't Save", exact: true }))
   await dialogClosed(connectWin, 'Connect')
-  // (7) Rejected after a password change: forgotten, and the dialog says so.
+  // (7) Rejected after a password change: ciphertext stays intact with a persisted rejected flag, and the dialog says so.
   // The certificate failure left it offline, so this attempt must authenticate rather than reuse a live transport.
   await writeFile(join(control, 'reject-passwords'), '')
   dialog = await remembered()
   await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText("Login failed for user 'reader'.")
-  await expect(dialog.getByText('The saved password was rejected, so it has been removed. Enter the password.', { exact: true })).toBeVisible()
-  await expect(form(dialog).remember).not.toBeChecked()
+  await expect(dialog.getByText('The saved password was rejected. Enter the password to try again.', { exact: true }).first()).toBeVisible()
   await expect(form(dialog).password).not.toHaveAttribute('placeholder', '••••••••')
-  expect(await entries()).toEqual([])
-  // Another failed connect keeps that notice: the next attempt clears only Stop's "Connection cancelled.".
+  expect(await entries()).toMatchObject([{ profileId: id, rejected: true }])
+  // Another empty-password connect is refused locally by main without replaying the rejected password to the backend.
   const attempts = async () => (await calls()).filter(call => call.method === 'connections.connect' && call.params.server === 'password-check').length
   const before = await attempts()
   await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
-  await expect.poll(attempts).toBe(before + 1)
   await expect(dialog.getByRole('button', { name: 'Connect', exact: true })).toBeEnabled()
-  await expect(dialog.getByRole('alert')).toContainText("Login failed for user 'reader'.")
-  await expect(dialog.getByText('The saved password was rejected, so it has been removed. Enter the password.', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('alert')).toContainText('The saved credential was rejected.')
+  expect(await attempts()).toBe(before)
   await rm(join(control, 'reject-passwords'))
   // (8) Remembered again, then unchecked: connecting forgets it.
   await form(dialog).password.fill(marker)
