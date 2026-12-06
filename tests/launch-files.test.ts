@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OpenedFiles } from '../src/shared/contracts'
-import { deliverLaunchFiles, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema } from '../src/main/launch-files'
+import { deliverLaunchFiles, droppedFileExtensions, droppedPathsSchema, droppedRefusedRoots, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, validateDroppedPath } from '../src/main/launch-files'
 import { reloadPromptSchema } from '../src/main/sql-files'
 
 const windows = { cwd: 'C:\\Work', defaultApp: false, platform: 'win32' as const }
@@ -152,5 +155,193 @@ describe('opening several files', () => {
     expect(source).toContain('if (!file && folder) throw new Error(folder)')
     expect(handler).not.toContain('Promise.all')
     expect(source).toMatch(/function openPaths\([^)]*\)[^{]*\{[^}]*openEach\(/)
+  })
+})
+
+describe('drag-and-drop path validation', () => {
+  const dirs: string[] = []
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  })
+
+  async function sandbox() {
+    const root = await mkdtemp(join(tmpdir(), 'varia-drop-test-'))
+    dirs.push(root)
+    const home = join(root, 'home')
+    const userData = join(root, 'userData')
+    const work = join(root, 'work')
+    for (const folder of [home, userData, work, join(home, '.ssh'), join(home, '.aws'), join(home, '.azure'), join(home, '.config', 'gcloud'), join(home, '.gnupg')]) {
+      await mkdir(folder, { recursive: true })
+    }
+    return { root, home, userData, work, policy: { userData, home, env: {} as NodeJS.ProcessEnv } }
+  }
+
+  it('allows the documented extensions case-insensitively outside protected folders', async () => {
+    expect([...droppedFileExtensions].sort()).toEqual(['.ddl', '.sql', '.sqlplan', '.tsql', '.txt', '.xml'])
+    const { work, policy } = await sandbox()
+    for (const name of ['query.sql', 'UPPER.SQL', 'plan.SqlPlan', 'show.XML', 'notes.TxT', 'schema.ddl', 'proc.TSQL']) {
+      const file = join(work, name)
+      await writeFile(file, 'SELECT 1')
+      expect(await validateDroppedPath(file, policy)).toBe(await realpath(file))
+    }
+  })
+
+  it('refuses disallowed extensions, extensionless files, and dotfiles (including dotfile.sql)', async () => {
+    const { work, policy } = await sandbox()
+    for (const name of ['script.sh', 'app.exe', 'config.json', 'README', 'query.sql.bak']) {
+      const file = join(work, name)
+      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xml, \.txt, \.ddl, and \.tsql/)
+    }
+    for (const name of ['.bashrc', '.env', '.hidden.sql', '.sql']) {
+      const file = join(work, name)
+      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Hidden files/)
+    }
+  })
+
+  it('refuses paths inside userData and standard credential folders', async () => {
+    const { home, userData, policy } = await sandbox()
+    const blocked = [
+      join(userData, 'settings.sql'),
+      join(userData, 'nested', 'query.sql'),
+      join(home, '.ssh', 'notes.sql'),
+      join(home, '.aws', 'config.txt'),
+      join(home, '.azure', 'tokens.xml'),
+      join(home, '.config', 'gcloud', 'adc.txt'),
+      join(home, '.gnupg', 'keys.txt')
+    ]
+    for (const file of blocked) {
+      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/protected application or credential folders/)
+    }
+    // A sibling folder whose name only shares a prefix with userData is still allowed.
+    const sibling = join(userData + '-other', 'ok.sql')
+    await mkdir(userData + '-other', { recursive: true })
+    await writeFile(sibling, 'SELECT 1')
+    expect(await validateDroppedPath(sibling, policy)).toBe(await realpath(sibling))
+  })
+
+  it('resolves canonical realpath to block symlinks pointing into .ssh, userData, dotfiles, or disallowed extensions', async () => {
+    const { home, userData, work, policy } = await sandbox()
+    const sshSql = join(home, '.ssh', 'leaked.sql')
+    const sshKey = join(home, '.ssh', 'id_rsa')
+    const userDataSql = join(userData, 'saved.sql')
+    const dotSql = join(work, '.secret.sql')
+    const targetJson = join(work, 'secrets.json')
+    await Promise.all([
+      writeFile(sshSql, 'secret'),
+      writeFile(sshKey, 'private-key'),
+      writeFile(userDataSql, 'userdata'),
+      writeFile(dotSql, 'dotfile'),
+      writeFile(targetJson, '{}')
+    ])
+
+    // Simulated realpath (covers every OS, including Windows runners without SeCreateSymbolicLinkPrivilege).
+    const links = new Map<string, string>([
+      [join(work, 'via-ssh.sql'), await realpath(sshSql)],
+      [join(work, 'via-key.sql'), await realpath(sshKey)],
+      [join(work, 'via-userdata.sql'), await realpath(userDataSql)],
+      [join(work, 'via-dot.sql'), await realpath(dotSql)],
+      [join(work, 'via-json.sql'), await realpath(targetJson)]
+    ])
+    const simulated = { ...policy, realpath: async (p: string) => links.get(p) ?? realpath(p) }
+    await expect(validateDroppedPath(join(work, 'via-ssh.sql'), simulated)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath(join(work, 'via-key.sql'), simulated)).rejects.toThrow(/Only \.sql/)
+    await expect(validateDroppedPath(join(work, 'via-userdata.sql'), simulated)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath(join(work, 'via-dot.sql'), simulated)).rejects.toThrow(/Hidden files/)
+    await expect(validateDroppedPath(join(work, 'via-json.sql'), simulated)).rejects.toThrow(/Only \.sql/)
+
+    // Real filesystem symlinks whenever the OS permits creating them.
+    const realSshLink = join(work, 'real-ssh.sql')
+    const realUserDataLink = join(work, 'real-userdata.sql')
+    let symlinksSupported = true
+    try {
+      await symlink(sshSql, realSshLink)
+      await symlink(userDataSql, realUserDataLink)
+    } catch { symlinksSupported = false }
+    if (symlinksSupported) {
+      await expect(validateDroppedPath(realSshLink, policy)).rejects.toThrow(/protected application or credential folders/)
+      await expect(validateDroppedPath(realUserDataLink, policy)).rejects.toThrow(/protected application or credential folders/)
+    }
+  })
+
+  it('matches protected roots case-insensitively on Windows and macOS, and includes CLOUDSDK_CONFIG and Windows APPDATA gcloud', async () => {
+    const winPolicy = {
+      userData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia',
+      home: 'C:\\Users\\Alice',
+      env: { APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming', CLOUDSDK_CONFIG: 'D:\\CloudSdk' },
+      platform: 'win32' as const,
+      realpath: async (p: string) => p
+    }
+    expect(droppedRefusedRoots(winPolicy)).toContain('D:\\CloudSdk')
+    expect(droppedRefusedRoots(winPolicy)).toContain('C:\\Users\\Alice\\AppData\\Roaming\\gcloud')
+    expect(droppedRefusedRoots(winPolicy)).toContain('C:\\Users\\Alice\\AppData\\Roaming\\gnupg')
+    await expect(validateDroppedPath('C:\\Users\\ALICE\\.SSH\\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\.ssh.\\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\.ssh \\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\AppData\\Roaming\\gnupg\\pub.txt', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('c:\\users\\alice\\appdata\\roaming\\varia\\q.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('d:\\cloudsdk\\creds.txt', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    expect(await validateDroppedPath('C:\\Work\\QUERY.TSQL', winPolicy)).toBe('C:\\Work\\QUERY.TSQL')
+
+    // Windows UNC/admin shares, device/NT paths, drive-relative paths, and NTFS ADS are refused on both raw and canonical paths.
+    for (const blocked of [
+      '\\\\127.0.0.1\\c$\\Users\\Alice\\.ssh\\a.sql',
+      '\\\\localhost\\c$\\Users\\Alice\\a.sql',
+      '//server/share/a.sql',
+      '\\\\?\\C:\\Users\\Alice\\.ssh\\a.sql',
+      '\\\\.\\C:\\Work\\a.sql',
+      '//?/C:/Work/a.sql',
+      '\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\Work\\a.sql',
+      '/foo.sql',
+      '\\foo.sql',
+      'C:\\Work\\secret.json:a.sql'
+    ]) {
+      await expect(validateDroppedPath(blocked, winPolicy), blocked).rejects.toThrow(/local drive/)
+    }
+    const viaUnc = { ...winPolicy, realpath: async () => '\\\\127.0.0.1\\c$\\Users\\Alice\\.ssh\\a.sql' }
+    await expect(validateDroppedPath('C:\\Work\\link.sql', viaUnc)).rejects.toThrow(/local drive/)
+    const viaVolume = { ...winPolicy, realpath: async () => '\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\a.sql' }
+    await expect(validateDroppedPath('C:\\Work\\link.sql', viaVolume)).rejects.toThrow(/local drive/)
+
+    const macPolicy = {
+      userData: '/Users/Alice/Library/Application Support/Varia',
+      home: '/Users/Alice',
+      platform: 'darwin' as const,
+      realpath: async (p: string) => p
+    }
+    await expect(validateDroppedPath('/Users/alice/.SSH/id.sql', macPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('/Users/alice/.CONFIG/GCLOUD/a.txt', macPolicy)).rejects.toThrow(/protected application or credential folders/)
+  })
+
+  it('preserves drop vs launch source across LaunchQueue re-queuing and keeps main wired only for drops', async () => {
+    const queue = new LaunchQueue()
+    const [dropped, launched] = ['drop.sql', 'cli.sql'].map(name => process.platform === 'win32' ? `C:\\${name}` : `/${name}`)
+    queue.add([dropped], 'drop')
+    queue.add([launched], 'launch')
+    const state = { ready: true, generation: 1 }
+    const seen: { paths: readonly string[]; dropped?: readonly string[] }[] = []
+    let finishFirst!: () => void
+    const host = {
+      ready: () => state.ready,
+      generation: () => state.generation,
+      send: vi.fn(),
+      open: vi.fn((paths: readonly string[], droppedSet?: ReadonlySet<string>) => {
+        seen.push({ paths: [...paths], dropped: droppedSet ? [...droppedSet] : undefined })
+        if (seen.length === 1) return new Promise<OpenedFiles>(resolve => { finishFirst = () => resolve({ files: [], errors: [] }) })
+        return Promise.resolve({ files: [], errors: [] })
+      })
+    }
+    deliverLaunchFiles(queue, host)
+    expect(seen[0]).toEqual({ paths: [dropped, launched], dropped: [dropped] })
+    // Reload before the first read finishes: re-queued dropped paths must stay marked as dropped.
+    state.generation = 2
+    finishFirst()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(seen[1]).toEqual({ paths: [launched, dropped], dropped: [dropped] })
+
+    const mainSource = readFileSync('src/main/index.ts', 'utf8')
+    const dropHandler = mainSource.slice(mainSource.indexOf("ipcMain.on('varia:files-dropped'"), mainSource.indexOf("ipcMain.on('varia:files-dropped'") + 400)
+    expect(dropHandler).toContain("launchFiles.add(dropped.data.filter(path => isAbsolute(path)), 'drop')")
+    expect(mainSource).toContain('validateDroppedPath(rawPath, droppedPathPolicy())')
   })
 })

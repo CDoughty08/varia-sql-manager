@@ -5,6 +5,8 @@ import { createRequire } from 'node:module'
 import { asInputMode, InputModeService } from '../src/renderer/src/core/input-mode'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
 import { displayColumn, EditorStatusService } from '../src/renderer/src/services/editor-status'
+import { querySizeWarning, saveLimitWarningRatio } from '../src/renderer/src/editor/size-warning'
+import { documentMaxChars, maxScriptCharacters } from '../src/shared/files/session'
 import { fakeInputMode } from './fixtures/workbench'
 
 describe('display columns', () => {
@@ -144,6 +146,96 @@ describe('insert and overtype', () => {
     })
     expect([keys(true, false).editorOvertype, keys(false, false).editorOvertype]).toEqual([true, false])
     expect([keys(false, true).anyDocumentDirty, keys(false, false).anyDocumentDirty]).toEqual([true, false])
+    service.dispose()
+  })
+})
+
+describe('query editor size warnings', () => {
+  it('keeps the 1,000,000-char execute limit and 5,000,000-char (5 MB) save cap intact', () => {
+    expect(maxScriptCharacters).toBe(1_000_000)
+    expect(documentMaxChars.sql).toBe(5_000_000)
+  })
+
+  it('returns no warning at or below maxScriptCharacters', () => {
+    expect(querySizeWarning({ documentChars: 0 })).toBeUndefined()
+    expect(querySizeWarning({ documentChars: maxScriptCharacters })).toBeUndefined()
+    expect(querySizeWarning({ documentChars: maxScriptCharacters, selectionChars: maxScriptCharacters })).toBeUndefined()
+  })
+
+  it('warns when the document exceeds maxScriptCharacters and suggests selecting a smaller range', () => {
+    const warning = querySizeWarning({ documentChars: maxScriptCharacters + 1 })
+    expect(warning).toMatchObject({ kind: 'execute-exceeded', tone: 'warning', label: 'Exceeds execute limit' })
+    expect(warning!.message).toContain('1,000,000-character execute limit')
+    expect(warning!.message).toContain('Select a smaller range')
+
+    // When the current selection fits within the execute limit, reassure the user it can run.
+    const withFittingSelection = querySizeWarning({ documentChars: 1_500_000, selectionChars: 500 })
+    expect(withFittingSelection).toMatchObject({ kind: 'execute-exceeded', tone: 'warning' })
+    expect(withFittingSelection!.message).toContain('500 characters')
+    expect(withFittingSelection!.message).toContain('within the limit and can be executed')
+  })
+
+  it('warns when a non-empty selection exceeds maxScriptCharacters', () => {
+    const warning = querySizeWarning({ documentChars: 2_000_000, selectionChars: 1_200_000 })
+    expect(warning).toMatchObject({ kind: 'selection-execute-exceeded', tone: 'warning', label: 'Selection exceeds execute limit' })
+    expect(warning!.message).toContain('1,200,000 characters')
+    expect(warning!.message).toContain('Select a smaller range')
+  })
+
+  it('warns when approaching or exceeding the 5,000,000-character save limit', () => {
+    const approachAt = Math.floor(documentMaxChars.sql * saveLimitWarningRatio)
+    expect(querySizeWarning({ documentChars: approachAt - 1 })?.kind).toBe('execute-exceeded')
+    const approaching = querySizeWarning({ documentChars: approachAt })
+    expect(approaching).toMatchObject({ kind: 'save-approaching', tone: 'warning', label: 'Approaching 5 MB save limit' })
+    expect(approaching!.message).toContain('approaching the 5,000,000-character save limit')
+
+    const atCap = querySizeWarning({ documentChars: documentMaxChars.sql })
+    expect(atCap).toMatchObject({ kind: 'save-approaching', tone: 'warning' })
+
+    const exceeded = querySizeWarning({ documentChars: documentMaxChars.sql + 1 })
+    expect(exceeded).toMatchObject({ kind: 'save-exceeded', tone: 'error', label: 'Exceeds 5 MB save limit' })
+    expect(exceeded!.message).toContain('exceeds the 5,000,000-character save limit (5 MB cap)')
+    expect(exceeded!.message).toContain('cannot be saved or kept by hot exit')
+
+    const exceededWithBigSelection = querySizeWarning({ documentChars: documentMaxChars.sql + 10, selectionChars: 1_500_000 })
+    expect(exceededWithBigSelection).toMatchObject({ kind: 'save-exceeded', tone: 'error' })
+    expect(exceededWithBigSelection!.message).toContain('also exceeds the 1,000,000-character execute limit')
+  })
+
+  it('adapts wording for Cross-Engine tabs (which execute both full panes)', () => {
+    const warning = querySizeWarning({ documentChars: 2_000_000, executeChars: 1_200_000, selectionChars: 200, crossEngine: true })
+    expect(warning).toMatchObject({ kind: 'execute-exceeded', tone: 'warning' })
+    expect(warning!.message).not.toContain('Select a smaller range')
+  })
+
+  it('reads documentLength and selection length from Monaco model when available without reading text', () => {
+    const listeners = new Map<string, Set<() => void>>()
+    const on = (name: string) => (listener: () => void) => {
+      const set = listeners.get(name) ?? new Set(); set.add(listener); listeners.set(name, set)
+      return { dispose: () => { set.delete(listener) } }
+    }
+    const state = { docLen: 1_250_000, selLen: 1_100_000, selection: { startLineNumber: 1, endLineNumber: 10, endColumn: 5, isEmpty: () => false } }
+    const instance = {
+      getModel: () => ({
+        uri: { toString: () => 'varia-sql://query/big' },
+        getLineContent: () => 'SELECT 1',
+        getOptions: () => ({ tabSize: 4 }),
+        getEOL: () => '\n',
+        getValueLength: () => state.docLen,
+        getValueLengthInRange: () => state.selLen
+      }),
+      getPosition: () => ({ lineNumber: 1, column: 1 }),
+      getSelection: () => state.selection,
+      onDidChangeCursorPosition: on('cursor'), onDidChangeCursorSelection: on('selection'),
+      onDidChangeModel: on('model'), onDidChangeModelContent: on('content'), onDidChangeModelOptions: on('options')
+    }
+    const service = new EditorStatusService(callback => callback())
+    const binding = service.bindEditor(instance as unknown as Parameters<EditorStatusService['bindEditor']>[0])
+    expect(service.getSnapshot()).toMatchObject({ documentLength: state.docLen, selection: { uri: 'varia-sql://query/big', startLine: 1, endLine: 10, length: state.selLen } })
+    state.selLen = 500
+    listeners.get('selection')?.forEach(fn => fn())
+    expect(service.getSnapshot()?.selection?.length).toBe(500)
+    binding.dispose()
     service.dispose()
   })
 })

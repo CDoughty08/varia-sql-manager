@@ -61,6 +61,7 @@ import BigQueryPropertiesTab from '../explorer/BigQueryPropertiesTab'
 import JobHistory from '../bigquery/JobHistory'
 import PlanDocument from '../plans/PlanDocument'
 import QueryBar from '../QueryBar'
+import QuerySizeWarning from '../QuerySizeWarning'
 import CrossEngineEditor from '../CrossEngineEditor'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 
@@ -213,6 +214,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
     if (sql && multiMode === 'cross') {
       return <div className="document-view">
         {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+        {visible && <QuerySizeWarning tabId={api.id} status={status} />}
         <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
       </div>
     }
@@ -223,6 +225,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
     </div>
     if (sql) return <div className="document-view">
       {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+      {visible && <QuerySizeWarning tabId={api.id} status={status} />}
       {editor}
     </div>
     return editor

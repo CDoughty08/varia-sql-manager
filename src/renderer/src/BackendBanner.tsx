@@ -38,11 +38,14 @@ export default function BackendBanner() {
     </div>
   }
   if (!notice) return null
+  const details = notice.unexpected ? notice.details : undefined
+  const copy = details ? () => { void window.varia.writeClipboardText(details).then(result => setCopied(result.ok ? details : undefined), () => setCopied(undefined)) } : undefined
   return <div className="global-error backend-banner" role="alert">
     <span className="backend-banner-text">{noticeText(notice)}</span>
     <div className="backend-banner-actions">
       {canReconnectAll && <button onClick={() => { void commands.execute('connection.reconnectAll', undefined, 'toolbar') }}>Reconnect All</button>}
       {canReconnect && <button onClick={() => { void commands.execute('connection.reconnect', undefined, 'toolbar') }}>Reconnect…</button>}
+      {copy && <button onClick={copy}>{copied === details ? 'Copied' : 'Copy details'}</button>}
       <button onClick={() => backend.dismiss()}>Dismiss</button>
     </div>
   </div>

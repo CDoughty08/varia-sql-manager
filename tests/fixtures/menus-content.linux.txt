@@ -183,4 +183,6 @@ Help
   &Restart to Update  ----
   Release &Notes  ++++
   ---
+  Copy &Diagnostics  ++++
+  ---
   &About Varia  ++++
