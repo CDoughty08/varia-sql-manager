@@ -149,7 +149,7 @@ internal static partial class AgentSql
     // Built on first use: the history statements live in another part of this class, whose field initialisers run in file order.
     private static IReadOnlyList<AgentStatement>? all;
     public static IReadOnlyList<AgentStatement> All => all ??= [State, Jobs, Job, Activity, History, Subsystems, Properties, ErrorLogs, ErrorLog, ServiceState, JobSteps, AgentProperties, JobActivity, WatchedJob, Activities, ServerClock, LastRunHistory,
-        HistoryAll, HistoryAllSince, HistorySince, HistoryMessage, JobDocument, JobDocumentSteps, JobCategories, JobCategoryCounts, Operators, Alerts, AgentMail, MailProfiles, JobDocumentFacts, OwnerLogins,
+        HistoryAll, HistoryAllSince, HistorySince, HistoryMessage, HistoryMessageFallback, HistoryAllMessageFallback, JobDocument, JobDocumentSteps, JobCategories, JobCategoryCounts, Operators, Alerts, AgentMail, MailProfiles, JobDocumentFacts, OwnerLogins,
         AlertDocument, AlertRows, OperatorRows, OperatorDocument, Notifications, AlertNotifications, OperatorNotifications, JobNotifications, AlertJobs, AlertDatabases, Counters, CounterValues, MessageText,
         JobStepDatabases, ..JobStepProxies, JobSchedules, Schedules, ScheduleVersions, ScheduleLinks, JobsInSchedule, JobDurations, IdleCondition,
         ErrorLogMi, OverviewJobs, OverviewOwners, OverviewHistory, OverviewAlerts, OverviewService];

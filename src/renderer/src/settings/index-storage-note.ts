@@ -1,7 +1,7 @@
 import type { SecretStorageState } from '../../../shared/connections'
 
 const reasons: Record<'no-keyring' | 'unknown-backend', string> = {
-  'no-keyring': 'it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was found',
+  'no-keyring': 'it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognised Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6)',
   'unknown-backend': 'the operating system has no key store to hold the index’s key'
 }
 

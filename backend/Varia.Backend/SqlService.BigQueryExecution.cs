@@ -210,6 +210,10 @@ internal sealed partial class SqlService
         var sent = false;
         var created = false;
         var complete = false;
+        // Whether jobs.insert has answered or failed (true for attach, which never inserts): a cancel sent while it is in
+        // flight can reach BigQuery before the job exists, so Stop then waits for the insert to settle and cancels from there
+        // (asking again while BigQuery answers 404).
+        var insertSettled = attach is not null;
         // A re-attached job already DONE: only its rows are read, so there is nothing to leave running.
         var attachedDone = false;
         var queued = false;
@@ -262,9 +266,11 @@ internal sealed partial class SqlService
         {
             // Leave it running, or a later attach that took the job over: the job carries on in BigQuery.
             if (running.LeavesJob) return;
-            if (Interlocked.Exchange(ref stopAsked, 1) != 0) return;
             session.ActiveCancelled = true;
-            if (sent && !complete) bigQuery.CancelJob(connection, project, jobId, location);
+            if (!Volatile.Read(ref insertSettled)) return;
+            if (!Volatile.Read(ref sent) || Volatile.Read(ref complete)) return;
+            if (Interlocked.Exchange(ref stopAsked, 1) != 0) return;
+            bigQuery.CancelJob(connection, project, jobId, location, maybeUnborn: !Volatile.Read(ref created));
         }
         using var stopJob = token.Register(StopJob);
 
@@ -370,7 +376,7 @@ internal sealed partial class SqlService
                 {
                     if (running.LeavesJob || Interlocked.Exchange(ref tailAsked, 1) != 0) return;
                     tail.Cancelled = true;
-                    bigQuery.CancelJob(connection, project, tail.JobId, tail.Location);
+                    bigQuery.CancelJob(connection, project, tail.JobId, tail.Location, maybeUnborn: !tail.Created);
                 }
                 BigQuerySettled settled;
                 using (token.Register(StopTail))
@@ -406,7 +412,7 @@ internal sealed partial class SqlService
                 {
                     if (running.LeavesJob || session.Tail is not { } followed || followed.JobId != jobId || followed.Cancelled) return;
                     followed.Cancelled = true;
-                    bigQuery.CancelJob(connection, project, followed.JobId, followed.Location);
+                    bigQuery.CancelJob(connection, project, followed.JobId, followed.Location, maybeUnborn: !followed.Created);
                 }) : default)
                 {
                     var ours = following || session.HasInserted(jobId);
@@ -415,6 +421,7 @@ internal sealed partial class SqlService
                     // A close that cancels the job waits for this (it waits for the queue), and hears when it failed.
                     catch (Exception) when (!following && token.IsCancellationRequested && !running.LeavesJob && bigQuery.Find(args.ConnectionId) == connection)
                     {
+                        Interlocked.Exchange(ref stopAsked, 1);
                         var (checkedJob, ownCancelled) = await bigQuery.CancelOwnJobAsync(connection, jobId, location, ours);
                         if (checkedJob is null) { session.CancelUnconfirmed = jobId; unconfirmedCancel = true; }
                         else
@@ -422,15 +429,20 @@ internal sealed partial class SqlService
                             // The job is this account's: its session is the tab's as after a check that passed, so a close asks
                             // about a transaction it holds, and the stopped job holds the session until DONE.
                             Adopt(checkedJob);
-                            if (checkedJob.Status?.State != "DONE") sent = created = true;
+                            if (checkedJob.Status?.State != "DONE")
+                            {
+                                Volatile.Write(ref created, true);
+                                Volatile.Write(ref sent, true);
+                            }
                             if (!ownCancelled) { session.CancelUnconfirmed = jobId; cancelFailed = true; }
                         }
                         throw;
                     }
                 }
-                sent = created = true;
+                Volatile.Write(ref created, true);
+                Volatile.Write(ref sent, true);
                 // A Stop between the check and here found nothing sent to cancel: it is asked again now.
-                if (token.IsCancellationRequested && Interlocked.Exchange(ref stopAsked, 0) != 0) StopJob();
+                if (token.IsCancellationRequested) StopJob();
                 // The adopted session's transaction starts from the job record's, not from a listing.
                 Adopt(own);
                 // Set before the tail is cleared, so a close in between still sees a job to leave running; only a job in the
@@ -476,6 +488,7 @@ internal sealed partial class SqlService
             var defaultNoted = staleNoted;
             for (var attempt = 1; attach is null; attempt++)
             {
+                token.ThrowIfCancellationRequested();
                 sessionJob = session.Id is not null;
                 startState = session.Transaction;
                 var defaultDataset = BigQueryService.DefaultDatasetFor(project, dataset, session, defaultsUse.SetsProject);
@@ -503,7 +516,9 @@ internal sealed partial class SqlService
                         }
                     }
                 };
-                sent = true;
+                var retrying = false;
+                Volatile.Write(ref insertSettled, false);
+                Volatile.Write(ref sent, true);
                 // From here BigQuery may have the job: a close leaves it running (a held tail the poll settles, or drops on a
                 // 404 if it never existed) rather than cancel it.
                 session.ActiveJob = true;
@@ -511,7 +526,7 @@ internal sealed partial class SqlService
                 {
                     var inserted = await bigQuery.InsertJobAsync(connection, job, dataset, token);
                     if (sessionJob && BigQueryJobException.Of(inserted) is { } gone && BigQueryService.SessionGone(gone, session.Id)) throw gone;
-                    created = true;
+                    Volatile.Write(ref created, true);
                     session.AddInserted(jobId);
                     bigQuery.Reached();
                     location = KnownLocation(inserted.JobReference?.Location) ?? location;
@@ -534,13 +549,29 @@ internal sealed partial class SqlService
                 // new session, and Messages says what was lost.
                 catch (Exception error) when (attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
                 {
+                    retrying = true;
                     session.Id = null;
                     session.Location = null;
                     session.Transaction = BigQueryTransaction.None;
                     messages.Add(BigQueryService.ExpiredNotice);
                     jobId = BigQueryService.NewJobId();
-                    sent = false;
+                    Volatile.Write(ref sent, false);
                     location = await TabLocationAsync(session, connection, dataset, token);
+                }
+                catch (Exception error) when (BigQueryService.NeverCreated(error) && !token.IsCancellationRequested)
+                {
+                    // Refused outright or never sent: no job to cancel.
+                    Volatile.Write(ref sent, false);
+                    throw;
+                }
+                finally
+                {
+                    if (!retrying || token.IsCancellationRequested)
+                    {
+                        Volatile.Write(ref insertSettled, true);
+                        // Stop (or the timeout) came while the insert was out: cancel what it may have created.
+                        if (token.IsCancellationRequested) StopJob();
+                    }
                 }
             }
 
@@ -569,7 +600,7 @@ internal sealed partial class SqlService
                     }
                 }
                 catch (BigQueryJobException error) { jobFailed = error; }
-                complete = true;
+                Volatile.Write(ref complete, true);
                 session.ActiveJob = false;
                 session.FollowsJob = false;
                 var finished = await bigQuery.GetJobAsync(connection, project, jobId, location, token);

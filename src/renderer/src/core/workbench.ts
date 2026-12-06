@@ -533,11 +533,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
-    hotExit: (final = true) => {
+    hotExit: (final = true, cache) => {
       if (!api.hotExit) return
       const pinnedOnly = !settings.getSnapshot().values['environment.documents.hotExit']
       if (!pinnedOnly || documents.getSnapshot().documents.some(tab => tab.pinned) || connectionTargets.getSnapshot().length)
-        return keptSession(documents, id => connections.get(id)?.server, { pinnedOnly, groups: editorGroups, connectionTargets, explorerExpansion: () => explorer.savedExpansion(), assertConnectionsReady: () => connections.assertCheckpointReady(final) })
+        return keptSession(documents, id => connections.get(id)?.server, { pinnedOnly, groups: editorGroups, connectionTargets, explorerExpansion: () => explorer.savedExpansion(), assertConnectionsReady: () => connections.assertCheckpointReady(final), cache })
     }
   })
   const recentFiles = new RecentFilesService(api)

@@ -61,6 +61,9 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
 - `windowRects()` (`varia:window-rects`, trusted IPC) returns read-only visible window geometry (`contentBounds`, `bounds`, `zoomFactor`) in top-to-bottom MRU z-order (plus cursor position and mixed-DPI/Wayland flags) for cross-window editor tab drag-and-drop.
 - A dialog over the main window opened from a popout brings the main window to the front (`watchModals` in `App.tsx`, active for both panel and query popouts); closing it
   gives focus back to the popout element that had it, bringing the popout forward (`focusToReturn`, `returnFocusTo`).
+  Native OS prompts and file choosers (`pageDialog` in `src/main/index.ts`) attach to the active editor or panel popout
+  (never a transient frameless dialog window, falling back to the main window and restoring the chosen parent if minimized)
+  and hold that popout from closing while the dialog is open.
   Dialog windows (below) open in a window of their own instead.
 
 ## OS query popout windows

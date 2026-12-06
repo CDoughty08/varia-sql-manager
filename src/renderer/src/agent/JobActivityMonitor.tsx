@@ -5,6 +5,7 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { agentLimits } from '../../../shared/agent/catalog'
+import { isHistoryMessageCut, parseHistoryRunDate } from '../../../shared/agent/history'
 import {
   agentBanner, agentBulkCommands, agentBulkTitles, agentJobFilterColumns, agentJobFilterLimits, agentJobTiles, agentJobsProbe, agentServiceProbe,
   agentStatusOverride, jobActivityTitle, tileValue, type AgentJobColumnFilter
@@ -325,10 +326,13 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   const cacheKey = activeRow ? `${expanded.id}:${activeRow.key}` : ''
   useEffect(() => {
     if (!activeRow || !connectionId) { setFullMessage(undefined); return }
-    const cut = activeRow.message.length >= agentLimits.gridMessageChars && activeRow.message.endsWith('…')
+    const cut = isHistoryMessageCut(activeRow.message)
     if (!cut || activeRow.instance <= 0) { setFullMessage(undefined); return }
+    const parsedStep = activeRow.stepId.trim() === '' ? undefined : Number(activeRow.stepId)
+    const stepId = parsedStep !== undefined && Number.isInteger(parsedStep) && parsedStep >= 0 ? parsedStep : undefined
+    const runDate = parseHistoryRunDate(activeRow.started)
     let cancelled = false
-    void service.readLastRunMessage(connectionId, expanded.id, activeRow.instance).then(text => {
+    void service.readLastRunMessage(connectionId, expanded.id, activeRow.instance, { stepId, runDate }).then(text => {
       if (!cancelled && text !== undefined) setFullMessage({ key: cacheKey, text })
     }, () => {})
     return () => { cancelled = true }

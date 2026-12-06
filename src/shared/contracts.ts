@@ -48,7 +48,7 @@ import type { ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
-import type { LanguageRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type {
   SsisCreateProjectInput,
   SsisHostStatusView,
@@ -1043,7 +1043,7 @@ export interface ExplorerChildrenResult {
 export interface IntegratedIdentity { principal?: string }
 export interface RpcMethods {
   'language.status': { params: Record<string, never>; result: LanguageStatus }
-  'language.complete': { params: LanguageRequest; result: LanguageCompletions }
+  'language.complete': { params: LanguageCompleteRequest; result: LanguageCompletions }
   'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
   'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
@@ -1321,7 +1321,7 @@ export interface ShortcutsApi {
 
 export interface VariaApi {
   languageStatus(): Promise<ApiResult<LanguageStatus>>
-  languageComplete(request: LanguageRequest): Promise<ApiResult<LanguageCompletions>>
+  languageComplete(request: LanguageCompleteRequest): Promise<ApiResult<LanguageCompletions>>
   languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
   languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>

@@ -38,6 +38,7 @@ internal static class FreshnessChecks
         await SweepGone(check);
         await DetailsRead(check);
         await Sweep(check);
+        await CutUnitRetryRoomChecksAsync(check);
     }
 
     internal sealed class ProfileHost : IObjectSearchHost
@@ -874,5 +875,298 @@ internal static class FreshnessChecks
         try { await Build(search, source, late); } catch (RequestException) { }
         finally { search.BeforeSweep = null; }
         check(search.SweepStarts == starts && search.Sweeps == 0, "a connection closed as its build ends starts no background re-read");
+    }
+
+    /// <summary>
+    /// Verifies DueOnUseLocked checks retry eligibility before computing FreeRetryRoomBytes (0 ledger/pool walks during the check
+    /// interval), reuses ONE hoisted FreeRetryRoomSnapshot across multiple due cut units, skips snapshots when NeededBytes >= Limit/2,
+    /// and computes exact per-unit credit deltas identical to FreeRetryRoomBytes across unevictable, leased, evictable, hydrated-only,
+    /// and unledgered units.
+    /// </summary>
+    private static async Task CutUnitRetryRoomChecksAsync(Action<bool, string> check)
+    {
+        const long MiB = 1024L * 1024;
+        var keyBase64 = Convert.ToBase64String([.. Enumerable.Range(0, 32).Select(i => (byte)(i * 23 + 5))]);
+        var dir = Path.Combine(Path.GetTempPath(), "varia-fresh-retry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var clock = new Clock(Start);
+            var limits = new ObjectIndexLimits { MemoryBytes = 512 * MiB };
+            using var search = new ObjectSearchService(new ProfileHost(), limits) { UtcNow = () => clock.Now, EvictionEnabled = true };
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", Path.Combine(dir, IndexStoreLimits.FolderName), 64, keyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString("D");
+            var scope = IndexStoreScope.SqlServer("srv-fresh-retry", "sa", ownDatabase: false)!;
+            var conn = search.IndexForChecks(connId, scope);
+
+            DatabaseIndex MakePooledCutUnit(string db, long neededBytes, string uniqueName, bool sharedWithOthers = true)
+            {
+                var b = new ObjectTable.Builder();
+                b.Text("dbo");
+                b.Text(uniqueName);
+                if (sharedWithOthers) b.Text("SharedTable");
+                b.Add("table", "Tables", null, "dbo", uniqueName, null, false);
+                if (sharedWithOthers) b.Add("table", "Tables", null, "dbo", "SharedTable", null, false);
+                var table = b.Build();
+                var copies = new object?[table.Texts.Count];
+                for (var i = 0; i < copies.Length; i++)
+                    if (table.Texts[i] is { } text) copies[i] = search.Pool.TryAcquire(text, 0, out _, force: true, namesTier: i < table.NameTextCount);
+                var pooled = table.WithTexts(copies);
+                var (n, c, d) = pooled.ComputeTierStructuralBytes(null, true);
+                search.Budget.Force(n + c + d);
+                return new DatabaseIndex(db, pooled, n + c + d, modules: 0, cut: 1, readAt: Start, pooled: true)
+                {
+                    DefinitionsLeftOut = true,
+                    LeftOut = 1,
+                    NeededBytes = neededBytes,
+                    Number = search.Store.ReadNumber()
+                };
+            }
+
+            // Four held cut units needing 220 MiB each (below 512/2 = 256 MiB) + one huge cut unit needing 300 MiB (>= Limit/2).
+            var cutUnits = Enumerable.Range(1, 4).Select(i => MakePooledCutUnit($"CutDb{i}", 220 * MiB, $"CutOrders_{i}")).ToArray();
+            var hugeUnit = MakePooledCutUnit("HugeCutDb", 300 * MiB, "HugeOrders");
+            foreach (var u in cutUnits) conn.Put(u);
+            conn.Put(hugeUnit);
+            await search.Store.Idle();
+            // Also record an unheld TOO_LARGE unit (listed, not held).
+            search.CompleteSimulatedListing(connId, ["CutDb1", "CutDb2", "CutDb3", "CutDb4", "HugeCutDb", "UnheldTooLarge"]);
+            search.RecordNeedForChecks(connId, "UnheldTooLarge", 220 * MiB);
+
+            // 1. Snapshot equivalence check in BOTH budgetFreeRoom-bound and planFree-bound regimes (never masked by Limit/2):
+            //    covers multi-tier units (Names > IndexStub.Bytes, Children, Definitions, LookupBytes > 0), mixed leased+evictable
+            //    tiers, forced resource texts (forcedRefs > 0) shared with evictable/unledgered units, unevictable, hydrated-only,
+            //    unledgered, and null creditUnit.
+            {
+                var eqDir = Path.Combine(dir, "eq");
+                Directory.CreateDirectory(eqDir);
+                const long eqLimit = 512 * 1024L;
+                var eqLimits = new ObjectIndexLimits { MemoryBytes = eqLimit, NamesReserveBytes = 64 * 1024L };
+                using var eqSearch = new ObjectSearchService(new ProfileHost(), eqLimits) { UtcNow = () => clock.Now, EvictionEnabled = true };
+                eqSearch.Store.Configure(new IndexStoreConfigureArgs("encrypted", Path.Combine(eqDir, IndexStoreLimits.FolderName), 64, keyBase64));
+                await eqSearch.Store.WaitAsync(CancellationToken.None);
+
+                var eqConnId = Guid.NewGuid().ToString("D");
+                var eqConn = eqSearch.IndexForChecks(eqConnId, IndexStoreScope.SqlServer("srv-fresh-eq", "sa", ownDatabase: false)!);
+
+                DatabaseIndex BuildMultiTierUnit(string db, string prefix, int tableCount, bool withChildrenAndDefs, bool withLookup, string? extraSharedText = null)
+                {
+                    var b = new ObjectTable.Builder();
+                    b.Text("dbo");
+                    if (extraSharedText is not null) b.Text(extraSharedText);
+                    var firstTable = -1;
+                    for (var i = 0; i < tableCount; i++)
+                    {
+                        var tName = i == 0 && extraSharedText is not null ? extraSharedText : $"{prefix}_Table_{i:D2}";
+                        b.Text(tName);
+                        var at = b.Add("table", "Tables", null, "dbo", tName, null, false);
+                        if (firstTable < 0) firstTable = at;
+                        if (withChildrenAndDefs)
+                        {
+                            var details = b.Details;
+                            var intTypeId = b.Text("int");
+                            var intType = details.AddType(intTypeId, -1, 56, 56, false, false);
+                            var cName = $"{prefix}_Col_{i:D2}";
+                            b.Text(cName);
+                            var col = b.Add("column", "Columns", null, null, cName, null, false);
+                            b.Attach(col, at, false);
+                            details.SetTyped(col, intType, 4, 10, 0, 1, TypedFlags.Identity);
+                        }
+                    }
+                    if (withChildrenAndDefs)
+                    {
+                        var vName = $"{prefix}_View";
+                        b.Text(vName);
+                        var vAt = b.Add("view", "Views", null, "dbo", vName, null, false);
+                        var def = DefinitionText.Hold($"CREATE VIEW dbo.{vName} AS SELECT 1 AS x -- {prefix} " + new string('D', 120));
+                        b.Text(def);
+                        b.SetDefinition(vAt, def, cut: false);
+                    }
+                    var raw = b.Build();
+                    var copies = new object?[raw.Texts.Count];
+                    for (var i = 0; i < copies.Length; i++)
+                        if (raw.Texts[i] is { } text) copies[i] = eqSearch.Pool.TryAcquire(text, 0, out _, force: true, namesTier: i < raw.NameTextCount);
+                    var pooled = raw.WithTexts(copies);
+                    var (n, c, d) = pooled.ComputeTierStructuralBytes(null, true);
+                    eqSearch.Budget.Force(n + c + d);
+                    var u = new DatabaseIndex(db, pooled, n + c + d, modules: withChildrenAndDefs ? 1 : 0, cut: 0, readAt: Start, pooled: true)
+                    {
+                        Number = eqSearch.Store.ReadNumber()
+                    };
+                    if (withLookup) _ = u.Lookup(eqSearch.Budget);
+                    return u;
+                }
+
+                // Pin a forced resource text (forcedRefs > 0) shared with evictable and unledgered units.
+                const string forcedSharedText = "SharedForcedResourceTable";
+                var acquiredForced = eqSearch.Pool.TryAcquire(forcedSharedText, 0, out _, force: true, namesTier: false, forcedTier: true);
+                check(acquiredForced is not null && eqSearch.Pool.AllRefCounts(forcedSharedText).ForcedRefs == 1,
+                    "snapshot equivalence setup acquired forced resource text");
+
+                try
+                {
+                    var mixedUnit = BuildMultiTierUnit("MixedDb", "Mix", tableCount: 30, withChildrenAndDefs: true, withLookup: true, extraSharedText: forcedSharedText);
+                    var evictUnit = BuildMultiTierUnit("EvictDb", "Ev", tableCount: 25, withChildrenAndDefs: true, withLookup: true, extraSharedText: "SharedBetweenEvictAndUnledgered");
+                    var unevictUnit = BuildMultiTierUnit("UnevictDb", "Un", tableCount: 25, withChildrenAndDefs: true, withLookup: false, extraSharedText: "SharedWithUnevict");
+                    unevictUnit.PendingPass2 = true;
+                    var hydratedUnit = BuildMultiTierUnit("HydratedDb", "Hyd", tableCount: 20, withChildrenAndDefs: true, withLookup: false);
+                    hydratedUnit.HydratedOnly = true;
+                    hydratedUnit.SaveWhenHeld = false;
+                    var leasedUnit = BuildMultiTierUnit("LeasedDb", "Lsd", tableCount: 20, withChildrenAndDefs: true, withLookup: true, extraSharedText: "SharedWithUnevict");
+
+                    eqConn.Put(mixedUnit);
+                    eqConn.Put(evictUnit);
+                    eqConn.Put(unevictUnit);
+                    eqConn.Put(hydratedUnit);
+                    eqConn.Put(leasedUnit);
+                    await eqSearch.Store.Idle();
+
+                    var unledgeredUnit = BuildMultiTierUnit("UnledgeredDb", "Unl", tableCount: 15, withChildrenAndDefs: true, withLookup: true, extraSharedText: forcedSharedText);
+                    // Also add a second unledgered unit sharing a non-forced evictable text.
+                    var unledgeredEvictShare = BuildMultiTierUnit("UnledgeredShareDb", "UnlS", tableCount: 12, withChildrenAndDefs: false, withLookup: false, extraSharedText: "SharedBetweenEvictAndUnledgered");
+
+                    check(mixedUnit.TierCharges.Names > IndexStub.Bytes && mixedUnit.TierCharges.Children > 0
+                        && mixedUnit.TierCharges.Definitions > 0 && mixedUnit.LookupBytes > 0,
+                        $"snapshot equivalence fixture has multi-tier structural charges and LookupBytes > 0 (Names={mixedUnit.TierCharges.Names}, Children={mixedUnit.TierCharges.Children}, Defs={mixedUnit.TierCharges.Definitions}, Lookup={mixedUnit.LookupBytes})");
+
+                    using (var mixNamesLease = mixedUnit.Lease(IndexLedgerTier.Names))
+                    using (var fullLeasedNames = leasedUnit.Lease(IndexLedgerTier.Names))
+                    using (var fullLeasedChild = leasedUnit.Lease(IndexLedgerTier.Children))
+                    using (var fullLeasedDefs = leasedUnit.Lease(IndexLedgerTier.Definitions))
+                    {
+                        long[] floors = [0, eqLimits.NamesReserveBytes, eqSearch.BigQueryNamesFloor];
+                        DatabaseIndex?[] candidates = [null, mixedUnit, evictUnit, unevictUnit, hydratedUnit, leasedUnit, unledgeredUnit, unledgeredEvictShare];
+
+                        // Regime A: budgetFreeRoom-bound (unledgered forced hold pushes 0 < budgetFreeRoom < Limit/2 and < planFree).
+                        const long budgetPressure = 230 * 1024L;
+                        eqSearch.Budget.Force(budgetPressure);
+                        try
+                        {
+                            var snapA = eqSearch.CaptureFreeRetryRoomSnapshot();
+                            var eqA = true;
+                            var unclampedA = true;
+                            var distinctA = new HashSet<long>();
+                            foreach (var f in floors)
+                            {
+                                foreach (var cand in candidates)
+                                {
+                                    var got = snapA.Compute(f, cand);
+                                    var want = eqSearch.FreeRetryRoomBytes(f, cand);
+                                    if (got != want) eqA = false;
+                                    if (got <= 0 || got >= eqLimit / 2) unclampedA = false;
+                                    distinctA.Add(got);
+                                }
+                            }
+                            check(eqA && unclampedA && distinctA.Count >= 5,
+                                $"FreeRetryRoomSnapshot.Compute matches FreeRetryRoomBytes in budgetFreeRoom-bound regime with unclamped distinct deltas (eq={eqA}, unclamped={unclampedA}, distinct={distinctA.Count})");
+                        }
+                        finally
+                        {
+                            eqSearch.Budget.Release(budgetPressure);
+                        }
+
+                        // Regime B: planFree-bound (add stub-only saved units so stubs charge planFree while releasing budget.Used,
+                        // pushing 0 < planFree < Limit/2 and < budgetFreeRoom).
+                        var stubUnits = new List<DatabaseIndex>(750);
+                        for (var s = 0; s < 750; s++)
+                        {
+                            var su = new DatabaseIndex($"StubDb{s:D3}", ObjectTable.Of([]), 0, 0, 0, readAt: Start)
+                            {
+                                Number = eqSearch.Store.ReadNumber(),
+                                SaveWhenHeld = false
+                            };
+                            su.MarkDiskGone(IndexLeftOutCause.DiskSpace);
+                            eqConn.Put(su);
+                            eqConn.Evict(su, IndexLedgerTier.Names);
+                            stubUnits.Add(su);
+                        }
+                        // Confirm stub-only units actually pulled planFree strictly below budgetFreeRoom and Limit/2.
+                        var baseFreeB = eqSearch.FreeRetryRoomBytes(0, null);
+                        var snapB = eqSearch.CaptureFreeRetryRoomSnapshot();
+                        var eqB = true;
+                        var unclampedB = true;
+                        var distinctB = new HashSet<long>();
+                        foreach (var f in floors)
+                        {
+                            foreach (var cand in candidates)
+                            {
+                                var got = snapB.Compute(f, cand);
+                                var want = eqSearch.FreeRetryRoomBytes(f, cand);
+                                if (got != want) eqB = false;
+                                if (got <= 0 || got >= eqLimit / 2) unclampedB = false;
+                                distinctB.Add(got);
+                            }
+                        }
+                        check(eqB && unclampedB && distinctB.Count >= 5 && baseFreeB < eqSearch.Budget.Free - (eqLimits.Shares.HeldBack + eqLimits.Shares.PendingDetailsHoldBack),
+                            $"FreeRetryRoomSnapshot.Compute matches FreeRetryRoomBytes in planFree-bound regime with unclamped distinct deltas (eq={eqB}, unclamped={unclampedB}, distinct={distinctB.Count}, baseFree={baseFreeB})");
+                    }
+
+                    eqConn.Abandon(unledgeredUnit);
+                    eqConn.Abandon(unledgeredEvictShare);
+                }
+                finally
+                {
+                    if (acquiredForced is not null) eqSearch.Pool.ReleaseResource([acquiredForced], [true]);
+                    eqSearch.Forget(eqConnId);
+                }
+                await WaitUntilAsync(() => eqSearch.Budget.Used == 0);
+                check(eqSearch.Budget.Used == 0, $"snapshot equivalence fixture drains budget to 0 (Used={eqSearch.Budget.Used})");
+            }
+
+            // Hold 260 MiB so free retry room at 512 MiB limit is well below 220 MiB.
+            const long pressure = 260 * MiB;
+            search.Budget.Force(pressure);
+            var snapsBefore = search.RetryRoomSnapshotsForChecks;
+
+            // 2. First search seeds freshness clocks (both held and unheld RecordedNeed) with ZERO retry-room snapshots.
+            _ = Find(search, connId, "Orders");
+            check(search.RetryRoomSnapshotsForChecks == snapsBefore && search.DueOf(connId).Count == 0,
+                $"first search seeds cut-unit clocks with 0 retry-room snapshots (snaps={search.RetryRoomSnapshotsForChecks - snapsBefore})");
+
+            // 3. Repeated searches inside SqlCheckAfter perform ZERO retry-room snapshots!
+            clock.Now = Start + ObjectSearchService.SqlCheckAfter - TimeSpan.FromMinutes(1);
+            for (var i = 0; i < 10; i++)
+                _ = Find(search, connId, "Orders");
+            check(search.RetryRoomSnapshotsForChecks == snapsBefore && search.DueOf(connId).Count == 0,
+                $"10 repeated searches inside SqlCheckAfter with 5 held + 1 unheld cut units take 0 retry-room snapshots (snaps={search.RetryRoomSnapshotsForChecks - snapsBefore})");
+
+            // 4. Advance past SqlCheckAfter: whole-server search across all 4 held + 1 unheld due cut units takes ONLY ONE snapshot
+            //    (hoisted and reused across all 5 units, while HugeCutDb >= Limit/2 skips snapshot) and withholds due marks.
+            clock.Now = Start + ObjectSearchService.SqlCheckAfter;
+            _ = Find(search, connId, "Orders");
+            var snapsOnDue = search.RetryRoomSnapshotsForChecks - snapsBefore;
+            check(snapsOnDue == 1 && search.DueOf(connId).Count == 0,
+                $"whole-server search with 5 due cut units takes exactly 1 hoisted retry-room snapshot and withholds due marks while room <= needed (snaps={snapsOnDue}, due={search.DueOf(connId).Count})");
+
+            // 5. Searching only HugeCutDb (NeededBytes >= Limit/2) skips snapshot completely even past SqlCheckAfter.
+            var snapsBeforeHuge = search.RetryRoomSnapshotsForChecks;
+            _ = Find(search, connId, "HugeOrders", database: "HugeCutDb");
+            check(search.RetryRoomSnapshotsForChecks == snapsBeforeHuge && search.DueOf(connId).Count == 0,
+                $"due cut unit with NeededBytes >= Limit/2 takes 0 retry-room snapshots (snaps={search.RetryRoomSnapshotsForChecks - snapsBeforeHuge})");
+
+            // 6. Release pressure -> next search takes 1 hoisted snapshot and grants due marks to all 4 held cut units + unheld unit!
+            search.Budget.Release(pressure);
+            var snapsBeforeGrant = search.RetryRoomSnapshotsForChecks;
+            _ = Find(search, connId, "Orders");
+            var snapsOnGrant = search.RetryRoomSnapshotsForChecks - snapsBeforeGrant;
+            var dueNow = search.DueOf(connId);
+            var allGranted = cutUnits.All(u => dueNow.Contains(u.Database)) && dueNow.Contains("UnheldTooLarge") && !dueNow.Contains("HugeCutDb");
+            check(snapsOnGrant == 1 && allGranted,
+                $"releasing pressure grants due marks to all 5 eligible cut units in 1 hoisted snapshot while keeping HugeCutDb withheld (snaps={snapsOnGrant}, due={string.Join(",", dueNow)})");
+
+            // 7. Subsequent searches immediately afterward (clock reset to now) perform 0 snapshots again.
+            var snapsAfterGrant = search.RetryRoomSnapshotsForChecks;
+            for (var i = 0; i < 5; i++)
+                _ = Find(search, connId, "Orders");
+            check(search.RetryRoomSnapshotsForChecks == snapsAfterGrant,
+                $"searches after due marks advance clocks take 0 retry-room snapshots (snaps={search.RetryRoomSnapshotsForChecks - snapsAfterGrant})");
+
+            search.Forget(connId);
+            await WaitUntilAsync(() => search.Budget.Used == 0);
+            check(search.Budget.Used == 0, $"cut-unit retry-room check drains budget to 0 (Used={search.Budget.Used})");
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
     }
 }

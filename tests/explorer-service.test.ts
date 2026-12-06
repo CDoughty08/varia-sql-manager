@@ -2558,4 +2558,40 @@ describe('ExplorerService: saved server order and expansion', () => {
     expect(f.explorer.serverPlace(f.find('Databases'))).toBeUndefined()
     expect(f.explorer.moveServer(f.find('Databases'), 0)).toBe(false)
   })
+  it('resolves agentMenuNode and agentNodeOf in O(1) without scanning nodes on repeated misses and tracks Agent appearance and disconnect', async () => {
+    const f = fixture()
+    f.connect()
+    await settle()
+    const connectionId = cid('server-a')
+    const valuesSpy = vi.spyOn(f.explorer.table as Map<number, unknown>, 'values')
+    // Repeated misses while no SQL Server Agent node is listed must not scan this.nodes.
+    expect(f.explorer.agentNodeOf(connectionId)).toBeUndefined()
+    expect(f.explorer.agentMenuNode(connectionId)).toMatchObject({ id: 0, kind: 'agent' })
+    expect(f.explorer.agentNodeOf(connectionId)).toBeUndefined()
+    expect(f.explorer.agentMenuNode(connectionId)).toMatchObject({ id: 0, kind: 'agent' })
+    expect(valuesSpy).not.toHaveBeenCalled()
+    // Once the server listing includes SQL Server Agent, both methods pick up its real node id immediately in O(1).
+    f.api.explorerChildren.mockImplementationOnce(async () => ({
+      ok: true,
+      value: {
+        nodes: [
+          { ref: { type: 'folder', owner: { kind: 'server' }, folder: 'databases' }, label: 'Databases', icon: 'folder', hasChildren: true },
+          { ref: { type: 'object', object: { kind: 'agent' } }, label: 'SQL Server Agent', icon: 'agent', hasChildren: true }
+        ],
+        elapsedMs: 1
+      }
+    }))
+    f.explorer.refresh(f.find('server-a.example'))
+    await settle()
+    const agentId = f.find('SQL Server Agent')
+    expect(f.explorer.agentNodeOf(connectionId)).toMatchObject({ id: agentId, kind: 'agent' })
+    expect(f.explorer.agentMenuNode(connectionId)).toMatchObject({ id: agentId, kind: 'agent' })
+    expect(valuesSpy).not.toHaveBeenCalled()
+    // Removing/disconnecting clears the cached entry so subsequent lookups miss in O(1).
+    f.connections.markLostBefore(2)
+    await settle()
+    expect(f.explorer.agentNodeOf(connectionId)).toBeUndefined()
+    expect(f.explorer.agentMenuNode(connectionId)).toMatchObject({ id: 0, kind: 'agent' })
+    expect(valuesSpy).not.toHaveBeenCalled()
+  })
 })

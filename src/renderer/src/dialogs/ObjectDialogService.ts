@@ -398,8 +398,12 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (failure || !result.ok || result.value.text === undefined) { this.update(open, { phase: 'ready', error: failure ?? error('SQL_ERROR', 'No script was produced.') }); return }
     try {
       const notice = await deliverScript({ destination, text: result.value.text, database: result.value.database, connectionId: open.connectionId, fileName: definition.fileName?.(open.draft) ?? scriptFileName(open.target) }, this.options)
+      if (this.disposed || this.current?.id !== open.id || this.current.phase !== 'scripting') return
       this.update(open, { phase: 'ready', ...(notice ? { notice } : {}) })
-    } catch (failure) { this.update(open, { phase: 'ready', error: error('SQL_ERROR', failure instanceof Error ? failure.message : 'The script could not be delivered.') }) }
+    } catch (failure) {
+      if (this.disposed || this.current?.id !== open.id || this.current.phase !== 'scripting') return
+      this.update(open, { phase: 'ready', error: error('SQL_ERROR', failure instanceof Error ? failure.message : 'The script could not be delivered.') })
+    }
   }
 
   /** OK: nothing to do closes; otherwise the action runs, and success closes and runs the definition's afterSuccess. */

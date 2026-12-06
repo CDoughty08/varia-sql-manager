@@ -142,6 +142,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   private editorPending: number[] = []
   /** Dialog windows allowed and not yet adopted, counted against the dialog limit. */
   private dialogPending: { readonly at: number; readonly kind: DialogWindowKind }[] = []
+  /** Native modal dialogs currently parented on a tracked popout (by window id), guarding it from closing underneath them. */
+  private readonly dialogOwners = new Map<number, number>()
   /** Until when a child window that closed may still be torn down natively, and the work held until then (`settled`). */
   private quietUntil = 0
   private held?: () => void
@@ -164,6 +166,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     parentFocusSeq?(): number
     /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
     holdClose?(): boolean
+    /** Optional OS window icon path (used on Linux where BrowserWindows do not inherit an executable icon). */
+    readonly icon?: string
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
 
@@ -186,6 +190,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: popoutLimits.minWidth, minHeight: popoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
+      ...this.options.icon ? { icon: this.options.icon } : {},
       webPreferences: childPreferences
     } }
   }
@@ -201,6 +206,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: editorPopoutLimits.minWidth, minHeight: editorPopoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
+      ...this.options.icon ? { icon: this.options.icon } : {},
       webPreferences: childPreferences
     } }
   }
@@ -222,6 +228,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: limits.minWidth, minHeight: limits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       title: limits.title, resizable: limits.resizable, minimizable: false, maximizable: Boolean(limits.maximizable), fullscreenable: false, autoHideMenuBar: false,
+      ...this.options.icon ? { icon: this.options.icon } : {},
       ...this.options.platform === 'darwin' ? { titleBarStyle: 'hidden', trafficLightPosition: controls.trafficLights } : { frame: false },
       webPreferences: childPreferences
     } }
@@ -248,8 +255,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
     window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
     window.on('show', () => { tracked.zSeq = nextActivationSequence() })
-    if (this.options.holdClose && kind !== 'dialog') {
-      window.on('close', event => { if (this.options.holdClose?.()) event.preventDefault() })
+    if (kind !== 'dialog') {
+      window.on('close', event => { if (this.options.holdClose?.() || this.hasAttachedDialog(window)) event.preventDefault() })
     }
     const contents = window.webContents
     if (dialog) {
@@ -281,6 +288,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     }))
     window.on('closed', () => {
       this.windows.delete(window.id)
+      this.dialogOwners.delete(window.id)
       this.options.changed(this.windows.size)
       this.quietUntil = this.now() + teardownMs
     })
@@ -312,6 +320,53 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     }
     return best
   }
+  /** The most recently active non-dialog popout (panel or editor) within the activation window, if any. */
+  private recentPopout(): { window: W; activation: UserActivation } | undefined {
+    let best: { window: W; activation: UserActivation } | undefined
+    for (const item of this.windows.values()) {
+      if (item.kind === 'dialog' || item.window.isDestroyed() || !item.activation.recent()) continue
+      if (!best || item.activation.sequence > best.activation.sequence) best = item
+    }
+    return best
+  }
+  /**
+   * Resolves the parent window for a native OS dialog: the active editor/panel popout when the user is working in one
+   * (never a transient frameless dialog window), falling back to `main`.
+   */
+  dialogParent(main?: { readonly window: W; readonly activation: UserActivation; readonly focusSeq: number }): W | undefined {
+    const mainWindow = main && !main.window.isDestroyed() ? main.window : undefined
+    const focused = [...this.windows.values()].find(item => !item.window.isDestroyed() && item.window.isFocused())
+    const recent = this.recentPopout()
+    if (focused) {
+      const focusedSeq = Math.max(focused.focusSeq, focused.activation.sequence)
+      if (recent && recent.window !== focused.window && recent.activation.sequence > focusedSeq && (!mainWindow || !main!.activation.recent() || recent.activation.sequence > main!.activation.sequence)) return recent.window
+      if (focused.kind === 'dialog') return mainWindow
+      if (mainWindow && main!.activation.recent() && main!.activation.sequence > focusedSeq) return mainWindow
+      return focused.window
+    }
+    if (mainWindow && mainWindow.isFocused()) {
+      const mainSeq = Math.max(main!.focusSeq, main!.activation.sequence)
+      if (recent && recent.activation.sequence > mainSeq) return recent.window
+      return mainWindow
+    }
+    if (recent && (!mainWindow || (recent.activation.sequence > main!.activation.sequence && recent.activation.sequence > main!.focusSeq))) return recent.window
+    return mainWindow
+  }
+  /** Marks a tracked popout as parenting an open native dialog until the returned callback runs, guarding it from closing underneath the dialog. */
+  attachDialog(window: W): () => void {
+    const id = window.id
+    this.dialogOwners.set(id, (this.dialogOwners.get(id) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (this.dialogOwners.get(id) ?? 1) - 1
+      if (next <= 0) this.dialogOwners.delete(id)
+      else this.dialogOwners.set(id, next)
+    }
+  }
+  /** Whether `window` currently has an open native dialog attached. */
+  hasAttachedDialog(window: W): boolean { return (this.dialogOwners.get(window.id) ?? 0) > 0 }
   /**
    * Brings the popout the page opened as `name` to the top, restoring it if minimized, without activating it: keyboard focus
    * stays where the user is (Search Objects' Reveal, from its hits, into a popped-out Object Explorer). False when there is none.
@@ -396,10 +451,10 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   /** Every popout follows the main window's zoom. */
   zoom(level: number): void { for (const { window } of this.windows.values()) if (!window.isDestroyed()) window.webContents.setZoomLevel(level) }
   get size(): number { return this.windows.size }
-  /** Programmatically closes one of the page's tracked popouts (panel or editor), bypassing `holdClose` so close prompts never strand blank windows. */
+  /** Programmatically closes one of the page's tracked popouts (panel or editor), bypassing `holdClose` so close prompts never strand blank windows. Refuses while a native dialog is attached. */
   closeByName(name: string): boolean {
     const item = [...this.windows.values()].find(value => value.name === name && !value.window.isDestroyed())
-    if (!item || item.kind === 'dialog') return false
+    if (!item || item.kind === 'dialog' || this.hasAttachedDialog(item.window)) return false
     item.window.destroy()
     return true
   }
@@ -417,6 +472,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const had = this.windows.size > 0
     for (const { window } of [...this.windows.values()]) if (!window.isDestroyed()) window.destroy()
     this.windows.clear()
+    this.dialogOwners.clear()
     this.panelPending = []
     this.editorPending = []
     this.dialogPending = []

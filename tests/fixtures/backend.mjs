@@ -94,6 +94,7 @@ import { fixturePlan } from './plans/model.mjs'
 const fixturePlanXml = readFileSync(new URL('./plans/multiple.sqlplan', import.meta.url), 'utf8')
 import { folderSpecs, kindSpecs, staticChildren } from '../../src/shared/explorer/catalog.ts'
 import { loginDetail, loginStatusOf, loginSubtypeOf } from '../../src/shared/actions/logins.ts'
+import { agentLimits } from '../../src/shared/agent/catalog.ts'
 import { liveProbes } from '../../src/shared/live/catalog.ts'
 import { pendingProbes } from '../../src/shared/activity/catalog.ts'
 import { openStatuses, operationKindSpecs, operationStatuses, operationTiles, operationTypes } from '../../src/shared/ssis/catalog.ts'
@@ -2307,7 +2308,7 @@ function agentJobScheduleSave(jobId, save) {
 const historyColumns = table => liveProbes['agent.history.list'].tables[table].columns.map(spec => ({ name: spec.name, dataType: spec.dataType, wire: 'text', nullable: true, ...spec.role ? { role: spec.role } : {} }))
 const agentHistory = [
   { job: agentJobs[0].id, instance: 12, outcome: 0, date: '2026-11-15 02:30:00', message: 'The job failed.  The Job was invoked by Schedule 1 (Nightly).  The last step to run was step 2 (Load).',
-    steps: [{ instance: 10, id: 1, name: 'Truncate', outcome: 1, message: 'Executed as user: sa. The step succeeded.' }, { instance: 11, id: 2, name: 'Load', outcome: 0, message: 'Executed as user: sa. Violation of PRIMARY KEY constraint. Package execution on IS Server failed. Execution ID: 48213, Execution Status:4. The step failed.' }] },
+    steps: [{ instance: 10, id: 1, name: 'Truncate', outcome: 1, message: 'Executed as user: sa. The step succeeded.' }, { instance: 11, id: 2, name: 'Load', outcome: 0, message: "Executed as user: sa. Violation of PRIMARY KEY constraint. Package execution on IS Server failed. Execution ID: 48213, Execution Status:4. Cannot insert duplicate key in object 'dbo.FactSales'. The duplicate key value is (20261115, 48213). [SQLSTATE 23000] (Error 2627)  Data Flow Task: SSIS Error Code DTS_E_OLEDBERROR. An OLE DB error has occurred. Error code: 0x80004005. An OLE DB record is available. Source: \"Microsoft OLE DB Driver for SQL Server\" Hresult: 0x80004005 Description: \"The statement has been terminated.\" [SQLSTATE 01000] (Error 3621). The step failed." }] },
   { job: agentJobs[0].id, instance: 8, outcome: 1, date: '2026-11-14 02:30:00', message: 'The job succeeded.  The Job was invoked by Schedule 1 (Nightly).',
     steps: [{ instance: 6, id: 1, name: 'Truncate', outcome: 1, message: 'Executed as user: sa. The step succeeded.' }, { instance: 7, id: 2, name: 'Load', outcome: 1, message: 'Executed as user: sa. The step succeeded.' }] },
   { job: agentJobs[1].id, instance: 5, outcome: 1, date: '2026-11-15 01:00:00', message: 'The job succeeded.  The Job was invoked by User sa.',
@@ -2346,13 +2347,14 @@ function agentHistorySample(live, probe) {
   const jobName = id => agentJobs.find(job => job.id === id)?.name ?? id
   const key = run => `${run.job}:${runKey(run)}`
   const removed = removedRuns(args, named, text)
+  const clip = text => text.length > agentLimits.gridMessageChars ? `${text.slice(0, agentLimits.gridMessageChars - 1)}…` : text
   const runRows = [
-    ...kept.map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), run.message, key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
+    ...kept.map(run => ({ date: run.date, row: [run.date, jobName(run.job), run.inProgress ? 'In progress' : agentOutcomes[run.outcome], run.inProgress ? null : run.duration ?? '00:00:02', String(run.steps.length), clip(run.message), key(run), run.job.toUpperCase(), run.inProgress ? 'running' : historyTones[run.outcome] ?? null] })),
     ...removed.map(job => ({ date: job.lastRun, row: [job.lastRun, job.name, `${agentOutcomes[job.outcome] ?? 'Unknown'} · history deleted`, '', '', removedMessage, `${job.id}:0`, job.id.toUpperCase(), null] }))
   ].sort((a, b) => b.date.localeCompare(a.date))
   const runs = storeResult({ columns: historyColumns(0), rows: runRows.map(item => item.row) }, 0)
   const selected = args.run && agentHistory.find(run => run.job === args.run.job.toLowerCase() && (!run.inProgress || run.steps.length) && runKey(run) === args.run.instance && named(run))
-  const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), step.message, String(step.instance), run.job.toUpperCase(), historyTones[step.outcome] ?? null]
+  const stepRow = (step, run) => [String(step.id), step.name, step.outcome === 2 ? 'Retry' : agentOutcomes[step.outcome], step.started ?? run.date, step.seconds !== undefined ? flowDuration(step.seconds) : '00:00:01', '0', '0', String(step.retries ?? 0), clip(step.message), String(step.instance), run.job.toUpperCase(), historyTones[step.outcome] ?? null]
   const outcomeRow = run => run.inProgress ? [] : [stepRow({ id: 0, name: '(Job outcome)', outcome: run.outcome, message: run.message, instance: run.instance, ...run.seconds !== undefined ? { seconds: run.seconds } : {} }, run)]
   const steps = storeResult({ columns: historyColumns(1), rows: selected ? [...outcomeRow(selected), ...selected.steps.map(step => stepRow(step, selected))] : [] }, 0)
   const jobs = storeResult({ columns: historyColumns(2), rows: [...agentJobs].sort((a, b) => a.name.localeCompare(b.name)).map(job => [job.id.toUpperCase(), job.name, 'sa', agentRunning(job) ? 'Yes' : 'No', job.enabled ? 'Yes' : 'No']) }, 0)

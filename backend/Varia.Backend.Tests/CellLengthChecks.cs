@@ -82,8 +82,28 @@ internal static class CellLengthChecks
             && utf8Rule.Derive("aé"u8, WireKind.Text) == new CellSize(2, 3, true) && replaced && !counter.Replaced,
             "a char column without its collation, and a _UTF8 value showing U+FFFD, give estimates");
         check(ColumnPlan.FallbackOf(CellCodec.Json, WireKind.Text, true) == CellCodec.Json && ColumnPlan.FallbackOf(CellCodec.Json, WireKind.Text, false) == CellCodec.Json && ColumnPlan.FallbackOf(CellCodec.Xml, WireKind.Text, true) == CellCodec.Xml
-            && ColumnPlan.FallbackOf(CellCodec.Chars, WireKind.Text, true) == CellCodec.LongText,
+            && ColumnPlan.FallbackOf(CellCodec.Chars, WireKind.Text, true) == CellCodec.LongText && ColumnPlan.FallbackOf(CellCodec.ShortChars, WireKind.Text, false) == CellCodec.Value,
             "json keeps its own UTF-8 reader as its fallback, since GetTextReader throws inside a multi-byte sequence");
+        foreach (var type in new[] { SqlDbType.Char, SqlDbType.VarChar, SqlDbType.NChar, SqlDbType.NVarChar })
+        {
+            var shortChoice = ColumnPlan.Choose((int)type, null, isLong: false, typeof(string), isPlan: false);
+            var longChoice = ColumnPlan.Choose((int)type, null, isLong: true, typeof(string), isPlan: false);
+            var planChoice = ColumnPlan.Choose((int)type, null, isLong: true, typeof(string), isPlan: true);
+            check(shortChoice == (CellCodec.ShortChars, WireKind.Text, null, ColumnPlan.TextCap)
+                && longChoice == (CellCodec.Chars, WireKind.Text, null, ColumnPlan.TextCap)
+                && planChoice == (CellCodec.Chars, WireKind.Text, "plan", ColumnPlan.DocumentCap),
+                type + " uses ShortChars when bounded and chunked Chars for max or plan columns");
+        }
+        // A fixed-width column (Cap == 0) falling back to CellCodec.Value must still use TextCap, never truncate to "".
+        var fixedCap = ColumnPlan.Choose((int)SqlDbType.Int, null, isLong: false, typeof(int), isPlan: false).Cap;
+        var wholeBuilder = new PageBuilder(1, [WireKind.Text, WireKind.Text]);
+        wholeBuilder.BeginRow();
+        var fixedTruncated = ColumnPlan.AppendWhole("12345", fixedCap, wholeBuilder);
+        var cappedTruncated = ColumnPlan.AppendWhole(new string('a', ColumnPlan.TextCap + 5), fixedCap, wholeBuilder);
+        wholeBuilder.CommitRow();
+        var wholeRow = PageReader.Read(wholeBuilder.Seal(), [WireKind.Text, WireKind.Text]).Rows[0];
+        check(fixedCap == 0 && !fixedTruncated && wholeRow[0].Text == "12345" && cappedTruncated && wholeRow[1].Text!.Length == ColumnPlan.TextCap,
+            "Whole falls back to TextCap when a fixed-width column has Cap == 0");
     }
 
     private static void Counting(Action<bool, string> check)

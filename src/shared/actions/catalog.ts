@@ -1067,6 +1067,8 @@ export const actionErrorRetryable = {
   // backup (3159); and backup sets that do not chain (RestoreChain, and SQL Server's 4305, 4326 and 3117).
   BACKUP_MISMATCH: false, TAIL_LOG_NEEDED: false, RESTORE_SEQUENCE: false,
   DATABASE_UNAVAILABLE: true, TIMEOUT: true, CONNECTION_LOST: true, SQL_ERROR: true,
+  // An unexpected backend exception while running a step (never carries raw exception text).
+  BACKEND_ERROR: true,
   // Stop cancelled the statement in SQL Server; the steps say what completed before it.
   CANCELLED: true,
   // Off Windows, the action's connection could not sign in with Kerberos (run kinit, then retry).

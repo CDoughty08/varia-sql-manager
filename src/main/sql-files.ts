@@ -4,19 +4,19 @@ import { basename, dirname, extname, join, parse, resolve, sep } from 'node:path
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind, type FileChange, type FileEncoding, type OpenSqlFile, type SaveSqlFile, type SqlFile } from '../shared/contracts'
+import { documentMaxChars } from '../shared/files/session'
 import { readRegularFile, replaceFile } from './json-file'
 import { detectAndDecode, detectEol, encodeText, type DecoderFactory } from './text-encoding'
-import { planLimits } from '../shared/plans'
 
-export const maxSqlFileBytes = 5_000_000
+export const maxSqlFileBytes = documentMaxChars.sql
 interface FileKind { readonly title: string; readonly filters: { name: string; extensions: string[] }[]; readonly maxChars: number; readonly maxBytes: number; readonly tooLarge: string }
-const valueFile = (title: string, filters: FileKind['filters']): FileKind => ({ title, filters, maxChars: 4_194_304, maxBytes: 16 * 1024 * 1024, tooLarge: 'Files must be smaller than 16 MB.' })
+const valueFile = (title: string, filters: FileKind['filters'], maxChars = documentMaxChars.xml): FileKind => ({ title, filters, maxChars, maxBytes: 16 * 1024 * 1024, tooLarge: 'Files must be smaller than 16 MB.' })
 /** Each document kind's save dialog and limits. A value opened from the results is at most 4,194,304 characters formatted. */
 export const fileKinds: Readonly<Record<DocumentKind, FileKind>> = {
-  sql: { title: 'Save SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }], maxChars: maxSqlFileBytes, maxBytes: maxSqlFileBytes, tooLarge: 'SQL files must be smaller than 5 MB.' },
-  xml: valueFile('Save XML document', [{ name: 'XML files', extensions: ['xml'] }]),
-  json: valueFile('Save JSON document', [{ name: 'JSON files', extensions: ['json'] }]),
-  sqlplan: { ...valueFile('Save execution plan', [{ name: 'Execution plans', extensions: ['sqlplan'] }, { name: 'XML files', extensions: ['xml'] }]), maxChars: planLimits.characters }
+  sql: { title: 'Save SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }], maxChars: documentMaxChars.sql, maxBytes: maxSqlFileBytes, tooLarge: 'SQL files must be smaller than 5 MB.' },
+  xml: valueFile('Save XML document', [{ name: 'XML files', extensions: ['xml'] }], documentMaxChars.xml),
+  json: valueFile('Save JSON document', [{ name: 'JSON files', extensions: ['json'] }], documentMaxChars.json),
+  sqlplan: valueFile('Save execution plan', [{ name: 'Execution plans', extensions: ['sqlplan'] }, { name: 'XML files', extensions: ['xml'] }], documentMaxChars.sqlplan)
 }
 export const maxDocumentCharacters = Math.max(...Object.values(fileKinds).map(kind => kind.maxChars))
 
@@ -601,4 +601,25 @@ export async function saveDocument(files: SqlFileStore, request: SaveSqlFile, sp
     if (!selectedPath) return null
   }
   return files.save(request.content, request.fileId, selectedPath, request.kind, { ...encoding ? { encoding } : {}, ...overwriteReadOnly ? { overwriteReadOnly } : {} })
+}
+
+const saveErrnoMessages: Partial<Record<string, string>> = {
+  EACCES: 'Could not save the file: access was denied.',
+  EPERM: 'Could not save the file: access was denied.',
+  EBUSY: 'Could not save the file: the file is open in another program.',
+  ENOSPC: 'Could not save the file: the disk is full.',
+  EROFS: 'Could not save the file: the drive or folder is read-only.',
+  ENOENT: 'Could not save the file: the folder no longer exists.',
+  EISDIR: 'Could not save the file: the target is a folder.'
+}
+
+/**
+ * Why a file did not save, in a clean user-facing sentence without leaking raw Node errno text or internal
+ * `.varia-*.tmp` paths, while keeping Varia's own validation sentences intact.
+ */
+export function saveFileError(error: unknown, fallback = 'The file could not be saved.'): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (typeof code === 'string') return saveErrnoMessages[code] ?? fallback
+  if (error instanceof Error && error.message && !/\.varia-[0-9a-f-]{36}\.tmp/i.test(error.message)) return error.message
+  return fallback
 }

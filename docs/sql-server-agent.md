@@ -160,7 +160,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
     is a warning even when none is missing. Windows only; elsewhere the check says the server has no alerts.
   - **Agent mail**: the job document's Database Mail check (Database Mail XPs, a profile, Agent's mail profile set and still
     a profile); a warning while a job or alert notifies by e-mail, a note otherwise. Varia has no Database Mail editor yet,
-    so the text points to SSMS. Where Agent's own mail settings do not read (`sp_get_sqlagent_properties` sends no
+    so the text points to configuring Database Mail and Agent's mail profile in a query window with T-SQL. Where Agent's own mail settings do not read (`sp_get_sqlagent_properties` sends no
     `use_databasemail` or `databasemail_profile` on SQL Server 2025), the check decides on Database Mail XPs and the
     profiles and says Agent's profile was not read. Sysadmin only.
   - **Unused schedules**: shared schedules no job uses; Open Schedules opens the Schedules document. Sysadmin only.
@@ -512,9 +512,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   window whose server clock was not read, and multi-server jobs (whose history lives on their targets) list none, and the job document's
   History lists none. A single-row filter bar (`Window` segmented control, `Outcome` select, `Job, step or message` text, `Step #`, `Clear`) and run selection recompute immediately in backend memory without SQL or waiting on the probe's minimum sampling interval (with only table 1 rebuilt when only the selected run changes); the text keeps runs whose job name, a step name or any row's message contains it (case-insensitive), so typing a job's name finds its runs; only the
   sources and the window read msdb again. Selecting a run shows a loading state while its verified step rows arrive (so switching runs never leaves the previous run's steps visible or clickable) and then lists its steps in a persisted resizable split beside the selected row's message in
-  **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane reads the whole message
-  with `agent.historyMessage` (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, the job's
-  `sp_help_jobhistory` rows). **Delete History…** deletes the checked jobs' history, all of it or only rows older than a number
+  **Message details** with monospace timestamps and `Copy`; the grids cut messages at `gridMessageChars`, so the details pane uses the grid's copy when uncut and reads the whole message
+  with `agent.historyMessage` only when cut (`sysjobhistory` by instance in msdb, or, when msdb refuses that table, `sp_help_jobhistory` narrowed by `stepId` and `runDate` when known). **Delete History…** deletes the checked jobs' history, all of it or only rows older than a number
   of days, weeks or months counted back from the server's clock, after a confirmation naming the jobs. It is the `deleteJobHistory` object action: one
   batch calls `sp_purge_jobhistory` once per job with `@job_id` (and `@oldest_date` from the server's own clock for "older than")
   in one transaction, checked by its own exact-shape lint (`AgentSql.LintHistoryDelete`), and reports msdb's messages. Below

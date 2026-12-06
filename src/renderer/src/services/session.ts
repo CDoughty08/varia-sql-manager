@@ -1,7 +1,7 @@
 import type { ApiResult, ReloadPins, RestoredSession, SessionDocumentWrite, SessionWrite, SqlFile, VariaApi } from '../../../shared/contracts'
-import { sessionLimits, type MultiTargetSessionEntry } from '../../../shared/files/session'
+import { documentMaxChars, sessionLimits, type MultiTargetSessionEntry } from '../../../shared/files/session'
 import { withExplorerExpansion } from '../../../shared/connection-targets'
-import { isKeptAgentKind, keptAgentText } from '../../../shared/agent/kept'
+import { isKeptAgentKind, keptAgentLimits, keptAgentText } from '../../../shared/agent/kept'
 import { isCustomKind, type QueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 import type { FileService } from './files'
@@ -19,9 +19,50 @@ export function requireKeptPins(documents: readonly QueryDocument[], kept: Reado
   const missing = documents.find(tab => tab.pinned && !kept.has(tab.id))
   if (missing) throw new Error(`Pinned tab “${missing.name}” could not fit in the session restore limits. Unpin or close some tabs, or save large queries, and try again.`)
 }
+/** Cached per-tab entry shared between the first look and final write of one window close. */
+export type KeptSessionCacheEntry =
+  | { readonly key: string; readonly tooLarge: true }
+  | { readonly key: string; readonly tooLarge?: false; readonly entry: SessionDocumentWrite; readonly size: number }
+export type KeptSessionCache = Map<string, KeptSessionCacheEntry>
+
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
-const encoder = new TextEncoder()
-const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length
+/** Exact UTF-8 byte length of a string (matching `TextEncoder.encode(text).length`) with zero heap allocations. */
+export function utf8ByteLength(text: string): number {
+  let total = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) total += 1
+    else if (code < 0x800) total += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next >= 0xdc00 && next <= 0xdfff) { total += 4; i++ }
+      else total += 3
+    } else total += 3
+  }
+  return total
+}
+/** Exact UTF-8 byte length of `JSON.stringify(text)` without allocating a serialized copy or `Uint8Array`. */
+export function jsonStringUtf8Bytes(text: string): number {
+  let total = 2
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x0c || code === 0x0a || code === 0x0d || code === 0x09) total += 2
+      else if (code < 0x20) total += 6
+      else total += 1
+    } else if (code < 0x800) total += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next >= 0xdc00 && next <= 0xdfff) { total += 4; i++ }
+      else total += 6
+    } else if (code >= 0xdc00 && code <= 0xdfff) total += 6
+    else total += 3
+  }
+  return total
+}
+const jsonUtf8Bytes = (value: unknown) => utf8ByteLength(JSON.stringify(value))
+// `meta` always has at least `name`, `kind`, `eol` and `dirty`, so adding `"text":...` adds `,"text":` (8 bytes) plus the JSON-encoded text.
+const entryUtf8Bytes = (meta: SessionDocumentWrite, text: string | undefined) => jsonUtf8Bytes(meta) + (text !== undefined ? 8 + jsonStringUtf8Bytes(text) : 0)
 const associations = (documents: readonly QueryDocument[]) => JSON.stringify(documents.map(document => [
   document.id, document.targetId, document.database, document.attachWanted, document.connectionId,
   document.multiMode, document.crossView,
@@ -35,12 +76,14 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * designer with unsaved changes asks as before), and neither is a value still being appended or a tab past the caps.
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
-export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal'>>, server: (connectionId: string) => string | undefined,
-  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady }: {
+export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
+  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
     explorerExpansion?: () => ReadonlyMap<string, readonly string[] | null>
     assertConnectionsReady?: () => void
+    /** Optional per-close entry cache shared from the first look (`hotExit(false)`) to the final capture (`hotExit(true)`). */
+    cache?: KeptSessionCache
   } = {}): KeptSession {
   assertConnectionsReady?.()
   const { documents: tabs, activeId } = documents.getSnapshot(), written: SessionDocumentWrite[] = [], kept = new Set<string>()
@@ -48,7 +91,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
   const targetsNow = connectionTargets?.exportWorkspace(), capturedWorkspace = JSON.stringify(targetsNow)
   const workspace = targetsNow && explorerExpansion ? withExplorerExpansion(targetsNow, explorerExpansion()) : targetsNow, targetIds = new Set(workspace?.targets.map(target => target.id))
   const capturedAssociations = associations(tabs)
-  let used = workspace ? bytes(workspace) : 0, activeIndex = -1
+  let used = workspace ? jsonUtf8Bytes(workspace) : 0, activeIndex = -1
   for (const document of tabs) {
     const model = documents.getModel(document.id)
     if (written.length >= sessionLimits.documents) break
@@ -56,14 +99,30 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     // A SQL Server Agent document with unsaved changes (AG-6g) keeps its state, without secrets, on its connection target; one whose target
     // is not kept, or whose state is past its limit, is left out and asked about. One still saving is left out too, so its close refusal stands.
     if (isKeptAgentKind(document.kind)) {
-      const state = document.dirty && !documents.closeRefusal?.(document.id) ? documents.keepCustom?.(document.id) : undefined
       const targetId = document.targetId && targetIds.has(document.targetId) ? document.targetId : undefined
-      if (state === undefined || !targetId) continue
-      const entry: SessionDocumentWrite = {
+      if (!document.dirty || !targetId || documents.closeRefusal?.(document.id)) continue
+      const meta: SessionDocumentWrite = {
         name: document.name.slice(0, sessionLimits.nameChars), kind: document.kind, eol: 'lf', dirty: true,
-        targetId, attachWanted: true, database: document.database.slice(0, sessionLimits.databaseChars), text: state
+        targetId, attachWanted: true, database: document.database.slice(0, sessionLimits.databaseChars)
       }
-      const size = bytes(entry) + 2
+      const cacheKey = cache && documents.editRevision ? JSON.stringify(['agent', documents.editRevision(document.id), meta]) : undefined
+      const hit = cacheKey ? cache!.get(document.id) : undefined
+      let entry: SessionDocumentWrite
+      let size: number
+      if (hit && hit.key === cacheKey) {
+        if (hit.tooLarge) continue
+        entry = hit.entry
+        size = hit.size
+      } else {
+        const state = documents.keepCustom?.(document.id)
+        if (state === undefined || state.length > keptAgentLimits.stateChars) {
+          if (cacheKey) cache!.set(document.id, { key: cacheKey, tooLarge: true })
+          continue
+        }
+        entry = { ...meta, text: state }
+        size = entryUtf8Bytes(meta, state) + 2
+        if (cacheKey) cache!.set(document.id, { key: cacheKey, entry, size })
+      }
       if (used + size > budget) continue
       used += size
       if (document.id === activeId) activeIndex = written.length
@@ -73,8 +132,8 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     }
     if (!model || isCustomKind(document.kind) || documents.isFilling(document.id)) continue
     const kind = document.kind && !isCustomKind(document.kind) ? document.kind : 'sql'
-    const text = !document.file || document.dirty ? (documents.getText ? documents.getText(document.id) : model.getValue()) : undefined
-    let entry: SessionDocumentWrite
+    const needsText = !document.file || document.dirty
+    let meta: SessionDocumentWrite
     if (kind === 'sql' && document.multiMode) {
       const seenTargetIds = new Set<string>()
       const multiTargets: MultiTargetSessionEntry[] = []
@@ -97,7 +156,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
         })
       }
       const sameBigQuery = document.multiMode === 'same' && document.provider === 'bigquery'
-      entry = {
+      meta = {
         name: document.name.slice(0, sessionLimits.nameChars),
         ...document.baseName ? { baseName: document.baseName.slice(0, sessionLimits.nameChars) } : {},
         kind,
@@ -108,8 +167,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
         ...sameBigQuery ? { provider: 'bigquery' as const } : {},
         multiMode: document.multiMode,
         multiTargets,
-        ...document.multiMode === 'cross' ? { crossView: document.crossView ?? 'split' } : {},
-        ...text !== undefined ? { text } : {}
+        ...document.multiMode === 'cross' ? { crossView: document.crossView ?? 'split' } : {}
       }
     } else {
       const connected = document.connectionId ? server(document.connectionId) : document.lastServer
@@ -118,16 +176,32 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
       if (kind === 'sql' && document.targetId && !targetId) throw new Error('A query connection target could not be kept. Try again after the connection workspace is ready.')
       // A BigQuery query keeps its engine, and its dataset at BigQuery's length; SQL Server is the absence of one.
       const bigQuery = kind === 'sql' && document.provider === 'bigquery'
-      entry = {
+      meta = {
         name: document.name.slice(0, sessionLimits.nameChars), ...document.baseName ? { baseName: document.baseName.slice(0, sessionLimits.nameChars) } : {}, kind,
         eol: model.getEOL() === '\r\n' ? 'crlf' : 'lf', dirty: document.dirty, ...document.file ? { fileId: document.file.id } : {},
         ...document.pinned ? { pinned: true } : {},
         ...at ? { server: at } : {}, ...(targetId || at) && document.database !== undefined ? { database: document.database.slice(0, bigQuery ? sessionLimits.datasetChars : sessionLimits.databaseChars) } : {},
-        ...targetId ? { targetId, attachWanted: document.attachWanted ?? !!document.connectionId } : {}, ...bigQuery ? { provider: 'bigquery' as const, ...document.jobKey ? { jobKey: document.jobKey } : {} } : {},
-        ...text !== undefined ? { text } : {}
+        ...targetId ? { targetId, attachWanted: document.attachWanted ?? !!document.connectionId } : {}, ...bigQuery ? { provider: 'bigquery' as const, ...document.jobKey ? { jobKey: document.jobKey } : {} } : {}
       }
     }
-    const size = bytes(entry) + (document.file ? bytes(document.file.path) : 0) + 2
+    const cacheKey = cache && documents.editRevision ? JSON.stringify(['text', documents.editRevision(document.id), needsText, document.file?.path ?? '', meta]) : undefined
+    const hit = cacheKey ? cache!.get(document.id) : undefined
+    let entry: SessionDocumentWrite
+    let size: number
+    if (hit && hit.key === cacheKey) {
+      if (hit.tooLarge) continue
+      entry = hit.entry
+      size = hit.size
+    } else {
+      const text = needsText ? (documents.getText ? documents.getText(document.id) : model.getValue()) : undefined
+      if (text !== undefined && text.length > documentMaxChars[kind]) {
+        if (cacheKey) cache!.set(document.id, { key: cacheKey, tooLarge: true })
+        continue
+      }
+      entry = text !== undefined ? { ...meta, text } : meta
+      size = entryUtf8Bytes(meta, text) + (document.file ? jsonStringUtf8Bytes(document.file.path) : 0) + 2
+      if (cacheKey) cache!.set(document.id, { key: cacheKey, entry, size })
+    }
     if (used + size > budget) continue
     used += size
     if (document.id === activeId) activeIndex = written.length

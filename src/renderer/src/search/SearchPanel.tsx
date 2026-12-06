@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref, type RefCallback } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
@@ -503,6 +503,40 @@ function GroupHead({ group, color, environment, note, expanded, controls, tabbab
   </h3>
 }
 
+const emptyIndexes: Readonly<Record<string, IndexEntry>> = {}
+
+export interface SearchHitRowProps {
+  readonly hit: ObjectSearchHit
+  readonly index: number
+  readonly rowKey: string
+  readonly selected: boolean
+  readonly tabbable: boolean
+  readonly pane: boolean
+  readonly menuTarget: RefCallback<HTMLElement>
+  readonly onSelect: (index: number) => void
+  readonly onOpen: (index: number) => void
+}
+
+/** One search result row: memoized so typing in the search box or unrelated index progress ticks do not re-render unchanged hits. */
+export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, selected, tabbable, pane, menuTarget, onSelect, onOpen }: SearchHitRowProps) {
+  const path = searchHitPath(hit), label = searchHitLabel(hit)
+  // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
+  // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
+  return <li data-anchor-key={rowKey} role="presentation" className="object-search-hit">
+    <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected}
+      title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) onOpen(index); else onSelect(index) }} onDoubleClick={pane ? undefined : () => onOpen(index)}>
+      <KindBadge kind={hit.object.kind} />
+      <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
+      <span className="object-search-path">{displayText(path)}</span>
+      {hit.definition && <span className="object-search-line">
+        <span className="object-search-line-number">{hit.definition.line}:</span>
+        {hit.definition.before && '…'}<Marked text={hit.definition.preview} range={hit.definition.range} />{hit.definition.after && '…'}
+        {moreMatches(hit.definition) && <span className="object-search-more"> ({moreMatches(hit.definition)})</span>}
+      </span>}
+    </div>
+  </li>
+})
+
 export interface SearchPanelProps {
   /** The search's id in ObjectSearchService: a tab's document id, or `explorerSearchId`. */
   readonly searchId: string
@@ -526,7 +560,13 @@ export interface SearchPanelProps {
 export default function SearchPanel({ searchId, layout, inputRef, onLeave, options, inlineTools }: SearchPanelProps) {
   const workbench = useWorkbench()
   const { objectSearch, explorer, commands, platform, searchDetails } = workbench
-  const snapshot = useServiceSnapshot(objectSearch)
+  const pane = layout === 'pane'
+  const state = useServiceSelector(objectSearch, snapshot => snapshot.documents[searchId])
+  const paneSize = useServiceSelector(objectSearch, snapshot => pane ? snapshot.paneSize : undefined)
+  const spanning = !!state?.allServers && !pane
+  const connectionId = state?.connectionId
+  const singleIndexEntry = useServiceSelector(objectSearch, snapshot => spanning || !connectionId ? undefined : snapshot.indexes[connectionId])
+  const allIndexes = useServiceSelector(objectSearch, snapshot => spanning ? snapshot.indexes : undefined)
   const connectionList = useServiceSnapshot(workbench.connections)
   // Only the tab has a details pane, so Object Explorer's band reads nothing of it.
   const detailsHidden = useServiceSelector(searchDetails, details => layout !== 'tab' || details.hidden)
@@ -534,9 +574,16 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const body = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLElement>(null)
-  const state = snapshot.documents[searchId]
   // The selected hit (the one Enter or the arrows reached) stays in view in the list.
   const current = state?.current
+  const onSelectHit = useCallback((index: number) => { objectSearch.pick(searchId, index) }, [objectSearch, searchId])
+  const onOpenHit = useCallback((index: number) => {
+    const document = objectSearch.getSnapshot().documents[searchId]
+    const hit = document?.result?.hits[index], server = document && hitServer(document, index)
+    if (!hit || !server) return
+    objectSearch.pick(searchId, index)
+    openHit(workbench, server, hit, pane)
+  }, [objectSearch, searchId, workbench, pane])
   // Whether keyboard focus is on a hit (the list's focus and blur events keep it): a new answer that drops the focused hit hands
   // focus to the list's tab stop, or to the box when no hits are left, rather than leaving it on the page, where keys reach nothing.
   const focusInList = useRef(false)
@@ -588,11 +635,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
   if (!state) return null
-  const pane = layout === 'pane'
-  const spanning = !!state.allServers && !pane
   // The engines searched (every connected server's with All servers): their type chips show.
   const providers = searchProviders(connectionList.filter(connection => isLiveConnection(connection) && (!!state.allServers || connection.id === state.connectionId)))
-  const entry = spanning ? undefined : snapshot.indexes[state.connectionId]
+  const entry = singleIndexEntry
+  const indexes = spanning ? allIndexes ?? emptyIndexes : entry ? { [state.connectionId]: entry } : emptyIndexes
   const result = state.result
   const set = (patch: Partial<SearchQueryState>) => objectSearch.setQuery(searchId, patch)
   const toggle = (key: 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy', label: string, icon: 'case-sensitive' | 'whole-word' | 'regex' | 'fuzzy-match', title = label) => {
@@ -681,7 +727,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') focusInput()
-      else open(Number(all[at]!.dataset.index))
+      else onOpenHit(Number(all[at]!.dataset.index))
       return
     }
     if (next === undefined) return
@@ -692,21 +738,14 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     objectSearch.pick(searchId, Number(row.dataset.index))
     row.focus()
   }
-  /** Selects a hit and opens its document (Agent / SSIS) or reveals it in Object Explorer. */
-  const open = (index: number) => {
-    const hit = result?.hits[index], server = hitServer(state, index)
-    if (!hit || !server) return
-    objectSearch.pick(searchId, index)
-    openHit(workbench, server, hit, pane)
-  }
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
   const landing = spanning && !!state.servers?.some(answer => answer.pending) && state.servers.some(answer => !answer.pending)
-  const summary = landing && !state.error ? allServersSummary(state, snapshot.indexes)
+  const summary = landing && !state.error ? allServersSummary(state, indexes)
     : state.requestId ? 'Searching…'
     : state.error ? state.error
     : result?.problem ? result.problem
-    : spanning && result && asked ? allServersSummary(state, snapshot.indexes)
+    : spanning && result && asked ? allServersSummary(state, indexes)
     : result && asked ? `${count(result.total, 'result')}${result.total > result.hits.length ? `, showing ${numbers.format(result.hits.length)}` : ''}${state.coldScanning ? ` · scanning on disk (${numbers.format(state.coldUnitsDone ?? 0)} of ${numbers.format(state.coldUnitsTotal ?? 0)})…` : ''}${result.partial ? ' (the search stopped early; narrow it to see everything)' : ''} · ${numbers.format(result.elapsedMs)} ms`
     : ''
   const index = entry?.status ?? result?.index
@@ -714,24 +753,24 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const connection = workbench.connections.get(connectionId)
     return connection ? connection.displayName || connection.server : state.servers?.find(answer => answer.connectionId === connectionId)?.label ?? connectionId
   }
-  const indexText = spanning ? allIndexesSummary(Object.values(snapshot.indexes), serverLabel) : indexSummary(entry, index)
+  const indexText = spanning ? allIndexesSummary(Object.values(indexes), serverLabel) : indexSummary(entry, index)
   // In Object Explorer's band, progress and an incomplete index stay visible and a healthy index's detail is a click away; the
   // tab (All servers included, which is tab only) always shows the line, naming each server whose index leaves objects out.
   const indexNotice = indexIncomplete(entry, index)
   // Builds still running say nothing yet: what they leave out is known when they end.
-  const finishedStatuses = spanning ? Object.values(snapshot.indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index]
+  const finishedStatuses = spanning ? Object.values(indexes).map(item => item.requestId ? undefined : item.status) : entry?.requestId ? [] : [index]
   const memoryNote = indexMemoryNote(finishedStatuses)
   const diskNote = indexDiskNote(finishedStatuses)
   const openDiskLimit = () => { void commands.execute('preferences.options', { setting: 'objectExplorer.search.diskLimitMiB' }, 'toolbar') }
   const diskLimitButton = diskNote ? <> <button type="button" className="object-search-link" onClick={openDiskLimit}>Open {settingDef('objectExplorer.search.diskLimitMiB').label}</button></> : null
   const unbuilt = unindexedServers(spanning ? workbench.connections.live().map(connection => connection.id) : workbench.connections.isLive(state.connectionId) ? [state.connectionId] : [],
-    snapshot.indexes, spanning ? undefined : result?.index)
+    indexes, spanning ? undefined : result?.index)
   const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   const showHits = !pane || !!state.text.trim()
   // Object Explorer's band: a splitter under the hits sizes it; until it moves the band sizes by its content.
-  const sized = pane && showHits && snapshot.paneSize !== undefined
+  const sized = pane && showHits && paneSize !== undefined
   const share = () => {
     const band = root.current, box = band && paneBox(band)
     return band && box && box.height > 0 ? band.getBoundingClientRect().height / box.height : paneBandLimits.minimum
@@ -784,7 +823,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   }
   const splitterKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-    const next = paneBandKey(snapshot.paneSize ?? share(), event.key)
+    const next = paneBandKey(paneSize ?? share(), event.key)
     if (next === undefined) return
     event.preventDefault()
     event.stopPropagation()
@@ -799,26 +838,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const tabStop = stop.hit
   const seenRowKeys = new Map<string, number>()
   const hitRow = (hit: ObjectSearchHit, index: number, server: string) => {
-    const path = searchHitPath(hit), label = searchHitLabel(hit)
     const baseKey = serverHitKey(server, hit)
-    const count = seenRowKeys.get(baseKey) ?? 0
-    seenRowKeys.set(baseKey, count + 1)
-    const rowKey = count === 0 ? baseKey : `${baseKey}#${count}`
-    // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
-    // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
-    return <li key={rowKey} data-anchor-key={rowKey} role="presentation" className="object-search-hit">
-      <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={index === tabStop ? 0 : -1} aria-selected={index === current}
-        title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) open(index); else objectSearch.pick(searchId, index) }} onDoubleClick={pane ? undefined : () => open(index)}>
-        <KindBadge kind={hit.object.kind} />
-        <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
-        <span className="object-search-path">{displayText(path)}</span>
-        {hit.definition && <span className="object-search-line">
-          <span className="object-search-line-number">{hit.definition.line}:</span>
-          {hit.definition.before && '…'}<Marked text={hit.definition.preview} range={hit.definition.range} />{hit.definition.after && '…'}
-          {moreMatches(hit.definition) && <span className="object-search-more"> ({moreMatches(hit.definition)})</span>}
-        </span>}
-      </div>
-    </li>
+    const seen = seenRowKeys.get(baseKey) ?? 0
+    seenRowKeys.set(baseKey, seen + 1)
+    const rowKey = seen === 0 ? baseKey : `${baseKey}#${seen}`
+    return <SearchHitRow key={rowKey} hit={hit} index={index} rowKey={rowKey} selected={index === current} tabbable={index === tabStop} pane={pane}
+      menuTarget={menuTarget} onSelect={onSelectHit} onOpen={onOpenHit} />
   }
   const coldHead = (anchorKey: string, coldCount: number, scanning: boolean, done: number, total: number, subhead: boolean) =>
     <li key={anchorKey} data-anchor-key={anchorKey} role="presentation" className={`object-search-cold-head${subhead ? ' object-search-cold-subhead' : ''}`}>
@@ -856,7 +881,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const singleColdHits = result ? result.hits.slice(singleColdStart) : []
   const showSingleCold = !spanning && !pane && (singleColdHits.length > 0 || !!state.coldScanning)
   const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
-    ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(snapshot.indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
+    ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
       // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.
@@ -869,7 +894,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           const gCold = group.hits.slice(gColdStart)
           const gShowCold = gCold.length > 0 || !!group.coldScanning
           return <section key={group.connectionId} data-anchor-key={!expanded ? `group:${group.connectionId}` : undefined} className="object-search-group">
-            <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, snapshot.indexes[group.connectionId])}
+            <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, indexes[group.connectionId])}
               expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
             {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
               {gHot.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
@@ -892,7 +917,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       })
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
-  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${snapshot.paneSize! * 100}%` } : undefined}>
+  return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : undefined}>
     <div className="object-search-query">
       <div className="object-search-bar">
         <div className="object-search-field" role="search">
@@ -950,6 +975,6 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       </div>}
     {pane && showHits && <div className="object-search-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize search results" tabIndex={0}
       title="Drag to resize; double-click to fit the results" aria-valuemin={Math.round(paneBandLimits.minimum * 100)} aria-valuemax={Math.round(paneBandLimits.maximum * 100)}
-      aria-valuenow={snapshot.paneSize === undefined ? undefined : Math.round(snapshot.paneSize * 100)} aria-valuetext={snapshot.paneSize === undefined ? 'Fits the results' : undefined} onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={() => objectSearch.setPaneSize(undefined)} />}
+      aria-valuenow={paneSize === undefined ? undefined : Math.round(paneSize * 100)} aria-valuetext={paneSize === undefined ? 'Fits the results' : undefined} onPointerDown={drag} onKeyDown={splitterKey} onDoubleClick={() => objectSearch.setPaneSize(undefined)} />}
   </div>
 }

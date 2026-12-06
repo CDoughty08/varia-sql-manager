@@ -697,9 +697,13 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }
 
   /** Reads the full untruncated message for a step row in the Last Run drawer when the grid preview was cut. */
-  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number): Promise<string | undefined> {
+  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number, filter?: { readonly stepId?: number; readonly runDate?: number }): Promise<string | undefined> {
     if (!this.options.api.agentHistoryMessage) return undefined
-    const result = await this.options.api.agentHistoryMessage({ connectionId, requestId: this.newId(), jobId, instanceId })
+    const result = await this.options.api.agentHistoryMessage({
+      connectionId, requestId: this.newId(), jobId, instanceId,
+      ...filter?.stepId !== undefined ? { stepId: filter.stepId } : {},
+      ...filter?.runDate !== undefined ? { runDate: filter.runDate } : {}
+    })
     return result.ok ? result.value.message : undefined
   }
 

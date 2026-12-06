@@ -23,6 +23,8 @@ internal static partial class AgentSql
     private const string HistoryStart = "DECLARE @start_date int = CONVERT(int, CONVERT(char(8), DATEADD(day, -@days - 1, CONVERT(datetime, SYSDATETIME())), 112));\n";
     private static readonly AgentParameter Days = new("@days", SqlDbType.Int);
     private static readonly AgentParameter JobId = new("@job_id", SqlDbType.UniqueIdentifier);
+    private static readonly AgentParameter StepId = new("@step_id", SqlDbType.Int);
+    private static readonly AgentParameter RunDate = new("@run_date", SqlDbType.Int);
 
     /// <summary>Every job's history the login may see, newest first.</summary>
     public static readonly AgentStatement HistoryAll = new("historyAll", "EXEC msdb.dbo.sp_help_jobhistory @mode = N'FULL';", HistoryColumns, [], "historyRows");
@@ -35,6 +37,14 @@ internal static partial class AgentSql
     /// <summary>One history row's whole message (sysadmin: no Agent role may read sysjobhistory).</summary>
     public static readonly AgentStatement HistoryMessage = new("historyMessage", "SELECT h.message FROM msdb.dbo.sysjobhistory AS h WHERE h.instance_id = @instance_id AND h.job_id = @job_id;",
         ["message"], [new("@instance_id", SqlDbType.Int), JobId], "listRows");
+    /// <summary>One job's history narrowed by step_id and/or run_date for reading a single row's whole message below sysadmin.</summary>
+    public static readonly AgentStatement HistoryMessageFallback = new("historyMessageFallback",
+        "EXEC msdb.dbo.sp_help_jobhistory @job_id = @job_id, @step_id = @step_id, @start_run_date = @run_date, @end_run_date = @run_date, @mode = N'FULL';",
+        HistoryColumns, [JobId, StepId, RunDate], "historyRows");
+    /// <summary>Every job's history narrowed by step_id and/or run_date for reading a multi-server job's history row message below sysadmin.</summary>
+    public static readonly AgentStatement HistoryAllMessageFallback = new("historyAllMessageFallback",
+        "EXEC msdb.dbo.sp_help_jobhistory @step_id = @step_id, @start_run_date = @run_date, @end_run_date = @run_date, @mode = N'FULL';",
+        HistoryColumns, [StepId, RunDate], "historyRows");
 
     // --- Delete History -------------------------------------------------------------------------------------------------
 

@@ -1486,6 +1486,7 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `TIMEOUT` | Yes |
 | `CONNECTION_LOST` | Yes |
 | `SQL_ERROR` | Yes |
+| `BACKEND_ERROR` | Yes |
 | `CANCELLED` | Yes |
 | `AUTH_KERBEROS` | Yes |
 | `AUTH_UNSUPPORTED` | Yes |

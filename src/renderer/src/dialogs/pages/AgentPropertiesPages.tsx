@@ -58,7 +58,7 @@ export function AgentGeneralPage({ open, editable }: PageProps) {
         { id: 'trace', label: 'Execution trace messages', value: ((settings.errorLoggingLevel ?? 0) & 4) !== 0 ? 'On' : 'Off', copyable: false }
       ]} />
     </section>
-    <p className="field-note">The error log is read-only here for now. Advanced, Alert System, Job System and Connection come later; set them in SSMS.</p>
+    <p className="field-note">{agentPropertiesText.laterPagesNote}</p>
   </div>
 }
 

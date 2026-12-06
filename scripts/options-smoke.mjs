@@ -725,7 +725,7 @@ try {
   const save = () => dialog().getByRole('switch', { name: 'Save index between sessions', exact: true })
   const limit = () => dialog().getByRole('spinbutton', { name: 'Saved index disk limit', exact: true })
   const unencrypted = () => dialog().getByRole('switch', { name: 'Save index unencrypted when there is no key store', exact: true })
-  await expect(note()).toHaveText('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was found. To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
+  await expect(note()).toHaveText('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognised Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6). To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
   await expect(save()).toBeChecked()
   await expect(limit()).toHaveValue('2048')
   await expect(unencrypted()).not.toBeChecked()

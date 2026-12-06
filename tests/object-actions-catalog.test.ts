@@ -502,7 +502,7 @@ describe('object action catalogue', () => {
     expect(actionLimits.browseMs).toBeLessThan(serverFilesDeadlineMs)
   })
   it('lists only error codes the backend produces, so a renderer branch on one can be reached', () => {
-    const backend = ['ActionService.cs', 'ActionErrors.cs', 'ServerFiles.cs', 'RestoreDescribe.cs', 'AgentJobs.cs', '../Agent/AgentServiceControl.cs'].map(name => readFileSync(join('backend', 'Varia.Backend', 'Actions', name), 'utf8')).join('\n')
+    const backend = ['ActionService.cs', 'ActionRunner.cs', 'ActionErrors.cs', 'ServerFiles.cs', 'RestoreDescribe.cs', 'AgentJobs.cs', '../Agent/AgentServiceControl.cs'].map(name => readFileSync(join('backend', 'Varia.Backend', 'Actions', name), 'utf8')).join('\n')
       // UNSUPPORTED_PROVIDER comes from SqlService.DispatchAsync's provider check, before ActionService sees the request.
       + readFileSync(join('backend', 'Varia.Backend', 'SqlService.cs'), 'utf8')
     // Each code appears as a C# string literal: ActionErrors.Numbers, an Error(...) or Create(...) call, or (AUTH_*) the sign-in's codes.

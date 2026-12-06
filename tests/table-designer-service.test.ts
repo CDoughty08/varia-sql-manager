@@ -539,6 +539,21 @@ describe('table designer', () => {
     expect([editor.focus.mock.calls.length, editor.trigger.mock.calls.length]).toEqual([0, 0])
     expect(doc.activeElement).toBe(grid)
   })
+  it('reconciles the live Tables folder resolved on the current connection after a reconnect', async () => {
+    const { designers, id, documents, explorer, reconcile } = designer()
+    await settled()
+    designers.setCell(id, 0, 'name', 'Id')
+    // Simulate a reconnect moving the document to a new connection whose Tables folder has a new node id (42 instead of stale 5).
+    const folderNode = vi.spyOn(explorer, 'folderNode').mockImplementation((connectionId, owner, folder) =>
+      connectionId === 'c1' && owner.kind === 'database' && owner.name === 'AppData' && folder === 'tables' ? 42 : undefined
+    )
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(true)
+    expect(folderNode).toHaveBeenCalledWith('c1', { kind: 'database', name: 'AppData' }, 'tables')
+    expect(reconcile).toHaveBeenCalledWith(42, { select: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } } })
+    expect(documents.get(id)?.dirty).toBe(false)
+  })
 })
 
 describe('New › Table…', () => {

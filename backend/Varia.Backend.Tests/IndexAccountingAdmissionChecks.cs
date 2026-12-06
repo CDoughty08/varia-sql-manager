@@ -36,6 +36,7 @@ internal static class IndexAccountingAdmissionChecks
         NamesCapOverageRecordedInPut(check);
         await ConcurrencyAndLockOrderStressAsync(check);
         await Round1RegressionChecksAsync(check);
+        await EvictableLedgerPredicateAndTwoPhaseChecksAsync(check);
     }
 
     // ---- 1. StringPool NamesRefs and exact NamesTextBytes ----
@@ -1454,6 +1455,171 @@ internal static class IndexAccountingAdmissionChecks
             budget.Release(budget.Used);
             check(budget.Used == 0 && queue.QueuedCount == 0, "T-3a-1 R2#3: drained to 0");
         }
+    }
+
+    // ---- 10. HasEvictableLedgerBytes and two-phase EvictableLedgerBytes ----
+
+    private static async Task EvictableLedgerPredicateAndTwoPhaseChecksAsync(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-t3a-evictable-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            search.EvictionEnabled = false;
+            check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0,
+                "T-3a-1: HasEvictableLedgerBytes and EvictableLedgerBytes return false/0 when eviction is disabled");
+
+            search.EvictionEnabled = true;
+            check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == 0,
+                "T-3a-1: empty ledger reports false/0 with 0 text walks");
+
+            search.Store.Configure(new IndexStoreConfigureArgs("encrypted", Path.Combine(dir, IndexStoreLimits.FolderName), 64, KeyBase64));
+            await search.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString("D");
+            var scope = IndexStoreScope.SqlServer("srv-evictable", "sa", ownDatabase: false)!;
+            var conn = search.IndexForChecks(connId, scope);
+
+            DatabaseIndex MakeUnit(string db, ObjectTable raw, bool pooled = true)
+            {
+                var table = pooled ? raw.WithTexts(AcquireTableTexts(search.Pool, raw)) : raw;
+                var (n, c, d) = table.ComputeTierStructuralBytes(null, pooled);
+                var bytes = n + c + d;
+                if (bytes > 0) search.Budget.Force(bytes);
+                return new DatabaseIndex(db, table, bytes, modules: raw.Count > 0 ? 1 : 0, cut: 0, pooled: pooled)
+                {
+                    Number = search.Store.ReadNumber()
+                };
+            }
+
+            // 1. Unevictable units (PendingPass2, DiskCopy.None, Pinned) -> HasEvictableLedgerBytes == false,
+            //    EvictableLedgerBytes == 0, AND two-phase EvictableLedgerBytes performs 0 text walks!
+            var uPending = MakeUnit("PendingDb", BuildSqlTableWithDetails(true, true));
+            uPending.PendingPass2 = true;
+            var uUnsaved = MakeUnit("UnsavedDb", BuildSqlTableWithDetails(true, true));
+            uUnsaved.SaveWhenHeld = false;
+            conn.Put(uPending);
+            conn.Put(uUnsaved);
+            var walksBefore = search.EvictableTextWalksForChecks;
+            var hasUnevict = search.HasEvictableLedgerBytes();
+            var bytesUnevict = search.EvictableLedgerBytes();
+            check(!hasUnevict && bytesUnevict == 0 && search.EvictableTextWalksForChecks == walksBefore,
+                $"T-3a-1: unevictable units report false/0 and skip Phase-2 text walk (has={hasUnevict}, bytes={bytesUnevict}, walks={search.EvictableTextWalksForChecks - walksBefore})");
+
+            // 2. Saved evictable unit:
+            //    - While all hot tiers are leased -> false/0 with 0 text walks.
+            //    - While pinned -> false/0 with 0 text walks.
+            //    - While excluded via excludeUnit -> false/0 with 0 text walks.
+            //    - Unleased & unpinned -> HasEvictableLedgerBytes == true WITH 0 text walks, matching EvictableLedgerBytes > 0!
+            var uSaved = MakeUnit("SavedDb", BuildSqlTableWithDetails(true, true));
+            conn.Put(uSaved);
+            await search.Store.Idle();
+
+            using (var lNames = uSaved.Lease(IndexLedgerTier.Names))
+            using (var lChild = uSaved.Lease(IndexLedgerTier.Children))
+            using (var lDef = uSaved.Lease(IndexLedgerTier.Definitions))
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: fully leased saved unit reports false/0 with 0 text walks");
+            }
+
+            var pinned = conn.GetAndPin("SavedDb");
+            try
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: pinned saved unit reports false/0 with 0 text walks");
+            }
+            finally { conn.Unpin(pinned); }
+
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes(uSaved) && search.EvictableLedgerBytes(uSaved) == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: excluded evictable unit reports false/0 with 0 text walks");
+            }
+
+            {
+                var w = search.EvictableTextWalksForChecks;
+                var has = search.HasEvictableLedgerBytes();
+                var walksAfterHas = search.EvictableTextWalksForChecks - w;
+                var bytes = search.EvictableLedgerBytes();
+                check(has && walksAfterHas == 0 && bytes > 0,
+                    $"T-3a-1: evictable saved unit returns true with 0 text walks and matches EvictableLedgerBytes > 0 (has={has}, hasWalks={walksAfterHas}, bytes={bytes})");
+            }
+
+            // 3. Evicting uSaved to stub-only (HotTiers == None) drops back to false/0 with 0 text walks.
+            conn.Evict(uSaved, IndexLedgerTier.Definitions);
+            conn.Evict(uSaved, IndexLedgerTier.Children);
+            conn.Evict(uSaved, IndexLedgerTier.Names);
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: stub-only saved unit reports false/0 with 0 text walks");
+            }
+
+            // 4. HydratedOnly unit: leased -> false/0 (0 walks); unleased -> true (>0 bytes, 0 walks in HasEvictableLedgerBytes).
+            var uHydrated = MakeUnit("HydratedOnlyDb", BuildSqlTableWithDetails(true, false));
+            uHydrated.HydratedOnly = true;
+            uHydrated.SaveWhenHeld = false;
+            conn.Put(uHydrated);
+            using (var hLease = uHydrated.Lease(IndexLedgerTier.Names))
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: leased HydratedOnly unit reports false/0 with 0 text walks");
+            }
+            {
+                var w = search.EvictableTextWalksForChecks;
+                var has = search.HasEvictableLedgerBytes();
+                var walksAfterHas = search.EvictableTextWalksForChecks - w;
+                var bytes = search.EvictableLedgerBytes();
+                check(has && walksAfterHas == 0 && bytes > 0 && !search.HasEvictableLedgerBytes(uHydrated),
+                    $"T-3a-1: unleased HydratedOnly unit reports true with 0 walks and matches EvictableLedgerBytes > 0 (has={has}, bytes={bytes})");
+            }
+            conn.Remove(uHydrated);
+
+            // 5. Tiny saved unit (charges.Names <= IndexStub.Bytes):
+            //    - Unique pooled text -> HasEvictableLedgerBytes == true and EvictableLedgerBytes > 0.
+            //    - Shared-only pooled text (also held by uPending) -> HasEvictableLedgerBytes == false and EvictableLedgerBytes == 0.
+            //    - Empty saved unit (0 objects, 0 pooled texts) -> HasEvictableLedgerBytes == false and EvictableLedgerBytes == 0.
+            var tinyUniqueBuilder = new ObjectTable.Builder();
+            tinyUniqueBuilder.Text("dbo");
+            tinyUniqueBuilder.Text("UniqueTinyTable_xyz");
+            tinyUniqueBuilder.Add("table", "Tables", null, "dbo", "UniqueTinyTable_xyz", null, false);
+            var uTinyUnique = MakeUnit("TinyUniqueDb", tinyUniqueBuilder.Build());
+            conn.Put(uTinyUnique);
+            await search.Store.Idle();
+            check(uTinyUnique.TierCharges.Names <= IndexStub.Bytes && search.HasEvictableLedgerBytes() == (search.EvictableLedgerBytes() > 0) && search.HasEvictableLedgerBytes(),
+                $"T-3a-1: tiny saved unit with unique pooled text matches EvictableLedgerBytes > 0 (namesBytes={uTinyUnique.TierCharges.Names}, has={search.HasEvictableLedgerBytes()}, bytes={search.EvictableLedgerBytes()})");
+            conn.Remove(uTinyUnique);
+
+            var tinySharedBuilder = new ObjectTable.Builder();
+            tinySharedBuilder.Text("dbo");
+            tinySharedBuilder.Text("Orders");
+            tinySharedBuilder.Add("table", "Tables", null, "dbo", "Orders", null, false);
+            var uTinyShared = MakeUnit("TinySharedDb", tinySharedBuilder.Build());
+            conn.Put(uTinyShared);
+            await search.Store.Idle();
+            check(uTinyShared.TierCharges.Names <= IndexStub.Bytes && !search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0,
+                $"T-3a-1: tiny saved unit whose texts are all shared with unevictable units reports false/0 (has={search.HasEvictableLedgerBytes()}, bytes={search.EvictableLedgerBytes()})");
+            conn.Remove(uTinyShared);
+
+            var uEmpty = MakeUnit("EmptySavedDb", ObjectTable.Of([]), pooled: false);
+            conn.Put(uEmpty);
+            await search.Store.Idle();
+            {
+                var w = search.EvictableTextWalksForChecks;
+                check(!search.HasEvictableLedgerBytes() && search.EvictableLedgerBytes() == 0 && search.EvictableTextWalksForChecks == w,
+                    "T-3a-1: empty saved unit reports false/0 with 0 text walks");
+            }
+
+            search.Forget(connId);
+            await WaitUntilAsync(() => search.Budget.Used == 0, TimeSpan.FromSeconds(10));
+            check(search.Budget.Used == 0, $"T-3a-1: HasEvictableLedgerBytes checks drain budget to 0 (Used={search.Budget.Used})");
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
     }
 
     // ---- Test fixture builders ----

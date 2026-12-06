@@ -893,8 +893,8 @@ internal sealed record AgentHistoryPurgeDto(int Count, int Unit, string? Before 
 /// <summary>The Log File Viewer's Delete History (AG-5a, src/shared/agent/history.ts agentHistoryDeleteSchema): the checked jobs by id (1 to
 /// agentLimits.historyJobs, each once), and either All (true) or OlderThan, a cut-off as Agent Properties' purge takes it.</summary>
 internal sealed record AgentHistoryDeleteDto(List<string>? Jobs, bool? All = null, AgentHistoryPurgeDto? OlderThan = null);
-/// <summary>agent.historyMessage (AG-5a): one job history row's whole message, by its job and instance_id.</summary>
-internal sealed record AgentHistoryMessageArgs(string ConnectionId, string RequestId, string JobId, int InstanceId);
+/// <summary>agent.historyMessage (AG-5a): one job history row's whole message, by its job and instance_id, with optional stepId and runDate (yyyymmdd) to narrow the non-sysadmin fallback.</summary>
+internal sealed record AgentHistoryMessageArgs(string ConnectionId, string RequestId, string JobId, int InstanceId, int? StepId = null, int? RunDate = null);
 /// <summary>The row's message (null when the row has none), or why it could not be read.</summary>
 internal sealed record AgentHistoryMessageResult(string? Message, long ElapsedMs, ActionError? Error = null);
 /// <summary>agent.errorLogs (AG-5b): the Log File Viewer's SQL Server Agent error logs.</summary>
