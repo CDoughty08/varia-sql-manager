@@ -250,6 +250,9 @@ public sealed class RpcModeHandler : IDisposable
         IReadOnlyList<DataViewerTapSpec> dataViewers;
         bool pauseAtStart;
         bool hasStage;
+        bool trusted;
+        string? workspaceRoot;
+        bool requireWorkspacePluginPin;
         RunnerExecutionSession session;
 
         try
@@ -268,11 +271,13 @@ public sealed class RpcModeHandler : IDisposable
                 "targetExecutableId",
                 "selectedExecutableIds",
                 "pauseAtStart",
-                "dataViewers");
+                "dataViewers",
+                "workspaceRoot",
+                "requireWorkspacePluginPin");
             context.Token.ThrowIfCancellationRequested();
 
             // Defense-in-depth Workspace Trust gate (fail closed).
-            if (!TryGetBool(parameters, "trusted", out var trusted) || !trusted)
+            if (!TryGetBool(parameters, "trusted", out trusted) || !trusted)
             {
                 throw new RunnerRequestException(
                     RunnerErrorCodes.UntrustedWorkspace,
@@ -300,6 +305,8 @@ public sealed class RpcModeHandler : IDisposable
             selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
             dataViewers = ParseDataViewers(parameters);
             pauseAtStart = OptionalBool(parameters, "pauseAtStart", defaultValue: false);
+            workspaceRoot = OptionalString(parameters, "workspaceRoot", 1, 2048)?.Trim();
+            requireWorkspacePluginPin = OptionalBool(parameters, "requireWorkspacePluginPin", defaultValue: true);
 
             if (scope == "container" && string.IsNullOrEmpty(targetExecutableId))
                 throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Single-container execution requires 'targetExecutableId'.");
@@ -478,9 +485,10 @@ public sealed class RpcModeHandler : IDisposable
                 TelemetrySink = batcher,
                 DataViewerSpecs = dataViewers.Count > 0 ? dataViewers : null,
                 DataViewerController = dataViewers.Count > 0 ? session.DataViewerController : null,
-                WorkspaceTrusted = true,
+                WorkspaceTrusted = trusted,
+                WorkspaceRoot = workspaceRoot,
                 PluginStore = new PluginBundleStore(),
-                RequireWorkspacePluginPin = false,
+                RequireWorkspacePluginPin = requireWorkspacePluginPin,
             };
 
             var outcome = await _executor.ExecutePackageAsync(packageToRun, execOptions, session.Token).ConfigureAwait(false);

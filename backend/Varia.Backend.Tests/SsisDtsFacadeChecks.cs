@@ -57,7 +57,7 @@ internal static class SsisDtsFacadeChecks
 
             await CheckCustomTaskFacadeExecutionAndUnloadAsync(check, tempRoot, customTaskDll);
             await CheckTierAScriptFacadeExecutionAndUnloadAsync(check, tempRoot, tierAScriptDll);
-            await CheckPerReaderRejectionsAndDynamicWarningAsync(check, tempRoot, pinvokeDll, winFormsDll, registryDll, dynamicReflDll);
+            await CheckPerReaderRejectionsAndDynamicWarningAsync(check, tempRoot, compileRefs, customTaskDll, pinvokeDll, winFormsDll, registryDll, dynamicReflDll);
             CheckArchiveHardeningAndSlugValidation(check, tempRoot, customTaskDll);
             CheckLockfilePinningTamperAndEd25519Signatures(check, tempRoot, customTaskDll);
             await CheckWorkspaceTrustGateAndExternalToolProberAsync(check, tempRoot, customTaskDll);
@@ -124,6 +124,24 @@ internal static class SsisDtsFacadeChecks
         var tamperedSig2 = (byte[])expectedSig2.Clone();
         tamperedSig2[0] ^= 0x01;
         check(!PluginSignatureVerifier.VerifyEd25519(expectedPub2, msg2, tamperedSig2), "Ed25519 rejects flipped signature bit");
+
+        // Malleability check: S >= L must be rejected (S = L = 2^252 + 27742317777372353535851937790883648493).
+        var sEqualsLSig = (byte[])expectedSig1.Clone();
+        var lBytes = Convert.FromHexString("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
+        lBytes.CopyTo(sEqualsLSig, 32);
+        check(!PluginSignatureVerifier.VerifyEd25519(expectedPub1, ReadOnlySpan<byte>.Empty, sEqualsLSig), "Ed25519 rejects non-canonical S >= L malleability");
+
+        // Non-canonical y >= p (y = p = 2^255 - 19 = ed ff ff ... 7f) must be rejected.
+        var nonCanonicalPub = Convert.FromHexString("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+        check(!PluginSignatureVerifier.VerifyEd25519(nonCanonicalPub, ReadOnlySpan<byte>.Empty, expectedSig1), "Ed25519 rejects non-canonical y >= p public key");
+
+        // Small-order torsion key forgery: A = (0, 1), R = (0, 1), s = 0 MUST be rejected!
+        var neutralPoint = new byte[32];
+        neutralPoint[0] = 0x01;
+        var forgedTorsionSig = new byte[64];
+        forgedTorsionSig[0] = 0x01; // R = (0, 1), S = 0
+        check(!PluginSignatureVerifier.VerifyEd25519(neutralPoint, Encoding.UTF8.GetBytes("forged"), forgedTorsionSig),
+            "Ed25519 rejects small-order torsion public key (0,1) forgery");
     }
 
     private static async Task CheckCustomTaskFacadeExecutionAndUnloadAsync(
@@ -197,6 +215,26 @@ internal static class SsisDtsFacadeChecks
         check(
             result.Events.Any(e => e.Message.Contains("AcmeEchoTask fired info", StringComparison.Ordinal)),
             "custom Task IDTSComponentEvents.FireInformation surfaced in execution telemetry");
+
+        // 3. VariableDispenser.GetVariables clears _pendingLocks even when throwing on read-only variable.
+        var dtsVars = new Microsoft.SqlServer.Dts.Runtime.Variables();
+        dtsVars.Add(new Microsoft.SqlServer.Dts.Runtime.Variable("RO", "User", "fixed", readOnly: true));
+        dtsVars.Add(new Microsoft.SqlServer.Dts.Runtime.Variable("RW", "User", "ok", readOnly: false));
+        var dispenser = new Microsoft.SqlServer.Dts.Runtime.VariableDispenser(dtsVars);
+        var threwRo = false;
+        try
+        {
+            Microsoft.SqlServer.Dts.Runtime.Variables? locked = null;
+            dispenser.LockOneForWrite("User::RO", ref locked);
+        }
+        catch (Microsoft.SqlServer.Dts.Runtime.DtsRuntimeException)
+        {
+            threwRo = true;
+        }
+        Microsoft.SqlServer.Dts.Runtime.Variables? lockedOk = null;
+        dispenser.LockOneForWrite("User::RW", ref lockedOk);
+        check(threwRo && lockedOk is not null && lockedOk.Contains("User::RW") && !lockedOk.Contains("User::RO"),
+            "VariableDispenser.GetVariables clears pending locks in finally on throw");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -360,6 +398,8 @@ internal static class SsisDtsFacadeChecks
     private static async Task CheckPerReaderRejectionsAndDynamicWarningAsync(
         Action<bool, string> check,
         string tempRoot,
+        Net472CompileRefs compileRefs,
+        string customTaskDll,
         string pinvokeDll,
         string winFormsDll,
         string registryDll,
@@ -399,6 +439,61 @@ internal static class SsisDtsFacadeChecks
         check(
             telemetry.GetEventsSnapshot().Any(e => e.Level == "warning" && e.Message.Contains("dynamic reflection", StringComparison.OrdinalIgnoreCase)),
             "dynamic reflection warning emitted to execution telemetry");
+
+        // Companion DLL containing P/Invoke must be rejected by BOTH VerifyInstalledPlugin AND PluginAlc.Load!
+        var companionDir = Path.Combine(tempRoot, "companion-test");
+        Directory.CreateDirectory(companionDir);
+        var badHelperSrc = """
+            using System.Runtime.InteropServices;
+            namespace BadHelperNs {
+                public static class NativeHelper {
+                    [DllImport("kernel32.dll")]
+                    public static extern uint GetCurrentProcessId();
+                }
+            }
+            """;
+        var badHelperBytes = CompileToBytes("BadHelper", badHelperSrc, compileRefs.BaseRefs);
+        var badHelperPath = Path.Combine(companionDir, "BadHelper.dll");
+        File.WriteAllBytes(badHelperPath, badHelperBytes);
+
+        var callerSrc = """
+            using Microsoft.SqlServer.Dts.Runtime;
+            namespace CleanCallerNs {
+                public sealed class CallerTask : Task {
+                    public override DTSExecResult Execute(Connections c, VariableDispenser v, IDTSComponentEvents? e, IDTSLogging? l, object? t) {
+                        _ = BadHelperNs.NativeHelper.GetCurrentProcessId();
+                        return DTSExecResult.Success;
+                    }
+                }
+            }
+            """;
+        var callerBytes = CompileToBytes("CleanCaller", callerSrc, [.. compileRefs.BaseRefs, compileRefs.ManagedDtsRef, MetadataReference.CreateFromImage(badHelperBytes)]);
+        var callerPath = Path.Combine(companionDir, "CleanCaller.dll");
+        File.WriteAllBytes(callerPath, callerBytes);
+
+        // 1) PluginBundleStore.VerifyInstalledPlugin scans ALL bundle DLLs, not just entryAssembly.
+        var compStore = new PluginBundleStore(Path.Combine(tempRoot, "store-companion"));
+        var compZip = Path.Combine(tempRoot, "companion-bad.varia-ssis-pkg.zip");
+        CreateValidPluginZip(
+            compZip,
+            id: "companion-bad",
+            version: "1.0.0",
+            displayName: "Companion Bad Plugin",
+            creationNames: ["CleanCallerNs.CallerTask"],
+            dllPath: callerPath,
+            dllEntryName: "CleanCaller.dll",
+            companionDlls: [("BadHelper.dll", badHelperBytes)]);
+        var compInstalled = compStore.InstallFromArchive(compZip, workspaceTrusted: true);
+        check(!compInstalled.IlScan.IsCrossPlatformCompatible,
+            "VerifyInstalledPlugin scans companion DLLs and flags P/Invoke helper as incompatible");
+
+        // 2) PluginAlc.Load also rejects P/Invoke companion DLL at load time if invoked directly.
+        var compExecOutcome = await ManagedDtsFacadeHost.ExecuteCustomTaskAssemblyAsync(callerPath, ctx, workspaceTrusted: true);
+        check(!compExecOutcome.Outcome.Succeeded
+            && (compExecOutcome.Outcome.ErrorMessage?.Contains("rejected by static PEReader", StringComparison.OrdinalIgnoreCase) == true
+                || compExecOutcome.Outcome.ErrorMessage?.Contains("UnsupportedTask", StringComparison.OrdinalIgnoreCase) == true
+                || compExecOutcome.Outcome.ErrorMessage?.Contains("BadHelper", StringComparison.OrdinalIgnoreCase) == true),
+            $"PluginAlc.Load rejects P/Invoke companion DLL via PEReader (got: {compExecOutcome.Outcome.ErrorMessage})");
     }
 
     private static void CheckArchiveHardeningAndSlugValidation(
@@ -514,6 +609,53 @@ internal static class SsisDtsFacadeChecks
             extraUnhashedEntry: "sneaky.dll");
         check(ThrowsPluginCode(() => store.InstallFromArchive(extraFileZip, workspaceTrusted: true), PluginErrorCodes.DigestMismatch),
             "unhashed extra payload file in archive rejected with SSIS_PLUGIN_DIGEST_MISMATCH");
+
+        // 10. Corrupt (non-ZIP) archive throws ArchiveViolation (not raw InvalidDataException).
+        using (var corruptMs = new MemoryStream([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))
+        {
+            check(ThrowsPluginCode(() => store.InstallFromStream(corruptMs, workspaceTrusted: true), PluginErrorCodes.ArchiveViolation),
+                "corrupt non-ZIP archive rejected with SSIS_PLUGIN_ARCHIVE_VIOLATION");
+        }
+
+        // 11. Spoofed CompressedLength ZIP bomb bypass attempt (Central Directory claims CompressedLength > archive length).
+        using (var rawZipMs = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(rawZipMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = zip.CreateEntry("zeros.bin", CompressionLevel.SmallestSize);
+                using var s = e.Open();
+                s.Write(new byte[256 * 1024]);
+            }
+            var zipBytes = rawZipMs.ToArray();
+            // Locate Central Directory header signature PK\x01\x02 (0x02014b50) and spoof CompressedSize (offset +20) to 256 KiB.
+            var cdIdx = -1;
+            for (var i = 0; i <= zipBytes.Length - 24; i++)
+            {
+                if (zipBytes[i] == 0x50 && zipBytes[i + 1] == 0x4B && zipBytes[i + 2] == 0x01 && zipBytes[i + 3] == 0x02)
+                {
+                    cdIdx = i;
+                    break;
+                }
+            }
+            check(cdIdx >= 0, "located Central Directory header in spoofed ZIP bomb test");
+            BitConverter.TryWriteBytes(zipBytes.AsSpan(cdIdx + 20, 4), 256u * 1024u);
+            using var spoofedMs = new MemoryStream(zipBytes);
+            check(ThrowsPluginCode(() => store.InstallFromStream(spoofedMs, workspaceTrusted: true), PluginErrorCodes.ArchiveViolation),
+                "spoofed CompressedLength ZIP bomb rejected with SSIS_PLUGIN_ARCHIVE_VIOLATION");
+        }
+
+        // 12. Control characters in manifest text fields rejected.
+        var badCtrlManifest = new PluginManifest(
+            Id: "ctrl-test",
+            Version: "1.0.0",
+            DisplayName: "Bad\nName",
+            Description: null,
+            CreationNames: ["Good.Task"],
+            EntryAssembly: "Good.dll",
+            Sha256: new Dictionary<string, string> { ["Good.dll"] = new string('a', 64) },
+            SupportedOs: ["any"]);
+        check(ThrowsPluginCode(() => PluginManifestValidator.ValidateAndNormalize(badCtrlManifest), PluginErrorCodes.InvalidManifest),
+            "control characters in manifest displayName rejected");
     }
 
     private static void CheckLockfilePinningTamperAndEd25519Signatures(
@@ -538,8 +680,18 @@ internal static class SsisDtsFacadeChecks
             creationNames: ["Acme.SignedTask"],
             dllPath: customTaskDll,
             dllEntryName: "Acme.Signed.dll",
+            externalTools: [new PluginExternalToolSpec("python3", "python3", ["--version"], "3.10.0")],
             ed25519Seed: publisherSeed,
             publisherName: "Acme Corp");
+
+        // Without trustedPublisherPublicKeys allowlist, self-signed bundle reports "selfSigned" (NEVER "verified").
+        var selfSignedCheck = store.InstallFromArchive(
+            signedZip,
+            workspaceTrusted: true,
+            workspaceRoot: wsDir,
+            pinToWorkspace: false);
+        check(selfSignedCheck.SignatureStatus == "selfSigned",
+            "Ed25519-signed plugin without trusted allowlist reports SignatureStatus=selfSigned (never verified)");
 
         // Reject when publisher key is not in trusted allowlist.
         check(ThrowsPluginCode(
@@ -557,6 +709,21 @@ internal static class SsisDtsFacadeChecks
         check(installed.SignatureStatus == "verified" && installed.PinStatus == "pinned",
             "Ed25519-signed plugin verified and pinned to .varia/plugins.lock.json");
 
+        // VerifyForExecution fails closed when requireWorkspacePin=true and workspaceRoot is null.
+        check(ThrowsPluginCode(
+            () => store.VerifyForExecution("acme-signed", "2.0.0", workspaceTrusted: true, workspaceRoot: null, requireWorkspacePin: true),
+            PluginErrorCodes.DigestMismatch),
+            "VerifyForExecution fails closed when requireWorkspacePin=true and workspaceRoot is null");
+
+        // Tampering externalTools[].probeArgs in varia-plugin.json invalidates BOTH Ed25519 signature AND lockfile BundleSha256!
+        var manifestPath = Path.Combine(installed.InstallDirectory, PluginBundleStore.ManifestFileName);
+        var originalManifestJson = File.ReadAllText(manifestPath);
+        File.WriteAllText(manifestPath, originalManifestJson.Replace("\"--version\"", "\"-c\"", StringComparison.Ordinal));
+        var afterProbeArgsTamper = store.VerifyInstalledPlugin("acme-signed", "2.0.0", wsDir, [publisherPubB64]);
+        check(afterProbeArgsTamper.SignatureStatus == "invalid" && afterProbeArgsTamper.PinStatus == "tampered",
+            "tampering externalTools[].probeArgs breaks BOTH Ed25519 signature and .varia/plugins.lock.json pin");
+        File.WriteAllText(manifestPath, originalManifestJson);
+
         // Tamper 1 byte of the installed DLL on disk -> VerifyInstalledPlugin & VerifyForExecution refuse!
         var dllBytes = File.ReadAllBytes(installed.EntryAssemblyPath);
         dllBytes[^1] ^= 0xFF;
@@ -573,7 +740,8 @@ internal static class SsisDtsFacadeChecks
         // Restore valid DLL, then tamper .varia/plugins.lock.json digest -> VerifyForExecution refuses!
         File.Copy(customTaskDll, installed.EntryAssemblyPath, overwrite: true);
         var lockPath = Path.Combine(wsDir, ".varia", "plugins.lock.json");
-        var lockJson = File.ReadAllText(lockPath).Replace(installed.EntryAssemblySha256, new string('0', 64), StringComparison.OrdinalIgnoreCase);
+        var originalLockJson = File.ReadAllText(lockPath);
+        var lockJson = originalLockJson.Replace(installed.EntryAssemblySha256, new string('0', 64), StringComparison.OrdinalIgnoreCase);
         File.WriteAllText(lockPath, lockJson);
 
         var afterLockTamper = store.VerifyInstalledPlugin("acme-signed", "2.0.0", wsDir, [publisherPubB64]);
@@ -583,6 +751,18 @@ internal static class SsisDtsFacadeChecks
             () => store.VerifyForExecution("acme-signed", "2.0.0", workspaceTrusted: true, workspaceRoot: wsDir, trustedPublisherPublicKeysBase64: [publisherPubB64]),
             PluginErrorCodes.DigestMismatch),
             "VerifyForExecution refuses mismatched .varia/plugins.lock.json pin");
+
+        // Corrupt JSON in .varia/plugins.lock.json surfaces as PinStatus=tampered without silently emptying ListInstalledPlugins.
+        File.WriteAllText(lockPath, "{not-valid-json");
+        var listedWithCorruptLock = store.ListInstalledPlugins(wsDir, [publisherPubB64]);
+        check(listedWithCorruptLock.Count == 1 && listedWithCorruptLock[0].PinStatus == "tampered",
+            "corrupt .varia/plugins.lock.json surfaces as PinStatus=tampered without emptying ListInstalledPlugins");
+
+        // Restore lockfile and verify RemovePlugin with workspaceTrusted=false does NOT mutate .varia/plugins.lock.json.
+        File.WriteAllText(lockPath, originalLockJson);
+        store.RemovePlugin("acme-signed", "2.0.0", wsDir, workspaceTrusted: false);
+        check(File.ReadAllText(lockPath) == originalLockJson,
+            "RemovePlugin in untrusted workspace does not mutate .varia/plugins.lock.json");
     }
 
     private static async Task CheckWorkspaceTrustGateAndExternalToolProberAsync(
@@ -626,12 +806,20 @@ internal static class SsisDtsFacadeChecks
         check(!runnerInvoked && !blockedProbe.Available && blockedProbe.Status == "blockedUntrusted",
             "ExternalToolProber blocks tool probing without spawning process when workspace is untrusted");
 
-        // Command basename injection validation
-        foreach (var badCmd in new[] { "../sh", "cmd /c dir", "bq;whoami", "C:\\Windows\\cmd.exe", "-version", "tool|cat" })
+        // Command basename injection & Windows script extension validation
+        foreach (var badCmd in new[] { "../sh", "cmd /c dir", "bq;whoami", "C:\\Windows\\cmd.exe", "-version", "tool|cat", "evil.bat", "evil.cmd", "evil.ps1", "evil.vbs", "evil.js", "evil.wsf", "evil.com" })
         {
             var badRes = await ExternalToolProber.ProbeAsync(new PluginExternalToolSpec("bad", badCmd), workspaceTrusted: true);
             check(!badRes.Available && badRes.Status == "invalidCommand", $"ExternalToolProber rejects unsafe command '{badCmd}'");
         }
+
+        // Stderr version fallback when stdout has non-version preamble.
+        var stderrFallbackProbe = await ExternalToolProber.ProbeAsync(
+            new PluginExternalToolSpec("java", "java", ["-version"], "17.0.0"),
+            workspaceTrusted: true,
+            processRunner: (_, _, _, _) => Task.FromResult(new ExternalToolProcessOutcome(true, 0, "Launching JVM...", "openjdk version 21.0.2")));
+        check(stderrFallbackProbe.Available && stderrFallbackProbe.DetectedVersion == "21.0.2" && stderrFallbackProbe.MeetsMinVersion == true,
+            "ExternalToolProber falls back to stderr for version extraction when stdout lacks a version");
 
         // Mocked success, versionTooOld, missing, timeout
         var okProbe = await ExternalToolProber.ProbeAsync(
@@ -807,12 +995,43 @@ internal static class SsisDtsFacadeChecks
         check(okVerdict.CanExecute && okVerdict.EffectiveTier == SsisPortabilityTier.TranslatedCrossPlatform,
             "EvaluateForTarget marks plugin package ready (TranslatedCrossPlatform) when all externalTools are available");
 
-        var removeObj = (SsisStudioPluginsRemoveResult)await dispatcher.DispatchAsync(
-            "ssisStudio.plugins.remove",
-            JsonSerializer.SerializeToElement(new { id = "bq-cli-task", version = "1.0.0", workspaceRoot = wsDir, storeRoot = storeDir }, json),
+        // ProbePluginToolsHandler refuses to spawn probes for a tampered plugin (both single-target throw & probe-all blockedUnverified).
+        var installedEntryDll = Path.Combine(storeDir, "bq-cli-task", "1.0.0", "Acme.CustomTask.dll");
+        var origBytes = File.ReadAllBytes(installedEntryDll);
+        File.WriteAllBytes(installedEntryDll, [.. origBytes, 0x00]);
+        var tamperedSingleRefused = false;
+        try
+        {
+            await dispatcher.DispatchAsync(
+                "ssisStudio.plugins.probeTools",
+                JsonSerializer.SerializeToElement(new { workspaceTrusted = true, workspaceRoot = wsDir, id = "bq-cli-task", version = "1.0.0", storeRoot = storeDir }, json),
+                json,
+                CancellationToken.None);
+        }
+        catch (RequestException ex)
+        {
+            tamperedSingleRefused = ex.Code == PluginErrorCodes.DigestMismatch;
+        }
+        check(tamperedSingleRefused, "RPC ssisStudio.plugins.probeTools refuses single tampered plugin with DigestMismatch");
+
+        var probeAllTampered = (SsisStudioPluginsProbeToolsResult)await dispatcher.DispatchAsync(
+            "ssisStudio.plugins.probeTools",
+            JsonSerializer.SerializeToElement(new { workspaceTrusted = true, workspaceRoot = wsDir, storeRoot = storeDir }, json),
             json,
             CancellationToken.None);
-        check(removeObj.Removed, "RPC ssisStudio.plugins.remove removes installed plugin and unpins lockfile");
+        check(
+            probeAllTampered.Results.Count == 1
+            && probeAllTampered.Results[0].Tools.All(t => !t.Available && t.Status == "blockedUnverified"),
+            "RPC ssisStudio.plugins.probeTools probe-all returns blockedUnverified for tampered plugin without spawning");
+        File.WriteAllBytes(installedEntryDll, origBytes);
+
+        var removeObj = (SsisStudioPluginsRemoveResult)await dispatcher.DispatchAsync(
+            "ssisStudio.plugins.remove",
+            JsonSerializer.SerializeToElement(new { id = "bq-cli-task", version = "1.0.0", workspaceRoot = wsDir, workspaceTrusted = true, storeRoot = storeDir }, json),
+            json,
+            CancellationToken.None);
+        check(removeObj.Removed && store.ReadWorkspaceLockFile(wsDir).Plugins.Count == 0,
+            "RPC ssisStudio.plugins.remove removes installed plugin and unpins lockfile when trusted");
     }
 
     private static bool WaitForAlcUnload(WeakReference weakRef)
@@ -850,7 +1069,8 @@ internal static class SsisDtsFacadeChecks
         byte[]? ed25519Seed = null,
         string? publisherName = null,
         bool corruptManifestSha = false,
-        string? extraUnhashedEntry = null)
+        string? extraUnhashedEntry = null,
+        IReadOnlyList<(string EntryName, byte[] Bytes)>? companionDlls = null)
     {
         if (File.Exists(zipPath)) File.Delete(zipPath);
         var dllBytes = File.ReadAllBytes(dllPath);
@@ -860,6 +1080,15 @@ internal static class SsisDtsFacadeChecks
             dllSha = new string('f', 64);
         }
 
+        var shaMap = new Dictionary<string, string> { [dllEntryName] = dllSha };
+        if (companionDlls is not null)
+        {
+            foreach (var (compName, compBytes) in companionDlls)
+            {
+                shaMap[compName] = Convert.ToHexString(SHA256.HashData(compBytes)).ToLowerInvariant();
+            }
+        }
+
         var manifest = new PluginManifest(
             Id: id,
             Version: version,
@@ -867,22 +1096,26 @@ internal static class SsisDtsFacadeChecks
             Description: "Test plugin bundle",
             CreationNames: creationNames,
             EntryAssembly: dllEntryName,
-            Sha256: new Dictionary<string, string> { [dllEntryName] = dllSha },
+            Sha256: shaMap,
             SupportedOs: ["any"],
             ExternalTools: externalTools);
 
         if (ed25519Seed is not null)
         {
-            var payload = PluginSignatureVerifier.BuildCanonicalSigningPayload(manifest);
             var pub = PluginSignatureVerifier.DeriveEd25519PublicKey(ed25519Seed);
-            var sig = PluginSignatureVerifier.SignEd25519(ed25519Seed, payload);
-            manifest = manifest with
+            var unsignedWithPub = manifest with
             {
                 Signature = new PluginSignatureMetadata(
                     Algorithm: "ed25519",
                     PublicKeyBase64: Convert.ToBase64String(pub),
-                    SignatureBase64: Convert.ToBase64String(sig),
+                    SignatureBase64: string.Empty,
                     Publisher: publisherName),
+            };
+            var payload = PluginSignatureVerifier.BuildCanonicalSigningPayload(unsignedWithPub);
+            var sig = PluginSignatureVerifier.SignEd25519(ed25519Seed, payload);
+            manifest = unsignedWithPub with
+            {
+                Signature = unsignedWithPub.Signature! with { SignatureBase64 = Convert.ToBase64String(sig) },
             };
         }
 
@@ -894,6 +1127,16 @@ internal static class SsisDtsFacadeChecks
 
         var dEntry = zip.CreateEntry(dllEntryName);
         using (var ds = dEntry.Open()) ds.Write(dllBytes);
+
+        if (companionDlls is not null)
+        {
+            foreach (var (compName, compBytes) in companionDlls)
+            {
+                var cEntry = zip.CreateEntry(compName);
+                using var cs = cEntry.Open();
+                cs.Write(compBytes);
+            }
+        }
 
         if (!string.IsNullOrEmpty(extraUnhashedEntry))
         {

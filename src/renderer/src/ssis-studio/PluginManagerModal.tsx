@@ -35,7 +35,8 @@ function pinBadgeMeta(pinStatus: string): { readonly label: string; readonly ton
 }
 
 function signatureBadgeMeta(sigStatus: string, publisher?: string): { readonly label: string; readonly tone: 'ok' | 'warn' | 'err' | 'neutral' } {
-  if (sigStatus === 'verified') return { label: publisher ? `Ed25519 · ${publisher}` : 'Ed25519 Verified', tone: 'ok' }
+  if (sigStatus === 'verified') return { label: publisher ? `Ed25519 Verified · ${publisher}` : 'Ed25519 Verified', tone: 'ok' }
+  if (sigStatus === 'selfSigned') return { label: 'Self-Signed (Unverified Key)', tone: 'warn' }
   if (sigStatus === 'invalid') return { label: 'Invalid Signature', tone: 'err' }
   return { label: 'Unsigned', tone: 'neutral' }
 }
@@ -72,6 +73,9 @@ function toolProbeBadgeMeta(
   if (probe.status === 'blockedUntrusted') {
     return { label: 'Blocked (Restricted Mode)', tone: 'warn' }
   }
+  if (probe.status === 'blockedUnverified') {
+    return { label: 'Blocked (Unverified)', tone: 'err' }
+  }
   return { label: 'Missing', tone: 'err' }
 }
 
@@ -98,18 +102,26 @@ export default function PluginManagerModal({
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [installing, setInstalling] = useState(false)
   const [probingAll, setProbingAll] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [localError, setLocalError] = useState('')
   const [localNotice, setLocalNotice] = useState('')
   const dialogRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
   const [closeBtnEl, setCloseBtnEl] = useState<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     closeBtnEl?.focus()
   }, [closeBtnEl])
 
-  const isBusy = busy || installing || probingAll || activeKey !== null
+  const isBusy = busy || installing || probingAll || refreshing || activeKey !== null
 
   const close = () => {
+    if (isBusy) return
     onClose()
     returnFocusTo(returnFocus)
   }
@@ -123,19 +135,36 @@ export default function PluginManagerModal({
     }
   }
 
+  const handleRefresh = async () => {
+    setLocalError('')
+    setLocalNotice('')
+    setRefreshing(true)
+    try {
+      await onRefresh()
+    } catch (err) {
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Could not refresh installed SSIS plugins.')
+      }
+    } finally {
+      if (mountedRef.current) setRefreshing(false)
+    }
+  }
+
   const handleInstall = async () => {
     setLocalError('')
     setLocalNotice('')
     setInstalling(true)
     try {
       const installed = await onInstall({ pinToWorkspace: snapshot.hasWorkspace })
-      if (installed) {
+      if (mountedRef.current && installed) {
         setLocalNotice(`Installed ${installed.displayName} (${installed.id}@${installed.version}).`)
       }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Could not install plugin bundle.')
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Could not install plugin bundle.')
+      }
     } finally {
-      setInstalling(false)
+      if (mountedRef.current) setInstalling(false)
     }
   }
 
@@ -145,11 +174,15 @@ export default function PluginManagerModal({
     setProbingAll(true)
     try {
       await onProbeTools()
-      setLocalNotice('Completed external tool probes for installed plugins.')
+      if (mountedRef.current) {
+        setLocalNotice('Completed external tool probes for verified installed plugins.')
+      }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Could not probe external tools.')
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Could not probe external tools.')
+      }
     } finally {
-      setProbingAll(false)
+      if (mountedRef.current) setProbingAll(false)
     }
   }
 
@@ -160,15 +193,20 @@ export default function PluginManagerModal({
     try {
       await fn()
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Plugin operation failed.')
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Plugin operation failed.')
+      }
     } finally {
-      setActiveKey(null)
+      if (mountedRef.current) setActiveKey(null)
     }
   }
 
   const pinnedCount = snapshot.plugins.filter(p => p.pinStatus === 'pinned').length
   const pureIlCount = snapshot.plugins.filter(p => p.ilPortability.isCrossPlatformCompatible && p.integrityStatus === 'verified').length
   const totalToolsCount = snapshot.plugins.reduce((sum, p) => sum + p.externalTools.length, 0)
+  const verifiedToolsCount = snapshot.plugins
+    .filter(p => p.integrityStatus === 'verified' && p.pinStatus !== 'tampered' && p.signatureStatus !== 'invalid')
+    .reduce((sum, p) => sum + p.externalTools.length, 0)
 
   return <DialogWindow kind="ssisPlugins" title="SSIS Cross-Platform Plugins" onClose={close}>
     <div
@@ -237,9 +275,9 @@ export default function PluginManagerModal({
               type="button"
               className="ui-button"
               data-control-variant="secondary"
-              disabled={isBusy || !snapshot.workspaceTrusted || totalToolsCount === 0}
+              disabled={isBusy || !snapshot.workspaceTrusted || verifiedToolsCount === 0}
               data-testid="ssis-plugins-probe-all-btn"
-              title={!snapshot.workspaceTrusted ? 'Trust the workspace to run externalTools probes' : 'Probe declared external CLI tools'}
+              title={!snapshot.workspaceTrusted ? 'Trust the workspace to run externalTools probes' : verifiedToolsCount === 0 ? 'No verified plugins declare external tools' : 'Probe declared external CLI tools'}
               onClick={() => void handleProbeAll()}
             >
               <Icon name={probingAll ? 'loading' : 'tools'} spin={probingAll} />
@@ -284,8 +322,9 @@ export default function PluginManagerModal({
             const sigMeta = signatureBadgeMeta(plugin.signatureStatus, plugin.publisher)
             const ilMeta = ilVerdictMeta(plugin)
             const integrityOk = plugin.integrityStatus === 'verified'
+            const pluginVerified = integrityOk && plugin.pinStatus !== 'tampered' && plugin.signatureStatus !== 'invalid'
             const canPin = snapshot.workspaceTrusted && snapshot.hasWorkspace && integrityOk && plugin.signatureStatus !== 'invalid' && plugin.pinStatus !== 'pinned'
-            const canProbe = snapshot.workspaceTrusted && plugin.externalTools.length > 0
+            const canProbe = snapshot.workspaceTrusted && pluginVerified && plugin.externalTools.length > 0
 
             return <article key={key} role="listitem" className={`ssis-plugin-card${!integrityOk || plugin.pinStatus === 'tampered' ? ' is-tampered' : ''}`} data-testid={`ssis-plugin-card-${plugin.id}`}>
               <div className="ssis-plugin-card-head">
@@ -321,7 +360,7 @@ export default function PluginManagerModal({
                     data-testid={`ssis-plugin-pin-btn-${plugin.id}`}
                     onClick={() => void runPluginAction(key, async () => {
                       await onPin({ id: plugin.id, version: plugin.version })
-                      setLocalNotice(`Pinned ${key} to workspace .varia/plugins.lock.json.`)
+                      if (mountedRef.current) setLocalNotice(`Pinned ${key} to workspace .varia/plugins.lock.json.`)
                     })}
                   >
                     <Icon name={rowBusy ? 'loading' : 'pin'} spin={rowBusy} />
@@ -332,10 +371,10 @@ export default function PluginManagerModal({
                     className="ui-button"
                     data-control-variant="secondary"
                     disabled={isBusy || !canProbe}
-                    title={!snapshot.workspaceTrusted ? 'Trust workspace to probe external tools' : 'Probe external tools for this plugin'}
+                    title={!snapshot.workspaceTrusted ? 'Trust workspace to probe external tools' : !pluginVerified ? 'Cannot probe tools for tampered or invalid-signature plugin' : 'Probe external tools for this plugin'}
                     onClick={() => void runPluginAction(key, async () => {
                       await onProbeTools({ id: plugin.id, version: plugin.version })
-                      setLocalNotice(`Probed external tools for ${key}.`)
+                      if (mountedRef.current) setLocalNotice(`Probed external tools for ${key}.`)
                     })}
                   >
                     <Icon name={rowBusy ? 'loading' : 'tools'} spin={rowBusy} />
@@ -349,7 +388,7 @@ export default function PluginManagerModal({
                     data-testid={`ssis-plugin-remove-btn-${plugin.id}`}
                     onClick={() => void runPluginAction(key, async () => {
                       await onRemove({ id: plugin.id, version: plugin.version })
-                      setLocalNotice(`Removed plugin ${key}.`)
+                      if (mountedRef.current) setLocalNotice(`Removed plugin ${key}.`)
                     })}
                   >
                     <Icon name="trash" />
@@ -429,9 +468,9 @@ export default function PluginManagerModal({
 
       <DialogFooter
         leading={<div className="ssis-plugins-footer-leading">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={() => void onRefresh()}>
-            <Icon name="refresh" />
-            <span>Refresh</span>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={() => void handleRefresh()}>
+            <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
           {snapshot.storeRoot && <span className="ssis-plugins-store-hint" title={snapshot.storeRoot}>
             Store: <code>~/.varia/ssis-plugins</code> · OS: <code>{snapshot.currentOs}</code>

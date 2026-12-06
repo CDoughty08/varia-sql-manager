@@ -1567,7 +1567,7 @@ export default function SsisStudioShell({
       {studioState.pluginsModalOpen && <PluginManagerModal
         snapshot={studioState.plugins}
         busy={studioState.busy}
-        onRefresh={() => ssisStudio.refreshPlugins().then(() => {})}
+        onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}
         onInstall={input => ssisStudio.installPlugin(input)}
         onPin={input => ssisStudio.pinPlugin(input)}
         onRemove={input => ssisStudio.removePlugin(input)}

@@ -4,7 +4,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <!-- Clean-room ManagedDTS / Pipeline / ScriptTask / TxScript runtime surface.
        ZERO Roslyn dependencies and ZERO third-party NuGet dependencies. -->

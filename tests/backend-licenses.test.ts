@@ -46,8 +46,15 @@ describe('backend package licenses', () => {
     expect(lockFiles.some(file => file.includes('.Tests/'))).toBe(false)
     const expectedSdkTfm = parseDirectoryBuildProps().scriptSdkTfm
     const sdkLock = JSON.parse(readFileSync('backend/Varia.Ssis.ScriptSdk/packages.lock.json', 'utf8')) as { dependencies: Record<string, Record<string, unknown>> }
-    expect(Object.keys(sdkLock.dependencies)).toEqual([expectedSdkTfm])
-    expect(Object.keys(sdkLock.dependencies[expectedSdkTfm] ?? {})).toEqual([])
+    expect(Object.keys(sdkLock.dependencies).sort()).toEqual([
+      expectedSdkTfm,
+      `${expectedSdkTfm}/linux-x64`,
+      `${expectedSdkTfm}/osx-arm64`,
+      `${expectedSdkTfm}/win-x64`
+    ])
+    for (const [graph, deps] of Object.entries(sdkLock.dependencies)) {
+      expect(Object.keys(deps ?? {}), graph).toEqual([])
+    }
     const roslyn = inventory.filter(entry => entry.id.startsWith('Microsoft.CodeAnalysis.'))
     expect(roslyn.length).toBeGreaterThanOrEqual(4)
     expect(roslyn.every(entry => entry.license === 'MIT')).toBe(true)

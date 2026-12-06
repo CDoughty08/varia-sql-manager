@@ -131,8 +131,13 @@ public static partial class ExternalToolProber
                 Error: outcome.LaunchError ?? $"Executable '{command}' was not found on PATH.");
         }
 
-        var combined = string.IsNullOrWhiteSpace(outcome.Stdout) ? outcome.Stderr : outcome.Stdout;
-        var snippet = FormatSnippet(combined);
+        var stdoutVersion = ExtractVersionString(outcome.Stdout);
+        var stderrVersion = stdoutVersion is null ? ExtractVersionString(outcome.Stderr) : null;
+        var detectedVersion = stdoutVersion ?? stderrVersion;
+        var snippetSource = !string.IsNullOrWhiteSpace(outcome.Stdout)
+            ? (stdoutVersion is null && stderrVersion is not null ? outcome.Stderr : outcome.Stdout)
+            : outcome.Stderr;
+        var snippet = FormatSnippet(snippetSource);
 
         if (outcome.ExitCode != 0)
         {
@@ -147,7 +152,6 @@ public static partial class ExternalToolProber
                 Error: $"Executable '{command}' exited with code {outcome.ExitCode}.");
         }
 
-        var detectedVersion = ExtractVersionString(combined);
         bool? meetsMin = null;
         if (!string.IsNullOrWhiteSpace(spec.MinVersion))
         {
@@ -256,15 +260,71 @@ public static partial class ExternalToolProber
         return firstLine.Length <= MaxOutputSnippetChars ? firstLine : firstLine[..MaxOutputSnippetChars];
     }
 
+    private static string? ResolveExecutableOnPath(string command)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv)) return null;
+
+        var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var rawDir in dirs)
+        {
+            var dir = rawDir.Trim('"');
+            if (string.IsNullOrWhiteSpace(dir) || dir is "." or "./" or ".\\")
+            {
+                continue;
+            }
+            if (!Path.IsPathRooted(dir) || !Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                var candidates = command.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    ? new[] { command }
+                    : new[] { command + ".exe" };
+                foreach (var candidateName in candidates)
+                {
+                    var full = Path.Combine(dir, candidateName);
+                    if (File.Exists(full))
+                    {
+                        return full;
+                    }
+                }
+            }
+            else
+            {
+                var full = Path.Combine(dir, command);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static async Task<ExternalToolProcessOutcome> RunSafeProcessAsync(
         string command,
         IReadOnlyList<string> args,
         int timeoutMs,
         CancellationToken cancellationToken)
     {
+        var resolvedPath = ResolveExecutableOnPath(command);
+        if (resolvedPath is null)
+        {
+            return new ExternalToolProcessOutcome(false, -1, string.Empty, string.Empty, LaunchError: $"Executable '{command}' was not found on PATH.");
+        }
+
+        var neutralWorkDir = OperatingSystem.IsWindows()
+            ? (Directory.Exists(Environment.SystemDirectory) ? Environment.SystemDirectory : Path.GetTempPath())
+            : "/";
+
         var psi = new ProcessStartInfo
         {
-            FileName = command,
+            FileName = resolvedPath,
+            WorkingDirectory = neutralWorkDir,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -300,11 +360,15 @@ public static partial class ExternalToolProber
             catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 TryKillTree(proc);
+                await SafeAwaitStreamAsync(stdoutTask).ConfigureAwait(false);
+                await SafeAwaitStreamAsync(stderrTask).ConfigureAwait(false);
                 return new ExternalToolProcessOutcome(true, -1, string.Empty, string.Empty, TimedOut: true);
             }
             catch (OperationCanceledException)
             {
                 TryKillTree(proc);
+                await SafeAwaitStreamAsync(stdoutTask).ConfigureAwait(false);
+                await SafeAwaitStreamAsync(stderrTask).ConfigureAwait(false);
                 throw;
             }
 

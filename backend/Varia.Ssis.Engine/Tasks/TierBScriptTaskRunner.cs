@@ -379,7 +379,8 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             {
                 var safeName = SanitizeBinaryItemFileName(item.Name);
                 if (safeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
+                    && !ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
                 {
                     dllBinary = item;
                     dllSafeFileName = safeName;

@@ -171,10 +171,12 @@ internal sealed class RemovePluginHandler : ISsisStudioHandler
         var args = SsisStudioLimits.Deserialize<SsisStudioPluginsRemoveArgs>(parameters, json);
         SsisStudioLimits.RequireBounded(args.Id, "id", 64);
         SsisStudioLimits.RequireBounded(args.Version, "version", 64);
-        var workspaceRoot = SsisPluginDtoMapper.ValidateOptionalWorkspaceRoot(args.WorkspaceRoot);
+        var workspaceRoot = args.WorkspaceTrusted
+            ? SsisPluginDtoMapper.ValidateOptionalWorkspaceRoot(args.WorkspaceRoot)
+            : null;
         var store = SsisPluginDtoMapper.CreateStore(args.StoreRoot);
 
-        var removed = store.RemovePlugin(args.Id, args.Version, workspaceRoot);
+        var removed = store.RemovePlugin(args.Id, args.Version, workspaceRoot, args.WorkspaceTrusted);
         return Task.FromResult<object>(new SsisStudioPluginsRemoveResult(
             Id: args.Id,
             Version: args.Version,
@@ -241,10 +243,11 @@ internal sealed class ProbePluginToolsHandler : ISsisStudioHandler
         var store = SsisPluginDtoMapper.CreateStore(args.StoreRoot);
         var timeoutMs = args.TimeoutMs ?? ExternalToolProber.DefaultTimeoutMs;
 
+        var singleTarget = !string.IsNullOrWhiteSpace(args.Id) && !string.IsNullOrWhiteSpace(args.Version);
         var targets = new List<InstalledPluginInfo>();
-        if (!string.IsNullOrWhiteSpace(args.Id) && !string.IsNullOrWhiteSpace(args.Version))
+        if (singleTarget)
         {
-            targets.Add(store.VerifyInstalledPlugin(args.Id, args.Version, workspaceRoot));
+            targets.Add(store.VerifyInstalledPlugin(args.Id!, args.Version!, workspaceRoot));
         }
         else
         {
@@ -256,6 +259,40 @@ internal sealed class ProbePluginToolsHandler : ISsisStudioHandler
         {
             token.ThrowIfCancellationRequested();
             var tools = plugin.Manifest.ExternalTools ?? [];
+
+            var integrityBad = !string.Equals(plugin.IntegrityStatus, "verified", StringComparison.Ordinal);
+            var pinTampered = string.Equals(plugin.PinStatus, "tampered", StringComparison.Ordinal);
+            var sigInvalid = string.Equals(plugin.SignatureStatus, "invalid", StringComparison.Ordinal);
+            if (integrityBad || pinTampered || sigInvalid)
+            {
+                var reason = plugin.VerificationError
+                    ?? (sigInvalid
+                        ? $"Plugin '{plugin.Manifest.Id}@{plugin.Manifest.Version}' has an invalid signature; external tool probes are blocked."
+                        : $"Plugin '{plugin.Manifest.Id}@{plugin.Manifest.Version}' failed integrity or lockfile verification; external tool probes are blocked.");
+                if (singleTarget)
+                {
+                    throw new SsisCoreException(
+                        sigInvalid ? PluginErrorCodes.SignatureInvalid : PluginErrorCodes.DigestMismatch,
+                        reason);
+                }
+
+                results.Add(new SsisStudioPluginToolProbeGroupDto(
+                    Id: plugin.Manifest.Id,
+                    Version: plugin.Manifest.Version,
+                    Tools: tools.Select(t => new SsisStudioExternalToolProbeDto(
+                        Name: t.Name,
+                        Command: t.Command,
+                        Available: false,
+                        Status: "blockedUnverified",
+                        DetectedVersion: null,
+                        MinVersion: t.MinVersion,
+                        MeetsMinVersion: null,
+                        ExitCode: null,
+                        OutputSnippet: null,
+                        Error: reason)).ToList()));
+                continue;
+            }
+
             var probed = tools.Count > 0
                 ? await ExternalToolProber.ProbeAllAsync(tools, args.WorkspaceTrusted, timeoutMs, token).ConfigureAwait(false)
                 : [];

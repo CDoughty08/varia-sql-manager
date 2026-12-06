@@ -326,7 +326,7 @@ public static class CliModeRunner
                 WorkspaceTrusted = true,
                 WorkspaceRoot = pkgDir,
                 PluginStore = pluginStore,
-                RequireWorkspacePluginPin = false,
+                RequireWorkspacePluginPin = true,
             };
 
             var executor = new SsisEngineExecutor();

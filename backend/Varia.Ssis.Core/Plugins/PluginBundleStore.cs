@@ -135,8 +135,7 @@ public sealed class PluginBundleStore
                 $"Plugin archive size must be between 1 byte and {MaxArchiveBytes / (1024 * 1024)} MiB.");
         }
 
-        archiveStream.Position = 0;
-        var archiveSha256 = ComputeStreamSha256Hex(archiveStream);
+        var archiveBytes = archiveStream.Length;
         archiveStream.Position = 0;
 
         EnsureStoreRootExists();
@@ -150,8 +149,9 @@ public sealed class PluginBundleStore
             var extractedFileDigests = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             byte[]? manifestBytes = null;
 
-            using (var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: true))
+            try
             {
+                using var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
                 if (zip.Entries.Count == 0)
                 {
                     throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, "Plugin archive is empty.");
@@ -169,7 +169,7 @@ public sealed class PluginBundleStore
 
                 foreach (var entry in zip.Entries)
                 {
-                    ValidateZipEntrySecurity(entry, ref headerTotalUncompressed);
+                    ValidateZipEntrySecurity(entry, archiveBytes, ref headerTotalUncompressed);
 
                     // Skip explicit directory entries after checking symlink/path validity.
                     if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
@@ -198,6 +198,7 @@ public sealed class PluginBundleStore
                     var (writtenBytes, shaHex) = ExtractEntryWithBombChecks(
                         entry,
                         destPath,
+                        archiveBytes,
                         ref actualTotalUncompressed);
 
                     if (relPath.Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
@@ -215,6 +216,13 @@ public sealed class PluginBundleStore
                         extractedFileDigests[relPath] = shaHex;
                     }
                 }
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new SsisCoreException(
+                    PluginErrorCodes.ArchiveViolation,
+                    $"Plugin archive is corrupt or not a valid ZIP bundle: {ex.Message}",
+                    ex);
             }
 
             if (manifestBytes is null)
@@ -239,23 +247,42 @@ public sealed class PluginBundleStore
             // Persist canonical bundle digest metadata alongside the manifest so later list/verify knows the bundle hash.
             var canonicalBundleSha = ComputeCanonicalBundleSha256(manifest);
 
-            // Move staged directory atomically into <StoreRoot>/<id>/<version>/
+            // Move staged directory atomically into <StoreRoot>/<id>/<version>/ with rollback on error.
             var pluginIdDir = SsisPathGuard.ResolveContainedPath(canonicalStoreRoot, manifest.Id);
             Directory.CreateDirectory(pluginIdDir);
             EnsureNoReparsePointChain(canonicalStoreRoot, pluginIdDir);
 
             var targetDir = SsisPathGuard.ResolveContainedPath(canonicalStoreRoot, $"{manifest.Id}/{manifest.Version}");
-            if (Directory.Exists(targetDir))
+            string? backupDir = null;
+            if (Path.Exists(targetDir) || Directory.Exists(targetDir))
             {
                 EnsureNoReparsePointChain(canonicalStoreRoot, targetDir);
-                Directory.Delete(targetDir, recursive: true);
+                backupDir = Path.Combine(pluginIdDir, $".backup-{manifest.Version}-{Guid.NewGuid():N}");
+                Directory.Move(targetDir, backupDir);
             }
-            Directory.Move(stageDir, targetDir);
-            stageDir = string.Empty;
+
+            try
+            {
+                Directory.Move(stageDir, targetDir);
+                stageDir = string.Empty;
+            }
+            catch
+            {
+                if (backupDir is not null && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
+                {
+                    try { Directory.Move(backupDir, targetDir); } catch { }
+                }
+                throw;
+            }
+
+            if (backupDir is not null)
+            {
+                TryDeleteDirectory(backupDir);
+            }
 
             if (pinToWorkspace && !string.IsNullOrWhiteSpace(workspaceRoot))
             {
-                PinInstalledPlugin(workspaceRoot, manifest.Id, manifest.Version, workspaceTrusted, archiveSha256);
+                PinInstalledPlugin(workspaceRoot, manifest.Id, manifest.Version, workspaceTrusted);
             }
 
             return VerifyInstalledPlugin(
@@ -316,7 +343,7 @@ public sealed class PluginBundleStore
             foreach (var verDir in Directory.EnumerateDirectories(idDir).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
             {
                 var version = Path.GetFileName(verDir);
-                if (!PluginManifestValidator.IsValidSlug(version))
+                if (version.StartsWith(".backup-", StringComparison.Ordinal) || !PluginManifestValidator.IsValidSlug(version))
                 {
                     continue;
                 }
@@ -415,39 +442,38 @@ public sealed class PluginBundleStore
         }
 
         // Verify workspace .varia/plugins.lock.json pin if workspaceRoot is given.
+        // Surface corrupt lockfiles as tampered rather than throwing and emptying ListInstalledPlugins.
         var pinStatus = "unpinned";
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
         {
-            var lockFile = ReadWorkspaceLockFile(workspaceRoot);
-            var pinned = lockFile.Plugins.FirstOrDefault(p =>
-                string.Equals(p.Id, manifest.Id, StringComparison.Ordinal)
-                && string.Equals(p.Version, manifest.Version, StringComparison.Ordinal));
-            if (pinned is not null)
+            try
             {
-                if (IsLockEntryMatching(pinned, bundleSha, entrySha, actualDigests, manifest.Signature?.PublicKeyBase64))
+                var lockFile = ReadWorkspaceLockFile(workspaceRoot);
+                var pinned = lockFile.Plugins.FirstOrDefault(p =>
+                    string.Equals(p.Id, manifest.Id, StringComparison.Ordinal)
+                    && string.Equals(p.Version, manifest.Version, StringComparison.Ordinal));
+                if (pinned is not null)
                 {
-                    pinStatus = "pinned";
+                    if (IsLockEntryMatching(pinned, bundleSha, entrySha, actualDigests, manifest.Signature?.PublicKeyBase64))
+                    {
+                        pinStatus = "pinned";
+                    }
+                    else
+                    {
+                        pinStatus = "tampered";
+                        verificationError ??= $"Installed files for '{manifest.Id}@{manifest.Version}' do not match pinned SHA-256 digests in .varia/plugins.lock.json.";
+                    }
                 }
-                else
-                {
-                    pinStatus = "tampered";
-                    verificationError ??= $"Installed files for '{manifest.Id}@{manifest.Version}' do not match pinned SHA-256 digests in .varia/plugins.lock.json.";
-                }
+            }
+            catch (SsisCoreException ex)
+            {
+                pinStatus = "tampered";
+                verificationError ??= ex.Message;
             }
         }
 
         var supportedOnOs = PluginManifestValidator.SupportsOs(manifest, currentOsToken);
-        var ilScan = File.Exists(entryAssemblyPath) && (File.GetAttributes(entryAssemblyPath) & FileAttributes.ReparsePoint) == 0
-            ? IlPortabilityScanner.ScanFile(entryAssemblyPath, Path.GetFileName(entryAssemblyPath))
-            : new IlPortabilityScanResult(
-                AssemblyName: manifest.EntryAssembly,
-                IsPureIl: false,
-                IsCrossPlatformCompatible: false,
-                HasDynamicReflectionWarnings: false,
-                Findings: [new IlPortabilityFinding("corruptPe", "blocker", manifest.EntryAssembly, "Entry assembly file is missing or invalid.")],
-                ReferencedDtsTypes: [],
-                ScannedBytes: 0,
-                Error: "Entry assembly file is missing or invalid.");
+        var ilScan = ScanAllBundleAssemblies(pluginDir, manifest, actualDigests);
 
         return new InstalledPluginInfo(
             Manifest: manifest,
@@ -507,12 +533,20 @@ public sealed class PluginBundleStore
                 info.VerificationError ?? $"Plugin '{id}@{version}' does not match pinned SHA-256 digests in .varia/plugins.lock.json.");
         }
 
-        if (requireWorkspacePin && !string.IsNullOrWhiteSpace(workspaceRoot)
-            && !string.Equals(info.PinStatus, "pinned", StringComparison.Ordinal))
+        if (requireWorkspacePin)
         {
-            throw new SsisCoreException(
-                PluginErrorCodes.DigestMismatch,
-                $"Plugin '{id}@{version}' is not pinned in workspace .varia/plugins.lock.json. Pin the plugin before execution.");
+            if (string.IsNullOrWhiteSpace(workspaceRoot))
+            {
+                throw new SsisCoreException(
+                    PluginErrorCodes.DigestMismatch,
+                    $"Plugin '{id}@{version}' requires workspace .varia/plugins.lock.json pinning, but no workspace root was provided.");
+            }
+            if (!string.Equals(info.PinStatus, "pinned", StringComparison.Ordinal))
+            {
+                throw new SsisCoreException(
+                    PluginErrorCodes.DigestMismatch,
+                    $"Plugin '{id}@{version}' is not pinned in workspace .varia/plugins.lock.json. Pin the plugin before execution.");
+            }
         }
 
         if (!info.IsSupportedOnCurrentOs)
@@ -542,8 +576,7 @@ public sealed class PluginBundleStore
         string workspaceRoot,
         string id,
         string version,
-        bool workspaceTrusted,
-        string? explicitBundleSha256 = null)
+        bool workspaceTrusted)
     {
         if (!workspaceTrusted)
         {
@@ -575,7 +608,7 @@ public sealed class PluginBundleStore
         var newEntry = new PluginLockEntry(
             Id: info.Manifest.Id,
             Version: info.Manifest.Version,
-            BundleSha256: string.IsNullOrWhiteSpace(explicitBundleSha256) ? info.BundleSha256 : info.BundleSha256,
+            BundleSha256: info.BundleSha256,
             EntryAssemblySha256: info.EntryAssemblySha256,
             FileDigests: new SortedDictionary<string, string>(info.Manifest.Sha256.ToDictionary(kv => kv.Key, kv => kv.Value), StringComparer.Ordinal),
             PublisherPublicKeyBase64: info.Manifest.Signature?.PublicKeyBase64,
@@ -593,9 +626,10 @@ public sealed class PluginBundleStore
     }
 
     /// <summary>
-    /// Removes an installed plugin version from <see cref="StoreRoot"/> and optionally unpins it from <c>.varia/plugins.lock.json</c>.
+    /// Removes an installed plugin version from <see cref="StoreRoot"/> and unpins it from
+    /// <c>.varia/plugins.lock.json</c> only when <paramref name="workspaceTrusted"/> is true.
     /// </summary>
-    public bool RemovePlugin(string id, string version, string? workspaceRoot = null)
+    public bool RemovePlugin(string id, string version, string? workspaceRoot = null, bool workspaceTrusted = false)
     {
         PluginManifestValidator.ValidateSlug(id, "id");
         PluginManifestValidator.ValidateSlug(version, "version");
@@ -620,7 +654,7 @@ public sealed class PluginBundleStore
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
+        if (workspaceTrusted && !string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
         {
             var canonicalWorkspace = SsisPathGuard.CanonicalizeRoot(workspaceRoot);
             var lockFile = ReadWorkspaceLockFile(canonicalWorkspace);
@@ -727,10 +761,28 @@ public sealed class PluginBundleStore
         {
             return false;
         }
-        if (pinned.FileDigests is null || pinned.FileDigests.Count != actualDigests.Count) return false;
+        if (pinned.FileDigests is null) return false;
+
+        // Normalize lockfile digests case-insensitively and reject duplicate case-variant keys.
+        var normalizedPinned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (relPath, expectedDigest) in pinned.FileDigests)
         {
+            if (string.IsNullOrWhiteSpace(relPath) || !normalizedPinned.TryAdd(relPath, expectedDigest))
+            {
+                return false;
+            }
+        }
+        if (normalizedPinned.Count != actualDigests.Count) return false;
+        foreach (var (relPath, expectedDigest) in normalizedPinned)
+        {
             if (!actualDigests.TryGetValue(relPath, out var actualDigest) || !ConstantTimeHexEquals(expectedDigest, actualDigest))
+            {
+                return false;
+            }
+        }
+        foreach (var actualPath in actualDigests.Keys)
+        {
+            if (!normalizedPinned.ContainsKey(actualPath))
             {
                 return false;
             }
@@ -738,7 +790,77 @@ public sealed class PluginBundleStore
         return true;
     }
 
-    private static void ValidateZipEntrySecurity(ZipArchiveEntry entry, ref long headerTotalUncompressed)
+    private static IlPortabilityScanResult ScanAllBundleAssemblies(
+        string pluginDir,
+        PluginManifest manifest,
+        IReadOnlyDictionary<string, string> actualDigests)
+    {
+        // Always scan entryAssembly first, then every companion .dll in the bundle (deterministic order).
+        var dllPaths = new List<string> { manifest.EntryAssembly };
+        foreach (var rel in actualDigests.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            if (rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                && !rel.Equals(manifest.EntryAssembly, StringComparison.OrdinalIgnoreCase))
+            {
+                dllPaths.Add(rel);
+            }
+        }
+
+        var findings = new List<IlPortabilityFinding>();
+        var dtsTypes = new HashSet<string>(StringComparer.Ordinal);
+        long scannedBytes = 0;
+        var isPureIl = true;
+        var isCrossPlatformCompatible = true;
+        var hasDynamicReflection = false;
+        string? firstError = null;
+
+        foreach (var rel in dllPaths)
+        {
+            var fullPath = SsisPathGuard.ResolveContainedPath(pluginDir, rel);
+            if (!File.Exists(fullPath) || IsReparsePointOrSymlink(fullPath))
+            {
+                isPureIl = false;
+                isCrossPlatformCompatible = false;
+                var msg = $"Bundle assembly '{rel}' is missing or is a symbolic link/reparse point.";
+                findings.Add(new IlPortabilityFinding("corruptPe", "blocker", rel, msg));
+                firstError ??= msg;
+                continue;
+            }
+
+            var scan = IlPortabilityScanner.ScanFile(fullPath, rel);
+            scannedBytes += scan.ScannedBytes;
+            isPureIl &= scan.IsPureIl;
+            isCrossPlatformCompatible &= scan.IsCrossPlatformCompatible;
+            hasDynamicReflection |= scan.HasDynamicReflectionWarnings;
+            if (scan.Error is not null)
+            {
+                firstError ??= $"{rel}: {scan.Error}";
+            }
+            foreach (var f in scan.Findings)
+            {
+                var symbol = rel.Equals(manifest.EntryAssembly, StringComparison.OrdinalIgnoreCase)
+                    ? f.Symbol
+                    : $"{rel}!{f.Symbol}";
+                findings.Add(f with { Symbol = symbol });
+            }
+            foreach (var dt in scan.ReferencedDtsTypes)
+            {
+                dtsTypes.Add(dt);
+            }
+        }
+
+        return new IlPortabilityScanResult(
+            AssemblyName: manifest.EntryAssembly,
+            IsPureIl: isPureIl,
+            IsCrossPlatformCompatible: isCrossPlatformCompatible,
+            HasDynamicReflectionWarnings: hasDynamicReflection,
+            Findings: findings,
+            ReferencedDtsTypes: dtsTypes.OrderBy(t => t, StringComparer.Ordinal).ToArray(),
+            ScannedBytes: scannedBytes,
+            Error: firstError);
+    }
+
+    private static void ValidateZipEntrySecurity(ZipArchiveEntry entry, long archiveBytes, ref long headerTotalUncompressed)
     {
         // 1. Check Unix external attributes for symlinks (0120000 = 0xA000) and special devices.
         var unixMode = (entry.ExternalAttributes >> 16) & 0xFFFF;
@@ -769,16 +891,26 @@ public sealed class PluginBundleStore
         {
             throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, $"Plugin archive entry '{entry.FullName}' has negative size.");
         }
-
-        checked
+        if (entry.CompressedLength > archiveBytes)
         {
-            headerTotalUncompressed += entry.Length;
+            throw new SsisCoreException(
+                PluginErrorCodes.ArchiveViolation,
+                $"Plugin archive entry '{entry.FullName}' claims compressed size ({entry.CompressedLength}) exceeding archive length ({archiveBytes}).");
         }
-        if (headerTotalUncompressed > MaxTotalUncompressedBytes)
+
+        if (entry.Length > MaxTotalUncompressedBytes - headerTotalUncompressed)
         {
             throw new SsisCoreException(
                 PluginErrorCodes.ArchiveViolation,
                 $"Plugin archive uncompressed size exceeds the {MaxTotalUncompressedBytes / (1024 * 1024)} MiB decompression-bomb ceiling.");
+        }
+        headerTotalUncompressed += entry.Length;
+
+        if (headerTotalUncompressed > MinRatioCheckBytes && (double)headerTotalUncompressed / archiveBytes > MaxCompressionRatio)
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.ArchiveViolation,
+                $"Plugin archive aggregate uncompressed size exceeds the {MaxCompressionRatio:0}x compression-ratio ceiling.");
         }
 
         if (entry.Length > MinRatioCheckBytes)
@@ -795,6 +927,7 @@ public sealed class PluginBundleStore
     private static (long WrittenBytes, string Sha256Hex) ExtractEntryWithBombChecks(
         ZipArchiveEntry entry,
         string destPath,
+        long archiveBytes,
         ref long actualTotalUncompressed)
     {
         using var src = entry.Open();
@@ -808,19 +941,26 @@ public sealed class PluginBundleStore
             var read = src.Read(buf, 0, buf.Length);
             if (read <= 0) break;
 
-            entryBytes += read;
-            actualTotalUncompressed += read;
-
-            if (actualTotalUncompressed > MaxTotalUncompressedBytes)
+            if (read > MaxTotalUncompressedBytes - actualTotalUncompressed)
             {
                 throw new SsisCoreException(
                     PluginErrorCodes.ArchiveViolation,
                     $"Plugin archive exceeded the {MaxTotalUncompressedBytes / (1024 * 1024)} MiB total uncompressed byte ceiling during extraction.");
             }
+            entryBytes += read;
+            actualTotalUncompressed += read;
+
+            if (actualTotalUncompressed > MinRatioCheckBytes && (double)actualTotalUncompressed / archiveBytes > MaxCompressionRatio)
+            {
+                throw new SsisCoreException(
+                    PluginErrorCodes.ArchiveViolation,
+                    $"Plugin archive aggregate extracted bytes exceeded the {MaxCompressionRatio:0}x compression-ratio ceiling.");
+            }
 
             if (entryBytes > MinRatioCheckBytes)
             {
-                if (entry.CompressedLength <= 0 || (double)entryBytes / entry.CompressedLength > MaxCompressionRatio)
+                var effectiveCompressed = Math.Min(entry.CompressedLength, archiveBytes);
+                if (effectiveCompressed <= 0 || (double)entryBytes / effectiveCompressed > MaxCompressionRatio)
                 {
                     throw new SsisCoreException(
                         PluginErrorCodes.ArchiveViolation,
@@ -830,6 +970,13 @@ public sealed class PluginBundleStore
 
             dst.Write(buf, 0, read);
             sha.AppendData(buf, 0, read);
+        }
+
+        if (entryBytes != entry.Length)
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.ArchiveViolation,
+                $"Plugin archive entry '{entry.FullName}' declared uncompressed size ({entry.Length}) does not match extracted size ({entryBytes}).");
         }
 
         return (entryBytes, Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant());
@@ -922,10 +1069,26 @@ public sealed class PluginBundleStore
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
+    private static bool IsReparsePointOrSymlink(string path)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+            return new FileInfo(path).LinkTarget is not null;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
     private static void EnsureNotReparsePoint(string path)
     {
-        var attrs = File.GetAttributes(path);
-        if ((attrs & FileAttributes.ReparsePoint) != 0)
+        if (IsReparsePointOrSymlink(path))
         {
             throw new SsisCoreException(
                 PluginErrorCodes.ArchiveViolation,
@@ -939,10 +1102,8 @@ public sealed class PluginBundleStore
         var normalizedRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         while (!string.IsNullOrEmpty(current))
         {
-            if (Directory.Exists(current) || File.Exists(current))
-            {
-                EnsureNotReparsePoint(current);
-            }
+            // Check attributes directly (not Directory.Exists/File.Exists) so dangling symlinks are also caught.
+            EnsureNotReparsePoint(current);
             if (current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .Equals(normalizedRoot, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             {

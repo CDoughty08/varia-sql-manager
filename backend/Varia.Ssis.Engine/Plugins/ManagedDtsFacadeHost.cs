@@ -27,15 +27,19 @@ internal sealed class PluginAlc : AssemblyLoadContext
     private static readonly string FacadeAssemblyName =
         typeof(Microsoft.SqlServer.Dts.Runtime.Task).Assembly.GetName().Name ?? "Varia.Ssis.Engine.DtsFacade";
 
-    public static readonly IReadOnlySet<string> ShimAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "Microsoft.SqlServer.ManagedDTS",
-        "Microsoft.SqlServer.PipelineHost",
-        "Microsoft.SqlServer.DTSPipelineWrap",
-        "Microsoft.SqlServer.DTSRuntimeWrap",
-        "Microsoft.SqlServer.ScriptTask",
-        "Microsoft.SqlServer.TxScript",
-    };
+    public static readonly IReadOnlyDictionary<string, string> CanonicalShimFileNames =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Microsoft.SqlServer.ManagedDTS"] = "Microsoft.SqlServer.ManagedDTS.dll",
+            ["Microsoft.SqlServer.PipelineHost"] = "Microsoft.SqlServer.PipelineHost.dll",
+            ["Microsoft.SqlServer.DTSPipelineWrap"] = "Microsoft.SqlServer.DTSPipelineWrap.dll",
+            ["Microsoft.SqlServer.DTSRuntimeWrap"] = "Microsoft.SqlServer.DTSRuntimeWrap.dll",
+            ["Microsoft.SqlServer.ScriptTask"] = "Microsoft.SqlServer.ScriptTask.dll",
+            ["Microsoft.SqlServer.TxScript"] = "Microsoft.SqlServer.TxScript.dll",
+        };
+
+    public static readonly IReadOnlySet<string> ShimAssemblyNames =
+        new HashSet<string>(CanonicalShimFileNames.Keys, StringComparer.OrdinalIgnoreCase);
 
     private readonly AssemblyDependencyResolver _resolver;
     private readonly string _facadeShimDirectory;
@@ -46,7 +50,8 @@ internal sealed class PluginAlc : AssemblyLoadContext
     {
         _resolver = new AssemblyDependencyResolver(pluginAssemblyPath);
         _facadeShimDirectory = Path.GetFullPath(facadeShimDirectory);
-        _pluginDirectory = Path.GetDirectoryName(Path.GetFullPath(pluginAssemblyPath)) ?? string.Empty;
+        var rawDir = Path.GetDirectoryName(Path.GetFullPath(pluginAssemblyPath)) ?? string.Empty;
+        _pluginDirectory = string.IsNullOrWhiteSpace(rawDir) ? string.Empty : SsisPathGuard.CanonicalizeRoot(rawDir);
     }
 
     protected override Assembly? Load(AssemblyName assemblyName)
@@ -64,39 +69,114 @@ internal sealed class PluginAlc : AssemblyLoadContext
             return null;
         }
 
-        // Load the 6 Microsoft-named [TypeForwardedTo] shims strictly from our private dts-facade/ subfolder.
-        if (ShimAssemblyNames.Contains(simpleName))
+        // Load the 6 Microsoft-named [TypeForwardedTo] shims strictly from our private dts-facade/ subfolder
+        // using canonical file casing so case-sensitive Linux filesystems always resolve cleanly.
+        if (CanonicalShimFileNames.TryGetValue(simpleName, out var canonicalShimFile))
         {
-            var shimPath = Path.Combine(_facadeShimDirectory, simpleName + ".dll");
+            var shimPath = Path.Combine(_facadeShimDirectory, canonicalShimFile);
             if (!File.Exists(shimPath))
             {
                 throw new FileNotFoundException(
-                    $"Required DtsFacade TypeForwardedTo shim '{simpleName}.dll' was not found in '{_facadeShimDirectory}'.",
+                    $"Required DtsFacade TypeForwardedTo shim '{canonicalShimFile}' was not found in '{_facadeShimDirectory}'.",
                     shimPath);
             }
             return LoadFromAssemblyPath(shimPath);
         }
 
-        // Resolve non-facade dependencies from the plugin directory.
+        // Resolve non-facade companion dependencies strictly inside _pluginDirectory, verifying
+        // containment, zero symlinks/reparse points, and upfront static PEReader IL portability.
         var resolved = _resolver.ResolveAssemblyToPath(assemblyName);
         if (resolved is not null)
         {
             var resolvedSimple = Path.GetFileNameWithoutExtension(resolved);
             if (!resolvedSimple.Equals(FacadeAssemblyName, StringComparison.OrdinalIgnoreCase)
-                && !ShimAssemblyNames.Contains(resolvedSimple))
+                && !CanonicalShimFileNames.ContainsKey(resolvedSimple))
             {
-                return LoadFromAssemblyPath(resolved);
+                return LoadVerifiedCompanionAssembly(resolved);
             }
         }
 
-        var localCandidate = Path.Combine(_pluginDirectory, simpleName + ".dll");
-        if (File.Exists(localCandidate))
+        if (!string.IsNullOrEmpty(_pluginDirectory)
+            && !simpleName.Contains('/') && !simpleName.Contains('\\') && !simpleName.Contains("..", StringComparison.Ordinal))
         {
-            return LoadFromAssemblyPath(localCandidate);
+            var localCandidate = Path.Combine(_pluginDirectory, simpleName + ".dll");
+            if (File.Exists(localCandidate))
+            {
+                return LoadVerifiedCompanionAssembly(localCandidate);
+            }
         }
 
         // Delegate BCL / runtime assemblies (mscorlib, System.*, netstandard) to AssemblyLoadContext.Default.
         return null;
+    }
+
+    private Assembly LoadVerifiedCompanionAssembly(string candidatePath)
+    {
+        if (string.IsNullOrEmpty(_pluginDirectory))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"Companion plugin assembly '{Path.GetFileName(candidatePath)}' cannot be loaded without a plugin root directory.");
+        }
+
+        var fullCandidate = Path.GetFullPath(candidatePath);
+        var rel = Path.GetRelativePath(_pluginDirectory, fullCandidate);
+        if (Path.IsPathRooted(rel) || rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || rel.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"Companion plugin assembly '{Path.GetFileName(fullCandidate)}' escapes the plugin directory.");
+        }
+
+        // Enforce containment & zero symlinks/reparse points on every path segment under _pluginDirectory.
+        var containedPath = SsisPathGuard.ResolveContainedPath(_pluginDirectory, rel.Replace('\\', '/'));
+        EnsureNoReparsePointChain(_pluginDirectory, containedPath);
+
+        // Single-read bytes -> static PEReader scan -> LoadFromStream (zero TOCTOU).
+        var bytes = File.ReadAllBytes(containedPath);
+        var scan = IlPortabilityScanner.ScanBytes(bytes, Path.GetFileName(containedPath));
+        if (!scan.IsCrossPlatformCompatible)
+        {
+            var reason = scan.Findings.FirstOrDefault(f => f.Severity == "blocker")?.Message
+                ?? "Failed static PEReader cross-platform IL scan.";
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UnsupportedTask,
+                $"Companion plugin assembly '{scan.AssemblyName}' rejected by static PEReader portability classifier: {reason}");
+        }
+
+        using var ms = new MemoryStream(bytes, writable: false);
+        return LoadFromStream(ms);
+    }
+
+    private static void EnsureNoReparsePointChain(string rootDir, string targetPath)
+    {
+        var current = Path.GetFullPath(targetPath);
+        var normalizedRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var cmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        while (!string.IsNullOrEmpty(current))
+        {
+            try
+            {
+                var attrs = File.GetAttributes(current);
+                if ((attrs & FileAttributes.ReparsePoint) != 0 || new FileInfo(current).LinkTarget is not null)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.PathSecurityError,
+                        $"Refusing to load companion assembly through symlink or reparse point '{Path.GetFileName(current)}'.");
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Non-existent path segment; handled by File.ReadAllBytes.
+            }
+
+            if (current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Equals(normalizedRoot, cmp))
+            {
+                break;
+            }
+            current = Path.GetDirectoryName(current);
+        }
     }
 
     protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
@@ -228,7 +308,7 @@ public static class ManagedDtsFacadeHost
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
         ArgumentNullException.ThrowIfNull(context);
 
-        var (fullPath, shimDir, scan) = ValidateAssemblyPreLoad(
+        var (fullPath, assemblyBytes, shimDir, scan) = ValidateAssemblyPreLoad(
             assemblyPath,
             workspaceTrusted,
             expectedSha256,
@@ -243,6 +323,7 @@ public static class ManagedDtsFacadeHost
 
         var (outcome, completed, weakRef) = await InvokeCustomTaskInCollectibleAlcAsync(
             fullPath,
+            assemblyBytes,
             shimDir,
             context.Executable.ObjectName,
             targetTypeName,
@@ -280,7 +361,7 @@ public static class ManagedDtsFacadeHost
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
         ArgumentNullException.ThrowIfNull(context);
 
-        var (fullPath, shimDir, scan) = ValidateAssemblyPreLoad(
+        var (fullPath, assemblyBytes, shimDir, scan) = ValidateAssemblyPreLoad(
             assemblyPath,
             workspaceTrusted,
             expectedSha256,
@@ -296,6 +377,7 @@ public static class ManagedDtsFacadeHost
 
         var (outcome, completed, weakRef) = await InvokeTierAScriptInCollectibleAlcAsync(
             fullPath,
+            assemblyBytes,
             shimDir,
             context.Executable.ObjectName,
             scriptModel,
@@ -310,7 +392,7 @@ public static class ManagedDtsFacadeHost
         return new DtsFacadeExecutionResult(outcome, scan, weakRef);
     }
 
-    private static (string FullPath, string ShimDir, IlPortabilityScanResult Scan) ValidateAssemblyPreLoad(
+    private static (string FullPath, byte[] AssemblyBytes, string ShimDir, IlPortabilityScanResult Scan) ValidateAssemblyPreLoad(
         string assemblyPath,
         bool workspaceTrusted,
         string? expectedSha256,
@@ -333,17 +415,21 @@ public static class ManagedDtsFacadeHost
         }
 
         var attrs = File.GetAttributes(fullPath);
-        if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+        if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0
+            || new FileInfo(fullPath).LinkTarget is not null)
         {
             throw new SsisEngineException(
                 SsisEngineErrorCodes.PathSecurityError,
                 $"Assembly '{fullPath}' must be a regular local file (symlinks/reparse points are forbidden).");
         }
 
+        // Single-read assembly bytes so SHA-256 verification, PEReader scan, and ALC LoadFromStream
+        // operate on the exact same in-memory byte buffer (eliminates disk TOCTOU).
+        var assemblyBytes = File.ReadAllBytes(fullPath);
+
         if (!string.IsNullOrWhiteSpace(expectedSha256))
         {
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var actualHex = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+            var actualHex = Convert.ToHexString(SHA256.HashData(assemblyBytes)).ToLowerInvariant();
             var expectedBytes = System.Text.Encoding.ASCII.GetBytes(expectedSha256.Trim().ToLowerInvariant());
             var actualBytes = System.Text.Encoding.ASCII.GetBytes(actualHex);
             if (expectedBytes.Length != actualBytes.Length || !CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
@@ -355,7 +441,7 @@ public static class ManagedDtsFacadeHost
         }
 
         // Run zero-execution static PEReader portability scan BEFORE loading into PluginAlc.
-        var scan = IlPortabilityScanner.ScanFile(fullPath, Path.GetFileName(fullPath));
+        var scan = IlPortabilityScanner.ScanBytes(assemblyBytes, Path.GetFileName(fullPath));
         if (!scan.IsCrossPlatformCompatible)
         {
             var reason = scan.Findings.FirstOrDefault(f => f.Severity == "blocker")?.Message
@@ -374,12 +460,13 @@ public static class ManagedDtsFacadeHost
         }
 
         var shimDir = LocateFacadeShimDirectory(facadeShimDirectory);
-        return (fullPath, shimDir, scan);
+        return (fullPath, assemblyBytes, shimDir, scan);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<(SsisTaskExecutionOutcome Outcome, bool Completed, WeakReference AlcWeakRef)> InvokeCustomTaskInCollectibleAlcAsync(
         string fullPath,
+        byte[] assemblyBytes,
         string shimDir,
         string taskName,
         string? targetTypeName,
@@ -395,7 +482,11 @@ public static class ManagedDtsFacadeHost
         var weakRef = new WeakReference(alc, trackResurrection: true);
         try
         {
-            var assembly = alc.LoadFromAssemblyPath(fullPath);
+            Assembly assembly;
+            using (var ms = new MemoryStream(assemblyBytes, writable: false))
+            {
+                assembly = alc.LoadFromStream(ms);
+            }
             var taskType = FindCustomTaskType(assembly, targetTypeName)
                 ?? throw new SsisEngineException(
                     SsisEngineErrorCodes.ScriptLoadError,
@@ -468,6 +559,7 @@ public static class ManagedDtsFacadeHost
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<(SsisTaskExecutionOutcome Outcome, bool Completed, WeakReference AlcWeakRef)> InvokeTierAScriptInCollectibleAlcAsync(
         string fullPath,
+        byte[] assemblyBytes,
         string shimDir,
         string taskName,
         ScriptObjectModel scriptModel,
@@ -478,7 +570,11 @@ public static class ManagedDtsFacadeHost
         var weakRef = new WeakReference(alc, trackResurrection: true);
         try
         {
-            var assembly = alc.LoadFromAssemblyPath(fullPath);
+            Assembly assembly;
+            using (var ms = new MemoryStream(assemblyBytes, writable: false))
+            {
+                assembly = alc.LoadFromStream(ms);
+            }
             var scriptType = FindTierAScriptType(assembly)
                 ?? throw new SsisEngineException(
                     SsisEngineErrorCodes.ScriptLoadError,

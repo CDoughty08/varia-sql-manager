@@ -390,6 +390,7 @@ export class SsisExecutionService {
             ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
             ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
             pauseAtStart: input.pauseAtStart === true,
+            workspaceRoot: target.canonicalRoot,
             dataViewers: input.dataViewers
           })
         } finally {
@@ -417,6 +418,7 @@ export class SsisExecutionService {
       ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
       ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
       pauseAtStart: input.pauseAtStart === true,
+      workspaceRoot: target.canonicalRoot,
       ...(hasViewers ? { dataViewers: input.dataViewers } : {})
     })
   }

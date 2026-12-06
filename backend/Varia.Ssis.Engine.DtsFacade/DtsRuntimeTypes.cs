@@ -283,17 +283,23 @@ public sealed class VariableDispenser : Wrapper.IDTSVariableDispenser100
     {
         var locked = new Variables();
         locked.MarkLocked();
-        foreach (var (name, readOnly) in _pendingLocks)
+        try
         {
-            var v = _backing[name];
-            if (!readOnly && v.ReadOnly)
+            foreach (var (name, readOnly) in _pendingLocks)
             {
-                throw new DtsRuntimeException($"Variable '{v.QualifiedName}' is read-only and cannot be locked for write.");
+                var v = _backing[name];
+                if (!readOnly && v.ReadOnly)
+                {
+                    throw new DtsRuntimeException($"Variable '{v.QualifiedName}' is read-only and cannot be locked for write.");
+                }
+                locked.Add(v);
             }
-            locked.Add(v);
+            variables = locked;
         }
-        _pendingLocks.Clear();
-        variables = locked;
+        finally
+        {
+            _pendingLocks.Clear();
+        }
     }
 
     void Wrapper.IDTSVariableDispenser100.LockOneForRead(string variable, ref Wrapper.IDTSVariables100? variables)

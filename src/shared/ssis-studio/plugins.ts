@@ -14,7 +14,7 @@ export const ssisPluginLimits = {
 
 export type SsisPluginIntegrityStatus = 'verified' | 'tampered'
 export type SsisPluginPinStatus = 'pinned' | 'unpinned' | 'tampered'
-export type SsisPluginSignatureStatus = 'verified' | 'unsigned' | 'invalid'
+export type SsisPluginSignatureStatus = 'verified' | 'selfSigned' | 'unsigned' | 'invalid'
 
 export interface SsisPluginIlFinding {
   readonly kind: string
@@ -44,7 +44,7 @@ export interface SsisPluginExternalToolProbe {
   readonly name: string
   readonly command: string
   readonly available: boolean
-  readonly status: 'available' | 'missing' | 'versionTooOld' | 'failed' | 'timeout' | 'invalidCommand' | 'blockedUntrusted' | string
+  readonly status: 'available' | 'missing' | 'versionTooOld' | 'failed' | 'timeout' | 'invalidCommand' | 'blockedUntrusted' | 'blockedUnverified' | string
   readonly detectedVersion?: string
   readonly minVersion?: string
   readonly meetsMinVersion?: boolean

@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Numerics;
 using System.Security.Cryptography;
-using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 
 namespace Varia.Ssis.Core.Plugins;
 
@@ -23,42 +25,138 @@ public static class PluginSignatureVerifier
     private static readonly ExtPoint BasePoint = CreateBasePoint();
 
     /// <summary>
-    /// Builds the deterministic UTF-8 signing payload for a <see cref="PluginManifest"/>
-    /// (excludes the <c>signature</c> field itself).
+    /// Builds the deterministic canonical UTF-8 JSON signing payload for a <see cref="PluginManifest"/>.
+    /// Binds every manifest field (including <c>externalTools[].probeArgs</c>, <c>uiHints</c>,
+    /// <c>displayName</c>, <c>description</c>, <c>schemaVersion</c>, and <c>signature.algorithm</c>/
+    /// <c>publicKeyBase64</c>/<c>publisher</c>) except <c>signature.signatureBase64</c>.
     /// </summary>
     public static byte[] BuildCanonicalSigningPayload(PluginManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        var sb = new StringBuilder(512);
-        sb.Append("varia-ssis-plugin-v1\n");
-        sb.Append("id=").Append(manifest.Id).Append('\n');
-        sb.Append("version=").Append(manifest.Version).Append('\n');
-        sb.Append("entryAssembly=").Append(manifest.EntryAssembly).Append('\n');
-        sb.Append("supportedOs=").Append(string.Join(',', manifest.SupportedOs.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))).Append('\n');
-        sb.Append("creationNames=").Append(string.Join(',', manifest.CreationNames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))).Append('\n');
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Indented = false,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+
+        writer.WriteStartObject();
+        writer.WriteString("format", "varia-ssis-plugin-v2");
+        writer.WriteNumber("schemaVersion", manifest.SchemaVersion);
+        writer.WriteString("id", manifest.Id);
+        writer.WriteString("version", manifest.Version);
+        writer.WriteString("displayName", manifest.DisplayName);
+        if (manifest.Description is not null)
+        {
+            writer.WriteString("description", manifest.Description);
+        }
+        else
+        {
+            writer.WriteNull("description");
+        }
+        writer.WriteString("entryAssembly", manifest.EntryAssembly);
+
+        writer.WriteStartArray("creationNames");
+        foreach (var cn in manifest.CreationNames.OrderBy(s => s, StringComparer.Ordinal))
+        {
+            writer.WriteStringValue(cn);
+        }
+        writer.WriteEndArray();
+
+        writer.WriteStartArray("supportedOs");
+        foreach (var os in manifest.SupportedOs.Select(s => s.ToLowerInvariant()).OrderBy(s => s, StringComparer.Ordinal))
+        {
+            writer.WriteStringValue(os);
+        }
+        writer.WriteEndArray();
+
+        writer.WriteStartObject("sha256");
         foreach (var pair in manifest.Sha256.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            sb.Append("sha256:").Append(pair.Key).Append('=').Append(pair.Value.ToLowerInvariant()).Append('\n');
+            writer.WriteString(pair.Key, pair.Value.ToLowerInvariant());
         }
+        writer.WriteEndObject();
+
+        writer.WriteStartArray("externalTools");
         if (manifest.ExternalTools is { Count: > 0 })
         {
             foreach (var tool in manifest.ExternalTools.OrderBy(t => t.Name, StringComparer.Ordinal))
             {
-                sb.Append("tool:").Append(tool.Name).Append('=').Append(tool.Command);
-                if (!string.IsNullOrEmpty(tool.MinVersion))
+                writer.WriteStartObject();
+                writer.WriteString("name", tool.Name);
+                writer.WriteString("command", tool.Command);
+                writer.WriteStartArray("probeArgs");
+                if (tool.ProbeArgs is not null)
                 {
-                    sb.Append('@').Append(tool.MinVersion);
+                    foreach (var arg in tool.ProbeArgs)
+                    {
+                        writer.WriteStringValue(arg);
+                    }
                 }
-                sb.Append('\n');
+                writer.WriteEndArray();
+                if (tool.MinVersion is not null)
+                {
+                    writer.WriteString("minVersion", tool.MinVersion);
+                }
+                else
+                {
+                    writer.WriteNull("minVersion");
+                }
+                writer.WriteEndObject();
             }
         }
-        return Encoding.UTF8.GetBytes(sb.ToString());
+        writer.WriteEndArray();
+
+        if (manifest.UiHints is not null)
+        {
+            writer.WriteStartObject("uiHints");
+            if (manifest.UiHints.Category is not null) writer.WriteString("category", manifest.UiHints.Category);
+            else writer.WriteNull("category");
+            if (manifest.UiHints.Icon is not null) writer.WriteString("icon", manifest.UiHints.Icon);
+            else writer.WriteNull("icon");
+            if (manifest.UiHints.MonacoLanguage is not null) writer.WriteString("monacoLanguage", manifest.UiHints.MonacoLanguage);
+            else writer.WriteNull("monacoLanguage");
+            writer.WriteStartObject("properties");
+            if (manifest.UiHints.Properties is not null)
+            {
+                foreach (var kv in manifest.UiHints.Properties.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    writer.WriteString(kv.Key, kv.Value);
+                }
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        else
+        {
+            writer.WriteNull("uiHints");
+        }
+
+        if (manifest.Signature is not null)
+        {
+            writer.WriteStartObject("signature");
+            writer.WriteString("algorithm", manifest.Signature.Algorithm.ToLowerInvariant());
+            writer.WriteString("publicKeyBase64", manifest.Signature.PublicKeyBase64);
+            if (manifest.Signature.Publisher is not null) writer.WriteString("publisher", manifest.Signature.Publisher);
+            else writer.WriteNull("publisher");
+            writer.WriteEndObject();
+        }
+        else
+        {
+            writer.WriteNull("signature");
+        }
+
+        writer.WriteEndObject();
+        writer.Flush();
+        return buffer.WrittenSpan.ToArray();
     }
 
     /// <summary>
     /// Verifies an optional <see cref="PluginSignatureMetadata"/> block on a manifest against optional
     /// trusted publisher Ed25519 public keys.
-    /// Returns <c>("unsigned", null)</c>, <c>("verified", null)</c>, or <c>("invalid", errorMessage)</c>.
+    /// Returns <c>("unsigned", null)</c>, <c>("verified", null)</c> (ONLY when matched against an explicit
+    /// <paramref name="trustedPublisherPublicKeysBase64"/> allowlist), <c>("selfSigned", null)</c> (cryptographically
+    /// valid signature without a configured trusted publisher allowlist), or <c>("invalid", errorMessage)</c>.
     /// </summary>
     public static (string Status, string? Error) VerifyManifestSignature(
         PluginManifest manifest,
@@ -96,9 +194,9 @@ public static class PluginSignatureVerifier
             return ("invalid", "Ed25519 public key must be 32 bytes and signature must be 64 bytes.");
         }
 
+        var matchedTrustedKey = false;
         if (requireTrustedKey)
         {
-            var matched = false;
             foreach (var allowedB64 in trustedPublisherPublicKeysBase64!)
             {
                 try
@@ -106,7 +204,7 @@ public static class PluginSignatureVerifier
                     var allowedBytes = Convert.FromBase64String(allowedB64.Trim());
                     if (allowedBytes.Length == 32 && CryptographicOperations.FixedTimeEquals(allowedBytes, publicKey))
                     {
-                        matched = true;
+                        matchedTrustedKey = true;
                         break;
                     }
                 }
@@ -115,7 +213,7 @@ public static class PluginSignatureVerifier
                     // Ignore malformed allowlist entries.
                 }
             }
-            if (!matched)
+            if (!matchedTrustedKey)
             {
                 return ("invalid", "Plugin publisher public key is not in the trusted publisher key allowlist.");
             }
@@ -127,11 +225,12 @@ public static class PluginSignatureVerifier
             return ("invalid", "Ed25519 signature verification failed for varia-plugin.json.");
         }
 
-        return ("verified", null);
+        return matchedTrustedKey ? ("verified", null) : ("selfSigned", null);
     }
 
     /// <summary>
-    /// RFC 8032 §5.1.7 Ed25519 signature verification over raw 32-byte public key and 64-byte signature.
+    /// Strict RFC 8032 §5.1.7 Ed25519 signature verification over raw 32-byte public key and 64-byte signature.
+    /// Rejects non-canonical encodings, <c>S &gt;= L</c>, and all 8 small-order torsion points for both <c>A</c> and <c>R</c>.
     /// </summary>
     public static bool VerifyEd25519(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
     {
@@ -140,7 +239,7 @@ public static class PluginSignatureVerifier
             return false;
         }
 
-        if (!TryDecodePoint(publicKey, out var pointA))
+        if (!TryDecodePoint(publicKey, out var pointA) || IsSmallOrder(pointA))
         {
             return false;
         }
@@ -148,7 +247,7 @@ public static class PluginSignatureVerifier
         var rBytes = signature[..32];
         var sBytes = signature[32..64];
 
-        if (!TryDecodePoint(rBytes, out var pointR))
+        if (!TryDecodePoint(rBytes, out var pointR) || IsSmallOrder(pointR))
         {
             return false;
         }
@@ -167,10 +266,19 @@ public static class PluginSignatureVerifier
         var kDigest = SHA512.HashData(hashInput);
         var k = Mod(FromLittleEndianUnsigned(kDigest), L);
 
-        // Verify [S]B == R + [k]A
+        // Verify strict equation [S]B == R + [k]A (having already rejected small-order torsion points).
         var lhs = ScalarMultiply(BasePoint, s);
         var rhs = PointAdd(pointR, ScalarMultiply(pointA, k));
         return PointsEqual(lhs, rhs);
+    }
+
+    private static bool IsSmallOrder(ExtPoint pt)
+    {
+        // Compute [8]pt via 3 doublings; all 8 low-order torsion points map to Neutral.
+        var p2 = PointAdd(pt, pt);
+        var p4 = PointAdd(p2, p2);
+        var p8 = PointAdd(p4, p4);
+        return PointsEqual(p8, ExtPoint.Neutral);
     }
 
     /// <summary>

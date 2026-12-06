@@ -3526,6 +3526,7 @@ internal sealed record SsisStudioPluginsRemoveArgs(
     string Id,
     string Version,
     string? WorkspaceRoot = null,
+    bool WorkspaceTrusted = false,
     string? StoreRoot = null);
 internal sealed record SsisStudioPluginsRemoveResult(
     string Id,

@@ -154,6 +154,15 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
     expect(probeUntrusted.ok).toBe(false)
     expect(probeUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
 
+    // Remove in Restricted Mode must NOT pass workspaceRoot or workspaceTrusted:true to backend (never mutates untrusted lockfile).
+    const removeUntrusted = await handlers.get('varia:ssis-studio-plugins-remove')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; value: { removed: boolean } }
+    expect(removeUntrusted.ok).toBe(true)
+    expect(invokeBackend).toHaveBeenLastCalledWith('ssisStudio.plugins.remove', {
+      id: 'acme-bq-cli',
+      version: '1.2.0',
+      workspaceTrusted: false
+    })
+
     // Once workspace is trusted, install, pin, probeTools, and remove all succeed via Varia.Backend RPC.
     trustedWorkspace = true
     const installTrusted = await handlers.get('varia:ssis-studio-plugins-install')!('TRUSTED_SENDER', { pinToWorkspace: true }) as { ok: boolean; value: { plugin: SsisPluginEntry } }
@@ -224,5 +233,37 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
     expect(restrictedHtml).toContain('Restricted Mode — Plugin Execution')
     expect(restrictedHtml).toContain('Blocked (Restricted Mode)')
     expect(restrictedHtml).toContain('Trust Workspace')
+
+    // Self-signed plugin renders warn badge without trusting attacker-chosen publisher name;
+    // tampered plugin renders Blocked (Unverified) tool status.
+    const selfSignedTampered: SsisPluginEntry = {
+      ...samplePlugin,
+      id: 'untrusted-pub',
+      signatureStatus: 'selfSigned',
+      publisher: 'Spoofed Microsoft Corp',
+      integrityStatus: 'tampered',
+      externalToolProbes: [
+        { name: 'bq', command: 'bq', available: false, status: 'blockedUnverified', error: 'Tampered bundle' }
+      ]
+    }
+    const selfSignedHtml = renderToStaticMarkup(createElement(PluginManagerModal, {
+      snapshot: {
+        storeRoot: '/home/user/.varia/ssis-plugins',
+        currentOs: 'linux',
+        workspaceTrusted: true,
+        hasWorkspace: true,
+        plugins: [selfSignedTampered]
+      },
+      busy: false,
+      onRefresh: async () => {},
+      onInstall: async () => samplePlugin,
+      onPin: async () => samplePlugin,
+      onRemove: async () => {},
+      onProbeTools: async () => {},
+      onClose: () => {}
+    }))
+    expect(selfSignedHtml).toContain('Self-Signed (Unverified Key)')
+    expect(selfSignedHtml).not.toContain('Spoofed Microsoft Corp')
+    expect(selfSignedHtml).toContain('Blocked (Unverified)')
   })
 })

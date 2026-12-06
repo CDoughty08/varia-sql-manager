@@ -3358,6 +3358,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     await this.refreshExecutionTargets()
   }
 
+  private pluginsRefreshSeq = 0
+
   openPluginsModal(): void {
     this.patch({ pluginsModalOpen: true })
     void this.refreshPlugins()
@@ -3367,12 +3369,17 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.patch({ pluginsModalOpen: false })
   }
 
-  async refreshPlugins(): Promise<SsisPluginsSnapshot | null> {
+  async refreshPlugins(options?: { readonly throwOnError?: boolean }): Promise<SsisPluginsSnapshot | null> {
     const fn = this.api.ssisStudio?.listPlugins
     if (!fn || this.disposed) return null
+    const seq = ++this.pluginsRefreshSeq
     try {
       const res = await fn()
-      if (this.disposed || !res.ok) return null
+      if (this.disposed || this.pluginsRefreshSeq !== seq) return null
+      if (!res.ok) {
+        if (options?.throwOnError) throw new Error(res.error || 'Could not refresh installed SSIS plugins.')
+        return null
+      }
       // Preserve existing externalToolProbes across refreshes if workspace remains trusted.
       const prevProbes = new Map<string, SsisPluginEntry['externalToolProbes']>()
       const current = this.getSnapshot()
@@ -3390,7 +3397,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
       this.patch({ plugins: merged })
       return merged
-    } catch {
+    } catch (err) {
+      if (options?.throwOnError) throw err
       return null
     }
   }
@@ -3423,6 +3431,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const fn = this.api.ssisStudio?.probePluginTools
     if (!fn) throw new Error('SSIS plugin external tool probe bridge is unavailable.')
     const probed = unwrap(await fn(input))
+    if (this.disposed) return
     const byKey = new Map(probed.results.map(r => [`${r.id}@${r.version}`, r.tools]))
     const currentPlugins = this.getSnapshot().plugins
     const nextPlugins: SsisPluginsSnapshot = {

@@ -121,11 +121,11 @@ export class SsisPluginsService {
   }
 
   async removePlugin(input: SsisPluginsRemoveInput): Promise<{ readonly id: string; readonly version: string; readonly removed: boolean }> {
-    const { workspaceRoot } = await this.resolveWorkspaceState()
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
     return this.deps.session.invokeBackend('ssisStudio.plugins.remove', {
       id: input.id,
       version: input.version,
-      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(workspaceTrusted && workspaceRoot ? { workspaceRoot, workspaceTrusted: true } : { workspaceTrusted: false }),
       ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
     })
   }

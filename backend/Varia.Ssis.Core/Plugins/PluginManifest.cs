@@ -169,12 +169,32 @@ public static partial class PluginManifestValidator
     public static bool IsValidSha256Hex(string? value) =>
         !string.IsNullOrEmpty(value) && Sha256HexRegex().IsMatch(value);
 
+    private static readonly HashSet<string> DisallowedCommandExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".bat", ".cmd", ".ps1", ".vbs", ".js", ".wsf", ".com", ".jse", ".vbe", ".msc", ".hta", ".scr", ".pif",
+    };
+
+    private static bool ContainsControlChars(string? value) =>
+        value is not null && value.Any(char.IsControl);
+
+    private static void RejectControlChars(string? value, string fieldName)
+    {
+        if (ContainsControlChars(value))
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.InvalidManifest,
+                $"Plugin {fieldName} must not contain control characters.");
+        }
+    }
+
     public static bool IsValidCommandBasename(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return false;
         if (!CommandBasenameRegex().IsMatch(value)) return false;
         if (value.Contains("..", StringComparison.Ordinal)) return false;
         if (value.EndsWith('.')) return false;
+        var ext = Path.GetExtension(value);
+        if (!string.IsNullOrEmpty(ext) && DisallowedCommandExtensions.Contains(ext)) return false;
         return true;
     }
 
@@ -301,6 +321,7 @@ public static partial class PluginManifestValidator
                 PluginErrorCodes.InvalidManifest,
                 "Plugin displayName is required and must be at most 128 characters.");
         }
+        RejectControlChars(manifest.DisplayName, "displayName");
 
         if (manifest.Description is not null && manifest.Description.Length > 1024)
         {
@@ -308,6 +329,7 @@ public static partial class PluginManifestValidator
                 PluginErrorCodes.InvalidManifest,
                 "Plugin description must be at most 1024 characters.");
         }
+        RejectControlChars(manifest.Description, "description");
 
         if (manifest.CreationNames is null || manifest.CreationNames.Count == 0 || manifest.CreationNames.Count > MaxCreationNames)
         {
@@ -320,6 +342,7 @@ public static partial class PluginManifestValidator
         var seenCreation = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var rawName in manifest.CreationNames)
         {
+            RejectControlChars(rawName, "creationNames");
             var trimmed = rawName?.Trim() ?? string.Empty;
             if (trimmed.Length == 0 || trimmed.Length > 256)
             {
@@ -421,6 +444,7 @@ public static partial class PluginManifestValidator
                 {
                     throw new SsisCoreException(PluginErrorCodes.InvalidManifest, "Plugin externalTools entry must not be null.");
                 }
+                RejectControlChars(tool.Name, "externalTools.name");
                 var toolName = tool.Name?.Trim() ?? string.Empty;
                 if (toolName.Length == 0 || toolName.Length > 64)
                 {
@@ -475,6 +499,9 @@ public static partial class PluginManifestValidator
             {
                 throw new SsisCoreException(PluginErrorCodes.InvalidManifest, "Plugin uiHints fields exceed 64 characters.");
             }
+            RejectControlChars(h.Category, "uiHints.category");
+            RejectControlChars(h.Icon, "uiHints.icon");
+            RejectControlChars(h.MonacoLanguage, "uiHints.monacoLanguage");
             Dictionary<string, string>? props = null;
             if (h.Properties is not null)
             {
@@ -485,7 +512,8 @@ public static partial class PluginManifestValidator
                 props = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var (k, v) in h.Properties)
                 {
-                    if (string.IsNullOrWhiteSpace(k) || k.Length > 128 || v is null || v.Length > 512)
+                    if (string.IsNullOrWhiteSpace(k) || k.Length > 128 || v is null || v.Length > 512
+                        || ContainsControlChars(k) || ContainsControlChars(v))
                     {
                         throw new SsisCoreException(PluginErrorCodes.InvalidManifest, "Plugin uiHints.properties contains invalid key or value.");
                     }
@@ -516,6 +544,7 @@ public static partial class PluginManifestValidator
             {
                 throw new SsisCoreException(PluginErrorCodes.InvalidManifest, "Plugin signature publisher exceeds 128 characters.");
             }
+            RejectControlChars(sig.Publisher, "signature.publisher");
             normalizedSig = new PluginSignatureMetadata(
                 Algorithm: "ed25519",
                 PublicKeyBase64: sig.PublicKeyBase64.Trim(),

@@ -494,6 +494,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly id: string
       readonly version: string
       readonly workspaceRoot?: string
+      readonly workspaceTrusted?: boolean
       readonly storeRoot?: string
     }
     result: {
