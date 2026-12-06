@@ -2214,6 +2214,11 @@ const tsqlBlockedKeywords = new Set([
   'WAITFOR', 'WRITETEXT', 'UPDATETEXT', 'READTEXT'
 ])
 
+const tsqlExternalAiFunctions = new Set([
+  'AI_GENERATE_EMBEDDINGS', 'AI_GENERATE_RESPONSE', 'AI_ANALYZE_SENTIMENT',
+  'AI_CLASSIFY', 'AI_EXTRACT', 'AI_FIX_GRAMMAR', 'AI_SUMMARIZE', 'AI_TRANSLATE'
+])
+
 const tsqlExprContinuationPrev = new Set([
   'SELECT', 'DISTINCT', 'ALL', 'AS', 'FROM', 'JOIN', 'ON', 'WHERE', 'AND', 'OR', 'NOT',
   'CASE', 'WHEN', 'THEN', 'ELSE', 'BY', 'IN', 'LIKE', 'BETWEEN', 'IS', 'HAVING', 'UNION', 'EXCEPT', 'INTERSECT', 'TOP', 'OVER'
@@ -3049,6 +3054,22 @@ function checkTSqlReadOnly(sql: string): ReadOnlyViolation[] {
 
           if (topScope && topScope.depth === depth && cur.token.kind !== 'word') {
             topScope.expectItemStart = false
+          }
+
+          if (isIdentToken(cur) && next?.token.kind === 'open') {
+            const fnUpper = unwrapTSqlIdentUpper(cur)
+            const isBuiltInOrSys = (!afterDot && prev?.token.kind !== 'scope')
+              || (afterDot && unwrapTSqlIdentUpper(prev2) === 'SYS')
+            if (isBuiltInOrSys) {
+              if (fnUpper === 'INVOKE_EXTERNAL_API') {
+                pushViolation(cur.token.start, cur.token.end, 'INVOKE_EXTERNAL_API', 'INVOKE_EXTERNAL_API is not allowed in Cross-Engine read-only mode.')
+                continue
+              }
+              if (tsqlExternalAiFunctions.has(fnUpper)) {
+                pushViolation(cur.token.start, cur.token.end, 'EXTERNAL_AI_CALL', 'External AI model calls are not allowed in Cross-Engine read-only mode.')
+                continue
+              }
+            }
           }
 
           if (cur.token.kind !== 'word' || afterDot) {

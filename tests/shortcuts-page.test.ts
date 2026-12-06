@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const shortcutsPageId = 'environment.shortcuts'
+import * as gestureRowsModule from '../src/renderer/src/settings/shortcuts/gesture-rows'
+import * as shortcutDraftModule from '../src/renderer/src/settings/shortcuts/shortcut-draft'
 import {
   assignShortcut, commandRows, followStored, importSummary, mergeImport, removeEntries, removeRule, replaceImport, storable, resetAll, resetAllCounts, resetCommand, restoreRule, saveRevision, shortcutsToSave,
   stagedChanges, startShortcutEdit, storedKey, verdictFor, gestureClash, type ShortcutEdit
@@ -549,6 +552,43 @@ describe('Shortcuts page', () => {
     await click(button('Remove'))
     expect(latest.bindings).toEqual([])
   })
+  it('memoizes commandRows across search keystrokes, hides Record Keys in Mouse view, and blocks scrim pointerdown', async () => {
+    const spy = vi.spyOn(shortcutDraftModule, 'commandRows')
+    const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })
+    const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial: emptyShortcutFile }) })))
+    const initialCalls = spy.mock.calls.length
+    expect(initialCalls).toBe(1)
+
+    // Typing in search and selecting rows must not recompute commandRows (effectiveRules is memoized).
+    await search('save')
+    await search('save as')
+    expect(spy.mock.calls.length).toBe(initialCalls)
+    spy.mockRestore()
+
+    // Entering Record Keys and switching to Mouse exits recording and hides Record Keys.
+    await click(button('Record Keys'))
+    expect(q('#shortcuts-record')).not.toBeNull()
+    await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
+    expect(button('Record Keys')).toBeUndefined()
+    expect(q('#shortcuts-record')).toBeNull()
+    expect(q<HTMLInputElement>('input[aria-label="Search shortcuts"]')?.value).toBe('save as')
+
+    // Scrim blocks pointerdown/mousedown and styles.css fixes full-dialog coverage and dark-mode shadow token.
+    await click(button('Export…'))
+    await act(async () => {})
+    service.answerImport({ error: 'Invalid.' })
+    await click(button('Import…'))
+    await act(async () => {})
+    const scrim = q('.shortcuts-scrim')!
+    expect(scrim).not.toBeNull()
+    const pd = new Event('pointerdown', { bubbles: true, cancelable: true })
+    scrim.dispatchEvent(pd)
+    expect(pd.defaultPrevented).toBe(true)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.shortcuts-scrim\s*\{[^}]*position:\s*fixed;\s*inset:\s*0;/)
+    expect(css).toMatch(/\.shortcuts-sheet\s*\{[^}]*box-shadow:\s*var\(--varia-shadow-popover\)\s+var\(--varia-widget-shadow\);/)
+  })
 })
 
 // #250: the dialog itself, so dropping saveRevision, the followStored effect or the replace choice fails here.
@@ -561,15 +601,15 @@ describe('Options dialog over the shortcuts service', () => {
     root = createRoot(host)
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
-  const mount = async (service: FakeShortcutsService, documents = { focusActive: vi.fn() }) => {
+  const mount = async (service: FakeShortcutsService, documents = { focusActive: vi.fn() }, platform: Platform = 'win32', targetRoot: Root = root) => {
     const settings = new SettingsService({
       getSettings: async () => ({ ok: true, value: { revision: 1, values: defaultSettings } }),
       updateSettings: async () => ({ ok: true, value: { revision: 1, values: defaultSettings } }),
       onSettingsChanged: () => () => {}
     } as never)
     settings.openDialog(shortcutsPageId)
-    const workbench = { settings, platform: 'win32', keybindings: { capture: () => () => {} }, documents } as unknown as Workbench
-    await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ShortcutsProvider, { shortcuts: service, children: createElement(OptionsDialog, { page: shortcutsPageId }) }) })))
+    const workbench = { settings, platform, keybindings: { capture: () => () => {}, subscribe: () => () => {}, getRevision: () => 0, lookup: () => undefined }, documents } as unknown as Workbench
+    await act(async () => targetRoot.render(createElement(WorkbenchProvider, { workbench, children: createElement(ShortcutsProvider, { shortcuts: service, children: createElement(OptionsDialog, { page: shortcutsPageId }) }) })))
     return settings
   }
   const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)!
@@ -614,5 +654,61 @@ describe('Options dialog over the shortcuts service', () => {
     const revision = service.stored().revision
     await ok()
     expect([service.stored().file, service.stored().revision]).toEqual([theirs, revision])
+  })
+  it('wires onOpenPage from OptionsDialog into ShortcutsPage Mouse view for linked settings', async () => {
+    const service = createFakeShortcutsService()
+    await mount(service)
+    const mouseRadio = [...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse') as HTMLElement
+    await act(async () => { mouseRadio.click() })
+    const link = host.querySelector<HTMLButtonElement>('button.mouse-link')
+    expect(link?.textContent).toBe('Text Editor › General')
+    await act(async () => { link!.click() })
+    expect(host.querySelector('.options-heading')?.textContent).toContain('Text Editor › General')
+  })
+  it('intercepts Cmd+W inside a Shortcuts modal sheet on macOS without closing Options or showing the confirm bar', async () => {
+    const dialogDoc = document.implementation.createHTMLDocument('Options')
+    const dialogHost = dialogDoc.createElement('div')
+    dialogDoc.body.append(dialogHost)
+    const dialogRoot = createRoot(dialogHost)
+    try {
+      const service = createFakeShortcutsService()
+      const settings = await mount(service, { focusActive: vi.fn() }, 'darwin', dialogRoot)
+      const removeBtn = [...dialogHost.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === 'Remove ⌘N')!
+      await act(async () => { removeBtn.click() })
+      const resetAllBtn = [...dialogHost.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Reset All…')!
+      await act(async () => { resetAllBtn.click() })
+      const sheet = dialogHost.querySelector<HTMLElement>('.shortcuts-sheet')!
+      expect(sheet).not.toBeNull()
+      await act(async () => { sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true, cancelable: true })) })
+      expect(dialogHost.querySelector('.shortcuts-sheet')).toBeNull()
+      expect(settings.dialog.getSnapshot().open).toBe(true)
+      expect(dialogHost.textContent).not.toContain('Discard changes?')
+    } finally {
+      act(() => dialogRoot.unmount())
+      dialogHost.remove()
+    }
+  })
+  it('does not recompute gestureRows on unrelated OptionsDialog re-renders in All or Mouse view', async () => {
+    const spy = vi.spyOn(gestureRowsModule, 'gestureRows')
+    try {
+      const service = createFakeShortcutsService()
+      await mount(service)
+      const afterAllMount = spy.mock.calls.length
+      // Focusing another treeitem updates `treeFocus` in OptionsDialog without leaving the Shortcuts page.
+      const envGroup = host.querySelector<HTMLElement>('[role="treeitem"][data-page="environment"]')!
+      const textGroup = host.querySelector<HTMLElement>('[role="treeitem"][data-page="textEditor"]')!
+      await act(async () => { envGroup.focus() })
+      expect(envGroup.tabIndex).toBe(0)
+      expect(spy.mock.calls.length).toBe(afterAllMount)
+
+      const mouseRadio = [...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse') as HTMLElement
+      await act(async () => { mouseRadio.click() })
+      const afterMouseMount = spy.mock.calls.length
+      await act(async () => { textGroup.focus() })
+      expect(textGroup.tabIndex).toBe(0)
+      expect(spy.mock.calls.length).toBe(afterMouseMount)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

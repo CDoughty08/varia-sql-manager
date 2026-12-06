@@ -45,13 +45,13 @@ export function searchAllOptions(text: string, platform: Platform, defs: readonl
     if (!page.layout) continue
     const path = pagePath(page.id).map(node => node.title).join(' › ')
     const matchedByPage = has(path, query) || has(page.description ?? '', query)
-    const matchTheme = page.provider === 'theme' && providerTerms.theme.some(term => has(term, query))
-    const matchShortcuts = page.layout === 'shortcuts' && (layoutTerms.shortcuts ?? []).some(term => has(term, query))
     const pageDefs = visible.filter(def => def.page === page.id)
     const matchedDefs = pageDefs.filter(def => settingMatches(def, query))
+    const matchTheme = page.provider === 'theme' && (providerTerms.theme.some(term => has(term, query)) || (matchedByPage && !matchedDefs.length))
+    const matchShortcuts = page.layout === 'shortcuts' && (matchedByPage || (layoutTerms.shortcuts ?? []).some(term => has(term, query)))
     if (!matchedByPage && !matchTheme && !matchShortcuts && !matchedDefs.length) continue
     const settings = matchedDefs.length ? matchedDefs : matchedByPage ? pageDefs : []
-    const count = matchedDefs.length + (matchTheme ? 1 : 0) + (matchShortcuts ? 1 : 0) || (matchedByPage ? Math.max(1, pageDefs.length) : 0)
+    const count = settings.length + (matchTheme ? 1 : 0) + (matchShortcuts ? 1 : 0) || (matchedByPage ? 1 : 0)
     pages.push({ page, path, settings, matchTheme, matchShortcuts, matchedByPage, count })
   }
   return {

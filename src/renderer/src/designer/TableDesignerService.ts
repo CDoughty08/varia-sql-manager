@@ -275,13 +275,22 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
         if (!this.nullsLocked(state, row) && (value === 'Yes') !== row.allowNulls) this.replaceRow(id, rowIndex, { ...row, allowNulls: value === 'Yes' })
         return
       case 'length': case 'precision': case 'scale': {
-        const type = row.type
-        if (!type) return
-        const number = /^\d{1,6}$/.test(value.trim()) ? Number(value.trim()) : Number.NaN
-        const next: DesignType = property === 'length'
-          ? value.trim().toLowerCase() === 'max' ? { system: type.system, max: true } : { system: type.system, length: number }
-          : { ...type, [property]: number }
-        this.replaceRow(id, rowIndex, { ...row, ...this.typed(Number.isNaN(number) && !(property === 'length' && value.trim().toLowerCase() === 'max') ? `${type.system}(${value})` : formatTypeText(next), state.model?.band) })
+        const system = row.type?.system ?? /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(row.typeText)?.[1]?.toLowerCase()
+        const spec = system ? typeSpec(system) : undefined
+        if (!spec) return
+        if (property === 'length' && spec.params !== 'length' && spec.params !== 'nlength') return
+        if (property === 'precision' && spec.params !== 'precisionScale') return
+        if (property === 'scale' && spec.params !== 'precisionScale' && spec.params !== 'scale') return
+        let text: string
+        if (spec.params === 'precisionScale') {
+          const inside = /\(([^)]*)\)?\s*$/.exec(row.typeText)?.[1]?.split(',') ?? []
+          const precision = property === 'precision' ? value : row.type ? String(row.type.precision ?? spec.precision ?? '') : (inside[0] ?? '').trim()
+          const scale = property === 'scale' ? value : row.type ? String(row.type.scale ?? spec.scale ?? 0) : inside.length > 1 ? inside[1].trim() : String(spec.scale ?? 0)
+          text = `${spec.name}(${precision}, ${scale})`
+        } else {
+          text = `${spec.name}(${value})`
+        }
+        this.replaceRow(id, rowIndex, { ...row, ...this.typed(text, state.model?.band) })
         return
       }
       case 'isIdentity': {

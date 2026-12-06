@@ -16,11 +16,12 @@ const spec = (id: string) => columnPropertySpecs.find(item => item.id === id)!
 const tableSpec = (id: string) => tablePropertySpecs.find(item => item.id === id)!
 
 /** The parameter a type text holds, as typed, while it names no type yet (Length shows what is being typed). */
-function parameter(row: DesignerRow, property: 'length' | 'precision' | 'scale'): string {
+function parameter(row: DesignerRow, property: 'length' | 'precision' | 'scale', hasPrecision: boolean): string {
   const type = row.type
   if (type) return property === 'length' ? type.max ? 'MAX' : String(type.length ?? '') : String(type[property] ?? '')
   const inside = /\(([^)]*)\)?\s*$/.exec(row.typeText)?.[1]?.split(',') ?? []
-  return (property === 'scale' && inside.length > 1 ? inside[1] : inside[0] ?? '').trim()
+  if (property === 'scale' && hasPrecision) return (inside[1] ?? '').trim()
+  return (inside[0] ?? '').trim()
 }
 
 /** Column Properties for a row: General, then Table Designer's Identity Specification, as SSMS groups them. */
@@ -37,9 +38,9 @@ export function columnGroups(state: DesignerState, row: DesignerRow | undefined,
     base('name', 'text', row.name),
     base('allowNulls', 'choice', row.allowNulls ? 'Yes' : 'No', !editable || locked, { choices: yesNo }),
     base('dataType', 'combo', row.typeText, !editable, { choices: typeChoices.map(choice => ({ value: choice, label: choice })) }),
-    ...params.length ? [base('length', 'text', parameter(row, 'length'))] : [],
-    ...params.precision ? [base('precision', 'text', parameter(row, 'precision'))] : [],
-    ...params.scale ? [base('scale', 'text', parameter(row, 'scale'))] : []
+    ...params.length ? [base('length', 'text', parameter(row, 'length', params.precision))] : [],
+    ...params.precision ? [base('precision', 'text', parameter(row, 'precision', params.precision))] : [],
+    ...params.scale ? [base('scale', 'text', parameter(row, 'scale', params.precision))] : []
   ]
   const identity = [
     base('identitySpecification', 'readonly', row.identity ? 'Yes' : 'No', true, { expanded: state.identityExpanded }),

@@ -7,6 +7,8 @@ import { trapFocus } from '../../trap-focus'
 import { KeyCaps } from './CaptureField'
 import { windows } from '../../core/windows'
 import { isElement } from '../../core/focus'
+import { useOptionalWorkbench } from '../../core/WorkbenchContext'
+import { closesDialogWindow } from '../../popouts/DialogWindow'
 import { ruleScope, scopeTitle } from './shortcut-draft'
 
 interface SheetProps {
@@ -23,6 +25,7 @@ interface SheetProps {
  */
 export function Sheet({ title, role = 'alertdialog', onCancel, children, className }: SheetProps) {
   const id = useId()
+  const platform = useOptionalWorkbench()?.platform ?? 'win32'
   // The element that opened the sheet (read while rendering, before the sheet's autoFocus moves focus) takes focus back
   // when the sheet closes, so Options' focus trap and Escape keep working.
   // Options may be in a dialog window of its own: the document is the one the user is in.
@@ -37,12 +40,15 @@ export function Sheet({ title, role = 'alertdialog', onCancel, children, classNa
   }, [opener])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Tab') { trapFocus(event); event.stopPropagation() }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel() }
+    else if (event.key === 'Escape' || closesDialogWindow(event, platform)) { event.preventDefault(); event.stopPropagation(); onCancel() }
     // Enter presses the focused button; it never reaches Options' OK, and on a radio, checkbox or list it does not
     // submit the Options form either.
     else if (event.key === 'Enter') { event.stopPropagation(); if (!(isElement(event.target) && event.target.tagName === 'BUTTON')) event.preventDefault() }
   }
-  return <div className="shortcuts-scrim">
+  const blockScrim = (event: { target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void }) => {
+    if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation() }
+  }
+  return <div className="shortcuts-scrim" onPointerDown={blockScrim} onMouseDown={blockScrim}>
     <div className={'shortcuts-sheet' + (className ? ' ' + className : '')} role={role} aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={keyDown}>
       <h4 id={id}>{title}</h4>
       {children}

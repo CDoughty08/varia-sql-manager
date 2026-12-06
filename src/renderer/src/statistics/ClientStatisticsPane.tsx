@@ -1,13 +1,17 @@
 import { useMemo, useRef, useState } from 'react'
 import { clientStatisticsHistoryLimit } from '../../../shared/client-statistics'
 import type { LocalTableData } from '../../../shared/results/local-table'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { documentProvider, isQueryDocument } from '../documents'
 import { LocalGrid } from '../grid/LocalGrid'
 import { statisticsStatusWords as statusWords, statisticsTable } from './ClientStatisticsService'
 
 export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
-  const { queries, commands } = useWorkbench(), service = queries.statistics
+  const { queries, documents, commands } = useWorkbench(), service = queries.statistics
   const runs = useServiceSnapshot(service)[tabId] ?? []
+  const running = useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
+  const tab = useServiceSelector(documents, snapshot => snapshot.documents.find(item => item.id === tabId))
+  const busy = useServiceSelector(documents, snapshot => snapshot.busy)
   const [chosen, choose] = useState('')
   const selected = runs.find(run => run.queryId === chosen) ?? runs.at(-1)
   // One table object per report shown: a new one is a new grid (LocalGrid), so the last object stays while its text is the same
@@ -20,13 +24,24 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
     if (shown.current?.text !== text) shown.current = { table: built, text }
     return shown.current.table
   }, [runs, selected])
+  const resetArgs = tab ? {
+    tabId,
+    state: {
+      activeDocumentIsQuery: isQueryDocument(tab),
+      activeDocumentProvider: documentProvider(tab),
+      activeDocumentIsMultiServer: !!tab.multiMode,
+      queryRunning: running,
+      documentBusy: busy
+    }
+  } : { tabId }
+  const canReset = !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !running && !busy && runs.length > 0
   return <div className="client-statistics">
     <div className="client-statistics-tools">
       <label>Execution <select aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => choose(event.target.value)}>
         {!runs.length && <option value="">No samples</option>}
         {runs.map(run => <option key={run.queryId} value={run.queryId}>Run {run.sequence} · {statusWords[run.status]} · {run.server ? run.server + ' / ' : ''}{run.database} · context {run.scope}{run.livePlan ? ' · live plan' : run.actualPlan ? ' · actual plan' : ''}</option>)}
       </select></label>
-      <button type="button" disabled={queries.isRunning(tabId) || !runs.length} onClick={() => void commands.execute('query.resetClientStatistics', undefined, 'toolbar')}>Reset Statistics</button>
+      <button type="button" disabled={!canReset} onClick={() => void commands.execute('query.resetClientStatistics', resetArgs, 'toolbar')}>Reset Statistics</button>
     </div>
     {!selected ? <p>Turn on Include Client Statistics in the Query menu or toolbar, then execute a query.</p>
       : selected.status === 'running' ? <p role="status">Collecting statistics. The sample appears when execution ends.</p> : <>
